@@ -20,8 +20,7 @@
  *   - pickCarrierPage / isCarrierPage (the one rule for a page whose session may carry a command aimed at the shared window)
  *   - noteSharedWindow / resolveSharedWindowCarrier / confirmSharedWindowPlacement (the shared window's recorded identity, and the two topology answers the
  *     tab-selection executor is given so an opener-anchored tab can be placed and confirmed)
- *   - mirrorPlacement (the pure derivation from a window's placement to the bounds a window opened beside it is created with)
- *   - createDiscoveryPage (the own-window guide page, driven through a recording browser double)
+ *   - createDiscoveryPage (the guide page opened as a shared-window tab and presented, driven through a recording opener)
  *   - makeFocusReaffirmCallback (the pure factory behind the tab-activation heal, driven with an injected re-issue and an injected clock)
  *   - healActivatedCaptureTab (the heal's report-side trigger, driven against pages enrolled through installActivationHeal with injected collaborators)
  *   - getExecutablePath (the env-var-or-search executable resolver)
@@ -37,20 +36,21 @@
  */
 import type { Browser, Page } from "puppeteer-core";
 import type { Config, Nullable, StreamingMode } from "../types/index.ts";
+import { SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, composeSystemStatus, confirmSharedWindowPlacement,
+  createDiscoveryPage, decideRestartQuietPeriod, emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory,
+  findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance, getCaptureImpairment, getChromeVersion, getExecutablePath, healActivatedCaptureTab,
+  installActivationHeal, isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, noteSharedWindow,
+  pickCarrierPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, seedProfilePreferences, setGracefulShutdown,
+  startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, unregisterManagedPage } from "./index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { afterEach, before, beforeEach, describe, test } from "node:test";
-import { applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, composeSystemStatus, confirmSharedWindowPlacement, createDiscoveryPage,
-  decideRestartQuietPeriod, emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile,
-  findProfileHolder, getBrowserInstance, getCaptureImpairment, getChromeVersion, getExecutablePath, healActivatedCaptureTab, installActivationHeal,
-  isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, mirrorPlacement, noteSharedWindow, pickCarrierPage,
-  reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking,
-  startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, unregisterManagedPage } from "./index.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigChange } from "../config/reactivity.ts";
 import { LOG } from "../utils/index.ts";
+import type { OpenSharedWindowTabContext } from "./tabSelection.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import { applyConfigChanges } from "../config/reactivity.ts";
 import assert from "node:assert/strict";
@@ -925,10 +925,9 @@ describe("reaffirmCaptureSurface", () => {
   });
 });
 
-/* The two doubles the discovery-window rows share. A page here answers only what the carrier rule and the placement read actually call - whether it is closed,
- * and a CDP session serving the two commands readWindowPlacement issues - and it counts the bounds reads that session served, which is how a row tells the page
- * a placement was read from apart from the pages it was not. What the reader makes of a given response is asserted in cdp.test.ts; the count here is only about
- * which page was asked. A browser records the options of every creation and the pages it handed back.
+/* The doubles the carrier, topology, and creator rows share. A page here answers only what those rows actually call - whether it is closed, the URL it reports,
+ * the browser it belongs to, a CDP session serving the window lookup, its focus emulation, and its close - and it counts the lookups that session served, which
+ * is how a row tells a page that was asked which window it sits in apart from one that was not.
  */
 interface WindowPageStub {
 
@@ -938,32 +937,30 @@ interface WindowPageStub {
   // How many times the page was closed, so a row can tell a page the creator cleaned up from one it handed back.
   closeCalls: number;
 
-  // Every focus-emulation flag the page was handed, in order, so a row can assert what the creator did to the page it made.
+  // Every focus-emulation flag the page was handed, in order, so a row can assert what the creator did to the page it opened.
   focusEmulations: boolean[];
 
   page: Page;
 
   // How many times the page's session was asked which window it sits in, so a row can tell a fresh lookup from a cached answer.
   windowLookups: number;
-  windowReads: number;
 }
 
 /**
- * Builds a page double for the carrier, creator, and topology rows. A page given no bounds stands in for one whose bounds cannot be read at all, and one marked
- * unreadable stands in for a target that yields no window id - the answer a closed page and a CDP failure both come back as.
+ * Builds a page double for the carrier, creator, and topology rows. A page marked unreadable stands in for a target that yields no window id - the answer a
+ * closed page and a CDP failure both come back as.
  * @param options - What the page reports about itself and what its CDP session answers with.
- * @param options.bounds - The bounds the page's session answers Browser.getWindowBounds with. Omitted means the response carries none.
  * @param options.closed - Whether the page reports itself closed.
  * @param options.focusEmulationError - The error the page's focus emulation rejects with, for a row that wants a page refusing to be presented.
  * @param options.unreadableWindow - Whether the page's session answers Browser.getWindowForTarget with no window id at all.
  * @param options.url - The URL the page reports. Defaults to a plain-origin one.
  * @param options.windowId - The window the page's session says it sits in.
- * @returns The double plus the counts of the lookups and reads its session served.
+ * @returns The double plus the count of the lookups its session served.
  */
-function makeWindowPage(options: { bounds?: Record<string, number | string>; closed?: boolean; focusEmulationError?: Error;
+function makeWindowPage(options: { closed?: boolean; focusEmulationError?: Error;
   unreadableWindow?: boolean; url?: string; windowId?: number; } = {}): WindowPageStub {
 
-  const stub: WindowPageStub = { browser: null, closeCalls: 0, focusEmulations: [], page: null as unknown as Page, windowLookups: 0, windowReads: 0 };
+  const stub: WindowPageStub = { browser: null, closeCalls: 0, focusEmulations: [], page: null as unknown as Page, windowLookups: 0 };
 
   stub.page = {
 
@@ -981,13 +978,6 @@ function makeWindowPage(options: { bounds?: Record<string, number | string>; clo
           stub.windowLookups++;
 
           return options.unreadableWindow ? {} : { windowId: options.windowId ?? 7 };
-        }
-
-        if(method === "Browser.getWindowBounds") {
-
-          stub.windowReads++;
-
-          return options.bounds ? { bounds: options.bounds } : {};
         }
 
         return undefined;
@@ -1027,48 +1017,58 @@ function makeTopologyBrowser(stubs: WindowPageStub[]): Browser {
   return browser;
 }
 
-/**
- * Builds a browser double whose page list is fixed and whose creations are recorded.
- * @param pages - The pages browser.pages() answers with, in order.
- * @param pageOptions - What every page this browser creates is built with, for a row that needs the created page to behave a particular way.
- * @returns The double, the doubles behind the pages it created, and the options each creation received.
- */
-function makeWindowBrowser(pages: Page[], pageOptions?: Parameters<typeof makeWindowPage>[0]): { browser: Browser; created: WindowPageStub[];
-  newPageOptions: unknown[]; } {
+// The creator's collaborators and what each recorded. See makeCreatorWorld.
+interface CreatorWorld {
 
-  const created: WindowPageStub[] = [];
-  const newPageOptions: unknown[] = [];
+  browser: Browser;
 
-  const browser = {
+  // Every call the opener received, in order: the browser it was handed and the context it was asked to open with.
+  calls: { browser: Browser; context: OpenSharedWindowTabContext }[];
 
-    newPage: async (options?: unknown): Promise<Page> => {
+  // The options of every page created on the browser directly, which a creator opening through the opener never does.
+  directCreations: unknown[];
 
-      newPageOptions.push(options);
+  open: (browser: Browser, context: OpenSharedWindowTabContext) => Promise<Page>;
 
-      const stub = makeWindowPage(pageOptions);
-
-      created.push(stub);
-
-      return stub.page;
-    },
-    pages: async (): Promise<Page[]> => pages
-  } as unknown as Browser;
-
-  return { browser, created, newPageOptions };
+  // The doubles behind the pages the opener handed back, in order.
+  opened: WindowPageStub[];
 }
 
 /**
- * Creates a page in a window of its own against a throwaway browser double, for the rows that need one to hand to the carrier rule.
- * @returns The own-window page and the double behind it.
+ * Builds the creator's collaborators: a stand-in for the tab opener that hands back a fresh page double on every call and records what the call was given, and
+ * a browser double that records any page created on it directly.
+ * @param pageOptions - What every page the opener hands back is built with, for a row that needs the page to behave a particular way.
+ * @returns The browser double, the opener, and what each of them recorded.
  */
-async function makeOwnWindowPage(): Promise<WindowPageStub> {
+function makeCreatorWorld(pageOptions?: Parameters<typeof makeWindowPage>[0]): CreatorWorld {
 
-  const { browser, created } = makeWindowBrowser([]);
+  const world: CreatorWorld = {
 
-  await createDiscoveryPage(browser);
+    browser: {
 
-  // The creator has run, so the double recorded exactly one page.
-  return created[0]!;
+      newPage: async (options?: unknown): Promise<Page> => {
+
+        world.directCreations.push(options);
+
+        return makeWindowPage().page;
+      }
+    } as unknown as Browser,
+    calls: [],
+    directCreations: [],
+    open: async (browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+
+      world.calls.push({ browser, context });
+
+      const stub = makeWindowPage(pageOptions);
+
+      world.opened.push(stub);
+
+      return stub.page;
+    },
+    opened: []
+  };
+
+  return world;
 }
 
 describe("pickCarrierPage", () => {
@@ -1092,25 +1092,18 @@ describe("pickCarrierPage", () => {
     assert.equal(pickCarrierPage([ closed, open ]), open, "a closed page is passed over");
   });
 
-  test("skips a page living in its own window and takes the next one", async () => {
+  test("reports no carrier when every page is closed", () => {
 
-    /* The rule the discovery window rests on. A window command travels on a page's session and acts on that page's window, so borrowing the discovery page to
-     * minimize or restore "the window" would move the wrong one. The own-window page here comes from the creator rather than from a hand-set mark, so the row
-     * proves the mark the creator sets is the mark the rule reads.
-     */
-    const ownWindow = await makeOwnWindowPage();
-    const open = makeWindowPage().page;
-
-    assert.equal(pickCarrierPage([ ownWindow.page, open ]), open, "an own-window page is passed over");
+    // The state the window sync answers with a temporary page of its own.
+    assert.equal(pickCarrierPage([ makeWindowPage({ closed: true }).page, makeWindowPage({ closed: true }).page ]), null, "no candidate qualifies");
+    assert.equal(pickCarrierPage([]), null, "an empty list has no candidate either");
   });
 
-  test("reports no carrier when every page is closed or lives in its own window", async () => {
+  test("reports an absent page as no carrier, and an open one as a carrier", () => {
 
-    // The state the creator answers by opening its window without bounds, and the state the window sync answers with a temporary page of its own.
-    const ownWindow = await makeOwnWindowPage();
-
-    assert.equal(pickCarrierPage([ ownWindow.page, makeWindowPage({ closed: true }).page ]), null, "no candidate qualifies");
-    assert.equal(pickCarrierPage([]), null, "an empty list has no candidate either");
+    // The carrier test takes the absent case itself, so a caller holding a page that may not exist narrows through the rule rather than guarding beside it.
+    assert.equal(isCarrierPage(null), false, "an absent page is no carrier");
+    assert.equal(isCarrierPage(makeWindowPage().page), true, "and an open one is");
   });
 });
 
@@ -1119,23 +1112,21 @@ describe("pickCarrierPage", () => {
  */
 describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowPlacement", () => {
 
-  test("takes the first plain-origin page of the recorded window, passing over own-window, closed, and other-window pages", async () => {
+  test("takes the first plain-origin page of the recorded window, passing over closed and other-window pages", async () => {
 
-    /* The resolver's whole rule in one row. The open is evaluated on whichever page this answers with, so a page living in a window of its own would anchor the
-     * tab to that window - the exact placement the identity exists to prevent - and a page that has since moved to another window is no better.
+    /* The resolver's whole rule in one row. The open is evaluated on whichever page this answers with, so a page that has since moved to another window would
+     * anchor the tab to that window - the exact placement the identity exists to prevent.
      */
-    const ownWindow = await makeOwnWindowPage();
     const closed = makeWindowPage({ closed: true });
     const elsewhere = makeWindowPage({ windowId: 11 });
     const carrier = makeWindowPage({ url: "https://example.test/live" });
     const resting = makeWindowPage();
-    const browser = makeTopologyBrowser([ ownWindow, closed, elsewhere, carrier, resting ]);
+    const browser = makeTopologyBrowser([ closed, elsewhere, carrier, resting ]);
 
     await noteSharedWindow(browser, resting.page);
 
     assert.equal(await resolveSharedWindowCarrier(browser), carrier.page, "the first open, shared-window, plain-origin page is the carrier");
-    assert.equal(ownWindow.windowLookups, 0, "a page in a window of its own is never even asked which window that is");
-    assert.equal(closed.windowLookups, 0, "and neither is a closed one");
+    assert.equal(closed.windowLookups, 0, "a closed page is never even asked which window that is");
     assert.equal(elsewhere.windowLookups, 1, "the page in another window was asked, and passed over on the answer");
   });
 
@@ -1160,15 +1151,14 @@ describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowP
     assert.equal(await resolveSharedWindowCarrier(withoutPlain), lonely.page, "and it is still a carrier when it is the only page there is");
   });
 
-  test("reports no carrier when every page is closed, lives in its own window, or sits in another one", async () => {
+  test("reports no carrier when every page is closed or sits in another window", async () => {
 
     // The state the open answers by creating its page the plain way. The identity is read from a page that is not among the browser's own, which is what a
     // resting tab the user closed leaves behind: a recorded window with nothing left in it to open from.
-    const ownWindow = await makeOwnWindowPage();
     const closed = makeWindowPage({ closed: true });
     const elsewhere = makeWindowPage({ windowId: 11 });
     const departed = makeWindowPage();
-    const browser = makeTopologyBrowser([ ownWindow, closed, elsewhere ]);
+    const browser = makeTopologyBrowser([ closed, elsewhere ]);
 
     await noteSharedWindow(browser, departed.page);
 
@@ -1239,153 +1229,61 @@ describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowP
   });
 });
 
-describe("mirrorPlacement", () => {
-
-  // Four distinct numbers, so a mirror that transposed a pair or dropped one into another's slot fails here rather than passing on a uniform frame.
-  const FRAME = { height: 400, left: 10, top: 20, width: 300 };
-
-  test("carries the frame and no state for a normal window", () => {
-
-    const bounds = mirrorPlacement({ ...FRAME, windowState: "normal" });
-
-    assert.equal(bounds.height, 400, "the height is mirrored");
-    assert.equal(bounds.left, 10, "the left is mirrored");
-    assert.equal(bounds.top, 20, "the top is mirrored");
-    assert.equal(bounds.width, 300, "the width is mirrored");
-    assert.ok(!("windowState" in bounds), "a normal window contributes no state key");
-  });
-
-  test("carries the maximized state alongside the frame", () => {
-
-    // The one state worth mirroring: Chrome saves the maximized flag with the placement, so a maximized shared window mirrored as a normal one would drop it.
-    const bounds = mirrorPlacement({ ...FRAME, windowState: "maximized" });
-
-    assert.equal(bounds.height, 400, "the height is mirrored");
-    assert.equal(bounds.left, 10, "the left is mirrored");
-    assert.equal(bounds.top, 20, "the top is mirrored");
-    assert.equal(bounds.width, 300, "the width is mirrored");
-    assert.equal(bounds.windowState, "maximized", "the maximized state travels with the frame");
-  });
-
-  test("carries no state for a fullscreen or a minimized window", () => {
-
-    /* A fullscreen window's frame is its whole screen and a normal window at that frame is the right stand-in for it; a minimized window reports the frame it
-     * will return to, which is a placement worth inheriting without the minimization - a window created minimized would render nothing at all.
-     */
-    for(const windowState of [ "fullscreen", "minimized" ]) {
-
-      const bounds = mirrorPlacement({ ...FRAME, windowState });
-
-      assert.equal(bounds.height, 400, windowState + ": the height is mirrored");
-      assert.equal(bounds.left, 10, windowState + ": the left is mirrored");
-      assert.equal(bounds.top, 20, windowState + ": the top is mirrored");
-      assert.equal(bounds.width, 300, windowState + ": the width is mirrored");
-      assert.ok(!("windowState" in bounds), windowState + ": no state key travels");
-    }
-  });
-});
-
 describe("createDiscoveryPage", () => {
 
-  test("opens a background window at the carrier's placement, read through the carrier's own session", async () => {
+  test("opens the page through the tab opener with the shared-window topology, and creates no page on the browser itself", async () => {
 
-    /* The creation contract in one row. The page list leads with a page the creator must pass over and a closed one, so a creator reading the placement from
-     * whatever page came first would read a window that is not the shared one - and because each page's session counts its own reads, where the read went is
-     * observable rather than inferred.
+    /* The creation contract in one row. The opener is what anchors the tab in the shared window and hands the user's selection back, and it can do neither
+     * without the topology answers this module owns, so the row reads the very record the capture page opens with rather than a pair that merely behaves alike.
+     * A page created on the browser directly would land wherever Chrome placed it, which is why the browser double records its own creations.
      */
-    const ownWindow = await makeOwnWindowPage();
-    const closed = makeWindowPage({ closed: true });
-    const carrier = makeWindowPage({ bounds: { height: 400, left: 10, top: 20, width: 300, windowState: "normal" } });
-    const { browser, created, newPageOptions } = makeWindowBrowser([ ownWindow.page, closed.page, carrier.page ]);
+    const { browser, calls, directCreations, open, opened } = makeCreatorWorld();
 
-    const page = await createDiscoveryPage(browser);
+    const page = await createDiscoveryPage(browser, open);
 
-    assert.deepEqual(newPageOptions, [{ background: true, type: "window", windowBounds: { height: 400, left: 10, top: 20, width: 300 } }],
-      "the window is created in the background at the carrier's frame");
-    assert.equal(carrier.windowReads, 1, "the placement was read through the carrier's session");
-    assert.equal(ownWindow.windowReads, 0, "the own-window page's session was never asked");
-    assert.equal(closed.windowReads, 0, "the closed page's session was never asked");
-    assert.equal(page, created[0]?.page, "the created page is what comes back");
+    assert.equal(calls.length, 1, "the opener is asked exactly once");
+
+    const call = firstOf(calls, "opener call");
+
+    assert.equal(call.browser, browser, "for the browser the creator was handed");
+    assert.deepEqual(call.context, { deps: SHARED_WINDOW_TOPOLOGY }, "with the topology alone, so the turn runs on the opener's own ceiling and clock");
+    assert.equal(call.context.deps, SHARED_WINDOW_TOPOLOGY, "and the topology is the one shared record rather than a copy of it");
+    assert.equal(SHARED_WINDOW_TOPOLOGY.confirmPlacement, confirmSharedWindowPlacement, "whose placement answer is this module's confirmation");
+    assert.equal(SHARED_WINDOW_TOPOLOGY.resolveCarrier, resolveSharedWindowCarrier, "and whose carrier answer is this module's resolver");
+    assert.deepEqual(directCreations, [], "no page is created on the browser directly");
+    assert.equal(page, firstOf(opened, "opened page").page, "the opened page is what comes back");
   });
 
-  test("mirrors a maximized carrier as maximized", async () => {
+  test("presents the page it opens as visible and focused", async () => {
 
-    const carrier = makeWindowPage({ bounds: { height: 400, left: 10, top: 20, width: 300, windowState: "maximized" } });
-    const { browser, newPageOptions } = makeWindowBrowser([carrier.page]);
-
-    await createDiscoveryPage(browser);
-
-    assert.deepEqual(newPageOptions, [{ background: true, type: "window", windowBounds: { height: 400, left: 10, top: 20, width: 300,
-      windowState: "maximized" } }], "the maximized state travels into the creation options");
-  });
-
-  test("creates the window without bounds when the browser has no page to read a placement from", async () => {
-
-    /* Unreachable in practice - the extension's options page exists from launch and is never swept - but the creator still has to name a behavior for it, and
-     * letting Chrome cascade the window from the profile's saved placement is the right one. The three fields are read one at a time so an options object
-     * carrying an undefined placement is told apart from one carrying no placement key at all.
+    /* A background tab of the minimized shared window is a document Chrome does not present on its own, and every wait a walk makes - a visible selector, a
+     * condition polled from inside the page - needs a presented document to make progress. Presenting the page is what buys those waits. The mechanism is
+     * Puppeteer's own page method, so what the row observes is the flag the creator handed it, not protocol traffic.
      */
-    const { browser, newPageOptions } = makeWindowBrowser([]);
+    const { browser, open, opened } = makeCreatorWorld();
 
-    await createDiscoveryPage(browser);
+    await createDiscoveryPage(browser, open);
 
-    assert.equal(newPageOptions.length, 1, "exactly one creation");
+    const discovery = firstOf(opened, "opened page");
 
-    const options = newPageOptions[0] as { background?: boolean; type?: string; windowBounds?: unknown };
-
-    assert.equal(options.background, true, "the window still opens in the background");
-    assert.equal(options.type, "window", "the page still gets a window of its own");
-    assert.equal(options.windowBounds, undefined, "no placement is passed when none could be read");
-  });
-
-  test("marks the page it creates as living in its own window", async () => {
-
-    // The mark is what every shared-window command site reads, so the creator setting it is what makes the rule hold at all. A plain page from the same browser
-    // double is the control: it qualifies as a carrier, which is what shows the mark rather than the double is doing the work.
-    const carrier = makeWindowPage({ bounds: { height: 400, left: 10, top: 20, width: 300, windowState: "normal" } });
-    const { browser } = makeWindowBrowser([carrier.page]);
-
-    const created = await createDiscoveryPage(browser);
-
-    assert.equal(isCarrierPage(created), false, "the discovery page never carries a shared-window command");
-    assert.equal(pickCarrierPage([created]), null, "and it is never picked as one");
-    assert.equal(isCarrierPage(await browser.newPage()), true, "a plain page from the same double still qualifies");
-    assert.equal(isCarrierPage(null), false, "an absent page is no carrier");
-  });
-
-  test("presents the page it creates as visible and focused, and leaves the carrier alone", async () => {
-
-    /* Chrome does not paint a background window's document on its own, and every wait a walk makes - a visible selector, a condition polled from inside the
-     * page - needs a painted document to make progress. Presenting the page is what buys those waits. The mechanism is Puppeteer's own page method, so what the
-     * row observes is the flag the creator handed it and which page it handed it to, not protocol traffic.
-     */
-    const carrier = makeWindowPage({ bounds: { height: 400, left: 10, top: 20, width: 300, windowState: "normal" } });
-    const { browser, created } = makeWindowBrowser([carrier.page]);
-
-    await createDiscoveryPage(browser);
-
-    const discovery = firstOf(created, "created page");
-
-    assert.deepEqual(discovery.focusEmulations, [true], "the created page is presented once, with the emulation turned on");
-    assert.deepEqual(carrier.focusEmulations, [], "the carrier the placement was read from is left exactly as it was");
+    assert.deepEqual(discovery.focusEmulations, [true], "the opened page is presented once, with the emulation turned on");
     assert.equal(discovery.closeCalls, 0, "a page that accepted the emulation is handed back rather than closed");
   });
 
-  test("closes the page it created when the emulation is refused, and fails with the refusal", async () => {
+  test("closes the page it opened when the emulation is refused, and fails with the refusal", async () => {
 
     /* A page that will not be presented is one no walk can use, and nothing else holds it at this point: the caller never receives it and the managed-page
-     * sweep has never seen it. So the creator closes it, which closes its window, and lets the refusal through as it stands.
+     * sweep has never seen it. So the creator closes it, which closes its tab, and lets the refusal through as it stands.
      */
     const focusEmulationError = new Error("Focus emulation refused.");
-    const { browser, created } = makeWindowBrowser([], { focusEmulationError });
+    const { browser, open, opened } = makeCreatorWorld({ focusEmulationError });
 
-    await assert.rejects(createDiscoveryPage(browser), (error: unknown) => error === focusEmulationError,
+    await assert.rejects(createDiscoveryPage(browser, open), (error: unknown) => error === focusEmulationError,
       "the creation fails with the refusal itself rather than a wrapping of it");
 
-    const discovery = firstOf(created, "created page");
+    const discovery = firstOf(opened, "opened page");
 
-    assert.equal(discovery.closeCalls, 1, "the page the creator made is closed exactly once");
-    assert.equal(isCarrierPage(discovery.page), false, "and the mark set before the failure leaves the closed page no carrier");
+    assert.equal(discovery.closeCalls, 1, "the page the creator opened is closed exactly once");
   });
 });
 

@@ -111,7 +111,7 @@ function makeStubPage(): Page {
 const stubBrowser = { newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser;
 
 /* The PrecachingDeps the REAL withProviderGuidePage runs against in the delegating deps below: getCurrentBrowser hands back a stub browser whose newPage returns a
- * recording page, createDiscoveryPage delegates straight to that newPage so the real creator's window handling stays out of a route test, startOverlayHandling
+ * recording page, createDiscoveryPage delegates straight to that newPage so the real creator's tab opening stays out of a route test, startOverlayHandling
  * records each poll's phase and abort signal in place of a live poll, emulateLayoutSurface answers with a fixed surface in place of a device-metrics override,
  * and the clock arms the walk deadline and the overlay poll's timers. The browser accessor, page creation, layout declaration, overlay poll and clock are
  * exercised; every other member exists because PrecachingDeps requires it and is inert, since the discovery success path never revalidates a domain, persists a

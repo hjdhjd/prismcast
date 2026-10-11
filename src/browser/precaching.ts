@@ -24,7 +24,7 @@ import { registerConfigChangeHandler } from "../config/reactivity.ts";
 import { startOverlayHandling } from "./consent.ts";
 
 /* Precaching discovers channel lineups for selected services ahead of any tune, so that even the first tune benefits from cached lineup data. Each service is
- * precached sequentially - discovery opens a browser page in a window of its own and navigates to a heavy SPA, so running all services concurrently would stress
+ * precached sequentially - discovery opens a tab in the shared browser window and navigates to a heavy SPA, so running all services concurrently would stress
  * CPU and GPU on resource-constrained systems. A cycle runs in the background after a settle delay, never on a request's path.
  *
  * A cycle is requested with a scope. A browser launch requests one over every listed service, because the launched browser starts with every provider cache
@@ -683,10 +683,10 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
   const { afterWalk, signal } = options;
   const browser = await deps.getCurrentBrowser("page");
 
-  /* The guide page is the active tab of a browser window of its own, opened in the background at the shared window's placement and presented by the creator for
-   * the page's whole life. A guide renders only while Chrome presents its document, and a walk is never captured, so the page gets a window that never disturbs
-   * the shared window's own state or the tab the user has selected there, and a presentation that does not depend on that window being shown. The window closes
-   * with the page.
+  /* The guide page is a background tab of the shared browser window, opened through the tab-selection executor and presented by the creator for the page's whole
+   * life. A guide renders only while Chrome presents its document, and a walk is never captured, so the executor hands the user's selection back inside the
+   * open's own turn - the tab is never the window's selected tab - and the presentation comes from focus emulation rather than from the window being shown. The
+   * tab closes with the page.
    */
   const page = await deps.createDiscoveryPage(browser);
 
@@ -699,6 +699,10 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
   };
 
   signal?.addEventListener("abort", onAbort, { once: true });
+
+  // The open restores a minimized shared window on the way in, so the window-visibility policy returns it before the walk begins rather than leaving it on screen
+  // for as long as the walk runs.
+  await deps.syncWindowVisibility();
 
   // The overlay poll that dismisses cookie banners and per-site modals during the walk. Its controller is aborted the instant the walk completes, so the page is
   // quiet by construction before any classification the afterWalk hook performs - a poll still clicking could dismiss the very overlay a classification is about to
@@ -1042,9 +1046,9 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
         continue;
       }
 
-      /* Stop where the login session found us, and take everything from here with us. A walk opens its window at the shared window's placement, which during a
-       * login session is the window the user is signing in through. The check reads live state, so the pass that re-arms below runs to the end once the
-       * session is over; the slugs already walked are behind us and the one skipped above is settled, so what remains is exactly what is still owed.
+      /* Stop where the login session found us, and take everything from here with us. A walk opens its tab in the shared window, which during a login session
+       * is the window the user is signing in through. The check reads live state, so the pass that re-arms below runs to the end once the session is over; the
+       * slugs already walked are behind us and the one skipped above is settled, so what remains is exactly what is still owed.
        */
       if(isLoginModeActive()) {
 
@@ -1211,10 +1215,10 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
         continue;
       }
 
-      /* Stand aside while a login session is on screen. A walk opens its window at the shared window's placement, which during a login session is the window
-       * the user is signing in through, and a second window over it would take their clicks. The service is collected for the deferred re-attempt below, which
-       * is the machinery that already exists for a service this cycle could not settle. The check sits after the filter skip so a filtered-out service is
-       * still counted as filtered rather than queued for a walk it would never get.
+      /* Stand aside while a login session is on screen. A walk opens its tab in the shared window, which during a login session is the window the user is
+       * signing in through, and the open takes that window's selection for a moment before handing it back - a moment that lands under the user's clicks. The
+       * service is collected for the deferred re-attempt below, which is the machinery that already exists for a service this cycle could not settle. The check
+       * sits after the filter skip so a filtered-out service is still counted as filtered rather than queued for a walk it would never get.
        */
       if(isLoginModeActive()) {
 

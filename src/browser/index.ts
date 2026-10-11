@@ -10,19 +10,19 @@ import { LOG, boundedWait, evaluateWithAbort, formatError, isProcessRunning, lis
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
-import { getCachedTabId, installStrayOpenTabReaper, onTabActivation } from "./tabSelection.ts";
+import { getCachedTabId, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab } from "./tabSelection.ts";
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
 import { getExtensionPage, launch } from "puppeteer-stream";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
-import { minimizeWindow, readWindowPlacement, unminimizeWindow, withCDPSession } from "./cdp.ts";
+import { minimizeWindow, unminimizeWindow, withCDPSession } from "./cdp.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { EXTENSION_READY_EXPRESSION } from "./tabCapture.ts";
 import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
 import type { ProcessInfo } from "../utils/index.ts";
+import type { SharedWindowTabDeps } from "./tabSelection.ts";
 import type { SystemStatus } from "../streaming/statusEmitter.ts";
-import type { WindowPlacement } from "./cdp.ts";
 import { clearChannelSelectionCaches } from "./channelSelection.ts";
 import { createBrowserSupervisor } from "./browserSupervisor.ts";
 import { createWindowVisibilitySync } from "./windowSync.ts";
@@ -310,24 +310,16 @@ const potentiallyStalePages = new Map<string, number>();
  */
 const inFlightPageIds = new Set<string>();
 
-/* The pages that live in a window of their own rather than the shared one. A CDP window command acts on the window of the page whose session carries it, so
- * which page a command travels on decides which window moves...and a page in its own window would move that one. Membership here is what keeps such a page
- * out of every site that reaches for a convenient page to command the shared window through.
- *
- * Keyed on the page and never cleared. The fact is intrinsic to how the page was created rather than a phase of its life, an entry dies with the page that
- * holds it, and the picker below already declines a closed page - so unregistration, teardown order, and clearPageTracking have nothing to maintain here.
- */
-const ownWindowPages = new WeakSet<Page>();
-
 /**
- * Reports whether a page may carry a CDP command aimed at the shared window: it exists, it is still open, and it does not live in a window of its own. The
- * parameter accepts the absent case so every caller narrows through this one test rather than guarding beside it.
+ * Reports whether a page may carry a CDP command aimed at the shared window: it exists and it is still open. A window command acts on the window of the page
+ * whose session carries it, and a closed page's session carries nothing at all. The parameter accepts the absent case so every caller narrows through this one
+ * test rather than guarding beside it.
  * @param page - The candidate page, which may be absent.
  * @returns True when the page can carry a shared-window command.
  */
 export function isCarrierPage(page: Nullable<Page>): page is Page {
 
-  return !!page && !page.isClosed() && !ownWindowPages.has(page);
+  return !!page && !page.isClosed();
 }
 
 /**
@@ -343,9 +335,9 @@ export function pickCarrierPage(pages: readonly Page[]): Nullable<Page> {
 /* Which window Chrome's own tables call the shared one, keyed on the browser that owns it. The value belongs to CDP's window table and is never comparable with
  * the capture extension's chrome.windows ids: those are two independent tables, and this is the only place the shared window's identity is recorded.
  *
- * Keyed on the browser and never cleared, for the reason the own-window mark above is: the identity is a fact about how that browser was created, an entry dies
- * with the browser holding it, and a relaunch records its own. An id that outlived its browser is exactly what would place a capture tab in the wrong window
- * while every check agreed, so there is deliberately no way to write one a live browser did not report.
+ * Keyed on the browser and never cleared: the identity is a fact about how that browser was created, an entry dies with the browser holding it, and a relaunch
+ * records its own. An id that outlived its browser is exactly what would place a capture tab in the wrong window while every check agreed, so there is
+ * deliberately no way to write one a live browser did not report.
  */
 const sharedWindowIds = new WeakMap<Browser, number>();
 
@@ -407,8 +399,7 @@ export async function noteSharedWindow(browser: Browser, page: Page): Promise<vo
 }
 
 /**
- * Picks the page an opener-anchored tab should be opened from: one the browser has open, living in the shared window rather than a window of its own, and
- * confirmed to sit in the window this process recorded.
+ * Picks the page an opener-anchored tab should be opened from: one the browser has open and confirmed to sit in the window this process recorded.
  *
  * A plain-origin page is preferred over the capture extension's own options page, which is the carrier of last resort. The options page is recognized by the URL
  * prefix its own pages carry rather than through the library's resolver, whose wait for a missing extension would spend thirty seconds inside a caller's turn.
@@ -461,6 +452,12 @@ export async function confirmSharedWindowPlacement(page: Page): Promise<boolean>
   return (await readPageWindow(page)) === sharedWindowId;
 }
 
+/* The window-topology answers the tab-selection executor needs and cannot reach for itself: tabSelection.ts speaks to the capture extension alone, so the
+ * CDP-side carrier resolution and placement confirmation arrive from this module, which defines them. One record, referenced by every call site, because every
+ * call site wants the identical pair.
+ */
+export const SHARED_WINDOW_TOPOLOGY: SharedWindowTabDeps = { confirmPlacement: confirmSharedWindowPlacement, resolveCarrier: resolveSharedWindowCarrier };
+
 // Login mode management. State and functions live in login.ts; re-exported here so existing consumers don't need import path changes. clearLoginState,
 // isLoginModeActive, and setLoginDeps are imported above; the first two for internal use, setLoginDeps for one-time initialization below.
 export { clearLoginState, isLoginModeActive };
@@ -495,8 +492,8 @@ export class CaptureLaunchError extends Error {
  * The resolver prefers the page its caller handed over, borrows any page the browser already has open when there is none, and creates a temporary page only when
  * the browser has nothing open at all. A temporary page is the only resolution that carries a dispose, so the executor releases what the resolver created and
  * leaves a borrowed page alone. Both the preference and the borrow go through the shared carrier rule, because a command travels on a page's own session and
- * so acts on that page's window: a page living in a window of its own would move that window instead of the shared one, whether it arrived as the caller's
- * preference or as the first page the browser happened to report.
+ * so acts on that page's window: a page that has closed would carry the command nowhere, whether it arrived as the caller's preference or as the first page the
+ * browser happened to report.
  *
  * The instance stays private to this module and every caller reaches it through the exported function just below. That split is what makes the symbol safe to
  * reference at module-evaluation time: a function declaration is hoisted, so the setLoginDeps call further down - and any sibling module whose own body
@@ -1429,52 +1426,33 @@ export async function reaffirmCaptureSurface(page: Page): Promise<void> {
 }
 
 /**
- * Derives the creation bounds for a window that should open exactly where an existing window rests. The four numbers always travel, so the new window lands on
- * the same frame. The state travels only when it is "maximized", because that is the one state Chrome saves alongside the frame and a maximized window mirrored
- * as a normal one would drop it. Every other state is left off deliberately: a fullscreen window's frame is its whole screen and a normal window at that frame
- * is the right stand-in for it, and a minimized window reports the frame it will return to, which is a placement worth inheriting without the minimization.
- * @param placement - The placement of the window to mirror.
- * @returns The bounds to create the new window with.
- */
-export function mirrorPlacement(placement: WindowPlacement): { height: number; left: number; top: number; width: number; windowState?: "maximized" } {
-
-  const { height, left, top, width } = placement;
-
-  return (placement.windowState === "maximized") ? { height, left, top, width, windowState: "maximized" } : { height, left, top, width };
-}
-
-/**
- * Opens a page for a channel guide discovery walk in a browser window of its own, and marks it as belonging to that window.
+ * Opens a page for a channel guide discovery walk as a background tab of the shared browser window, and presents it for the page's whole life.
  *
  * A document renders only while Chrome presents it: the active tab of a window the desktop is showing, or a page Chrome counts as captured. The shared window
  * rests minimized whenever nothing is capturing and no sign-in holds it on screen, with its selected tab belonging to the user. A guide walk needs its page to
  * render - an observer-driven channel rail fills its tiles from rendering updates, a virtualized grid re-renders as the walk scrolls it, and every wait the walk
  * makes polls on the page's animation frames - yet it is never captured, so it has no claim on the shared window's presentation and no business moving the
- * user's selection. A window of its own resolves the tab half: the page is that window's active tab from the moment it exists. The window is created in the
- * background, so Chrome shows it inactive and moves no focus (measured 2026-08-31), and such a window's document is one Chrome does not present on its own: it
- * reports itself hidden and unfocused and delivers no animation frame beyond a document load's first ones (measured 2026-09-13). Focus emulation resolves the
- * presentation half, for the page's whole life - Puppeteer's own emulateFocusedPage carries the mechanism, on the page's own session.
+ * user's selection. Focus emulation resolves the presentation: Chrome counts a focus-emulated page as captured and presents it whatever its window's state, and
+ * Puppeteer's own emulateFocusedPage carries the mechanism, on the page's own session. A focus-emulated background tab of the minimized shared window delivered
+ * 91 animation frames per two seconds against 106 for the same tab with the window restored, while the same tab left as the minimized window's selected tab
+ * delivered 2 to 3 (measured 2026-10-10 on production).
  *
- * The window opens at the shared window's own placement, so the window placement Chrome persists for the profile never changes - readWindowPlacement carries
- * the reasoning. The caller declares the layout surface on the page and owns its registration, and closing the page closes the window with it.
- * @param browser - The browser to open the window in.
- * @returns The page, as the active tab of its own window.
+ * The tab-selection executor opens the tab, anchored to the shared window whatever that window's state, and hands the user's selection back inside the same
+ * turn, which is what keeps the discovery tab from ever being the window's selected tab. The open restores a minimized window on the way in, and the walk's own
+ * window-visibility pass right after the open is what returns it. The caller declares the layout surface on the page and owns its registration, and closing the
+ * page closes the tab.
+ * @param browser - The browser to open the tab in.
+ * @param open - The tab opener. Defaults to the tab-selection executor's own; a test injects a recording one.
+ * @returns The page, as a background tab of the shared window, or a page created the plain way when the executor could not anchor the tab.
  */
-export async function createDiscoveryPage(browser: Browser): Promise<Page> {
+export async function createDiscoveryPage(browser: Browser, open: typeof openSharedWindowTab = openSharedWindowTab): Promise<Page> {
 
-  const carrier = pickCarrierPage(await browser.pages());
-  const placement = carrier ? await readWindowPlacement(carrier) : null;
-
-  // The mark is set with nothing awaited between the creation and it, so no page read can observe this page as a candidate to carry a shared-window command.
-  const page = await browser.newPage({ background: true, type: "window", windowBounds: placement ? mirrorPlacement(placement) : undefined });
-
-  ownWindowPages.add(page);
+  const page = await open(browser, { deps: SHARED_WINDOW_TOPOLOGY });
 
   /* The page is presented from before its first load, so every wait a walk makes - a visible selector, a condition polled from inside the page - runs as it
    * would in a window the desktop is showing. Chrome counts a focus-emulated page as captured, which is what presents its document, and Puppeteer keeps the
-   * state on the page's own session for as long as the page lives (measured 2026-09-13). The mark above stays first: nothing is awaited between the creation
-   * and it. A page that refuses the emulation is one no walk can use, and nothing else holds it yet - the caller never receives it and the managed-page sweep
-   * never sees it - so the creator closes it, which closes the window with it, before the failure propagates.
+   * state on the page's own session for as long as the page lives (measured 2026-09-13). A page that refuses the emulation is one no walk can use, and nothing
+   * else holds it yet - the caller never receives it and the managed-page sweep never sees it - so the creator closes it before the failure propagates.
    */
   try {
 
@@ -1492,8 +1470,7 @@ export async function createDiscoveryPage(browser: Browser): Promise<Page> {
     throw error;
   }
 
-  LOG.debug("browser:lifecycle", "Opened the discovery page in a window of its own, %s.",
-    placement ? "mirroring the shared window's placement" : "with no shared window to read a placement from");
+  LOG.debug("browser:lifecycle", "Opened the discovery page as a background tab of the shared browser window.");
 
   return page;
 }
@@ -1715,7 +1692,7 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
   try {
 
     // Try to use an existing page first to avoid window activation issues on macOS. The pick goes through the shared carrier rule, because the restore below
-    // acts on the window of whichever page carries it and a page living in its own window would restore that one instead of the shared one.
+    // acts on the window of whichever page carries it and a page that has closed would carry it nowhere.
     let targetPage: Nullable<Page> = pickCarrierPage(await browser.pages());
 
     if(!targetPage) {

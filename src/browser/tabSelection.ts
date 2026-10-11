@@ -538,10 +538,11 @@ async function hold<T>(page: Page, body: (tab: SelectedTab) => Promise<T>, conte
 /**
  * Opens a page as a tab of the shared browser window, and hands the selection straight back to the tab that had it.
  *
- * The open belongs here because the open IS a selection change. Chrome picks the window for a plain background page and skips a minimized one, so a capture tab
- * created while the shared window rests minimized beside a discovery window takes root in the discovery window instead and keeps that window alive long past the
- * walk it was opened for. The one anchor Chrome honors in every window state is the opener relationship: a window.open evaluated on a page of the shared window
- * opens its tab in that window, minimized or not, and restores the window on the way in (measured 2026-08-31, both window states).
+ * The open belongs here because the open IS a selection change. Chrome picks the window for a plain background page itself and skips a minimized one, so a page
+ * created that way while the shared window rests minimized takes root wherever Chrome's own rule sends it rather than in the window the visibility policy
+ * manages. The one anchor Chrome honors in every window state is the opener relationship: a window.open evaluated on a page of the shared window opens its tab in
+ * that window, minimized or not, and restores the window on the way in (measured 2026-08-31, both window states). That anchor selects the tab it opens, and only
+ * the executor that owns the selection can hand it straight back to the tab the user had.
  *
  * Running it as a turn on this module's executor closes two races rather than one. chrome.tabCapture records whichever tab is selected and page creation runs
  * outside the capture lock, so a bare open could land between a concurrent stream's re-assert and its recording start and put a blank tab on that stream's
@@ -655,10 +656,10 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
 
     if(retriesSpent) {
 
-      LOG.warn("A capture tab could not be opened in PrismCast's own browser window, so Chrome chose the window for it.", { reason });
+      LOG.warn("A tab could not be opened in PrismCast's own browser window, so Chrome chose the window for it.", { reason });
     } else {
 
-      LOG.debug("browser:lifecycle", "A capture tab was created without the shared window's opener anchor: %s.", reason);
+      LOG.debug("browser:lifecycle", "A tab was created without the shared window's opener anchor: %s.", reason);
     }
 
     return browser.newPage({ background: true });

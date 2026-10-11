@@ -1357,9 +1357,9 @@ describe("openSharedWindowTab", () => {
 
   test("closes a tab that landed in the wrong window, retries once, and abandons the anchor with a warning when the second lands wrong too", async () => {
 
-    /* The placement confirmation is the whole of what stands between a capture tab and a discovery window, so a tab it rejects is closed rather than handed over.
-     * A wrong window is evidence the carrier was wrong, which earns exactly one more resolve; giving the guarantee up after that is the one abandonment an
-     * operator wants to see, so it is the one reported above debug.
+    /* The placement confirmation is the whole of what stands between an opened tab and a window other than the shared one, so a tab it rejects is closed rather
+     * than handed over. A wrong window is evidence the carrier was wrong, which earns exactly one more resolve; giving the guarantee up after that is the one
+     * abandonment an operator wants to see, so it is the one reported above debug.
      */
     const world = makeOpenWorld();
 

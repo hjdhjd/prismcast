@@ -973,7 +973,7 @@ async function enterHuluGuide(page: Page): Promise<void> {
 
   /* The route is awaited on the navigation signal the application's own history push raises: Chrome reports the main frame's new URL over the protocol and
    * Puppeteer raises its frame-navigated event on it, so the wait needs nothing from inside the page - a condition polled from within the document is never
-   * evaluated in a document Chrome is not painting, and neither the discovery window nor a tune's tab is always one it is (measured 2026-09-13). The frame
+   * evaluated in a document Chrome is not painting, and neither a discovery tab nor a tune's tab is always one it is (measured 2026-09-13). The frame
    * wait rather than the navigation wait, because the navigation wait also requires the frame's lifecycle events and Hulu's documents never fire the load
    * event, while one of the hub's child frames never reports DOMContentLoaded either. The wait is armed before the click so a route that lands first is never
    * missed, and the route names its own timeout: the wait's wording says nothing about which wait lapsed, and the capture-fault classifier on this failure

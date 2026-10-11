@@ -3,9 +3,9 @@
  * setup.ts: Common stream setup logic for PrismCast.
  */
 import type { Browser, Frame, Page } from "puppeteer-core";
-import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, CaptureLaunchError, acquireCaptureStream, confirmSharedWindowPlacement,
+import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, acquireCaptureStream,
   emulateCaptureSurface, emulateLayoutSurface, getBrowserInstance, getCaptureImpairment, getCurrentBrowser, installActivationHeal, noteBrowserCaptureImpaired,
-  reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, setCaptureProbe, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
+  reaffirmCaptureSurface, registerManagedPage, setCaptureProbe, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSelectionProfile } from "../types/index.ts";
 import { CaptureAbandonedError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
@@ -576,12 +576,6 @@ const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCap
   emulateCaptureSurface, getCurrentBrowser, installActivationHeal, openSharedWindowTab, reaffirmCaptureSurface, resolveFFmpegPath, spawnFFmpeg,
   startOverlayHandling, syncWindowVisibility };
 
-/* The window-topology answers the open primitive needs and cannot reach for itself: tabSelection.ts speaks to the capture extension alone, so the CDP-side carrier
- * resolution and placement confirmation arrive from here, where both modules are already in view. One record, referenced by every call site, because every call
- * site wants the identical pair.
- */
-const SHARED_WINDOW_TOPOLOGY = { confirmPlacement: confirmSharedWindowPlacement, resolveCarrier: resolveSharedWindowCarrier };
-
 /**
  * Creates a browser page with media capture and navigates to the URL. This is the reusable core function used by both initial stream setup and tab replacement
  * recovery. It handles:
@@ -620,9 +614,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   using resources = new DisposableStack();
 
   /* Create browser page. The establishment goes on to start a capture, so a browser that can no longer start one refuses here, before a page exists. The page is
-   * opened as a tab of the shared window rather than wherever Chrome would place it, because a capture tab rooted in a discovery window keeps that window alive
-   * and leaves the visibility policy managing a window the capture is not in. The tab is selected for the moment it arrives and the selection goes straight back,
-   * so a user working in another tab is never moved out of it.
+   * opened as a tab of the shared window rather than wherever Chrome would place it, because the shared window is the one window of this process and the one the
+   * visibility policy manages: a capture tab Chrome placed in any other window would keep that window alive and leave the policy managing a window the capture is
+   * not in. The tab is selected for the moment it arrives and the selection goes straight back, so a user working in another tab is never moved out of it.
    */
   const browser = await deps.getCurrentBrowser("capture");
   const page = await deps.openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY });
@@ -1794,9 +1788,9 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
   try {
 
     /* The mid-life probe runs against a browser that is serving streams, so its page is opened as a tab of the shared window for the reason a stream's page is: a
-     * probe tab rooted in a discovery window would hold that window open for as long as the probe took. The launch gate keeps the plain create: it runs
-     * pre-publish, when the browser has exactly one window and no discovery window can exist yet, so its tab has no wrong window to land in - and a gate that has
-     * to stay bounded gains nothing from queuing behind the selection executor to prove it.
+     * probe tab Chrome placed in any other window would hold that window open for as long as the probe took. The launch gate keeps the plain create: it runs
+     * pre-publish, when the shared window is the browser's only window, so its tab has no wrong window to land in - and a gate that has to stay bounded gains
+     * nothing from queuing behind the selection executor to prove it.
      */
     const page = (mode.kind === "midlife") ? await openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY }) : await browser.newPage({ background: true });
 

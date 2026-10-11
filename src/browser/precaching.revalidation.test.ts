@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * precaching.revalidation.test.ts: Unit tests for the post-login revalidation flow (revalidateDomainAuth), the window sync on discovery-page cleanup, and the
+ * precaching.revalidation.test.ts: Unit tests for the post-login revalidation flow (revalidateDomainAuth), the window syncs around a discovery walk, and the
  * guarded guide-page session (withProviderGuidePage) in precaching.ts. Running a revalidation or a guide-page walk drives getCurrentBrowser/newPage, which would
  * launch a real Chrome; precaching.ts accepts its browser accessors, provider-registry lookups, and the discovery-phase overlay-poll launcher as an injected
  * PrecachingDeps parameter, so we substitute stubs at that PrecachingDeps injection point and never drive a browser. The injected startOverlayHandling stub records
@@ -74,7 +74,7 @@ const persistedLineups: { channels: PersistedLineupChannel[]; slug: string }[] =
  * window-visibility sync, the provider-registry lookups, and the discovery-phase overlay-poll launcher, substituted at precaching's PrecachingDeps boundary so
  * revalidation and discovery run against stubs with no real Chrome. Each field reads the mutable module state above at call time, so a test shapes the registry
  * and browser behavior by reassigning those lets. createDiscoveryPage records the browser it was handed and then delegates to that browser's own newPage, so
- * every per-row browser double keeps handing back the page double its row wrote, and what the creator itself puts in the creation options is asserted where the
+ * every per-row browser double keeps handing back the page double its row wrote, and what the creator itself asks the tab opener for is asserted where the
  * creator lives, in index.test.ts. startOverlayHandling stands in for the real poll, recording each call's options (phase and abort signal) into
  * overlayHandlingCalls and logging its launch into pageEvents so the guide-page tests can assert the discovery phase and its abort timing; emulateLayoutSurface
  * logs itself into the same record and answers with a fixed surface, so the walk's declaration is observable in the page-operation order. getCurrentBrowser
@@ -394,7 +394,7 @@ describe("revalidateDomainAuth", () => {
   });
 });
 
-describe("precacheService - window sync on discovery-page cleanup", () => {
+describe("precacheService - window sync after the discovery page opens and at its cleanup", () => {
 
   beforeEach(async () => {
 
@@ -417,11 +417,11 @@ describe("precacheService - window sync on discovery-page cleanup", () => {
     await disposeHealthStore();
   });
 
-  /* Both login states are exercised at this call site because the call is unconditional: precacheService decides nothing about the window, it asks the policy, and
-   * the policy is what accounts for a login session. The login-active arm is the one that proves it - a login-mode guard here would suppress the call there and this
-   * test would fail. What the window then ends up as is decideWindowVisibility's login arm, asserted in windowSync.test.ts, not here.
+  /* Both login states are exercised at these call sites because each call is unconditional: precacheService decides nothing about the window, it asks the policy,
+   * and the policy is what accounts for a login session. The login-active arm is the one that proves it - a login-mode guard at any of these sites would
+   * suppress its call and this test would fail. What the window then ends up as is decideWindowVisibility's login arm, asserted in windowSync.test.ts, not here.
    */
-  test("asks for a window sync even while login mode is active", async () => {
+  test("asks for the window syncs after the open and at cleanup even while login mode is active", async () => {
 
     setLoginDeps({
 
@@ -433,15 +433,15 @@ describe("precacheService - window sync on discovery-page cleanup", () => {
 
     await precacheService(makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), deps);
 
-    assert.equal(windowSyncCalls, 1, "the discovery page cleanup syncs the window regardless of login mode");
+    assert.equal(windowSyncCalls, 2, "the walk syncs the window once after the discovery page opens and once at its cleanup, regardless of login mode");
   });
 
-  test("asks for a window sync when login mode is inactive", async () => {
+  test("asks for the window syncs after the open and at cleanup when login mode is inactive", async () => {
 
     // The complementary arm.
     await precacheService(makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), deps);
 
-    assert.equal(windowSyncCalls, 1, "the discovery page cleanup syncs the window");
+    assert.equal(windowSyncCalls, 2, "the walk syncs the window once after the discovery page opens and once at its cleanup");
   });
 });
 
@@ -855,9 +855,10 @@ describe("the deferred discovery re-attempt", () => {
     assert.equal(clock.pending, 0, "nothing stays pending once the cycle ends");
   });
 
-  /* A walk opens a browser window at the shared window's placement, which during a login session is the window the user is signing in through - and a second
-   * window over it would take their clicks. So the automatic walks stand aside while a session is on screen and come back for the services afterwards, on the
-   * same deferred schedule the rows above drive. The user-initiated browse endpoint is deliberately not gated: the user asked for that window.
+  /* A walk opens its tab in the shared window, which during a login session is the window the user is signing in through - and the open takes that window's
+   * selection for a moment before handing it back, a moment that lands under the user's clicks. So the automatic walks stand aside while a session is on screen
+   * and come back for the services afterwards, on the same deferred schedule the rows above drive. The user-initiated browse endpoint is deliberately not gated:
+   * the user asked for that walk.
    *
    * These rows drive the real login module through startLoginMode and clearLoginState, because the guard production reads is that module's own flag. The stub
    * login dependencies supply no clock, so the session's fifteen-minute timeout arms on the system clock rather than on the row's TestClock, which the scheduler
@@ -913,7 +914,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await fire(PRECACHE_DELAY);
 
-      assert.deepEqual(discoveryPageCreations, [], "the cycle opened no discovery window while the session was on screen");
+      assert.deepEqual(discoveryPageCreations, [], "the cycle opened no discovery tab while the session was on screen");
       assert.deepEqual(walks, {}, "and ran no discovery walk");
 
       const completionCall = info.mock.calls.find((call) => String(call.arguments[0]).includes("Channel lineup precaching complete"));
@@ -932,7 +933,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await fire(PRECACHE_RETRY_DELAY);
 
-      assert.equal(discoveryPageCreations.length, 1, "the re-attempt opened the discovery window it deferred");
+      assert.equal(discoveryPageCreations.length, 1, "the re-attempt opened the discovery tab it deferred");
       assert.deepEqual(walks, { "deferred-login": 1 }, "and walked the service exactly once");
     });
 
@@ -961,14 +962,14 @@ describe("the deferred discovery re-attempt", () => {
 
       await fire(PRECACHE_RETRY_DELAY);
 
-      assert.deepEqual(discoveryPageCreations, [], "the pass opened no discovery window while the session was on screen");
+      assert.deepEqual(discoveryPageCreations, [], "the pass opened no discovery tab while the session was on screen");
       assert.deepEqual(walks, {}, "and walked nothing");
 
       clearLoginState();
 
       await fire(PRECACHE_RETRY_DELAY);
 
-      assert.equal(discoveryPageCreations.length, 2, "the re-armed pass opened one window per service it still owed");
+      assert.equal(discoveryPageCreations.length, 2, "the re-armed pass opened one tab per service it still owed");
       assert.deepEqual(walks, { "deferred-first": 1, "deferred-second": 1 }, "both services were walked, not only the one the pass stopped on");
     });
 
@@ -983,7 +984,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await fire(PRECACHE_DELAY);
 
-      assert.equal(discoveryPageCreations.length, 1, "the cycle opened the discovery window");
+      assert.equal(discoveryPageCreations.length, 1, "the cycle opened the discovery tab");
       assert.deepEqual(walks, { "deferred-login": 1 }, "and walked the service");
     });
 
@@ -1005,7 +1006,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await fire(PRECACHE_DELAY);
 
-      assert.deepEqual(discoveryPageCreations, [], "neither service opened a discovery window");
+      assert.deepEqual(discoveryPageCreations, [], "neither service opened a discovery tab");
 
       const completionCall = info.mock.calls.find((call) => String(call.arguments[0]).includes("Channel lineup precaching complete"));
 
@@ -2043,8 +2044,8 @@ describe("withProviderGuidePage", () => {
   test("takes its page from the discovery-page creator, on the declared layout surface, before it navigates", async () => {
 
     /* Where the guide page comes from is the assertion here. The session asks the browser layer's creator for it exactly once, handing over the browser it acquired,
-     * and passes no creation options of its own - the window, the background, and the placement are the creator's to decide, and they are asserted where the
-     * creator lives, in index.test.ts. A session that went back to creating the page itself would leave options here rather than the bare undefined its
+     * and passes no creation options of its own - the tab, the window it opens in, and its presentation are the creator's to decide, and they are asserted where
+     * the creator lives, in index.test.ts. A session that went back to creating the page itself would leave options here rather than the bare undefined its
      * delegation records.
      *
      * The page-operation order carries the second half of the contract. Every guide strategy was written against the preset's dimensions, and a page carries no
@@ -2059,6 +2060,38 @@ describe("withProviderGuidePage", () => {
     assert.deepEqual(newPageOptions, [undefined], "the session passes no creation options of its own");
     assert.deepEqual(pageEvents.slice(0, pageEvents.indexOf("goto") + 1), [ "mute", "layout", "poll:discovery", "goto" ],
       "the mute override, the layout declaration, and the overlay poll all precede the first navigation, in that order");
+  });
+
+  test("settles the window after the discovery page opens and before the walk takes the page on, then again at cleanup", async () => {
+
+    /* The open restores a minimized shared window, so the pass that returns it follows the creation - a pass begun before the open resolved would settle the
+     * window ahead of the restore - and comes before anything the walk does to the page, so the window is on screen for the open and nothing after it. The row
+     * reads every step into one record, so the order is observed rather than inferred from counts, and the cleanup pass closes that record.
+     */
+    const steps: string[] = [];
+    const orderedDeps: PrecachingDeps = {
+
+      ...deps,
+      createDiscoveryPage: async (browser: Browser): Promise<Page> => {
+
+        steps.push("create");
+
+        return browser.newPage();
+      },
+      registerManagedPage: (): void => {
+
+        steps.push("register");
+      },
+      syncWindowVisibility: async (): Promise<void> => {
+
+        steps.push("sync");
+      }
+    };
+
+    await withProviderGuidePage(guideProvider(false, async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), {}, orderedDeps);
+
+    assert.deepEqual(steps, [ "create", "sync", "register", "sync" ],
+      "the page is created, the window synced, the page registered, and the window synced once more at cleanup");
   });
 
   test("launches the discovery poll for a handlesOwnNavigation provider without a caller-driven navigation", async () => {
