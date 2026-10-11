@@ -225,8 +225,8 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
 }
 
 /**
- * Ends login mode by closing the login tab (if still open) and settling the browser window against the visibility policy - which minimizes it unless a capture
- * stream is running, in which case the window stays on screen for the capture. This function is safe to call multiple times or when login mode is not active.
+ * Ends login mode by closing the login tab (if still open) and settling the browser window against the visibility policy, which minimizes it.
+ * This function is safe to call multiple times or when login mode is not active.
  *
  * Called by:
  * - User clicking "Done" in the web UI (POST /auth/done)

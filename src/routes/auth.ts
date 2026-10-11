@@ -17,7 +17,7 @@ import { getDomainConfig } from "../config/profiles.ts";
  * 3. The browser window is kept on screen so the user can interact with it.
  * 4. User completes TV provider authentication.
  * 5. User clicks "Done" in the web UI (POST /auth/done) or closes the browser tab.
- * 6. The browser tab is closed and the window settles where the visibility policy puts it: on screen while any capture stream runs, minimized otherwise.
+ * 6. The browser tab is closed and the window settles where the visibility policy puts it: minimized.
  *
  * During login mode, new stream requests are blocked to prevent interference.
  */

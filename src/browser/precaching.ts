@@ -790,8 +790,8 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
     }
 
     // Settle the shared browser window against the policy now that the walk is done. The walk's browser acquisition may have relaunched Chrome, which leaves
-    // that window as the launch left it, and a walk runs long enough to span a stream state change; the pass is unconditional because the policy already
-    // accounts for a login session or a running capture.
+    // that window as the launch left it, and a walk runs long enough to span a login session's start or end; the pass is unconditional because the policy
+    // already accounts for a login session.
     await deps.syncWindowVisibility();
   }
 }

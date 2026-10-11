@@ -2,19 +2,19 @@
  *
  * windowSync.ts: The shared browser window's presentation policy and its serialized executor.
  *
- * Chrome's tab capture consumes the compositor's output for the shared browser window, so that output has to be composed for a window the desktop is actually
- * presenting. A minimized window composes differently, and capture reads the difference as corrupted frames: stale bands, offset video, cropped lower thirds. The
- * window therefore stays visible for as long as any capture stream is alive, and returns to minimized once none are - which is also what login mode needs, for the
- * unrelated reason that a human has to interact with the window.
+ * The shared browser window rests minimized: the desktop stays clear and the GPU idle, and Chrome's tab capture reads the emulated surface each capture page
+ * declares, which does not depend on the window being presented. The one reason the window comes on screen is login mode, where a human has to see and click it.
+ * Chrome restores a minimized window on its own at several points - opening a tab in it, navigating a page, a player entering fullscreen - which is why the policy
+ * is re-applied at every lifecycle transition rather than set once: each pass returns the window to where the policy puts it.
  *
- * The decision is a pure function over those two inputs, and every caller reaches it through one serialized executor. That shape is deliberate: window presentation
- * is a single shared resource driven from every lifecycle transition there is (startup, establishment, teardown, recovery, precaching, login, restart, native
- * upgrade), and gating each of those call sites individually is what let a stale decision land after a fresh one. Here a decision cannot be older than the command
- * that carries it, because both inputs are read once inside the serialized loop, immediately before the commands that act on them. The asymmetric latencies of the
- * two window primitives - the minimize path waits for the window manager to settle, the un-minimize path does not - stop mattering for the same reason.
+ * The decision is a pure function over that one input, and every caller reaches it through one serialized executor. That shape is deliberate: window presentation
+ * is a single shared resource driven from every lifecycle transition there is (startup, establishment, teardown, recovery, precaching, login, restart), and gating
+ * each of those call sites individually is what let a stale decision land after a fresh one. Here a decision cannot be older than the command that carries it,
+ * because the input is read inside the serialized loop, immediately before the command that acts on it. The asymmetric latencies of the two window primitives -
+ * the minimize path waits for the window manager to settle, the un-minimize path does not - stop mattering for the same reason.
  *
- * There is no timer and no polling. Triggers are events: a stream registers, a stream unregisters, a mode flips, login starts or ends. Convergence comes from the
- * drain loop, which keeps passing until no request is outstanding.
+ * There is no timer and no polling. Triggers are events: a capture page is established, a stream ends, a discovery walk finishes, login starts or ends.
+ * Convergence comes from the drain loop, which keeps passing until no request is outstanding.
  *
  * The module is dependency-free by design, in the shape captureLock.ts established: it imports no browser state and constructs nothing, taking its whole world
  * through WindowSyncDeps. browser/index.ts owns the supervisor and therefore builds the one production instance.
@@ -34,9 +34,6 @@ export type WindowVisibility = "minimized" | "normal";
  * The collaborators the executor composes on. Every member is injected so the executor can be driven with fakes at its own boundary, with no browser in the process.
  */
 export interface WindowSyncDeps {
-
-  // Reports whether any stream is currently in capture mode. Read fresh on every pass.
-  readonly hasActiveCaptureStreams: () => boolean;
 
   // Reports whether a user is authenticating in the browser window. Read fresh on every pass.
   readonly isLoginModeActive: () => boolean;
@@ -61,17 +58,15 @@ export interface WindowSyncDeps {
 // Functions.
 
 /**
- * Decides how the shared browser window should be presented. This is the single owner of that policy: either reason to be on screen wins, and the window is
- * minimized only when neither holds.
- * @param options - The two live inputs the decision reads.
- * @param options.captureActive - Whether any capture stream is active. Capture reads the compositor's output for this window, which is only composed correctly
- * while the window is presented.
+ * Decides how the shared browser window should be presented. This is the single owner of that policy: the window is on screen for a login session and minimized
+ * otherwise.
+ * @param options - The live input the decision reads.
  * @param options.loginActive - Whether a user is authenticating in the window and needs to see and click it.
  * @returns The presentation state the window should be in.
  */
-export function decideWindowVisibility(options: { captureActive: boolean; loginActive: boolean }): WindowVisibility {
+export function decideWindowVisibility(options: { loginActive: boolean }): WindowVisibility {
 
-  return (options.captureActive || options.loginActive) ? "normal" : "minimized";
+  return options.loginActive ? "normal" : "minimized";
 }
 
 /**
@@ -135,14 +130,12 @@ export function createWindowVisibilitySync(deps: WindowSyncDeps): (page?: Page) 
           continue;
         }
 
-        /* Both inputs are read here, immediately before the commands that act on them, and the decision is taken from those same two locals. Serialization does
-         * the rest: with one pass in flight at a time, no staler decision can be waiting behind this one to land after it. A restore is awaited to its
-         * confirmation (or to its ceiling), so a caller that goes on to acquire capture does so against a window Chrome has reported restored; a window already on
-         * screen costs a single state read.
+        /* The input is read here, immediately before the command that acts on it, and the decision is taken from that same local. Serialization does the rest:
+         * with one pass in flight at a time, no staler decision can be waiting behind this one to land after it. A restore is awaited to its confirmation (or to
+         * its ceiling), so a login session that goes on to present the window to a user does so against a window Chrome has reported restored; a window already
+         * on screen costs a single state read.
          */
-        const captureActive = deps.hasActiveCaptureStreams();
-        const loginActive = deps.isLoginModeActive();
-        const visibility = decideWindowVisibility({ captureActive, loginActive });
+        const visibility = decideWindowVisibility({ loginActive: deps.isLoginModeActive() });
 
         if(visibility === "normal") {
 
@@ -211,7 +204,7 @@ export function createWindowVisibilitySync(deps: WindowSyncDeps): (page?: Page) 
     /* Wait across settle boundaries rather than attaching to whichever run happens to be live. A run that has already taken its last look at the outstanding flag
      * is still assigned for the microtask it takes to clear itself, and a request landing in that window would join it and resolve with nothing having acted on
      * it. Re-reading the flag after each settled run closes that window: this returns only at a boundary where no request is outstanding, which is the guarantee
-     * every awaiting caller is entitled to - createPageWithCapture awaits this before acquiring capture, and a false resolution there hands the compositor a
+     * every awaiting caller is entitled to - login mode awaits this before presenting the window to a user, and a false resolution there hands the user a
      * window that was never brought on screen.
      *
      * The first pass is unconditional, because the line above just marked a request. Requests still coalesce: concurrent callers share whatever run is live and

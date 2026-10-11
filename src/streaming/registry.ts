@@ -202,8 +202,7 @@ export interface CaptureStreamIdentity {
    * self-disposing unit with the correct kill-then-destroy-then-stop teardown order. The attached segmenter (read via captureSession.segmenter) is itself null
    * until createCaptureSegmenter wires it.
    *
-   * Null IS the pending state - an entry registered before its async setup produced a pipeline. Membership in the registry under a capture identity is what
-   * hasActiveCaptureStreams answers on, so a pending entry counts as capture-active and the window stays visible across the whole tune.
+   * Null IS the pending state - an entry registered before its async setup produced a pipeline.
    */
   readonly captureSession: Nullable<CaptureSession>;
 
@@ -388,26 +387,9 @@ export function getStreamCount(): number {
 }
 
 /**
- * Reports whether any registered stream is in capture mode. The browser window's visibility policy reads this, so it is evaluated fresh on every call - the answer
- * flips with every stream start and end, and a cached copy would be stale exactly when it matters.
- *
- * Registry presence is the test rather than a live captureSession reference. A pending entry registers in capture mode before physical capture starts, and an entry
- * leaves the registry only after teardown, so membership brackets the entire window during which Chrome is reading the compositor. The capture session attaches
- * partway through establishment, which would leave the predicate reading false across the whole tune - the moment the window most needs to be visible.
- * @returns True when at least one registered stream is in capture mode.
- */
-export function hasActiveCaptureStreams(): boolean {
-
-  return getAllStreams().some(isCaptureIdentity);
-}
-
-/**
  * Reports whether any registered stream has been established on the browser. A stream is established once its entry holds its page, in either mode - a capture
  * reads that page's compositor output and a native relay keeps its page for re-establishment - and from that moment it depends on the browser the page lives in.
  * A pending entry holds no page, so a tune that has released its page to wait on a relaunch does not count itself among the reasons that relaunch cannot run.
- *
- * It is deliberately narrower than hasActiveCaptureStreams beside it, which counts pending entries on purpose: the window has to be on screen for the whole tune,
- * whereas the question here is what a browser teardown would destroy.
  * @returns True when at least one registered stream holds a page.
  */
 export function hasEstablishedStreams(): boolean {

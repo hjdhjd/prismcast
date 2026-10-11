@@ -227,12 +227,11 @@ describe("createPageWithCapture - window visibility ordering", () => {
 
     assert.deepEqual(depsCalls,
 
-      [ "syncWindowVisibility", "openSharedWindowTab", "emulateCaptureSurface", "installActivationHeal", "acquireCaptureStream", "reaffirmCaptureSurface",
-        "syncWindowVisibility" ],
-      "the window sync leads the establishment and closes it, with the page opened through the selection executor, the surface emulated, the activation heal " +
-      "installed, capture acquired, and the surface re-affirmed in between");
-    assert.equal(syncPages[0], undefined, "the leading pass has no page yet - it runs before the capture page exists");
-    assert.equal(syncPages[1], result.page, "the closing pass receives the page the establishment built");
+      [ "openSharedWindowTab", "emulateCaptureSurface", "installActivationHeal", "acquireCaptureStream", "reaffirmCaptureSurface", "syncWindowVisibility" ],
+      "the page is opened through the selection executor, the surface emulated, the activation heal installed, capture acquired, the surface re-affirmed, and " +
+      "the window sync closes the establishment");
+    assert.equal(syncPages.length, 1, "the window is settled once, after the establishment, never ahead of the capture page's existence");
+    assert.equal(syncPages[0], result.page, "the closing pass receives the page the establishment built");
     assert.equal(surfacePages[0], result.page, "the surface is emulated on the very page the establishment captured and handed back");
     assert.equal(healPages[0], result.page, "the activation heal is installed on that same page");
     assert.equal(reaffirmPages[0], result.page, "the closing re-affirmation is issued against that same page");

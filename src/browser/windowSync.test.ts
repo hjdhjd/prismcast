@@ -56,7 +56,6 @@ function makePage(name: string, closed = false): PageDouble {
 // What a test wants to observe and steer: the ordered operation log, the dispose count, and the mutable inputs the loop re-reads on every pass.
 interface Harness {
 
-  captureActive: boolean;
   disposals: string[];
   loginActive: boolean;
   ops: string[];
@@ -68,7 +67,6 @@ interface Harness {
  * Builds a harness plus the deps that read from it. Every dep records into the shared operation log, and the mutable flags are read at call time so a test can flip
  * an input between passes exactly as production state does.
  * @param options - The resolver behavior and any starting input values.
- * @param options.captureActive - Whether the capture predicate starts out true.
  * @param options.loginActive - Whether the login predicate starts out true.
  * @param options.minimize - Extra behavior to run after the minimize command is recorded, used to hold a pass open.
  * @param options.resolve - The page resolver, receiving the preferred page and the harness so it can record and steer.
@@ -76,7 +74,6 @@ interface Harness {
  * @returns The harness and the deps built over it.
  */
 function makeHarness(options: {
-  captureActive?: boolean;
   loginActive?: boolean;
   minimize?: (page: Page, harness: Harness) => Promise<void>;
   resolve?: (preferred: Nullable<Page>, harness: Harness) => Nullable<{ dispose: Nullable<() => Promise<void>>; page: Page }>;
@@ -85,7 +82,6 @@ function makeHarness(options: {
 
   const harness: Harness = {
 
-    captureActive: options.captureActive ?? false,
     disposals: [],
     loginActive: options.loginActive ?? false,
     ops: [],
@@ -97,7 +93,6 @@ function makeHarness(options: {
 
   const deps: WindowSyncDeps = {
 
-    hasActiveCaptureStreams: (): boolean => harness.captureActive,
     isLoginModeActive: (): boolean => harness.loginActive,
     isShuttingDown: (): boolean => harness.shuttingDown,
     minimize: async (page: Page): Promise<void> => {
@@ -143,7 +138,7 @@ function makeHarness(options: {
  */
 function assertResolvedHonored(harness: Harness, context: string): void {
 
-  const expected = decideWindowVisibility({ captureActive: harness.captureActive, loginActive: harness.loginActive });
+  const expected = decideWindowVisibility({ loginActive: harness.loginActive });
   const issued = harness.ops.at(-1);
 
   assert.ok(issued, context + ": a pass issued a command before the caller resolved");
@@ -153,35 +148,21 @@ function assertResolvedHonored(harness: Harness, context: string): void {
 
 describe("decideWindowVisibility", () => {
 
-  test("capture and login both active yields normal", () => {
+  test("login active yields normal", () => {
 
-    assert.equal(decideWindowVisibility({ captureActive: true, loginActive: true }), "normal", "either reason alone suffices, so both certainly do");
+    assert.equal(decideWindowVisibility({ loginActive: true }), "normal", "a user authenticating holds the window on screen");
   });
 
-  test("capture alone yields normal", () => {
+  test("login inactive yields minimized", () => {
 
-    // Tab capture consumes the compositor's output for this window, which is only composed for capture to read while the window is presented.
-    assert.equal(decideWindowVisibility({ captureActive: true, loginActive: false }), "normal", "a capture stream holds the window on screen");
-  });
-
-  test("login alone yields normal", () => {
-
-    assert.equal(decideWindowVisibility({ captureActive: false, loginActive: true }), "normal", "a user authenticating holds the window on screen");
-  });
-
-  test("neither yields minimized", () => {
-
-    /* This arm composes with the registry predicate's native-only case to give the native-streaming contract: native streams are relayed in Node and never read the
-     * compositor, so hasActiveCaptureStreams reads false for them and the window stays minimized. A naive "any stream present" check would take this arm to normal
-     * and hold the window on screen for streams that have no use for it.
-     */
-    assert.equal(decideWindowVisibility({ captureActive: false, loginActive: false }), "minimized", "with no reason to be on screen the window minimizes");
+    // A running capture is not a reason to be on screen: capture reads the surface its page declares, so the window rests minimized while streams run.
+    assert.equal(decideWindowVisibility({ loginActive: false }), "minimized", "with no login session the window minimizes");
   });
 });
 
 describe("createWindowVisibilitySync - dispatch", () => {
 
-  test("issues minimize and never unminimize when neither input holds", async () => {
+  test("issues minimize and never unminimize when login is inactive", async () => {
 
     const { deps, harness } = makeHarness();
     const sync = createWindowVisibilitySync(deps);
@@ -192,20 +173,9 @@ describe("createWindowVisibilitySync - dispatch", () => {
     assertResolvedHonored(harness, "the minimize caller");
   });
 
-  test("issues unminimize and never minimize while capture is active", async () => {
-
-    // The negative half is the point: an implementation that fired both primitives would satisfy a bare "did it unminimize" assertion.
-    const { deps, harness } = makeHarness({ captureActive: true });
-    const sync = createWindowVisibilitySync(deps);
-
-    await sync();
-
-    assert.deepEqual(harness.ops, ["unminimize:default"], "exactly the unminimize command, and only it");
-    assertResolvedHonored(harness, "the capture-arm caller");
-  });
-
   test("issues unminimize and never minimize while login is active", async () => {
 
+    // The negative half is the point: an implementation that fired both primitives would satisfy a bare "did it unminimize" assertion.
     const { deps, harness } = makeHarness({ loginActive: true });
     const sync = createWindowVisibilitySync(deps);
 
@@ -352,15 +322,15 @@ describe("createWindowVisibilitySync - drain and coalescing", () => {
     assertResolvedHonored(harness, "the caller that arrived while the run was settling");
   });
 
-  test("re-reads both inputs on every pass, so a mid-run flip changes the second command", async () => {
+  test("re-reads the input on every pass, so a mid-run flip changes the second command", async () => {
 
-    // The whole reason the inputs are read inside the loop: a decision taken before a pass cannot be stale by the time its command lands.
+    // The whole reason the input is read inside the loop: a decision taken before a pass cannot be stale by the time its command lands.
     const gate = makeGate();
     const issued = makeGate();
 
     const { deps, harness } = makeHarness({
 
-      captureActive: true,
+      loginActive: true,
       unminimize: async (): Promise<void> => {
 
         issued.release();
@@ -375,7 +345,7 @@ describe("createWindowVisibilitySync - drain and coalescing", () => {
     // The flip lands only once the first pass has decided and issued, so the second pass is genuinely reading a changed input rather than sharing the first's.
     await issued.promise;
 
-    harness.captureActive = false;
+    harness.loginActive = false;
 
     const second = sync();
 

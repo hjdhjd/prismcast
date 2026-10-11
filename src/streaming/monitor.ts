@@ -841,8 +841,8 @@ export function monitorPlaybackHealth(
       case "failed": {
 
         /* The replacement did not take, but the stream continues un-terminated - and because nothing was disposed before the swap, what it continues on is the
-         * native relay it has been running all along. Restoring the held identity whole hands back the same live proxy, and the window sync lets the presentation
-         * settle now that no capture is being attempted.
+         * native relay it has been running all along. Restoring the held identity whole hands back the same live proxy, and the window sync settles the presentation
+         * the attempt's page open may have restored.
          *
          * The restore is correct in both entry conditions. A proxy that is still healthy simply resumes. A proxy that had already stopped itself on its error
          * threshold re-triggers this fallback on a later tick - deliberately: the grace window throttles each cycle and the circuit breaker bounds the count, so a

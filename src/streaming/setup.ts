@@ -534,8 +534,9 @@ function disposePage(page: Page): void {
  * capture acquisition, and the overlay-handling poll the static-capture branch fires. It is injected as a default parameter, mirroring VideoTuneDeps in
  * browser/video.ts and PrecachingDeps in browser/precaching.ts, so a test can substitute stubs at the same collaborator-injection boundary - no loader mock -
  * while production uses the real
- * defaultCreatePageWithCaptureDeps built from the functions this module already imports. syncWindowVisibility belongs here for a reason of its own: the window has
- * to be on screen before capture acquires the compositor, and injecting the sync is what lets a test observe that ordering without a real window.
+ * defaultCreatePageWithCaptureDeps built from the functions this module already imports. syncWindowVisibility belongs here for a reason of its own: the page open
+ * and the navigation restore the shared window and the sync that closes the establishment settles it again, and injecting the sync is what lets a test observe
+ * that ordering without a real window.
  * emulateCaptureSurface is injected for the same reason: the emulated surface has to be declared on the page before capture acquires it, and the ordering assertion
  * has to observe it landing there. So are the surface re-affirmation steps - the activation heal installed before acquisition and the re-issue that closes the
  * establishment - which reach the page through the same boundary rather than being called on it directly, so a test's hand-built page double stays as small as the
@@ -611,12 +612,6 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
 
   const captureElapsed = startTimer();
   const { comment, onFFmpegError, profile, settings, streamId, url } = options;
-
-  /* Bring the window on screen before anything else. Capture reads the compositor's output for the shared window, and that output is only composed correctly for a
-   * window the desktop is presenting, so the sync has to land ahead of capture acquisition rather than alongside it. The pending registry entry is already in
-   * capture mode by the time any caller reaches here, on both request paths, so the policy reads capture-active and this resolves to a window on screen.
-   */
-  await deps.syncWindowVisibility();
 
   // Acquire every resource on a DisposableStack so that any throw - in capture initialization, navigation, or playback setup - disposes them structurally as the
   // function unwinds, in last-acquired-first order (capture session before page, so the capture stream is destroyed and STOP_RECORDING fires while the browser is
@@ -962,8 +957,8 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
     // the URL and reports that verdict back. The retention policy lives there and is read from there - this file never re-derives which failures count.
     const urlEvidence = usedDirectUrl && invalidateDirectUrl(profile, error);
 
-    // Window presentation is deliberately left alone here. The failing stream's registry entry is still registered in capture mode at this point, so the policy
-    // would read capture-active and hold the window on screen anyway; the terminate path that tears the entry down is the moment that genuinely settles it.
+    // Window presentation is deliberately left alone here. Every failure arrives at the terminate path, which settles the window once the entry is torn down, so a
+    // pass here would only duplicate that one.
     // Resource teardown (capture session, interceptor, page) is handled by the DisposableStack as this throw unwinds the function scope; the capture session
     // disposes first, destroying the capture stream before the page closes, so STOP_RECORDING ordering is preserved.
 
@@ -998,8 +993,8 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
    */
   await deps.reaffirmCaptureSurface(page);
 
-  // Re-settle the window now that the page is established, handing the sync the page it should use for the CDP session. Navigation activates the window on macOS,
-  // so a pass here settles it against the policy after the tune, as every other transition does.
+  // Re-settle the window now that the page is established, handing the sync the page it should use for the CDP session. The open and the navigation restore the
+  // shared window, so a pass here returns it to where the policy puts it after the tune, as every other transition does.
   await deps.syncWindowVisibility(page);
 
   LOG.debug("timing:startup", "Page with capture ready. Total: %sms.", captureElapsed());

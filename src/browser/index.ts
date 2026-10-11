@@ -9,7 +9,7 @@ import type { Config, Nullable } from "../types/index.ts";
 import { LOG, boundedWait, evaluateWithAbort, formatError, isProcessRunning, listProcesses, setChromeUserAgent, startTimer } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
-import { getAllStreams, getStreamCount, hasActiveCaptureStreams, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
+import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
 import { getCachedTabId, installStrayOpenTabReaper, onTabActivation } from "./tabSelection.ts";
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
 import { getExtensionPage, launch } from "puppeteer-stream";
@@ -505,7 +505,6 @@ export class CaptureLaunchError extends Error {
  */
 const windowVisibilitySync = createWindowVisibilitySync({
 
-  hasActiveCaptureStreams,
   isLoginModeActive,
   isShuttingDown: isGracefulShutdown,
   minimize: minimizeWindow,
@@ -1296,7 +1295,7 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
     handleSIGTERM: false,
 
     // Run Chrome in headed (visible) mode, not headless. The puppeteer-stream extension captures the compositor's output for a real window, which a headless
-    // browser does not have. The window is on screen while any capture stream runs or a login session is active, and minimized otherwise.
+    // browser does not have. The window is on screen while a login session is active, and minimized otherwise.
     headless: false,
 
     /* Prevent Puppeteer from adding certain default arguments that would interfere with streaming:

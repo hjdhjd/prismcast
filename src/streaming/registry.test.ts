@@ -7,7 +7,7 @@
  * browser's relaunch waits on, and the shape of a freshly-minted HLSState.
  */
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getLastSegmentHasVideo, getLastSegmentSize, getNextStreamId, getStream,
-  getStreamCount, getStreamMemoryUsage, getTotalSegmentMemory, hasActiveCaptureStreams, hasEstablishedStreams, makePendingCaptureIdentity, registerStream,
+  getStreamCount, getStreamMemoryUsage, getTotalSegmentMemory, hasEstablishedStreams, makePendingCaptureIdentity, registerStream,
   unregisterStream, updateLastAccess } from "./registry.ts";
 import { beforeEach, describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
@@ -233,73 +233,6 @@ describe("getStreamCount", () => {
 
     unregisterStream(b.id);
     assert.equal(getStreamCount(), 0);
-  });
-});
-
-describe("hasActiveCaptureStreams", () => {
-
-  beforeEach(() => {
-
-    clearRegistry();
-  });
-
-  test("returns false for an empty registry", () => {
-
-    assert.equal(hasActiveCaptureStreams(), false, "nothing registered means nothing capturing");
-  });
-
-  test("returns true for a single capture entry", () => {
-
-    registerStream(makeRegistryEntry());
-
-    assert.equal(hasActiveCaptureStreams(), true, "one capture stream is enough");
-  });
-
-  test("returns false when every entry is native", () => {
-
-    // Native streams are relayed in Node and never read the compositor, so a registry full of them leaves the window with no reason to be on screen.
-    registerStream(makeRegistryEntry({ identity: makeNativeIdentity() }));
-    registerStream(makeRegistryEntry({ identity: makeNativeIdentity() }));
-    registerStream(makeRegistryEntry({ identity: makeNativeIdentity() }));
-
-    assert.equal(hasActiveCaptureStreams(), false, "native-only streams do not count as capture");
-  });
-
-  test("finds a capture entry that is not the first in a mixed registry", () => {
-
-    // The case a first-entry-only implementation gets wrong: the capture stream sits behind several native ones, so the predicate has to look at all of them.
-    registerStream(makeRegistryEntry({ identity: makeNativeIdentity() }));
-    registerStream(makeRegistryEntry({ identity: makeNativeIdentity() }));
-    registerStream(makeRegistryEntry());
-
-    assert.equal(hasActiveCaptureStreams(), true, "a capture entry behind native ones still counts");
-  });
-
-  test("follows a live mode flip in both directions", () => {
-
-    /* The predicate is evaluated fresh on every call rather than cached, which is what lets the native upgrade and the failed capture fallback move the window
-     * without anything having to invalidate a stored answer.
-     */
-    const entry = makeRegistryEntry();
-
-    registerStream(entry);
-    assert.equal(hasActiveCaptureStreams(), true, "the entry starts in capture mode");
-
-    entry.identity = makeNativeIdentity();
-    assert.equal(hasActiveCaptureStreams(), false, "flipping to native drops the last capture stream");
-
-    entry.identity = makePendingCaptureIdentity();
-    assert.equal(hasActiveCaptureStreams(), true, "flipping back raises it again");
-  });
-
-  test("drops back to false once the last capture entry unregisters", () => {
-
-    const entry = makeRegistryEntry();
-
-    registerStream(entry);
-    unregisterStream(entry.id);
-
-    assert.equal(hasActiveCaptureStreams(), false, "a torn-down stream has no claim on the window");
   });
 });
 

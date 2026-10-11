@@ -12,9 +12,8 @@ import { systemClock } from "homebridge-plugin-utils";
  * features require direct CDP access:
  *
  * - Window presentation: moving the shared browser window between its normal and minimized states, and reading the state Chrome reports for it. That state is the
- *   only window property this application drives, and it is not cosmetic: Chrome's tab capture consumes the compositor's output for the shared window, and a
- *   minimized window's output is not composed for capture to read. Which state the window should be in is decided in one place, by decideWindowVisibility in
- *   windowSync.ts; these primitives only carry it out and report back what Chrome says came of it.
+ *   only window property this application drives. Which state the window should be in is decided in one place, by decideWindowVisibility in windowSync.ts; these
+ *   primitives only carry it out and report back what Chrome says came of it.
  *
  * - Browser-level operations: Operations that affect the browser rather than a specific page, like getting the window ID for a page's target.
  *
@@ -198,9 +197,8 @@ export async function readWindowPlacement(page: Page): Promise<Nullable<WindowPl
 }
 
 /**
- * Minimizes the browser window, which keeps the desktop clear and the GPU idle while nothing is capturing. Only the window-visibility executor should call this:
- * the window has to stay on screen for as long as any capture stream is reading the compositor, and that decision belongs to decideWindowVisibility in
- * windowSync.ts.
+ * Minimizes the browser window, which keeps the desktop clear and the GPU idle. Only the window-visibility executor should call this: the window has to stay on
+ * screen for as long as a login session needs it, and that decision belongs to decideWindowVisibility in windowSync.ts.
  * @param page - The Puppeteer page object.
  */
 export async function minimizeWindow(page: Page): Promise<void> {
@@ -222,9 +220,9 @@ export async function minimizeWindow(page: Page): Promise<void> {
 }
 
 /**
- * Un-minimizes the browser window, restoring it to normal state. The window belongs on screen while a capture stream is reading the compositor's output for it, and
- * while a user is completing TV provider authentication in it. The GPU capability probe (detectBrowserCapabilities in browser/index.ts) calls this directly to make
- * its environment representative of the one capture runs in; every other caller goes through the window-visibility executor, which owns the policy.
+ * Un-minimizes the browser window, restoring it to normal state. The window belongs on screen while a user is completing TV provider authentication in it. The
+ * GPU capability probe (detectBrowserCapabilities in browser/index.ts) calls this directly to make its environment representative of the one capture runs in;
+ * every other caller goes through the window-visibility executor, which owns the policy.
  *
  * The contract is a confirmed state, not a fired command: this resolves once Chrome reports the window restored, or once the ceiling lapses with a warning and the
  * window left in whatever state it does report. On macOS a restore runs asynchronously against the acknowledgement of the command that asked for it, and a capture
