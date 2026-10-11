@@ -93,45 +93,28 @@ export async function withCDPSession<T>(
   }
 }
 
-/* The shape Chrome answers Browser.getWindowBounds with. Every field is optional because the response carries whatever the window manager has for the window,
- * and the state derivation below decides for itself how much of the report it requires.
+/* The part of Browser.getWindowBounds's answer this module reads: the window's state. The field is optional because the response carries whatever the window
+ * manager has for the window, and the read below answers null when it carries no state.
  */
 interface WindowBoundsReport {
 
-  height?: number;
-  left?: number;
-  top?: number;
-  width?: number;
   windowState?: string;
 }
 
 /**
- * Reads the bounds Chrome reports for a window, through a session that is already open. Private to this module and the one place the bounds are requested: the
- * state derivation below takes its answer from this single call, and the restore confirmation and the page-level state read reach it through that
- * derivation, so no other site composes the request. A response carrying no bounds reads as null rather than throwing, because an absent report is an answer
- * the derivation already branches on.
- * @param session - An open CDP session attached to the page's target.
- * @param windowId - The browser window ID that session resolved.
- * @returns The bounds Chrome reports, with every field as optional as Chrome leaves it, or null when the response carries none.
- */
-async function readWindowBoundsWith(session: CDPSession, windowId: number): Promise<Nullable<WindowBoundsReport>> {
-
-  const response = await session.send("Browser.getWindowBounds", { windowId }) as { bounds?: WindowBoundsReport } | undefined;
-
-  return response?.bounds ?? null;
-}
-
-/**
- * Reads the window state Chrome reports for a window, through a session that is already open. Private to this module: the restore confirmation below and the
- * page-level readWindowState both ask Chrome through the shared read above, so no other site composes the request. A response carrying no bounds, or bounds
- * carrying no state, reads as null rather than throwing, because an absent report is an answer its callers already branch on.
+ * Reads the window state Chrome reports for a window, through a session that is already open. Private to this module and the one place the bounds are
+ * requested: the restore confirmation below and the page-level readWindowState both ask Chrome through this read, so no other site composes the request. A
+ * response carrying no bounds, or bounds carrying no state, reads as null rather than throwing, because an absent report is an answer its callers already
+ * branch on.
  * @param session - An open CDP session attached to the page's target.
  * @param windowId - The browser window ID that session resolved.
  * @returns The window state Chrome reports, or null when the response carries none.
  */
 async function readWindowStateWith(session: CDPSession, windowId: number): Promise<Nullable<string>> {
 
-  return (await readWindowBoundsWith(session, windowId))?.windowState ?? null;
+  const response = await session.send("Browser.getWindowBounds", { windowId }) as { bounds?: WindowBoundsReport } | undefined;
+
+  return response?.bounds?.windowState ?? null;
 }
 
 /**
