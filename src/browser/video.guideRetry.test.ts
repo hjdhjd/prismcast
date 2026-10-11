@@ -58,15 +58,37 @@ const deps: VideoTuneDeps = {
 /**
  * Builds the page stub the rows run against. The mute is an evaluate, the reload and the document load are each their own call, and the video wait rejects so the
  * tune stops at a step the rows can name - each recorded in order, which is what makes "reloaded once, then muted, then selected again" an observed sequence
- * rather than three separate counts. The document load answers a successful document, which is what a provider that judges its own entry by the response needs to
- * see to take the direct route.
+ * rather than three separate counts. The calls a provider's own route makes on its way into its site are answered without being recorded, because the route's
+ * internals are its own suite's subject and the rows here read only the retry's shape: the Hulu route's profile probe answers an account never prompted, its
+ * pointer click's two page functions answer a laid-out link, its Live link wait and frame wait resolve, and the video wait is told from the link wait by its
+ * selector.
  * @returns A stub page.
  */
 function makeStubPage(): Page {
 
   return {
 
-    evaluate: async (): Promise<unknown> => {
+    evaluate: async (pageFunction: { name?: string; toString: () => string }): Promise<unknown> => {
+
+      switch(pageFunction.name) {
+
+        case "locateSelectorCoordinate":
+
+          return { x: 640, y: 40 };
+
+        case "isSelectorAtPoint":
+
+          return true;
+
+        default:
+
+          break;
+      }
+
+      if(pageFunction.toString().includes("ProfileSelectorModal")) {
+
+        return { present: false };
+      }
 
       pageEvents.push("mute");
 
@@ -79,6 +101,7 @@ function makeStubPage(): Page {
       return makeDocumentResponse(200);
     },
     isClosed: (): boolean => false,
+    mouse: { click: async (): Promise<void> => undefined },
     reload: async (): Promise<unknown> => {
 
       pageEvents.push("reload");
@@ -86,7 +109,16 @@ function makeStubPage(): Page {
       return null;
     },
     url: (): string => "https://www.stub-guide-retry.test/guide",
-    waitForSelector: async (): Promise<never> => { throw new Error(VIDEO_WAIT_FAILURE); }
+    waitForFrame: async (): Promise<unknown> => undefined,
+    waitForSelector: async (selector: string): Promise<unknown> => {
+
+      if(selector === "a[href=\"/live\"]") {
+
+        return {};
+      }
+
+      throw new Error(VIDEO_WAIT_FAILURE);
+    }
   } as unknown as Page;
 }
 
@@ -186,10 +218,10 @@ describe("initializePlayback - the guide-unavailable retry", () => {
 
   test("re-enters through the strategy's own route rather than reloading, for a profile whose provider owns its navigation", async () => {
 
-    /* A reload asks the browser for the page's current URL, which for a provider that cannot always be reached at that URL is the one request its route exists to
-     * avoid - and the retry would spend the tune's single second attempt on it. So the retry goes back through the same entry a fresh navigation takes. The row
-     * runs with the provider on its direct route, which the stub's successful document answer keeps it on, so what it observes is a document load filling the
-     * retry's slot and the second selection running after it.
+    /* A reload asks the browser for the page's current URL, which for a provider that cannot be reached at that URL is the one request its route exists to
+     * avoid - and the retry would spend the tune's single second attempt on it. So the retry goes back through the same entry a fresh navigation takes: the
+     * provider's route loads its hub and clicks through to the guide, which the stub answers, so what the row observes is a document load filling the retry's
+     * slot and the second selection running after it.
      */
     selectResults = [ { guideUnavailable: true, reason: "Hulu guide grid did not load.", success: false }, { success: true } ];
 
