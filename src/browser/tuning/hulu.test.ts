@@ -407,16 +407,11 @@ describe("findCurrentEabFromPrograms", () => {
   });
 });
 
-/* The guide-entry describe drives the module's own route into the live guide, which is the one part of this file that observes Hulu's server rather than Hulu's
- * DOM. A direct request for the guide's URL has answered an error status since early September 2026, and the route the module takes in its place - load the home
- * hub, click the header's Live link, wait for the route to land - is what these rows follow.
+/* The guide-entry describe drives the module's one route into the live guide - load the home hub, click the header's Live link, wait for the route to land - which
+ * is the one part of this file that observes Hulu's application rather than Hulu's DOM.
  *
- * Two instruments carry the rows. The ordered event log records every page call in issue order, so "the hub was loaded before the profile probe ran" is an
- * observation rather than two separate counts; and the INFO lines are captured off the log emitter, because the memo that remembers a failing direct load
- * announces only its transitions and a row asserting "once" has to see all of them.
- *
- * The memo is module state that deliberately survives the cache clear, so every row starts from a restored direct entry and the restore is asserted rather than
- * assumed.
+ * One instrument carries the rows: the ordered event log records every page call in issue order, so "the hub was loaded before the profile probe ran" is an
+ * observation rather than two separate counts.
  */
 
 // The hub the module enters the guide through. It is declared here rather than imported because the module keeps it private: the rows observe which URL was
@@ -433,9 +428,6 @@ const HULU_LIVE_NAV_SELECTOR = "a[href=\"/live\"]";
 // off the recorded click.
 const LIVE_LINK_CENTER = { x: 640, y: 40 };
 
-// What a scripted document load answers: an HTTP status, or the tolerated navigation timeout.
-type ScriptedLoad = number | "timeout";
-
 // The page double plus the ordered log of what the module asked it to do.
 interface EntryPage {
 
@@ -449,15 +441,13 @@ interface EntryPage {
 /**
  * Builds the page double the guide-entry rows run against. Every asynchronous member is answered as it is issued, so the entry runs to completion without the row
  * driving it, and each answer is logged in issue order first.
- * @param options - The statuses successive document loads answer with, the selectors whose waits never resolve, and the error the frame wait rejects with when
- * a row wants a route that never lands.
+ * @param options - The selectors whose waits never resolve, and the error the frame wait rejects with when a row wants a route that never lands.
  * @returns The double and its event log.
  */
-function makeEntryPage(options: { rejectSelectors?: readonly string[]; routeWaitError?: Error; statuses?: readonly ScriptedLoad[] } = {}): EntryPage {
+function makeEntryPage(options: { rejectSelectors?: readonly string[]; routeWaitError?: Error } = {}): EntryPage {
 
   const events: string[] = [];
   const rejectSelectors = options.rejectSelectors ?? [];
-  const statuses = options.statuses ?? [];
 
   const fake = makeFakePage({
 
@@ -502,23 +492,10 @@ function makeEntryPage(options: { rejectSelectors?: readonly string[]; routeWait
         }
       }
     },
-    onGoto: (call, index) => {
+    onGoto: (call) => {
 
       events.push("goto:" + String(call.args[0]));
-
-      /* A load past the end of the script answers 200. That is what a row scripting only the direct load's failure wants for the hub load that follows it: the
-       * hub is the route that works, and scripting it every time would say nothing.
-       */
-      const scripted = statuses[index] ?? 200;
-
-      if(scripted === "timeout") {
-
-        call.reject(Object.assign(new Error("Navigation timeout of 30000 ms exceeded"), { name: "TimeoutError" }));
-
-        return;
-      }
-
-      call.resolve(makeDocumentResponse(scripted));
+      call.resolve(makeDocumentResponse(200));
     },
     onMouseClick: (call) => {
 
@@ -586,77 +563,17 @@ function loadedUrls(page: EntryPage): string[] {
 
 describe("live guide entry", () => {
 
-  // The INFO lines emitted during a row. The memo announces only its transitions, so these are what a row counts.
-  let infoLines: string[] = [];
-  let unsubscribeInfo: Nullable<() => void> = null;
+  test("enters through the hub: loads it, clears the profile picker, arms the frame wait, then clicks the Live link where it sits", async () => {
 
-  beforeEach(async () => {
-
-    infoLines = [];
-    unsubscribeInfo = subscribeToLogs((entry) => {
-
-      if(entry.level === "info") {
-
-        infoLines.push(entry.message);
-      }
-    });
-
-    /* Restore the direct entry the way a running session does: a discovery walk re-tests the direct load regardless of what the last attempt found, so a healthy
-     * answer here returns the module to the direct route no matter which row ran before this one.
-     */
-    await huluProvider.discoverChannels(makeEntryPage({ rejectSelectors: ["#CHANNELS"] }).fake.page);
-
-    const probe = makeEntryPage();
-
-    await navigateHulu(probe.fake.page, HULU_LIVE_URL);
-
-    assert.deepEqual(loadedUrls(probe), [HULU_LIVE_URL], "the restore took: a fresh entry loads the guide's own URL and stops there");
-
-    huluProvider.strategy.clearCache?.();
-    infoLines = [];
-  });
-
-  afterEach(() => {
-
-    unsubscribeInfo?.();
-    unsubscribeInfo = null;
-  });
-
-  test("loads the guide directly and stops there when Hulu answers it", async () => {
-
-    // The unchanged path, and the one every row below is measured against: one document load, no hub, and nothing to announce.
+    // The whole route, in issue order. The guide's own URL is never requested: the hub is the entry, whatever URL the caller asked to be put on.
     const hulu = makeEntryPage();
 
     await navigateHulu(hulu.fake.page, HULU_LIVE_URL);
 
-    assert.deepEqual(hulu.events, ["goto:" + HULU_LIVE_URL], "the direct load is the whole entry");
-    assert.equal(hulu.fake.elementEvaluations.length, 0, "nothing was clicked");
-    assert.deepEqual(infoLines, [], "a working direct load has nothing to announce");
-  });
-
-  test("enters through the hub inside the same attempt when the direct load answers a failed status, and remembers it", async () => {
-
-    /* The incident this route answers. The failed status is definitive and arrives in a second or two, so the entry that discovered it still tunes - it just
-     * takes the route a viewer takes. What it remembers is what spares the next tune the attempt.
-     */
-    const hulu = makeEntryPage({ statuses: [500] });
-
-    await navigateHulu(hulu.fake.page, HULU_LIVE_URL);
-
-    assert.deepEqual(hulu.events, [ "goto:" + HULU_LIVE_URL, "goto:" + HULU_HUB_URL, "evaluate", "wait:" + HULU_LIVE_NAV_SELECTOR,
-      "waitForFrame", "locate:" + HULU_LIVE_NAV_SELECTOR, "hit:" + HULU_LIVE_NAV_SELECTOR, "click" ],
-    "the entry fell back to the hub, cleared the profile picker, armed the frame wait, then clicked the Live link where it sits");
-
-    assert.equal(infoLines.length, 1, "the fallback announced itself exactly once");
-    assert.ok(infoLines[0]?.includes("unavailable by direct navigation"), "naming what it fell back from");
-    assert.ok(infoLines[0]?.includes("HTTP 500"), "and the status that said so");
-
-    const second = makeEntryPage();
-
-    await navigateHulu(second.fake.page, HULU_LIVE_URL);
-
-    assert.deepEqual(loadedUrls(second), [HULU_HUB_URL], "the next entry spends nothing on a direct load it has just seen fail");
-    assert.equal(infoLines.length, 1, "and a fallback already in force says nothing further");
+    assert.deepEqual(hulu.events, [ "goto:" + HULU_HUB_URL, "evaluate", "wait:" + HULU_LIVE_NAV_SELECTOR, "waitForFrame", "locate:" + HULU_LIVE_NAV_SELECTOR,
+      "hit:" + HULU_LIVE_NAV_SELECTOR, "click" ],
+    "the entry loaded the hub, cleared the profile picker, armed the frame wait, then clicked the Live link where it sits");
+    assert.deepEqual(loadedUrls(hulu), [HULU_HUB_URL], "one document load, at the hub rather than the URL the caller named");
   });
 
   test("clicks the Live link with the pointer, at the coordinates the link was located at", async () => {
@@ -665,7 +582,7 @@ describe("live guide entry", () => {
      * a viewer's mouse does: resolve where the link sits, confirm the link is what paints there, and click that point. A click dispatched at the element
      * instead routes the application and leaves the guide empty.
      */
-    const hulu = makeEntryPage({ statuses: [500] });
+    const hulu = makeEntryPage();
 
     await navigateHulu(hulu.fake.page, HULU_LIVE_URL);
 
@@ -680,7 +597,7 @@ describe("live guide entry", () => {
      * been made at all. The frame of another identity carries an empty URL, which is what a just-attached child frame reports: the predicate has to answer on
      * identity before it parses anything, because parsing an empty URL throws inside Puppeteer's own filter.
      */
-    const hulu = makeEntryPage({ statuses: [500] });
+    const hulu = makeEntryPage();
 
     await navigateHulu(hulu.fake.page, HULU_LIVE_URL);
 
@@ -703,70 +620,22 @@ describe("live guide entry", () => {
     assert.equal(predicate({ url: (): string => "" }), false, "and a frame of another identity is answered without its URL being read");
   });
 
-  test("leaves the memo alone when the direct load times out rather than answering", async () => {
+  test("enters the guide through the hub on a discovery walk as well", async () => {
 
-    /* A tolerated navigation timeout is evidence about this page load, not about Hulu's edge - the request may well have been answered and only a background
-     * call left the page short of idle. So the page is handed back as it loaded and the next entry still tries the direct URL. The timeout's own warning belongs
-     * to the document load and is asserted there; what this row watches is that the memo did not move.
-     */
-    const hulu = makeEntryPage({ statuses: ["timeout"] });
-
-    await navigateHulu(hulu.fake.page, HULU_LIVE_URL);
-
-    assert.deepEqual(hulu.events, ["goto:" + HULU_LIVE_URL], "the entry stopped at the loaded page rather than routing through the hub");
-    assert.deepEqual(infoLines, [], "and announced nothing, because nothing changed");
-
-    const next = makeEntryPage();
-
-    await navigateHulu(next.fake.page, HULU_LIVE_URL);
-
-    assert.deepEqual(loadedUrls(next), [HULU_LIVE_URL], "the following entry attempts the direct load again");
-  });
-
-  test("returns to the direct route when a discovery walk finds it healthy again", async () => {
-
-    // The recovery half of the design. Discovery re-tests the direct load on every walk, which is what returns a session to the direct route the moment Hulu
-    // fixes their side, without anyone restarting anything.
-    await navigateHulu(makeEntryPage({ statuses: [500] }).fake.page, HULU_LIVE_URL);
-
-    assert.equal(infoLines.length, 1, "the session is on the fallback");
-
+    // Discovery and the tune share the one route, so a walk's first document load is the hub, and the walk reaches the guide's Channels tab wait from there.
     const walk = makeEntryPage({ rejectSelectors: ["#CHANNELS"] });
     const discovered = await huluProvider.discoverChannels(walk.fake.page);
 
     assert.deepEqual(discovered, [], "the walk stops where this row withholds the Channels tab");
-    assert.ok(walk.events.includes("wait:#CHANNELS"), "having actually entered the guide and reached the Channels tab wait");
-    assert.equal(infoLines.length, 2, "exactly one further line");
-    assert.ok(infoLines[1]?.includes("reachable by direct navigation again"), "announcing the recovery");
-
-    const after = makeEntryPage();
-
-    await navigateHulu(after.fake.page, HULU_LIVE_URL);
-
-    assert.deepEqual(loadedUrls(after), [HULU_LIVE_URL], "and the next tune goes straight at the guide's own URL again");
-  });
-
-  test("keeps the memo across a cache clear, because it describes Hulu's server rather than this session", async () => {
-
-    /* The channel caches are emptied on a browser restart and before every precache walk, since they hold what this browser session read. What a direct load of
-     * the guide answered is not that: a new browser gets the same status from the same edge, and forgetting it would spend an attempt rediscovering it.
-     */
-    await navigateHulu(makeEntryPage({ statuses: [500] }).fake.page, HULU_LIVE_URL);
-
-    huluProvider.strategy.clearCache?.();
-
-    const after = makeEntryPage();
-
-    await navigateHulu(after.fake.page, HULU_LIVE_URL);
-
-    assert.deepEqual(loadedUrls(after), [HULU_HUB_URL], "the entry after the clear still goes straight to the hub");
+    assert.deepEqual(loadedUrls(walk), [HULU_HUB_URL], "having entered through the hub");
+    assert.ok(walk.events.includes("wait:#CHANNELS"), "and reached the Channels tab wait");
   });
 
   test("fails the navigation when the hub will not route to the guide", async () => {
 
     // A hub that renders without its Live link is a failed navigation, not a quiet success: the callers' own retry and failure handling decide what happens next,
     // and a page handed back as tuned would send a broken surface into channel selection instead.
-    const hulu = makeEntryPage({ rejectSelectors: [HULU_LIVE_NAV_SELECTOR], statuses: [500] });
+    const hulu = makeEntryPage({ rejectSelectors: [HULU_LIVE_NAV_SELECTOR] });
 
     await assert.rejects(navigateHulu(hulu.fake.page, HULU_LIVE_URL), /Waiting failed for a\[href="\/live"\]/,
       "the Live link's wait rejects the whole entry");
@@ -779,7 +648,7 @@ describe("live guide entry", () => {
      * the cause for anyone reading the chain.
      */
     const routeWaitError = Object.assign(new Error("Timed out after waiting 10000ms"), { name: "TimeoutError" });
-    const hulu = makeEntryPage({ routeWaitError, statuses: [500] });
+    const hulu = makeEntryPage({ routeWaitError });
 
     await assert.rejects(navigateHulu(hulu.fake.page, HULU_LIVE_URL), (error: unknown) => {
 
@@ -799,7 +668,7 @@ describe("live guide entry", () => {
     // Only the wait's own timeout is reworded. A page closed under the wait - an aborted walk, or a browser that went away - is the caller's to read as it
     // stands, so it travels back by reference rather than being described as a route that did not land.
     const routeWaitError = Object.assign(new Error("Page closed."), { name: "TargetCloseError" });
-    const hulu = makeEntryPage({ routeWaitError, statuses: [500] });
+    const hulu = makeEntryPage({ routeWaitError });
 
     await assert.rejects(navigateHulu(hulu.fake.page, HULU_LIVE_URL), (error: unknown) => {
 

@@ -56,8 +56,8 @@ const huluPagesWithListeners = new WeakSet<Page>();
 // grid's Channels tab click triggers full API expansion, and the interceptor captures UUID+EAB from those expanded responses.
 const HULU_LIVE_URL = "https://www.hulu.com/live";
 
-// The home hub the live guide is entered from when a direct load of the guide fails at Hulu's edge. Its header carries the Live link, which routes to the guide
-// inside the page rather than requesting the guide's URL, and that in-page route is the one the site itself takes.
+// The home hub the live guide is entered from. Its header carries the Live link, which routes to the guide inside the page rather than requesting the guide's
+// URL, and that in-page route is the one the site itself takes: a direct request for the guide's URL is answered at Hulu's edge with an error.
 const HULU_HUB_URL = "https://www.hulu.com/hub/home";
 
 // The header's Live link. It carries no test id, so its route is what identifies it; the first match in document order is the header's.
@@ -69,15 +69,6 @@ const HULU_LIVE_PATH = "/live";
 // How every Hulu document load waits. The guide is a heavy single-page application whose load event is unreliable, so the wait is for network idle; the
 // provider profile below declares the same preference from this one statement.
 const HULU_DOCUMENT_LOAD: DocumentLoadOptions = { waitForNetworkIdle: true };
-
-/* Whether the most recent direct load of the live guide failed at Hulu's edge. The failed status is the whole signal - it arrives in a second or two where the
- * guide's missing Channels tab would cost the video timeout - and a tune reads this rather than repeating an attempt discovery has already seen fail. It
- * describes Hulu's server, not this browser session, which is why it is not among the caches a relaunch or a precache clears: every discovery walk re-tests the
- * direct load and rewrites it, and a tune that attempts the direct load rewrites it too, so it is never older than the last precache. A session whose precache
- * filter excludes Hulu has no re-test and keeps the hub route until the next start, which is a working route at a cost of about two seconds per tune. The
- * transitions are what get logged, once each way.
- */
-let directGuideEntryBroken = false;
 
 // Partial type for Hulu's guide details API response. Each item represents a scheduled program and includes channel_info with the channel's UUID and display name.
 // Multiple items may share the same channel_info (different programs on the same channel).
@@ -943,33 +934,6 @@ async function handleProfileSelectorIfPresent(page: Page): Promise<void> {
 }
 
 /**
- * Records what a direct load of the live guide answered, and announces the two transitions. A tune reads the memo rather than repeating an attempt discovery has
- * already seen fail, so the value written here is what decides whether the next tune spends an attempt on the direct URL. Only a change of state is logged: a
- * fallback that is already in force has nothing new to report, and a line per tune would bury the two moments that matter.
- * @param failedStatus - The HTTP status the direct load answered with, or null when it answered successfully.
- */
-function recordDirectGuideEntry(failedStatus: Nullable<number>): void {
-
-  const broken = failedStatus !== null;
-
-  if(broken === directGuideEntryBroken) {
-
-    return;
-  }
-
-  directGuideEntryBroken = broken;
-
-  if(broken) {
-
-    LOG.info("Hulu's live guide is unavailable by direct navigation (HTTP %s). Entering it through hulu.com until it recovers.", failedStatus);
-
-    return;
-  }
-
-  LOG.info("Hulu's live guide is reachable by direct navigation again.");
-}
-
-/**
  * Clicks the home hub's Live link at the link's own coordinates, and fails when the hub laid out no link to click. The visible wait has just passed, so a link
  * that cannot be located is a layout race rather than a hub without a Live link. The failure is not a TimeoutError, so the route's catch carries it back as it
  * stands instead of rewording it as a route that did not land.
@@ -986,14 +950,14 @@ async function clickLiveLink(page: Page): Promise<void> {
 }
 
 /**
- * Enters the live guide the way a viewer does: load the home hub, then click the Live link in its header and wait for the application to route to the guide. The link
- * routes inside the single-page application rather than requesting the guide's URL, which is what makes this route work while a direct request for that URL does
- * not. The document the route renders is the same one the direct load would have produced, so the Channels tab wait and everything after it run unchanged.
+ * The one way into the live guide, used by discovery and by every tune, and it enters the way a viewer does: load the home hub, then click the Live link in its
+ * header and wait for the application to route to the guide. The link routes inside the single-page application rather than requesting the guide's URL, which
+ * Hulu's edge answers with an error. The document the route renders is the guide's own, so the Channels tab wait and everything after it run on it unchanged.
  *
  * Errors propagate. A hub that will not route is a failed navigation, and the callers' own retry and failure handling own what happens next.
  * @param page - The Puppeteer page object.
  */
-async function enterHuluGuideThroughHub(page: Page): Promise<void> {
+async function enterHuluGuide(page: Page): Promise<void> {
 
   await loadDocument(page, HULU_HUB_URL, HULU_DOCUMENT_LOAD);
 
@@ -1031,45 +995,6 @@ async function enterHuluGuideThroughHub(page: Page): Promise<void> {
 
     throw error;
   }
-}
-
-/**
- * The one way into the live guide, used by discovery and by every tune. It tries the direct URL first and judges it on the document's own status, which is the
- * definitive signal and arrives in a second or two where a missing Channels tab would cost the whole video timeout. A failed status falls through to the hub
- * route inside the same attempt, so the tune that discovered the failure still tunes, at a cost of about two seconds. A tune that already knows the direct load
- * is failing skips it and goes straight to the hub, spending nothing on an attempt that has just been seen to fail.
- *
- * Discovery asks for the re-test, which is what returns the direct route the moment Hulu fixes their side: every precache walk tries the direct URL regardless of
- * what the last one found.
- * @param page - The Puppeteer page object.
- * @param url - The guide URL to enter.
- * @param options - Whether to try the direct load even when the last attempt failed, which is discovery's re-test.
- */
-async function enterHuluGuide(page: Page, url: string, options: { retestDirect?: boolean } = {}): Promise<void> {
-
-  if(options.retestDirect || !directGuideEntryBroken) {
-
-    const response = await loadDocument(page, url, HULU_DOCUMENT_LOAD);
-
-    /* A tolerated navigation timeout says nothing about Hulu's edge - the request may well have been answered and only some background call left the page short
-     * of idle - so the memo is left as it stands and the page is handed back as it loaded, exactly as every other site's timeout is.
-     */
-    if(!response) {
-
-      return;
-    }
-
-    if(response.ok()) {
-
-      recordDirectGuideEntry(null);
-
-      return;
-    }
-
-    recordDirectGuideEntry(response.status());
-  }
-
-  await enterHuluGuideThroughHub(page);
 }
 
 /**
@@ -2145,9 +2070,9 @@ function invalidateHuluDirectUrl(channelSelector: string): void {
 
 /**
  * Discovers all channels from Hulu Live TV by clicking the Channels tab to trigger full API expansion and performing a complete linear scan through the
- * virtualized guide grid. This function enters the live guide itself, re-testing the direct load on every walk. Detects local affiliates using the same
- * CALL_SIGN_PATTERN and position-based inference logic as the tuning strategy. Affiliates get the network name as their selector; non-affiliates get their
- * display name. Enriches unified cache entries with affiliate metadata for subsequent getCachedChannels derivation.
+ * virtualized guide grid. This function enters the live guide itself. Detects local affiliates using the same CALL_SIGN_PATTERN and position-based inference
+ * logic as the tuning strategy. Affiliates get the network name as their selector; non-affiliates get their display name. Enriches unified cache entries with
+ * affiliate metadata for subsequent getCachedChannels derivation.
  * @param page - The Puppeteer page object; this function enters the Hulu live guide on it.
  * @returns Array of discovered channels with affiliate detection and selector mapping.
  */
@@ -2168,7 +2093,7 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
 
   try {
 
-    await enterHuluGuide(page, HULU_LIVE_URL, { retestDirect: true });
+    await enterHuluGuide(page);
   } catch {
 
     return [];

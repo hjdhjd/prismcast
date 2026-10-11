@@ -15,7 +15,6 @@ import { describe, test } from "node:test";
 import { makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
 import type { FakePage } from "../testing.helpers.ts";
 import assert from "node:assert/strict";
-import { huluProvider } from "./tuning/hulu.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { navigateToPage } from "./video.ts";
 
@@ -26,12 +25,10 @@ const HULU_HUB_URL = "https://www.hulu.com/hub/home";
 const HULU_LIVE_URL = "https://www.hulu.com/live";
 
 /**
- * Builds a page double that answers every call the Hulu route makes, with successive document loads answering the statuses the row scripts and anything past the
- * end of that script answering success.
- * @param statuses - The HTTP statuses successive document loads answer with.
+ * Builds a page double that answers every call the Hulu route makes, with every document load answering success.
  * @returns The double.
  */
-function makeRoutedPage(...statuses: number[]): FakePage {
+function makeRoutedPage(): FakePage {
 
   return makeFakePage({
 
@@ -64,7 +61,7 @@ function makeRoutedPage(...statuses: number[]): FakePage {
           break;
       }
     },
-    onGoto: (call, index) => call.resolve(makeDocumentResponse(statuses[index] ?? 200)),
+    onGoto: (call) => call.resolve(makeDocumentResponse(200)),
     onMouseClick: (call) => call.resolve(undefined),
     onWaitForFrame: (call) => call.resolve(undefined),
     onWaitForFunction: (call) => call.resolve(true),
@@ -96,42 +93,17 @@ describe("navigateToPage - the route a profile takes", () => {
     assert.deepEqual(fake.navigations[0]?.args, ["https://plain.test/watch"], "carrying the URL and nothing else");
   });
 
-  test("hands a guideGrid profile to the provider's own route, which supplies its site's wait", async () => {
+  test("hands a guideGrid profile to the provider's own route, which enters its site where it chooses and supplies its site's wait", async () => {
 
-    /* The dispatch itself. This profile does not wait for network idle, so the generic path would issue a bare load - the wait options on the call are therefore
-     * proof that the provider's route took over and stated the preference for its own site.
+    /* The dispatch itself, carried all the way through. This profile does not wait for network idle, so the generic path would issue a bare load at the URL it was
+     * handed - a document load somewhere the caller never named, under a wait the profile never stated, is therefore proof that the provider's route took over.
      */
     const fake = makeRoutedPage();
     const profile = makeProfile({ channelSelection: { strategy: "guideGrid" }, waitForNetworkIdle: false });
 
     await navigateToPage(fake.page, HULU_LIVE_URL, profile);
 
-    assert.deepEqual(loadedUrls(fake), [HULU_LIVE_URL], "one document load, at the URL it was handed");
+    assert.deepEqual(loadedUrls(fake), [HULU_HUB_URL], "one document load, at the hub the provider enters its guide through rather than the URL it was handed");
     assert.equal((fake.navigations[0]?.args[1] as { waitUntil: string }).waitUntil, "networkidle2", "under the provider's own wait rather than the profile's");
-  });
-
-  test("reaches the provider's fallback route when the guide's own URL answers a failed status", async () => {
-
-    /* The dispatch carried all the way through: a failed status on the direct load is the provider's signal, and the second document load going somewhere the
-     * caller never named is what proves navigateToPage handed the route over rather than interpreting the status itself.
-     */
-    const fake = makeRoutedPage(500);
-    const profile = makeProfile({ channelSelection: { strategy: "guideGrid" }, waitForNetworkIdle: false });
-
-    await navigateToPage(fake.page, HULU_LIVE_URL, profile);
-
-    assert.deepEqual(loadedUrls(fake), [ HULU_LIVE_URL, HULU_HUB_URL ], "the route fell back to the hub inside the same navigation");
-
-    /* The provider remembers a failing direct load in module state that a cache clear deliberately does not touch, so this row puts it back the way a running
-     * session does - through a discovery walk, which re-tests the direct load on every walk - and leaves the file safe for any row added after it. The restore
-     * is asserted rather than assumed, because a cleanup that quietly stopped working would leave the next row inheriting a route it never asked for.
-     */
-    await huluProvider.discoverChannels(makeRoutedPage().page);
-
-    const restored = makeRoutedPage();
-
-    await navigateToPage(restored.page, HULU_LIVE_URL, profile);
-
-    assert.deepEqual(loadedUrls(restored), [HULU_LIVE_URL], "the walk put the provider back on the direct route");
   });
 });
