@@ -4,10 +4,12 @@
  *
  *   1. The fit rounds each delivered dimension up to even, raises it to the smallest preset's, and caps it at the preset's, so against an even preset it never
  *      answers an odd dimension, never a dimension below the delivered one unless the preset is smaller, and never one above the preset's, and a delivered size
- *      beneath the smallest preset fits to the smallest preset.
+ *      beneath the smallest preset fits to the smallest preset. A delivered size is below that floor when, rounded up to even as the fit rounds it, it sits
+ *      below the smallest preset's dimensions in its width or its height.
  *
- *   2. The resolver answers forced at the preset under the capture-at-preset setting; the preset for an ad-hoc stream, a channel with no learned size on its
- *      domain, or a fit that fills the preset; and fitted at the fit otherwise.
+ *   2. The resolver answers forced at the preset under the capture-at-preset setting; the preset for an ad-hoc stream or a channel with no learned size on its
+ *      domain; floored at the fit for a learned size below the smallest preset's dimensions, under every preset, the smallest included; filled at the preset for
+ *      a fit that fills the preset; and fitted at the fit otherwise.
  *
  *   3. The composition decides from a stream's settings and its channel alone: it reads the preset and the capture-at-preset setting from the settings it is
  *      handed, derives the channel's domain from its service selection, and answers what the resolver answers over those inputs assembled in place.
@@ -17,7 +19,7 @@
  */
 import type { CaptureSurface, CaptureSurfaceOptions } from "./captureSurface.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { fitDeliveredSize, resolveCaptureSurface, resolveChannelCaptureSurface } from "./captureSurface.ts";
+import { deliversBelowFloor, fitDeliveredSize, resolveCaptureSurface, resolveChannelCaptureSurface } from "./captureSurface.ts";
 import { getAuthDomainForChannel, getServiceSelections, resolveChannelAuthDomain, resolveServiceKey, setServiceSelections } from "./services.ts";
 import { CONFIG } from "./index.ts";
 import type { Nullable } from "../types/index.ts";
@@ -92,6 +94,36 @@ describe("fitDeliveredSize", () => {
   });
 });
 
+describe("deliversBelowFloor", () => {
+
+  test("answers true for a size below the smallest preset's dimensions in its height alone", () => {
+
+    assert.equal(deliversBelowFloor({ height: 360, width: 960 }), true);
+  });
+
+  test("answers true for a size below the smallest preset's dimensions in its width alone", () => {
+
+    assert.equal(deliversBelowFloor({ height: 480, width: 640 }), true);
+  });
+
+  test("answers true for a size below the smallest preset's dimensions in its width and its height", () => {
+
+    assert.equal(deliversBelowFloor({ height: 360, width: 640 }), true);
+  });
+
+  test("answers false for a size exactly at the smallest preset's dimensions", () => {
+
+    assert.equal(deliversBelowFloor(PRESET_480), false);
+  });
+
+  test("answers false for a size one odd pixel short of the smallest preset's in one dimension, which rounds up to it", () => {
+
+    // The fit rounds a dimension up to even before it raises it to the floor, so a dimension one odd pixel short of the floor rounds to the floor itself.
+    assert.equal(deliversBelowFloor({ height: 479, width: 854 }), false, "an odd height one pixel short of the floor's is at the floor");
+    assert.equal(deliversBelowFloor({ height: 480, width: 853 }), false, "an odd width one pixel short of the floor's is at the floor");
+  });
+});
+
 describe("resolveCaptureSurface", () => {
 
   let dispose: () => Promise<void>;
@@ -140,15 +172,59 @@ describe("resolveCaptureSurface", () => {
       { height: 1080, reason: "fitted", width: 1440 });
   });
 
-  test("answers the preset when the fit of the learned size fills it", () => {
+  test("answers filled at the preset when the fit of the learned size fills it", () => {
 
     recordDeliveredSize("larger", "larger.com", PRESET_2160);
     recordDeliveredSize("rounded", "rounded.com", { height: 1079, width: 1919 });
 
     assert.deepEqual(resolveCaptureSurface({ captureAtPreset: false, channelKey: "larger", domain: "larger.com", preset: PRESET_1080 }),
-      { ...PRESET_1080, reason: "preset" }, "a source larger than the preset fits to the preset");
+      { ...PRESET_1080, reason: "filled" }, "a source larger than the preset fits to the preset");
     assert.deepEqual(resolveCaptureSurface({ captureAtPreset: false, channelKey: "rounded", domain: "rounded.com", preset: PRESET_1080 }),
-      { ...PRESET_1080, reason: "preset" }, "a source that rounds up to the preset fits to the preset");
+      { ...PRESET_1080, reason: "filled" }, "a source that rounds up to the preset fits to the preset");
+  });
+
+  test("answers floored at the smallest preset's dimensions when a channel's learned size sits below them, beneath a larger preset", () => {
+
+    recordDeliveredSize("small", "small.com", { height: 360, width: 640 });
+
+    assert.deepEqual(resolveCaptureSurface({ captureAtPreset: false, channelKey: "small", domain: "small.com", preset: PRESET_1080 }),
+      { height: 480, reason: "floored", width: 854 });
+  });
+
+  test("answers floored at the smallest preset's own dimensions under that preset when a channel's learned size sits below them", () => {
+
+    recordDeliveredSize("small", "small.com", { height: 360, width: 640 });
+
+    assert.deepEqual(resolveCaptureSurface({ captureAtPreset: false, channelKey: "small", domain: "small.com", preset: PRESET_480 }),
+      { ...PRESET_480, reason: "floored" }, "a channel below the smallest preset reads floored under it, not filled, though its fit is the preset's surface");
+  });
+
+  test("answers floored when a channel's learned size sits below the smallest preset's dimensions in its width alone", () => {
+
+    recordDeliveredSize("vga", "vga.com", { height: 480, width: 640 });
+
+    assert.deepEqual(resolveCaptureSurface({ captureAtPreset: false, channelKey: "vga", domain: "vga.com", preset: PRESET_720 }),
+      { height: 480, reason: "floored", width: 854 });
+  });
+
+  test("answers floored at the fit's own dimensions when a channel's learned size sits below the floor in one dimension and above it in the other", () => {
+
+    // The fit raises the short dimension alone to the floor's, so the surface never discards a line or column the channel delivers.
+    recordDeliveredSize("pal", "pal.com", { height: 576, width: 720 });
+    recordDeliveredSize("letterbox", "letterbox.com", { height: 400, width: 1920 });
+
+    assert.deepEqual(resolveCaptureSurface({ captureAtPreset: false, channelKey: "pal", domain: "pal.com", preset: PRESET_1080 }),
+      { height: 576, reason: "floored", width: 854 }, "a size below the floor in its width keeps the height it delivers");
+    assert.deepEqual(resolveCaptureSurface({ captureAtPreset: false, channelKey: "letterbox", domain: "letterbox.com", preset: PRESET_1080 }),
+      { height: 480, reason: "floored", width: 1920 }, "a size below the floor in its height keeps the width it delivers");
+  });
+
+  test("answers filled under the smallest preset when a channel's learned size is exactly its dimensions", () => {
+
+    recordDeliveredSize("floor", "floor.com", PRESET_480);
+
+    assert.deepEqual(resolveCaptureSurface({ captureAtPreset: false, channelKey: "floor", domain: "floor.com", preset: PRESET_480 }),
+      { ...PRESET_480, reason: "filled" }, "a channel at the floor fills the smallest preset rather than sitting below it");
   });
 
   test("answers the preset for a channel with no learned size on its domain", () => {
@@ -192,12 +268,13 @@ describe("resolveChannelCaptureSurface", () => {
   });
 
   /**
-   * Returns the auth domain the rows' channel resolves to, asserting it resolves to one.
+   * Returns the auth domain a channel resolves to, asserting it resolves to one.
+   * @param channelKey - The channel's canonical key. Defaults to the rows' channel.
    * @returns The domain.
    */
-  function channelDomain(): string {
+  function channelDomain(channelKey = CHANNEL_KEY): string {
 
-    const domain = resolveChannelAuthDomain(CHANNEL_KEY);
+    const domain = resolveChannelAuthDomain(channelKey);
 
     assert.ok(domain, "precondition: the channel resolves to an auth domain");
 
@@ -279,11 +356,11 @@ describe("resolveChannelCaptureSurface", () => {
     }
   });
 
-  test("PARITY: answers what the resolver answers over the inputs assembled in place, for a channel, an ad-hoc stream and a forced capture", () => {
+  test("PARITY: answers what the resolver answers over the inputs assembled in place, for a case at each reason the composition answers", () => {
 
     /* The reference assembles the resolver's inputs the way a caller holding a stream's settings and its channel would: the settings' capture-at-preset setting
      * and preset dimensions, the channel key or null, and the domain read apart: the service key the selection resolves to, then that key's auth domain.
-     * The cases cover each reason the composition can answer, so the parity holds on the fitted, the preset and the forced branch alike.
+     * The cases cover each reason the composition can answer, so the parity holds on the fitted, the preset, the forced, the filled and the floored branch alike.
      */
     const reference = ({ channelKey, settings }: { channelKey: Nullable<string>; settings: StreamSettings }): CaptureSurface => {
 
@@ -299,14 +376,23 @@ describe("resolveChannelCaptureSurface", () => {
       return resolveCaptureSurface(inputs);
     };
 
+    // A second predefined channel, whose record is the 1080p preset's own dimensions, so its fit fills the preset every case captures at.
+    const fillingKey = "cbs";
+
+    // A third predefined channel, whose record sits below the smallest preset's dimensions, so its fit floors at them beneath the preset every case captures at.
+    const flooredKey = "abc";
     const cases: { readonly channelKey: Nullable<string>; readonly label: string; readonly settings: StreamSettings }[] = [
 
       { channelKey: CHANNEL_KEY, label: "a channel", settings: makeStreamSettings({ qualityPreset: "1080p" }) },
       { channelKey: null, label: "an ad-hoc stream", settings: makeStreamSettings({ qualityPreset: "1080p" }) },
-      { channelKey: CHANNEL_KEY, label: "a forced capture", settings: makeStreamSettings({ captureAtPreset: true, qualityPreset: "1080p" }) }
+      { channelKey: CHANNEL_KEY, label: "a forced capture", settings: makeStreamSettings({ captureAtPreset: true, qualityPreset: "1080p" }) },
+      { channelKey: fillingKey, label: "a channel that fills the preset", settings: makeStreamSettings({ qualityPreset: "1080p" }) },
+      { channelKey: flooredKey, label: "a channel below the smallest preset", settings: makeStreamSettings({ qualityPreset: "1080p" }) }
     ];
 
     recordDeliveredSize(CHANNEL_KEY, channelDomain(), { height: 540, width: 960 });
+    recordDeliveredSize(fillingKey, channelDomain(fillingKey), PRESET_1080);
+    recordDeliveredSize(flooredKey, channelDomain(flooredKey), { height: 360, width: 640 });
 
     const answers = cases.map(({ channelKey, label, settings }) => {
 
@@ -317,6 +403,6 @@ describe("resolveChannelCaptureSurface", () => {
       return answer.reason;
     });
 
-    assert.deepEqual(answers, [ "fitted", "preset", "forced" ], "the cases reach each reason the composition answers");
+    assert.deepEqual(answers, [ "fitted", "preset", "forced", "filled", "floored" ], "the cases reach each reason the composition answers");
   });
 });

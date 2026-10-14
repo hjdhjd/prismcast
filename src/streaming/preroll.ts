@@ -44,11 +44,11 @@ import { buffer as streamToBuffer } from "node:stream/consumers";
  * healthy - because a tune is a capture's heavy phase; beside settled captures encodes start one at a time, and with no capture stream registered
  * PREROLL_ENCODE_CONCURRENCY encodes run at once. Before the server comes up, boot asks for the preset's variants - the baseline codec's, and the effective capture
  * codec's as well when it is not the baseline (the user allows it AND the GPU supports its hardware encoding) - and waits for exactly those, so restart time never
- * grows with the set of variants. Once the server is up, boot asks for the fitted variants of every channel with a learned size through
- * ensureLearnedPrerollVariants(), without waiting on them, so a channel whose capture is fitted beneath the preset finds its own variant on its next tune. A save
- * that changes the preset, the codec allowlist or the capture-at-preset setting asks for the candidate's preset variants and every learned channel's fitted
- * variants the same way, through the settings handler this module registers. A stream whose exact variant is not ready takes the nearest ready one through
- * choosePrerollVariant(). Reads never generate: the accessors, the chooser and the routes start no encode.
+ * grows with the set of variants. Once the server is up, boot asks through ensureLearnedPrerollVariants(), without waiting on them, for the variants of every
+ * channel with a learned size whose surface is not the preset's own - a fit beneath the preset, the smallest preset's floor beneath a larger preset among them -
+ * so such a channel finds its own variant on its next tune. A save that changes the preset, the codec allowlist or the capture-at-preset setting asks for the
+ * candidate's preset variants and those learned channels' variants the same way, through the settings handler this module registers. A stream whose exact
+ * variant is not ready takes the nearest ready one through choosePrerollVariant(). Reads never generate: the accessors, the chooser and the routes start no encode.
  *
  * Preroll encodes with the bundled ffmpeg-for-homebridge binary when it is usable, because its encoder set is known to include libx265, and with an ffmpeg from
  * the system PATH otherwise. It never uses the Channels DVR FFmpeg, whose minimal encoder set may lack HEVC support.
@@ -666,11 +666,13 @@ export async function generatePreroll(settings: StreamSettings, encoder: Preroll
  * Asks the scheduler for the fitted variants of every channel with a learned size, so a channel whose capture is fitted beneath the preset finds its own variant
  * ready on its next tune rather than the nearest one and a resolution step at the preroll-to-live boundary. Each channel's surface is the capture-surface
  * decision over the settings it is handed, through resolveChannelCaptureSurface(), the same composition a stream's registration takes, so the variant asked for
- * is the one that channel's next stream will want. A channel whose surface is the preset's, because its learned size fills the preset or the capture-at-preset
- * setting forces it, needs no variant of its own, so only a fitted surface is asked for. Surfaces shared by several channels are asked for once, and every ask is
- * awaited together, which resolves once each has encoded or failed; callers that do not want to wait void the call. The encoder's binary is resolved before any
- * ask, as generatePreroll() resolves it, so when the settings handler calls generatePreroll() and then this, the candidate preset's asks reach the scheduler first
- * and its preset-first ranking decides who takes a free slot; with no FFmpeg available nothing is asked, the boot's preset generation having already reported it.
+ * is the one that channel's next stream will want. A channel whose surface is the preset's own, because its learned size fills the preset or the capture-at-preset
+ * setting forces it, needs no variant of its own, so a variant is asked for wherever a learned channel's surface is not the preset's own, the smallest preset's
+ * floor beneath a larger preset among them. That is a question of dimensions, so the ask compares the surface with the preset's and never reads its reason.
+ * Surfaces shared by several channels are asked for once, and every ask is awaited together, which resolves once each has encoded or failed; callers that do not
+ * want to wait void the call. The encoder's binary is resolved before any ask, as generatePreroll() resolves it, so when the settings handler calls
+ * generatePreroll() and then this, the candidate preset's asks reach the scheduler first and its preset-first ranking decides who takes a free slot; with no FFmpeg
+ * available nothing is asked, the boot's preset generation having already reported it.
  * @param options - Which channels, which settings and which encoder the asks use.
  * @param options.channelKeys - The canonical keys of the channels whose fitted variants to ask for. Defaults to every channel holding delivered-size records.
  * @param options.encoder - How the binary is resolved and each encode is run. Defaults to the memoized resolver and spawnAndCollect.
@@ -686,12 +688,13 @@ export async function ensureLearnedPrerollVariants({ channelKeys = listDelivered
   }
 
   const keys = new Map<string, PrerollVariantKey>();
+  const preset = getPresetViewportFor(settings.qualityPreset);
 
   for(const channelKey of channelKeys) {
 
     const surface = resolveChannelCaptureSurface({ channelKey, settings });
 
-    if(surface.reason !== "fitted") {
+    if((surface.width === preset.width) && (surface.height === preset.height)) {
 
       continue;
     }

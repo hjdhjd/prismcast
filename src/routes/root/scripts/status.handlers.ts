@@ -27,10 +27,10 @@
  * or a Node-only API: only the function bodies ship to the browser, so a binding they close over here simply does not exist there. The one exception is an imported
  * function the registry ships under its own name, which a body may call because the browser holds it by that name; its own body is bound by the same rule. A
  * registered constant's VALUE, by contrast, may be assembled from an import - it crosses as JSON rather than as a binding, which is why the module imports the
- * shared resolution labels.
+ * shared resolution labels and capture-surface reason labels.
  */
 import { RESOLUTION_LABELS, serializeAttrs } from "../../../utils/index.ts";
-import type { CaptureSurfaceReason } from "../../../config/captureSurface.ts";
+import { CAPTURE_SURFACE_REASON_LABELS } from "../../../config/captureSurface.ts";
 import type { RenderedSystemStatus } from "../../../streaming/statusEmitter.ts";
 import { generateBadge } from "../../components.ts";
 
@@ -183,16 +183,10 @@ const healthLabels: Record<string, string> = {
   stalled: "Stalled"
 };
 
-/* Capture-surface reason labels for the detail row's capture suffix. The literal is checked against the reason union, so the compiler requires a label for every
- * reason a surface can carry, and the binding is a string record because the reason crosses the wire as a string the renderer indexes with a fallback. The
- * forced reason reads as the capture-at-preset setting's own label, so the operator sees the setting that keeps the capture there.
+/* Capture-surface reason labels for the detail row's capture suffix, taken from the shared map so the status page and the "Streaming..." log put a reason in the
+ * same words. The binding is a string record because the reason crosses the wire as a string the renderer indexes with a fallback.
  */
-const captureSurfaceReasonLabels: Record<string, string> = {
-
-  fitted: "fitted to the source",
-  forced: "capture at preset",
-  preset: "preset"
-} satisfies Record<CaptureSurfaceReason, string>;
+const captureSurfaceReasonLabels: Record<string, string> = CAPTURE_SURFACE_REASON_LABELS;
 
 // Client-type display labels for the detail row's client breakdown. Hoisted to module scope so formatClients does not reallocate the map on every render.
 const clientTypeLabels: Record<string, string> = {

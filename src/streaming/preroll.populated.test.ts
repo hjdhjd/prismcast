@@ -695,9 +695,9 @@ describe("the variant scheduler and the chooser", () => {
   test("the settings handler asks for the saved allowlist's codec at the candidate's preset when a save changes the allowlist alone", async () => {
 
     /* The running configuration holds the 1080p preset and the baseline codec alone, and the save adds HEVC, which encodes in hardware for this row, so the
-     * candidate's effective codec is HEVC. The ranking row readied the 1080p baseline variant and no row readies the 1080p HEVC one, so the one encode the gated
-     * encoder records is the ask for the allowlist's codec. The capabilities are set back to a GPU with no hardware encoding afterward, which answers every codec
-     * question as capabilities not yet detected do.
+     * candidate's effective codec is HEVC. The ranking row readied the 1080p baseline variant and no row before this one readies the 1080p HEVC one, so the one
+     * encode the gated encoder records is the ask for the allowlist's codec. The capabilities are set back to a GPU with no hardware encoding afterward, which
+     * answers every codec question as capabilities not yet detected do.
      */
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     const handler = createPrerollSettingsHandler(encoder);
@@ -1298,9 +1298,9 @@ describe("the learned-size asks", () => {
   test("ensureLearnedPrerollVariants asks once for a fitted surface channels share, and for nothing where a channel's surface is the preset's or forced",
     async () => {
 
-      /* The exclusions are read under the 480p preset with HEVC effective, whose HEVC variant no row readies: every learned size fills that preset, the smallest,
-       * so each surface is the preset's, and under the capture-at-preset setting each is forced, and an ask made for any such surface would run that variant's
-       * encode, which the gated encoder records. The fitted ask is read under the 720p preset with the baseline alone.
+      /* The exclusions are read under the 480p preset with HEVC effective, whose HEVC variant no row before this one readies: every learned size fills that
+       * preset, the smallest, so each surface is the preset's, and under the capture-at-preset setting each is forced, and an ask made for any such surface would
+       * run that variant's encode, which the gated encoder records. The fitted ask is read under the 720p preset with the baseline alone.
        */
       const disposeHealth = await useLearnedSizeStore();
       const excluded = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
@@ -1360,6 +1360,86 @@ describe("the learned-size asks", () => {
         await disposeHealth();
       }
     });
+
+  test("ensureLearnedPrerollVariants asks once for a floored surface beneath a larger preset, and for nothing where the floor is the preset's own",
+    async () => {
+
+      /* The row reads its asks under HEVC effective because an earlier scheduler row readies the 480p preset's baseline variant, which is the floor's, and the
+       * variant cache has no reset, so an ask for the floor's baseline variant starts no encode and the gated encoder would read nothing whether or not the ask
+       * was made. No row before this one readies the floor's HEVC variant, so an ask for the floored surface runs that variant's encode, which the gated
+       * encoder records.
+       */
+      const disposeHealth = await useLearnedSizeStore();
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const floor = { height: 480, width: 854 };
+
+      setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+
+      try {
+
+        recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), { height: 360, width: 640 });
+
+        assert.ok(isPrerollReady(prerollKeyFor(floor, "h264")), "precondition: the floor's baseline variant is ready, so an ask for it runs no encode");
+        assert.equal(isPrerollReady(prerollKeyFor(floor, "hevc")), false, "precondition: the floor's HEVC variant is not ready");
+
+        // Each call is read before it is awaited, so an ask it wrongly made fails the assertion rather than holding the row on the gated encoder.
+        const smallestAsks = ensureLearnedPrerollVariants({ encoder, settings: makeStreamSettings({ captureCodecs: [ "h264", "hevc" ], qualityPreset: "480p" }) });
+
+        await flushMicrotasks();
+
+        assert.equal(encoder.runs.length, 0, "under the smallest preset the floored surface is the preset's own, so nothing is asked");
+
+        await smallestAsks;
+
+        const asked = ensureLearnedPrerollVariants({ encoder, settings: makeStreamSettings({ captureCodecs: [ "h264", "hevc" ], qualityPreset: "720p" }) });
+
+        await flushMicrotasks();
+
+        assert.deepEqual(startedKeys(encoder), [prerollKeyFor(floor, "hevc")], "beneath the 720p preset the floored surface is asked for once");
+
+        encoder.releaseAll();
+        await asked;
+
+        assert.equal(isPrerollReady(prerollKeyFor(floor, "hevc")), true, "and the call resolves once the floor's variant is ready");
+      } finally {
+
+        setGpuCapabilities(makeGpuCapabilities());
+        encoder.releaseAll();
+        await disposeHealth();
+      }
+    });
+
+  test("ensureLearnedPrerollVariants asks for a surface equal to the preset in one dimension alone", async () => {
+
+    // Each surface equals the 1080p preset in one dimension only, so an ask that compared only the width or only the height would skip one of them.
+    const disposeHealth = await useLearnedSizeStore();
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const fullHeight = { height: 1080, width: 1200 };
+    const fullWidth = { height: 800, width: 1920 };
+
+    try {
+
+      recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), fullWidth);
+      recordDeliveredSize("cbs", resolveChannelAuthDomain("cbs"), fullHeight);
+
+      assert.equal(isPrerollReady(prerollKeyFor(fullWidth, "h264")), false, "precondition: the variant of the surface as wide as the preset is not ready");
+      assert.equal(isPrerollReady(prerollKeyFor(fullHeight, "h264")), false, "precondition: the variant of the surface as tall as the preset is not ready");
+
+      const asked = ensureLearnedPrerollVariants({ encoder, settings: makeStreamSettings({ captureCodecs: ["h264"], qualityPreset: "1080p" }) });
+
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [ prerollKeyFor(fullWidth, "h264"), prerollKeyFor(fullHeight, "h264") ],
+        "the surface as wide as the preset and the surface as tall as it are each asked for");
+
+      encoder.releaseAll();
+      await asked;
+    } finally {
+
+      encoder.releaseAll();
+      await disposeHealth();
+    }
+  });
 
   test("a save of the capture-at-preset setting alone asks for each learned channel's fitted variant when it turns the setting off, and none when it turns it on",
     async () => {

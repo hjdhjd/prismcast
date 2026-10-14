@@ -19,11 +19,29 @@ import { getLearnedSize } from "./health.ts";
 import { resolveChannelAuthDomain } from "./services.ts";
 
 /**
- * Why a capture surface has the size it has. "fitted" is a surface sized to what the channel delivers, beneath the preset. "preset" is the preset's surface
- * because nothing learned fits beneath it: an ad-hoc stream, a channel with no learned size, or one whose learned size fills the preset. "forced" is the preset's
- * surface because the capture-at-preset setting keeps every capture there.
+ * Why a capture surface has the size it has. "fitted" is a surface sized to the channel's recorded size, beneath the preset. "filled" is the preset's surface
+ * because the channel's recorded size fits to the preset's own dimensions. "floored" is a surface the fit raised to the floor, the smallest preset's dimensions,
+ * because the channel's recorded size sits below them in its width or its height, and it is answered under the smallest preset as under any larger one, so a
+ * channel delivering less than the floor never reads as filling a preset. "preset" is the preset's surface because nothing is recorded for the stream: an ad-hoc
+ * stream, or a channel with no recorded size on its domain. "forced" is the preset's surface because Always Capture at Preset keeps every capture there.
  */
-export type CaptureSurfaceReason = "fitted" | "forced" | "preset";
+export type CaptureSurfaceReason = "filled" | "fitted" | "floored" | "forced" | "preset";
+
+/**
+ * The words each capture-surface reason is shown to an operator in. This is the one place the reasons are put into words: the status page's codec line and the
+ * "Streaming..." log label read it, so the page and the log name a reason alike, and the type requires a phrase for every reason. The forced phrase names
+ * the Always Capture at Preset setting, so the operator sees the setting that keeps the capture there. The fitted phrase names the channel rather than the source
+ * reading beside it on the status page, because the surface comes from the channel's recorded size and the source reading can sit below it during an ad break.
+ * The floored phrase names the floor rather than the channel, because the floor, not the channel's recorded size, sets the surface where the channel falls short.
+ */
+export const CAPTURE_SURFACE_REASON_LABELS: Record<CaptureSurfaceReason, string> = {
+
+  filled: "the channel fills the preset",
+  fitted: "matched to the channel",
+  floored: "below the smallest preset",
+  forced: "Always Capture at Preset is on",
+  preset: "at the preset, no recorded size"
+};
 
 /**
  * The surface a capture renders at, with the reason it has that size.
@@ -74,9 +92,22 @@ export function fitDeliveredSize(delivered: PixelSize, preset: PixelSize): Pixel
 }
 
 /**
- * Decides the surface a capture renders at. The capture-at-preset setting answers the preset, forced. Otherwise a channel's learned size, fitted beneath the
- * preset, answers fitted when the fit is smaller than the preset, and every other case - an ad-hoc stream, no learned size, or a fit that fills the preset -
- * answers the preset.
+ * Answers whether a delivered size sits below the smallest preset's dimensions in its width or its height, each dimension rounded up to even first, as the fit
+ * rounds it. This is the one reading of that fact. Rounding as the fit rounds keeps a size one odd pixel short of the floor, which the fit rounds up to the
+ * floor rather than raises to it, at the floor and not below it.
+ * @param delivered - The size the channel delivers.
+ * @returns Whether the rounded size sits below the floor in its width or its height.
+ */
+export function deliversBelowFloor(delivered: PixelSize): boolean {
+
+  return (roundUpToEven(delivered.width) < FIT_FLOOR.width) || (roundUpToEven(delivered.height) < FIT_FLOOR.height);
+}
+
+/**
+ * Decides the surface a capture renders at. The capture-at-preset setting answers the preset, forced. An ad-hoc stream, or a channel with no learned size on its
+ * domain, has nothing to fit and answers the preset under the reason of the same name. Otherwise the channel's learned size is fitted beneath the preset: a
+ * learned size below the smallest preset's dimensions answers the fit, floored, under every preset, the smallest included; a fit that fills the preset answers
+ * the preset, filled; and a fit smaller than the preset answers the fit, fitted.
  * @param options - The decision's inputs.
  * @returns The capture surface and the reason it has that size.
  */
@@ -88,11 +119,22 @@ export function resolveCaptureSurface({ captureAtPreset, channelKey, domain, pre
   }
 
   const learned = ((channelKey !== null) && (domain !== null)) ? getLearnedSize(channelKey, domain) : null;
-  const fitted = learned ? fitDeliveredSize(learned, preset) : null;
 
-  if(!fitted || ((fitted.width === preset.width) && (fitted.height === preset.height))) {
+  if(!learned) {
 
     return { height: preset.height, reason: "preset", width: preset.width };
+  }
+
+  const fitted = fitDeliveredSize(learned, preset);
+
+  if(deliversBelowFloor(learned)) {
+
+    return { height: fitted.height, reason: "floored", width: fitted.width };
+  }
+
+  if((fitted.width === preset.width) && (fitted.height === preset.height)) {
+
+    return { height: preset.height, reason: "filled", width: preset.width };
   }
 
   return { height: fitted.height, reason: "fitted", width: fitted.width };

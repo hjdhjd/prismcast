@@ -2,6 +2,7 @@
  *
  * hls.ts: HLS streaming request handlers for PrismCast.
  */
+import { CAPTURE_SURFACE_REASON_LABELS, resolveChannelCaptureSurface } from "../config/captureSurface.ts";
 import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
 import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
 import type { HLSState, SetupFailureStatus, StreamRegistryEntry } from "./registry.ts";
@@ -37,7 +38,6 @@ import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { createHash } from "node:crypto";
 import { getProviderBySlug } from "../browser/channelSelection.ts";
 import { registerClient } from "./clients.ts";
-import { resolveChannelCaptureSurface } from "../config/captureSurface.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { suppressPageAudio } from "../browser/video.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -781,21 +781,22 @@ function formatNativeQuality(bandwidth: number, codec: Nullable<string>, resolut
 /**
  * Formats the capture pipeline label for the "Streaming..." log line. The codec label is prefixed with U+26A1, the high-voltage / lightning-bolt glyph, as a
  * visual marker that capture is hardware-accelerated. The glyph is written as an escape so the source stays ASCII; it renders as the lightning bolt in the log
- * output. The label names the surface the stream encodes at and the reason it has that size, so a fitted capture reads as one in the log.
+ * output. The label names the surface the stream encodes at and puts the reason it has that size in the words the status page uses, so the log and the page
+ * read alike.
  *
  * Exported for unit-test coverage of the label, which completeStreamSetup() composes for a capture stream only behind a real browser.
  * @param options - The stream's capture decisions.
  * @param options.codec - The capture codec the stream encodes in.
  * @param options.hardwareAccelerated - Whether the GPU encodes that codec in hardware.
  * @param options.surface - The capture surface the stream encodes at, with the reason it has that size.
- * @returns The label, such as "FFmpeg [HEVC] at 1920x1080 (fitted)".
+ * @returns The label, such as "FFmpeg [HEVC] at 1920x1080 (matched to the channel)".
  */
 export function formatCapturePipelineLabel({ codec, hardwareAccelerated, surface }: { codec: CaptureCodec; hardwareAccelerated: boolean;
   surface: CaptureSurface; }): string {
 
   const codecLabel = hardwareAccelerated ? ("\u26A1 " + codec.toUpperCase()) : codec.toUpperCase();
 
-  return "FFmpeg [" + codecLabel + "] at " + formatResolution(surface.width, surface.height) + " (" + surface.reason + ")";
+  return "FFmpeg [" + codecLabel + "] at " + formatResolution(surface.width, surface.height) + " (" + CAPTURE_SURFACE_REASON_LABELS[surface.reason] + ")";
 }
 
 /* The collaborators the tab replacement reaches the establishment boundary through, injected as a default parameter in the same shape createPageWithCapture and

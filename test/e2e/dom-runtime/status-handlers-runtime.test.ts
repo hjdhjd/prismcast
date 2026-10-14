@@ -245,7 +245,8 @@ describe("status.handlers: HANDLER_CONSTANTS registry", () => {
     // The forced reason reads as the capture-at-preset setting's own label, so the operator sees the setting that holds the capture at the preset.
     const entry = handlers.HANDLER_CONSTANTS.find((c) => c.name === "captureSurfaceReasonLabels");
 
-    assert.deepEqual(entry?.value, { fitted: "fitted to the source", forced: "capture at preset", preset: "preset" });
+    assert.deepEqual(entry?.value, { filled: "the channel fills the preset", fitted: "matched to the channel", floored: "below the smallest preset",
+      forced: "Always Capture at Preset is on", preset: "at the preset, no recorded size" });
   });
 
   test("healthColorVars carries CSS-variable tokens for every health tag the wire emits", () => {
@@ -757,8 +758,10 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
 
   test("capture mode with a reason names it after the capture surface, one label per reason", () => {
 
-    // Each reason renders under its own label, so a fitted surface, the preset's own and one the setting holds at the preset read apart on the status page.
-    const rendered = [ "fitted", "preset", "forced" ].map((reason) => handlers.renderDetailCodec(makeStream({
+    /* Each reason renders under its own label, so a fitted surface, the preset's own with nothing recorded, one the setting holds at the preset, one the
+     * channel fills and one the floor sets for a channel below the smallest preset read apart on the status page.
+     */
+    const rendered = [ "fitted", "preset", "forced", "filled", "floored" ].map((reason) => handlers.renderDetailCodec(makeStream({
 
       captureCodec: "hevc",
       captureResolution: "1280x720",
@@ -766,9 +769,11 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
       sourceResolution: "1280x720"
     })));
 
-    assert.match(rendered[0] ?? "", / - 720p source, 720p capture \(fitted to the source\)$/);
-    assert.match(rendered[1] ?? "", / - 720p source, 720p capture \(preset\)$/);
-    assert.match(rendered[2] ?? "", / - 720p source, 720p capture \(capture at preset\)$/);
+    assert.match(rendered[0] ?? "", / - 720p source, 720p capture \(matched to the channel\)$/);
+    assert.match(rendered[1] ?? "", / - 720p source, 720p capture \(at the preset, no recorded size\)$/);
+    assert.match(rendered[2] ?? "", / - 720p source, 720p capture \(Always Capture at Preset is on\)$/);
+    assert.match(rendered[3] ?? "", / - 720p source, 720p capture \(the channel fills the preset\)$/);
+    assert.match(rendered[4] ?? "", / - 720p source, 720p capture \(below the smallest preset\)$/);
   });
 
   test("capture mode entity-encodes a reason with no label", () => {
@@ -801,7 +806,8 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
   test("native mode reports its variant quality and never the source pair", () => {
 
     /* A native stream's nativeResolution is both its source and its output, so the pair would be a duplicate reading of the same number. The negative assertions
-     * are what prove the mode gate: a stream carrying a sourceResolution, a capture size and a reason still renders the native suffix alone.
+     * are what prove the mode gate: a stream carrying a sourceResolution, a capture size and a reason still renders the native suffix alone. The reason's
+     * negative reads the phrase the label map would render for it, since the tag itself never reaches the page.
      */
     const html = handlers.renderDetailCodec(makeStream({
 
@@ -815,7 +821,7 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
 
     assert.match(html, / - 5\.0Mbps 1080p$/);
     assert.doesNotMatch(html, /source/, "the capture suffix never appears on a native stream");
-    assert.doesNotMatch(html, /fitted/, "nor does a capture surface's reason");
+    assert.doesNotMatch(html, /matched to the channel/, "nor does a capture surface's reason");
   });
 
   test("capture mode with no captureCodec renders 'Unknown'", () => {

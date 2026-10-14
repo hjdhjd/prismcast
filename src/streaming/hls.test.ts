@@ -246,24 +246,32 @@ describe("formatCapturePipelineLabel", () => {
 
     const surface: CaptureSurface = { height: 1080, reason: "fitted", width: 1920 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1920x1080 (fitted)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1920x1080 (fitted)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1920x1080 (matched to the channel)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1920x1080 (matched to the channel)");
   });
 
   test("names a preset surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 576, reason: "preset", width: 1024 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1024x576 (preset)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1024x576 (preset)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1024x576 (at the preset, no recorded size)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1024x576 (at the preset, no recorded size)");
   });
 
   test("names a forced surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 720, reason: "forced", width: 1280 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: false, surface }), "FFmpeg [H264] at 1280x720 (forced)");
-    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 H264] at 1280x720 (forced)");
+    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: false, surface }), "FFmpeg [H264] at 1280x720 (Always Capture at Preset is on)");
+    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 H264] at 1280x720 (Always Capture at Preset is on)");
+  });
+
+  test("names a filled surface and its reason, with the glyph only when the codec encodes in hardware", () => {
+
+    const surface: CaptureSurface = { height: 1080, reason: "filled", width: 1920 };
+
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1920x1080 (the channel fills the preset)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1920x1080 (the channel fills the preset)");
   });
 });
 
