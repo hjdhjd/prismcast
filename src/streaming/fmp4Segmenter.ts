@@ -200,15 +200,15 @@ export interface FMP4SegmenterResult {
   // page is being tuned.
   getContinuitySnapshot: () => SegmenterContinuity;
 
-  // Returns every discontinuity marker the stream's segmenters have emitted, the pruned and the tracked together. The shutdown handler persists it with the resume
+  // Returns every discontinuity marker the stream's segmenters have emitted, the pruned and the tracked together. The exit sequence persists it with the resume
   // state, so a resumed playlist continues the discontinuity sequence.
   getDiscontinuityCount: () => number;
 
-  // Returns the combined init segment (ftyp + moov) buffer, or null if the init segment has not been received yet. Used by the shutdown handler, which persists it
+  // Returns the combined init segment (ftyp + moov) buffer, or null if the init segment has not been received yet. Used by the exit sequence, which persists it
   // with the resume state so the resumed segmenter can compare its own init segment against it byte for byte.
   getInitSegment: () => Nullable<Buffer>;
 
-  // Returns the current init version counter. Used by the shutdown handler, which persists it with the resume state so the resumed stream's init URIs keep
+  // Returns the current init version counter. Used by the exit sequence, which persists it with the resume state so the resumed stream's init URIs keep
   // increasing.
   getInitVersion: () => number;
 
@@ -222,14 +222,14 @@ export interface FMP4SegmenterResult {
   // Get the size in bytes of the last segment stored. Used by the monitor to detect dead capture pipelines producing empty segments.
   getLastSegmentSize: () => number;
 
-  // Get the current segment index. Used by the monitor to watch segment production, by stream termination to count the session's segments, and by the shutdown
-  // handler, which persists it with the resume state so the resumed playlist continues the numbering.
+  // Get the current segment index. Used by the monitor to watch segment production, by stream termination to count the session's segments, and by the exit
+  // sequence, which persists it with the resume state so the resumed playlist continues the numbering.
   getSegmentIndex: () => number;
 
   // Returns a snapshot of the accumulated session statistics. Used by stream termination to log the summary.
   getSessionStats: () => SessionStats;
 
-  // Returns a copy of the per-track timestamp counters. Used by the shutdown handler, which persists them with the resume state so the resumed segmenter
+  // Returns a copy of the per-track timestamp counters. Used by the exit sequence, which persists them with the resume state so the resumed segmenter
   // continues a monotonic baseMediaDecodeTime across the restart.
   getTrackTimestamps: () => Map<number, bigint>;
 

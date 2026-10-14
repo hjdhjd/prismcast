@@ -45,19 +45,20 @@ export interface UpgradeDeps {
   readonly performUpgrade: (info: InstallInfo) => Promise<UpgradeStep>;
 
   // Shuts PrismCast down once the response has had time to flush. The Windows handoff helper is waiting on this exit to release the file locks npm must rename
-  // through, and the POSIX service path uses it to hand the restart to the service manager. The optional ports exist for a test to hand the exit sequence a
-  // recording rig, and the handlers pass none.
+  // through, and the POSIX service path uses it to hand the restart to the service manager. The optional ports exist for a test to hand the scheduled exit a
+  // recording sequence, and the handlers pass none.
   readonly scheduleShutdown: (deps?: ResponseExitDeps) => void;
 }
 
 /**
- * Schedules the post-upgrade shutdown through the one exit sequence a restart or an upgrade response schedules, which waits for the response to reach the client
- * and closes the browser before the process goes. Every outcome that reaches here has something waiting on this exit - a service manager to restart PrismCast on
- * the new version, or the Windows helper to take the file locks - which is why that sequence exits whether or not the browser closes cleanly.
+ * Schedules the post-upgrade shutdown through the exit a restart or an upgrade response schedules, which waits for the response to reach the client and then
+ * runs the exit sequence, the same drain a service stop runs, with the active streams' resume state saved before they are terminated. Every outcome that reaches
+ * here has something waiting on this exit - a service manager to restart PrismCast on the new version, or the Windows helper to take the file locks - which is
+ * why that sequence reaches its exit whatever any of its steps does, a browser close that fails among them.
  *
  * Exported for unit-test coverage of the message it composes, which production reaches only through the shutdown defaultUpgradeDeps wires after an upgrade.
- * @param deps - The exit sequence's ports, optional and there so a test can read the message composed here; production never passes them, so the sequence's
- * own defaults apply.
+ * @param deps - The scheduled exit's ports, optional so a test can hand in a recording sequence and read the message composed here; production never passes
+ * them, so the scheduled exit's own defaults apply.
  */
 export function scheduleShutdownAfterUpgrade(deps?: ResponseExitDeps): void {
 

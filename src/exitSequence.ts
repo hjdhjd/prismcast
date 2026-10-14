@@ -20,7 +20,8 @@ import { systemClock } from "homebridge-plugin-utils";
 import { terminateStream } from "./streaming/lifecycle.ts";
 
 /* This module holds runExitSequence, the one sequence that ends the process, and the state that sequence reads and drains: the exit latch, the main HTTP server
- * the boot binds, and the background-services stack the boot arms. The boot hands the server and the stack over through setMainServer() and
+ * the boot binds, and the background-services stack the boot arms. Every exit runs it, the signal handlers in app.ts and the exit a restart or an upgrade
+ * response schedules alike, so a restart drains what a service stop drains. The boot hands the server and the stack over through setMainServer() and
  * setBackgroundServices(), so the sequence owns what it drains and nothing reaches into app.ts for it. Every step is a port on ExitSequenceDeps, so a suite
  * drives the whole sequence on recording stand-ins with no process ending. Nothing it value-imports reaches app.ts, index.ts or a route module, so a route can
  * import it with no module-initialization cycle, and every consumer imports it directly rather than through a barrel.
@@ -258,12 +259,12 @@ export function collectResumeEntries(streams: readonly StreamRegistryEntry[]): R
 }
 
 /**
- * Ends the process through the one exit sequence. The sequence runs once per latch: the first call arms the latch and owns the exit, and a later call, whether
- * it comes due during the drain or after it, returns before logging, because the exit already under way ends the process. It takes no exit code, because a stop
- * and a restart end the same way, and relaunching the process is the service layer's concern rather than the exit's. A delay before the exit, such as the one
- * that lets a response reach its client, belongs to whoever schedules the call. Every step after the graceful-shutdown flag is caught: the awaited steps run
- * through a step runner that bounds the ones that could stall, and the synchronous steps through a guard that awaits nothing, so the sequence reaches its exit
- * whatever a step does.
+ * Ends the process through the one exit sequence every exit runs. The sequence runs once per latch: the first call arms the latch and owns the exit, and a later
+ * call, whether it comes due during the drain or after it, returns before logging, because the exit already under way ends the process. It takes no exit code,
+ * because a stop and a restart end the same way, and relaunching the process is the service layer's concern rather than the exit's. The flush delay that lets a
+ * restart's or an upgrade's response reach its client belongs to the scheduler that calls the sequence. Every step after the graceful-shutdown flag is caught:
+ * the awaited steps run through a step runner that bounds the ones that could stall, and the synchronous steps through a guard that awaits nothing, so the
+ * sequence reaches its exit whatever a step does.
  * @param options - The exit's options.
  * @param options.message - The INFO line logged as the exit begins, a complete sentence saying why the process is exiting.
  * @param deps - The steps the sequence runs; defaults to defaultExitSequenceDeps, injectable so a suite drives the sequence on recording stand-ins.
@@ -271,7 +272,8 @@ export function collectResumeEntries(streams: readonly StreamRegistryEntry[]): R
  */
 export async function runExitSequence({ message }: { message: string }, deps: ExitSequenceDeps = defaultExitSequenceDeps): Promise<void> {
 
-  // An exit that begins while another is under way, a second signal among them, meets the latch the first one armed and returns.
+  // An exit that begins while another is under way, a second signal or a scheduled restart or upgrade exit that comes due during the drain among them, meets the
+  // latch the first one armed and returns.
   if(!beginExit(deps.latch)) {
 
     return;

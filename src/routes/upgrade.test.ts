@@ -10,8 +10,8 @@
  * testable at all - running them for real would invoke a package manager and exit the process. Actually installing anything remains e2e territory.
  *
  * The shutdown the real dependencies wire, scheduleShutdownAfterUpgrade, runs on the recording rig from responseExit.helpers.ts, so its row reads the message the
- * upgrade logs and the exit code the sequence ends with on a virtual clock, and no real browser close or process exit runs. The wiring itself is read by
- * identity against the exported defaultUpgradeDeps, which no injected row can see.
+ * upgrade hands the exit sequence on a virtual clock, and no step of the real sequence runs. The wiring itself is read by identity against the exported
+ * defaultUpgradeDeps, which no injected row can see.
  */
 import type { AddressInfo, Server } from "node:net";
 import { LOG, isRunningAsService } from "../utils/index.ts";
@@ -414,17 +414,15 @@ describe("setupUpgradeEndpoint - POST /upgrade against injected deps", () => {
 
 describe("scheduleShutdownAfterUpgrade", () => {
 
-  test("logs the upgrade message and exits with code 0 on the injected ports", async (t) => {
+  test("runs the exit sequence with the upgrade message on the injected ports", async () => {
 
-    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-    const rig = makeExitRig({ closeFails: false });
+    const rig = makeExitRig();
 
     scheduleShutdownAfterUpgrade(rig.deps);
     rig.clock.advance(RESPONSE_FLUSH_DELAY_MS);
     await settle();
 
-    assert.deepEqual(info.mock.calls.map((call) => call.arguments[0]), ["Exiting to complete the upgrade."], "one INFO line, the upgrade message");
-    assert.equal(rig.calls.at(-1), "exit 0", "the sequence ends in an exit with code 0");
+    assert.deepEqual(rig.calls, ["sequence Exiting to complete the upgrade."], "one sequence call, with the upgrade message");
   });
 
   test("the default dependencies wire the shutdown and the service probe to their own modules' functions", () => {

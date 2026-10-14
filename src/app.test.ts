@@ -285,7 +285,7 @@ describe("handleStartupFailure", () => {
 
   test("the default shutdown reader is the browser module's own", () => {
 
-    assert.equal(defaultStartupFailureDeps.isGracefulShutdown, isGracefulShutdown, "the handler reads the state the signal handler sets");
+    assert.equal(defaultStartupFailureDeps.isGracefulShutdown, isGracefulShutdown, "the handler reads the state the exit sequence sets");
   });
 });
 

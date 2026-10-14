@@ -2,14 +2,14 @@
  *
  * exitSequence.test.ts: Unit tests for the exit sequence module. runExitSequence is driven on a recording rig: every port writes one ordered call log with the
  * arguments it received, a LOG.info mock writes the message into the same log, the clock is a TestClock and the latch is the rig's own, so no row closes a real
- * browser, ends the runner or arms production's latch. The rows read every step in the sequence's order with its arguments over one capture stream, a second
- * call that returns at the latch, and a browser close held open while no later step runs. The rows for the step runner and the synchronous guard read each
- * bounded step that never finishes lapsing at the step bound with its warning, each step that throws logged while the sequence still reaches its exit, and the
- * browser close and the file logger drain, which carry bounds of their own, holding the sequence past the step bound with no exit. collectResumeEntries is read
- * over capture streams with and without a store key or a segmenter and over a native stream. The default ports are read by identity against the functions their
- * modules export, except the exit and the latch, which no identity row can read. The background-services stack is disposed through the module's own handoff,
- * the main server's close step is driven through setMainServer, alone and through the sequence's runner on its test clock, and beginExit, the latch's one
- * test-and-set, is read on a fresh latch literal.
+ * browser, ends the runner or arms production's latch. The rows read every step in the sequence's order with its arguments over one capture stream, a restart's
+ * exit over several capture streams saving every resume entry ahead of the terminations, a second call that returns at the latch, and a browser close held open
+ * while no later step runs. The rows for the step runner and the synchronous guard read each bounded step that never finishes lapsing at the step bound with
+ * its warning, each step that throws logged while the sequence still reaches its exit, and the browser close and the file logger drain, which carry bounds of
+ * their own, holding the sequence past the step bound with no exit. collectResumeEntries is read over capture streams with and without a store key or a
+ * segmenter and over a native stream. The default ports are read by identity against the functions their modules export, except the exit and the latch, which
+ * no identity row can read. The background-services stack is disposed through the module's own handoff, the main server's close step is driven through
+ * setMainServer, alone and through the sequence's runner on its test clock, and beginExit, the latch's one test-and-set, is read on a fresh latch literal.
  */
 import type { CaptureStreamIdentity, StreamRegistryEntry } from "./streaming/registry.ts";
 import { EXIT_STEP_BOUND_MS, beginExit, closeMainServer, collectResumeEntries, defaultExitSequenceDeps, disposeBackgroundServices, runExitSequence,
@@ -283,6 +283,29 @@ describe("runExitSequence", () => {
     // The termination stub leaves the stream registered, so the save would receive the same entry after the termination as before it, and only the position
     // reads that the save ran first.
     assert.ok(callNames(rig).indexOf("saveResumeState") < callNames(rig).indexOf("terminateStream"), "the resume state was saved ahead of every termination");
+  });
+
+  test("a restart's exit over several capture streams saves every resume entry ahead of every termination and before the browser close", async (t) => {
+
+    const message = "Exiting for service manager restart after a forced restart request.";
+    const first = makeCaptureStream({ segmentIndex: 7, storeKey: "first" });
+    const second = makeCaptureStream({ segmentIndex: 2, storeKey: "second" });
+    const rig = makeSequenceRig({ streams: [ first, second ] });
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    await runExitSequence({ message }, rig.deps);
+
+    const names = callNames(rig);
+    const save = names.indexOf("saveResumeState");
+
+    assert.deepEqual(info.mock.calls.map((call) => call.arguments[0]), [message], "the restart's message is the exit's one INFO line");
+    assert.deepEqual(rig.calls[save]?.received, [ [ expectedEntry("first", 6), expectedEntry("second", 1) ], CLOCK_START ],
+      "one resume entry for each capture stream, saved with the clock's instant");
+    assert.deepEqual(rig.calls.filter((call) => call.name === "terminateStream").map((call) => call.received),
+      [ [ first.id, "first", "server shutdown" ], [ second.id, "second", "server shutdown" ] ], "each stream was terminated once, as a server shutdown");
+    assert.ok((save < names.indexOf("terminateStream")) && (save < names.lastIndexOf("terminateStream")), "the resume state was saved ahead of every termination");
+    assert.ok(save < names.indexOf("closeBrowser"), "the resume state was saved before the browser close");
+    assert.equal(names.at(-1), "exit", "the exit ran last");
   });
 
   test("a second call on the same ports returns at the latch before it logs or runs a step", async (t) => {

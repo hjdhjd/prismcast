@@ -14,8 +14,9 @@ import { saveConfiguration } from "../../config/index.ts";
 import { scheduleExitAfterResponse } from "../responseExit.ts";
 
 /* This module holds the save every writer of the settings surface takes and the restart scheduling that save may trigger, and it hands a scheduled or forced
- * restart's exit to the one exit sequence in routes/responseExit.ts. Its value imports under routes/ are the vocabulary leaf and that exit module, and nothing
- * else it reaches is a route module, so no module-initialization cycle can pass through it, and every consumer imports it directly rather than through a barrel.
+ * restart's exit to the scheduled exit in routes/responseExit.ts, which runs the one exit sequence once the response has flushed. Its value imports under
+ * routes/ are the vocabulary leaf and that exit module, and nothing else it reaches is a route module, so no module-initialization cycle can pass through it,
+ * and every consumer imports it directly rather than through a barrel.
  */
 
 /**
@@ -52,11 +53,12 @@ export interface ApplyConfigurationResult {
 
 /**
  * Schedules the process exit that carries out a server restart, for the service manager to start PrismCast again. It composes the restart's log message and
- * hands the exit to the one sequence a restart or an upgrade response schedules, which waits for the response to reach the client and closes the browser before
- * the process goes. Every restart the settings surface triggers, whether a save scheduled it or the settings page forced it, takes this path.
+ * hands it to the exit a restart or an upgrade response schedules, which waits for the response to reach the client and then runs the exit sequence: the
+ * active streams' resume state is saved and the streams terminated, and everything a service stop drains is drained before the process goes. Every restart
+ * the settings surface triggers, whether a save scheduled it or the settings page forced it, takes this path.
  * @param reason - A description of why the server is restarting, used in the log message.
- * @param deps - The exit sequence's ports, optional and there so a suite can read the message composed here; production never passes them, so the sequence's
- * own defaults apply.
+ * @param deps - The scheduled exit's ports, optional so a test can hand in a recording sequence and read the message composed here; production never passes
+ * them, so the scheduled exit's own defaults apply.
  */
 export function scheduleRestartExit(reason: string, deps?: ResponseExitDeps): void {
 
@@ -66,8 +68,8 @@ export function scheduleRestartExit(reason: string, deps?: ResponseExitDeps): vo
 /**
  * Schedules a server restart for a save that holds a restart-class change, after a brief delay so the response is sent first. Not running as a service, nothing
  * can restart the process, so the result asks the user to restart PrismCast for the settings marked Restart. Running as a service with active streams, the
- * restart is deferred until the streams end, so the client can show a dialog and let the user choose to wait or force it. Otherwise the browser closes and the
- * process exits for the service manager to start it again.
+ * restart is deferred until the streams end, so the client can show a dialog and let the user choose to wait or force it. Otherwise the exit sequence runs
+ * for the service manager to start PrismCast again.
  * @param reason - A description of why the server is restarting, used in the log message.
  * @returns Information about the restart including the message to display and whether auto-restart will occur.
  */

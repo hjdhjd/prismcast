@@ -43,7 +43,7 @@ interface ResumeEntry {
 }
 
 /**
- * Data collected from an active stream at shutdown, passed in by the shutdown handler.
+ * Data collected from an active stream at shutdown, passed in by the exit sequence.
  */
 export interface ResumeStreamData {
 
@@ -307,8 +307,8 @@ function serializeEntry(entry: ResumeEntry): ResumeEntryJSON {
  * Saves resume state to disk. Merges active stream data (always takes precedence for a given channel) with unconsumed in-memory entries still within TTL. This
  * supports the rapid-restart scenario where a channel that never reconnected carries forward through multiple restart cycles.
  *
- * Called during graceful shutdown with data collected from active streams by the shutdown handler. The caller passes pre-collected stream data to avoid circular
- * dependencies with the registry module.
+ * Called by the exit sequence, which every exit runs, with the data it collects from the active streams. The caller passes pre-collected stream data to avoid
+ * circular dependencies with the registry module.
  * @param entries - Stream data collected from active streams at shutdown.
  * @param now - The instant the TTL is measured against, and the timestamp the active entries are written with.
  */

@@ -4,7 +4,8 @@
  * the delayed exit; scheduleRestartExit arms that exit's one sequence on a timer with the message it composes from the reason; and describeConfigurationOutcome
  * lets a scheduled restart's message stand alone, reports a refusal with its first reason, and otherwise composes the saved sentence with one sentence for the
  * settings applied live and one for the settings that apply to new streams. No row that reaches the exit runs a real close or a real exit: a row replaces
- * setTimeout with a double that never runs the scheduled callback, or hands the sequence the recording rig from routes/responseExit.helpers.ts.
+ * setTimeout with a double that never runs the scheduled callback, or hands the scheduled exit the recording rig from routes/responseExit.helpers.ts, whose
+ * exit sequence only records the message it was handed.
  * applyConfigurationChange (the save, status emission and restart-scheduling entry point) is covered through the settings and debug route rows and the e2e
  * settings reactivity suite.
  */
@@ -13,7 +14,6 @@ import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { describeConfigurationOutcome, scheduleRestartExit, scheduleServerRestart } from "./save.ts";
 import { registerStream, unregisterStream } from "../../streaming/registry.ts";
 import type { ConfigChange } from "../../config/reactivity.ts";
-import { LOG } from "../../utils/index.ts";
 import { RESPONSE_FLUSH_DELAY_MS } from "../responseExit.ts";
 import assert from "node:assert/strict";
 import { makeExitRig } from "../responseExit.helpers.ts";
@@ -59,7 +59,7 @@ describe("scheduleServerRestart", () => {
 
   test("returns the immediate-restart result when running as a service with no active streams", () => {
 
-    // Mock timers so the delayed setTimeout(close+exit) does not actually fire during the test. The function returns synchronously; we only need to
+    // Mock timers so the delayed setTimeout(exit sequence) does not actually fire during the test. The function returns synchronously; we only need to
     // verify the returned shape.
     mock.timers.enable({ apis: ["setTimeout"] });
     process.env["PRISMCAST_SERVICE"] = "1";
@@ -312,17 +312,14 @@ describe("scheduleRestartExit", () => {
     }
   });
 
-  test("logs the restart message composed from its reason and exits with code 0 on the injected ports", async (t) => {
+  test("runs the exit sequence with the restart message composed from its reason on the injected ports", async () => {
 
-    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-    const rig = makeExitRig({ closeFails: false });
+    const rig = makeExitRig();
 
     scheduleRestartExit("for unit test", rig.deps);
     rig.clock.advance(RESPONSE_FLUSH_DELAY_MS);
     await settle();
 
-    assert.deepEqual(info.mock.calls.map((call) => call.arguments[0]), ["Exiting for service manager restart for unit test."],
-      "one INFO line, the restart message composed from the reason");
-    assert.equal(rig.calls.at(-1), "exit 0", "the sequence ends in an exit with code 0");
+    assert.deepEqual(rig.calls, ["sequence Exiting for service manager restart for unit test."], "one sequence call, with the restart message composed from the reason");
   });
 });

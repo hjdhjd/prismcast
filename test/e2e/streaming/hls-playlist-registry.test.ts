@@ -7,7 +7,7 @@
  *   1. Wire-level drift between buildPlaylist's output and what the route actually serves. Anything that would mangle the body in transit (encoding, header
  *      mismatch, premature truncation, accidental rewrite) shows up here as a body assertion miss.
  *   2. Resume-position regressions at the playlist layer. The segment-index decrement that keeps the last completed segment in the resumed playlist lives in
- *      src/app.ts's shutdown handler; hlsResume.ts only persists whatever segmentIndex value it is given. This suite complements hls-resume.test.ts by
+ *      src/exitSequence.ts's collectResumeEntries(); hlsResume.ts only persists whatever segmentIndex value it is given. This suite complements hls-resume.test.ts by
  *      asserting that the saved position materializes in the preroll playlist the route regenerates for a resumed stream - its MEDIA-SEQUENCE, its
  *      DISCONTINUITY-SEQUENCE and its opening discontinuity - the operational symptom Channels DVR sees when the resume contract breaks.
  *

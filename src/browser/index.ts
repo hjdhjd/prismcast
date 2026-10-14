@@ -280,7 +280,7 @@ function cancelRestartQuietTimer(): void {
   restartTimers?.clear(RESTART_QUIET_KEY);
 }
 
-// The process-wide graceful-shutdown state. app.ts shutdown() sets it early, and closeBrowser() sets it as a fallback for direct calls. While it is set, the
+// The process-wide graceful-shutdown state. The exit sequence sets it right after its log line, before it closes the browser. While it is set, the
 // disconnect path stays quiet (no error log and no status emit) and the restart paths stand down; stream termination still runs. This prevents false
 // "unexpected disconnect" errors during graceful shutdown.
 let gracefulShutdownInProgress = false;
@@ -1926,7 +1926,7 @@ function relinquishBrowserReadiness(streamTerminationReason: string): void {
 function handleBrowserDisconnect(): void {
 
   // Announce the unexpected disconnect before tearing down (the message says streams will be terminated, which relinquish then does). Suppressed during a full
-  // server shutdown, where app.ts shutdown() (or closeBrowser() as a fallback) set the flag and the disconnect is intentional.
+  // server shutdown, where the exit sequence set the flag and the disconnect is intentional.
   if(!gracefulShutdownInProgress) {
 
     LOG.error("Browser disconnected unexpectedly. All active streams will be terminated.");
@@ -2282,12 +2282,10 @@ async function closeBrowserInstance(browser: Browser): Promise<void> {
 /**
  * Closes the browser and cleans up resources during full server shutdown. After this call the supervisor reports absent and any subsequent stream request launches
  * a fresh browser. It retires the current instance from the lifecycle (so an in-flight launch is superseded and the metadata is cleared), then delegates the actual
- * Chrome teardown to closeBrowserInstance. The graceful-shutdown flag is set so handleBrowserDisconnect, if it runs for any reason, stays quiet.
+ * Chrome teardown to closeBrowserInstance. The exit sequence sets the graceful-shutdown flag before it calls this close, so handleBrowserDisconnect, if it runs
+ * for any reason, stays quiet.
  */
 export async function closeBrowser(): Promise<void> {
-
-  // Ensure the flag is set so the disconnect handler stays quiet. Normally set earlier by app.ts shutdown(), but set here as a fallback for direct calls.
-  setGracefulShutdown(true);
 
   // Capture the ready browser before retiring it from the lifecycle. noteReadinessLost() supersedes any launch in flight and transitions to absent; we then clear
   // the adapter-held metadata so nothing stale is served.

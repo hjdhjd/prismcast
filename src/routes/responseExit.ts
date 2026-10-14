@@ -1,19 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * responseExit.ts: The process exit a restart or an upgrade response schedules, and the exit latch it shares with the signal-driven shutdown, for PrismCast.
+ * responseExit.ts: The delay a restart or an upgrade response schedules before the exit sequence runs, for PrismCast.
  */
-import { beginExit, defaultExitSequenceDeps } from "../exitSequence.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { ExitLatch } from "../exitSequence.ts";
-import { LOG } from "../utils/index.ts";
-import { closeBrowser } from "../browser/index.ts";
+import { runExitSequence } from "../exitSequence.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
-/* This module holds the one exit sequence a route schedules once it has answered a request that ends the process: the settings surface's restart and the
- * upgrade route each call it rather than scheduling their own, so the flush delay, the browser close and the exit codes are stated once. Its scheduled callback
- * reads the process's one exit latch, which lives in exitSequence.ts beside the signal-driven shutdown, through beginExit(), so whichever exit begins first owns
- * the browser's close and every later one returns. Nothing it value-imports reaches a route module or app.ts, so no module-initialization cycle can pass through
- * it, and every consumer imports it directly rather than through a barrel.
+/* This module holds the one exit a route schedules once it has answered a request that ends the process: the settings surface's restart and the upgrade route
+ * each call it rather than scheduling their own, so the flush delay is stated once. What it schedules is the exit sequence in exitSequence.ts, the same sequence
+ * the signal handlers run, so a restart or an upgrade drains what a service stop drains and meets the same latch. Nothing it value-imports reaches a route
+ * module or app.ts, so no module-initialization cycle can pass through it, and every consumer imports it directly rather than through a barrel.
  */
 
 // How long the exit waits once scheduled, so the response that announced it reaches the client first. An immediate exit could truncate that response and leave
@@ -21,66 +17,43 @@ import { systemClock } from "homebridge-plugin-utils";
 export const RESPONSE_FLUSH_DELAY_MS = 500;
 
 /**
- * ResponseExitDeps is the boundary the exit sequence acts through: the clock the flush delay runs on, the browser close, the process exit, and the latch that lets
- * only the first exit to begin close the browser. It is injected as a default parameter so a test drives the scheduled callback on a virtual clock with recording
- * stand-ins and a latch of its own, while production wires the real ones through defaultResponseExitDeps. This mirrors UpgradeDeps in upgrade.ts: a typed
- * interface, a module-const default, and a defaulted parameter.
+ * ResponseExitDeps is the boundary the scheduled exit acts through: the clock the flush delay runs on, and the exit sequence it runs once the delay has passed.
+ * It is injected as a default parameter so a test drives the scheduled callback on a virtual clock with a recording sequence, while production wires the real
+ * ones through defaultResponseExitDeps. This mirrors UpgradeDeps in upgrade.ts: a typed interface, a module-const default, and a defaulted parameter.
  */
 export interface ResponseExitDeps {
 
   // The clock the flush delay runs on.
   readonly clock: Clock;
 
-  // Closes the browser and every page it holds.
-  readonly closeBrowser: () => Promise<void>;
-
-  // Ends the process with the given exit code.
-  readonly exit: (code: number) => void;
-
-  // Marks the exit begun, so only the first exit to begin runs its close.
-  readonly latch: ExitLatch;
+  // Runs the exit sequence, which logs the message it is handed as the exit begins.
+  readonly runExitSequence: (options: { message: string }) => Promise<void>;
 }
 
-const defaultResponseExitDeps: ResponseExitDeps = {
+// The production ports, exported so a test reads their wiring by identity, as upgrade.ts exports its own.
+export const defaultResponseExitDeps: ResponseExitDeps = {
 
   clock: systemClock,
-  closeBrowser,
-  exit: (code: number): void => {
-
-    process.exit(code);
-  },
-
-  // The process's one latch, so an exit a route schedules on the default ports and the signal-driven shutdown each find the exit the other began.
-  latch: defaultExitSequenceDeps.latch
+  runExitSequence
 };
 
 /**
- * Schedules the process exit that follows a response announcing it. Once the flush delay has passed, the browser closes first, so the exit leaves no orphan Chrome
- * process behind, and the process exits whether or not that close succeeds, because whatever ends PrismCast this way has something waiting on the exit: a service
- * manager to start it again, or the Windows upgrade helper to take the file locks npm must rename through. The exit code tells a clean close (0) from a failed one
- * (1) for anyone reading the service logs.
+ * Schedules the exit that follows a response announcing it. Once the flush delay has passed, the callback runs the exit sequence with the message it was handed,
+ * so the response reaches the client before the sequence begins, and the process ends the way a service stop ends it whatever waits on the exit: a service
+ * manager to start it again, or the Windows upgrade helper to take the file locks npm must rename through.
  *
- * The sequence runs once per latch. The first exit to begin arms the ports' latch and owns the exit, and a later callback, whether it comes due while that close is
- * under way or after the exit, returns without logging, closing or exiting, because the first already announced the exit and whatever waits on it is already
- * served. On the default ports the latch is the one the signal-driven shutdown reads too, so a callback that comes due after a shutdown began returns the same way
- * and leaves the close and the exit to that shutdown. A second run would start a second close beside the first, and whichever exit came first would end the
- * process under the other close.
+ * The sequence owns the latch, the log line and every step. A callback that comes due after another exit began, a second schedule or a signal-driven shutdown
+ * among them, meets that latch inside the sequence and returns before logging, and a schedule that never comes due logs nothing, because the line is the
+ * sequence's to log as the exit begins rather than the scheduler's to log when it schedules.
  * @param options - The exit's options.
- * @param options.message - The INFO line logged as the exit begins, a complete sentence saying why the process is exiting.
- * @param deps - The clock, browser close, process exit, and latch the sequence acts through; defaults to defaultResponseExitDeps, injectable so a test can drive
- * the scheduled callback.
+ * @param options.message - The INFO line the sequence logs as the exit begins, a complete sentence saying why the process is exiting.
+ * @param deps - The clock and the exit sequence the scheduled callback acts through; defaults to defaultResponseExitDeps, injectable so a test can drive the
+ * scheduled callback.
  */
 export function scheduleExitAfterResponse({ message }: { message: string }, deps: ResponseExitDeps = defaultResponseExitDeps): void {
 
   deps.clock.schedule(() => {
 
-    if(!beginExit(deps.latch)) {
-
-      return;
-    }
-
-    LOG.info(message);
-
-    void deps.closeBrowser().then(() => { deps.exit(0); }).catch(() => { deps.exit(1); });
+    void deps.runExitSequence({ message });
   }, RESPONSE_FLUSH_DELAY_MS);
 }

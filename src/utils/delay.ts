@@ -65,7 +65,7 @@ export interface BoundOptions {
  * instead of at settlement: on Windows, libuv disposing a still-pending timeout handle during natural exit can race pending socket cleanup and trip the
  * UV_HANDLE_CLOSING assertion in libuv's async.c. Cancelling at settlement disposes the handle while the event loop is still healthy, which sidesteps the race
  * regardless of how soon afterwards the process exits. A bound left pending holds the loop open for at most its own duration, and that never delays exit,
- * because shutdown ends the process explicitly (see app.ts) rather than waiting for the loop to empty.
+ * because shutdown ends the process explicitly (see exitSequence.ts) rather than waiting for the loop to empty.
  *
  * The system clock reads the host's wall clock, so a step in that clock while a bound is pending shifts the bound by the size of the step, once; the next
  * reading corrects it.
