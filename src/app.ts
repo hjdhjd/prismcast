@@ -21,6 +21,7 @@ import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSeq
 import { startPretunePolling, stopPretunePolling } from "./streaming/pretune.ts";
 import { startShowInfoPolling, stopShowInfoPolling } from "./streaming/showInfo.ts";
 import type { CliOverrides } from "./config/index.ts";
+import type { EventEmitter } from "node:events";
 import type { ParsedArgs } from "./index.ts";
 import type { StreamOptions } from "morgan";
 import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
@@ -74,27 +75,49 @@ function stopIdleCleanup(): void {
   }
 }
 
+/* GracefulShutdownDeps is what the signal handlers reach beyond themselves: the emitter they listen on and the exit each signal runs. It is injected as a default
+ * parameter, after the BootServicesDeps precedent, so a test emits each signal on an emitter of its own with a recording exit while production runs
+ * defaultGracefulShutdownDeps. The members carry explicit types, so the exported interface states each port's contract without naming another module's
+ * function type.
+ */
+export interface GracefulShutdownDeps {
+
+  // The emitter the signal handlers are installed on.
+  readonly emitter: Pick<EventEmitter, "on">;
+
+  // The exit sequence each signal runs.
+  readonly runExitSequence: (options: { message: string; relaunch?: boolean }) => Promise<void>;
+}
+
+export const defaultGracefulShutdownDeps: GracefulShutdownDeps = {
+
+  emitter: process,
+  runExitSequence
+};
+
 /**
  * Sets up signal handlers for graceful shutdown. When SIGHUP, SIGINT or SIGTERM is received, the process runs the exit sequence, which closes all active streams,
- * the browser and the HTTP server before exiting, so every resource is released cleanly.
+ * the browser and the HTTP server before exiting, so every resource is released cleanly. The emitter and the exit are ports so a suite reads what each signal
+ * hands the sequence.
+ * @param deps - The emitter the handlers listen on and the exit they run: the process and the exit sequence in production, and stand-ins in a test.
  */
-function setupGracefulShutdown(): void {
+export function setupGracefulShutdown(deps: GracefulShutdownDeps = defaultGracefulShutdownDeps): void {
 
-  const exitOnSignal = async (): Promise<void> => runExitSequence({ message: "Shutting down." });
+  const exitOnSignal = async (): Promise<void> => deps.runExitSequence({ message: "Shutting down." });
 
   // A hangup asks the process to end as surely as an interrupt or a termination does, when the terminal or the session that started PrismCast goes away, and its
   // default action would end the process without this teardown or the exit handler, so it runs the same shutdown.
-  process.on("SIGHUP", (): void => {
+  deps.emitter.on("SIGHUP", (): void => {
 
     void exitOnSignal();
   });
 
-  process.on("SIGINT", (): void => {
+  deps.emitter.on("SIGINT", (): void => {
 
     void exitOnSignal();
   });
 
-  process.on("SIGTERM", (): void => {
+  deps.emitter.on("SIGTERM", (): void => {
 
     void exitOnSignal();
   });
@@ -435,19 +458,17 @@ registerConfigChangeHandler("logging.maxSize", applyLogSizeChanges);
 // The boot's tail.
 
 /**
- * Starts the background services, each on the teardown stack the exit sequence disposes. The boot's tail calls it through its injected steps, so a test records
- * its place in the boot's order without starting a real service.
+ * Starts the background services, each on the teardown stack it is handed, which is the one the exit sequence disposes. The boot owns the stack: it builds it
+ * and hands it to the exit sequence before calling this step, so the sequence holds the stack before any stop lands on it, and this step registers each stop on
+ * the stack it is given. The boot's tail calls it through its injected steps, so a test records its place in the boot's order without starting a real service.
+ * @param backgroundServices - The stack each service's stop is registered on.
  */
-function startBackgroundServices(): void {
+function startBackgroundServices(backgroundServices: AsyncDisposableStack): void {
 
-  // Start the background services and register each one's stop on an AsyncDisposableStack the moment it starts, so the exit sequence can dispose them all
-  // wholesale and a future service cannot be started without also being torn down. These are order-independent background loops/timers, so LIFO disposal order is
-  // immaterial. HDHR is intentionally not a member (the exit sequence tears it down first so its sockets release before the rest), and the precache scheduler stays
-  // off the stack as well: browser launches and saves request its cycles, and the exit sequence stops it separately.
-  const backgroundServices = new AsyncDisposableStack();
-
-  setBackgroundServices(backgroundServices);
-
+  // Start the background services and register each one's stop on the stack the moment it starts, so the exit sequence can dispose them all wholesale and a
+  // future service cannot be started without also being torn down. These are order-independent background loops/timers, so LIFO disposal order is immaterial.
+  // HDHR is intentionally not a member (the exit sequence tears it down first so its sockets release before the rest), and the precache scheduler stays off the
+  // stack as well: browser launches and saves request its cycles, and the exit sequence stops it separately.
   startStalePageCleanup();
   backgroundServices.defer(stopStalePageCleanup);
 
@@ -481,7 +502,7 @@ export interface BootServicesDeps {
   readonly ensureLearnedPrerollVariants: () => Promise<void>;
   readonly isGracefulShutdown: () => boolean;
   readonly listenMainServer: (app: Express) => Promise<Server>;
-  readonly startBackgroundServices: () => void;
+  readonly startBackgroundServices: (backgroundServices: AsyncDisposableStack) => void;
   readonly startHdhrServer: () => Promise<void>;
 }
 
@@ -549,7 +570,11 @@ export async function startBootServices(deps: BootServicesDeps = defaultBootServ
     return;
   }
 
-  deps.startBackgroundServices();
+  // The exit sequence holds the background services' stack before the step that starts them registers a stop on it.
+  const backgroundServices = new AsyncDisposableStack();
+
+  setBackgroundServices(backgroundServices);
+  deps.startBackgroundServices(backgroundServices);
 
   // Build and start Express application.
   try {

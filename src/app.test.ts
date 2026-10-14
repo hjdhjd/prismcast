@@ -3,10 +3,12 @@
  * app.test.ts: Unit tests for the Express application builder module. Almost everything in app.ts is wired into a process-level lifecycle - the HTTP server,
  * the Chrome browser, the file logger, the signal handlers, the polling intervals - so the lifecycle is the first surface, driven only where a unit row can
  * reach it. startServer itself cannot be invoked safely from a unit test (it spawns Chrome, binds the port, registers signal handlers, and calls process.exit
- * on failure), and no automated suite exercises it, because it needs a live Chrome; the signal handlers are registered by a private function inside it, so no
- * row reaches them. startBootServices, the boot's tail, is driven through its injected steps, so each of its shutdown checks is observed at its own boundary
- * with recording stubs standing in for the services, the listener and HDHomeRun, and the exit sequence's close step is driven after such a boot, so the server
- * the boot binds is the one the exit closes. handleStartupFailure, the entry point's catch, is driven through its injected shutdown reader and exit.
+ * on failure), and no automated suite exercises it, because it needs a live Chrome. The signal handlers it installs are driven through setupGracefulShutdown's
+ * ports, an emitter of the row's own and a recording exit, so each signal is read handing the exit sequence its options with no signal reaching the test
+ * process. startBootServices, the boot's tail, is driven through its injected steps, so each of its shutdown checks is observed at its own boundary with
+ * recording stubs standing in for the services, the listener and HDHomeRun, and the exit sequence's close step and disposal are driven after such a boot, so
+ * the server the boot binds is the one the exit closes and the stack the boot hands its background step is the one the exit disposes. handleStartupFailure,
+ * the entry point's catch, is driven through its injected shutdown reader and exit.
  *
  * The HTTP request-logging rules are the second surface tested here. The skip predicates, the per-level decision and the elapsed-time renderer are pure of the
  * Express plumbing - they take a plain record or a request object and return a decision - so every level's rule set is exercised without booting the server.
@@ -19,8 +21,9 @@ import type { IncomingMessage, Server } from "node:http";
 import type { PathLike, Stats } from "node:fs";
 import { TestClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { applyLogSizeChanges, createRequestLogger, defaultBootServicesDeps, defaultStartupFailureDeps, elapsedMillis, handleStartupFailure, skipInErrorsMode,
-  skipInFilteredMode, skipRequestLog, stampRequestStart, startBootServices } from "./app.ts";
+import { applyLogSizeChanges, createRequestLogger, defaultBootServicesDeps, defaultGracefulShutdownDeps, defaultStartupFailureDeps, elapsedMillis, handleStartupFailure,
+  setupGracefulShutdown, skipInErrorsMode, skipInFilteredMode, skipRequestLog, stampRequestStart, startBootServices } from "./app.ts";
+import { closeMainServer, disposeBackgroundServices, runExitSequence } from "./exitSequence.ts";
 import { initializeFileLogger, shutdownFileLogger } from "./utils/fileLogger.ts";
 import { isGracefulShutdown, setGracefulShutdown } from "./browser/index.ts";
 import { promises, statSync, writeFileSync } from "node:fs";
@@ -29,12 +32,12 @@ import type { BootServicesDeps } from "./app.ts";
 import { CONFIG } from "./config/index.ts";
 import type { Config } from "./types/index.ts";
 import type { ConfigChange } from "./config/reactivity.ts";
+import { EventEmitter } from "node:events";
 import type { Express } from "express";
 import { HTTP_LOG_LEVELS } from "./types/index.ts";
 import { LOG } from "./utils/index.ts";
 import assert from "node:assert/strict";
 import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
-import { closeMainServer } from "./exitSequence.ts";
 import { createServer } from "node:http";
 import { ensureLearnedPrerollVariants } from "./streaming/preroll.ts";
 import express from "express";
@@ -127,9 +130,9 @@ describe("startBootServices", () => {
 
         return httpServer;
       },
-      startBackgroundServices: (): void => {
+      startBackgroundServices: (backgroundServices: AsyncDisposableStack): void => {
 
-        steps.push({ name: "background", received: null });
+        steps.push({ name: "background", received: backgroundServices });
       },
       startHdhrServer: async (): Promise<void> => {
 
@@ -159,6 +162,7 @@ describe("startBootServices", () => {
     await startBootServices(boot.deps);
 
     assert.deepEqual(stepNames(boot), [ "background", "build", "listen", "attach", "learned", "hdhr" ], "every step ran once, in order");
+    assert.ok(boot.steps.find((step) => step.name === "background")?.received instanceof AsyncDisposableStack, "the background step received the boot's stack");
     assert.equal(boot.steps.find((step) => step.name === "listen")?.received, boot.app, "the listen received the app the build returned");
     assert.equal(boot.steps.find((step) => step.name === "attach")?.received, boot.httpServer, "the attach received the server the listen returned");
     assert.equal(skipLines(info.mock.calls), 0, "the skip line never logged");
@@ -250,6 +254,32 @@ describe("startBootServices", () => {
 
     assert.equal(close.mock.callCount(), 1, "the exit sequence's close step closed the server the listen step returned");
   });
+
+  test("the stack the boot's tail hands its background step is the one the exit sequence's disposal runs", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    const boot = recordBoot();
+    const stops: string[] = [];
+
+    // The step registers a recorded stop on the stack it is handed, as the real step registers each service's stop, so the disposal runs it only when the stack
+    // the boot handed the exit sequence is the one the step received.
+    const startBackgroundServices = (backgroundServices: AsyncDisposableStack): void => {
+
+      backgroundServices.defer((): void => {
+
+        stops.push("stop");
+      });
+    };
+
+    await startBootServices({ ...boot.deps, startBackgroundServices });
+
+    assert.deepEqual(stops, [], "the registered stop waits for the disposal");
+
+    await disposeBackgroundServices();
+
+    assert.deepEqual(stops, ["stop"], "the exit sequence's disposal ran the stop the background step registered");
+  });
 });
 
 /* The entry point's catch for a failed startup. Each row hands the handler recording stubs for the shutdown reader and the exit, so neither branch reads the
@@ -286,6 +316,34 @@ describe("handleStartupFailure", () => {
   test("the default shutdown reader is the browser module's own", () => {
 
     assert.equal(defaultStartupFailureDeps.isGracefulShutdown, isGracefulShutdown, "the handler reads the state the exit sequence sets");
+  });
+});
+
+/* The signal handlers. The row hands setupGracefulShutdown an emitter of its own and a recording exit, so a signal emitted there reaches the handler and never
+ * the test process, and the real exit sequence never runs.
+ */
+describe("setupGracefulShutdown", () => {
+
+  test("each of SIGHUP, SIGINT and SIGTERM runs the exit sequence once with the shutdown message and no relaunch", (t) => {
+
+    const emitter = new EventEmitter();
+    const recordingExit = t.mock.fn(async (_options: { message: string; relaunch?: boolean }): Promise<void> => { /* Captured via the mock. */ });
+
+    setupGracefulShutdown({ emitter, runExitSequence: recordingExit });
+
+    for(const [ index, signal ] of [ "SIGHUP", "SIGINT", "SIGTERM" ].entries()) {
+
+      emitter.emit(signal);
+
+      assert.equal(recordingExit.mock.callCount(), index + 1, signal + " ran the exit sequence once");
+      assert.deepEqual(recordingExit.mock.calls[index]?.arguments, [{ message: "Shutting down." }], signal + " handed the sequence the shutdown message alone");
+    }
+  });
+
+  test("the default emitter is the process and the default exit is the exit sequence module's own", () => {
+
+    assert.equal(defaultGracefulShutdownDeps.emitter, process, "the handlers listen on the process");
+    assert.equal(defaultGracefulShutdownDeps.runExitSequence, runExitSequence, "each signal runs the exit sequence module's own");
   });
 });
 

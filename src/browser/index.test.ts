@@ -2182,7 +2182,7 @@ describe("decideRestartQuietPeriod", () => {
  *
  * - cleanupStalePages (browser.pages() + page.close()).
  *
- * - executeBrowserRestart (full restart cycle drives closeBrowser + getCurrentBrowser).
+ * - executeBrowserRestart (full restart cycle drives closeBrowserInstance + getCurrentBrowser).
  *
  * - getBrowserPages (browser.pages() against a real session). The window-visibility executor is exercised: its factory takes injected primitives and an
  *   injected page resolver, so windowSync.test.ts drives the whole loop with fakes and only the resolver wired in here needs a real browser.
