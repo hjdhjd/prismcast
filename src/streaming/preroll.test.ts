@@ -2,15 +2,17 @@
  *
  * preroll.test.ts: Unit tests for the preroll compositor and accessor functions in preroll.ts. The pure functions computePrerollWindow, buildPrerollEntries and
  * computeReveal earn full coverage here. The variant-cache readers - getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec,
- * getPrerollMaxDuration, choosePrerollVariant, isPrerollReady, computeProgressiveReveal and generatePrerollPlaylist - are covered here on their no-variant branches,
- * because the variant cache lives for the process and this file needs it empty, which holds because no read generates. Their populated-variant paths,
- * generatePreroll and the scheduler run in the sibling preroll.populated.test.ts, which readies variants through the encoder port with the encoders in
- * preroll.helpers.ts. setupPrerollRoutes is also unit-tested here against an Express stub, covering route registration and the no-variant 404 branch.
+ * getPrerollMaxDuration, choosePrerollVariant, hasAnyPrerollVariant, isPrerollReady, computeProgressiveReveal and generatePrerollPlaylist - are covered here on
+ * their no-variant branches, because the variant cache lives for the process and this file needs it empty, which holds because no read generates. Their
+ * populated-variant paths, generatePreroll and the scheduler run in the sibling preroll.populated.test.ts, which readies variants through the encoder port with
+ * the encoders in preroll.helpers.ts. setupPrerollRoutes is also unit-tested here against an Express stub, covering route registration and the no-variant 404
+ * branch.
  * spawnAndCollect's deadline, collection, exit-code, spawn-failure and external-signal semantics are exercised directly with Node child processes.
  */
 import { LOG, isProcessRunning, pollUntil, waitWithTimeout } from "../utils/index.ts";
 import { buildPrerollEntries, choosePrerollVariant, computePrerollWindow, computeProgressiveReveal, computeReveal, generatePrerollPlaylist, getPrerollMaxDuration,
-  getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec, isPrerollReady, setupPrerollRoutes, spawnAndCollect } from "./preroll.ts";
+  getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant, isPrerollReady, setupPrerollRoutes,
+  spawnAndCollect } from "./preroll.ts";
 import { describe, test } from "node:test";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import type { Express } from "express";
@@ -82,12 +84,20 @@ describe("getPrerollMaxDuration", () => {
 
 describe("choosePrerollVariant", () => {
 
-  test("returns null when no variant has been generated, the answer that sends registration down the blocking path", () => {
+  test("returns null when no variant has been generated", () => {
 
     // The chooser chains: the preferred variant, then its codec's nearest ready variant, then another codec's. With no variant generated, every link finds nothing,
     // and the chooser answers null rather than a variant it cannot serve.
     assert.equal(choosePrerollVariant(H264_KEY), null);
     assert.equal(choosePrerollVariant(HEVC_KEY), null);
+  });
+});
+
+describe("hasAnyPrerollVariant", () => {
+
+  test("answers false when no variant has been generated, the answer that sends registration down the blocking path", () => {
+
+    assert.equal(hasAnyPrerollVariant(), false);
   });
 });
 

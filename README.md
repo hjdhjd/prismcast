@@ -30,7 +30,7 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 - **Plex integration** - Builtin HDHomeRun emulation lets Plex discover PrismCast as a network tuner. Add it as a DVR source in Plex for live TV and recording.
 - **Multiple concurrent streams** - Stream up to 10 channels simultaneously (configurable), perfect for recording multiple shows at once.
 - **Session persistence** - Log in to your TV provider once and Chrome remembers your session across restarts.
-- **Quality presets** - Choose from 480p to 4K presets that set the Chrome viewport dimensions. These presets influence the resolution that services deliver, though Chrome and the service ultimately determine the actual stream quality.
+- **Quality presets** - Choose from 480p to 4K presets that cap the capture resolution. A capture matches the resolution its channel delivers, up to the preset, unless Always Capture at Preset is on. These presets influence the resolution that services deliver, though Chrome and the service ultimately determine the actual stream quality.
 
 ### Web Interface
 - **Real-time dashboard** - Monitor all active streams with live health status, duration, memory usage, and (when recording via Channels DVR) the name of the show being recorded.

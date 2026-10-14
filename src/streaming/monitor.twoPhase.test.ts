@@ -118,8 +118,8 @@ function countMessages(messages: string[], prefix: string): number {
   return messages.filter((message) => message.startsWith(prefix)).length;
 }
 
-/* The deps every row starts from: an unmarked browser, so tab replacement is on the table, and codec answers that DIVERGE from the pending identity's null and
- * false. The divergence is what lets a row tell a fallback that re-derived its codec facts from one that merely left them as it found them. The clock is the
+/* The deps every row starts from: an unmarked browser, so tab replacement is on the table, and an acceleration answer that DIVERGES from the pending identity's
+ * false. The divergence is what lets a row tell a fallback that relabeled its codec facts from one that merely left them as it found them. The clock is the
  * row's own, because the monitor arms its tick and reads every instant through it.
  * @param clock - The clock the row drives.
  * @returns The dependency set.
@@ -130,15 +130,14 @@ function makeDivergentDeps(clock: TestClock): MonitorDeps {
 
     clock,
     getCaptureImpairment: (): null => null,
-    getEffectiveCaptureCodec: (): CaptureCodec => "hevc",
     isCaptureHardwareAccelerated: (): boolean => true,
     syncWindowVisibility: async (): Promise<void> => { syncs++; }
   };
 }
 
 // The mark a browser carries once it can no longer start a capture, and the deps object that reports it. Every replacement decision consults that read, so a
-// frozen mark is what puts a row on a browser where no replacement can start. The codec answers match makeDivergentDeps, so the mark is the only thing that differs
-// from the deps every other row starts from.
+// frozen mark is what puts a row on a browser where no replacement can start. The acceleration answer matches makeDivergentDeps, so the mark is the only thing that
+// differs from the deps every other row starts from.
 const MARK: CaptureImpairment = { reason: "Could not start video source", since: 0 };
 
 /**
@@ -152,7 +151,6 @@ function makeMarkedDeps(clock: TestClock): MonitorDeps {
 
     clock,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => MARK,
-    getEffectiveCaptureCodec: (): CaptureCodec => "hevc",
     isCaptureHardwareAccelerated: (): boolean => true,
     syncWindowVisibility: async (): Promise<void> => { syncs++; }
   };
@@ -443,7 +441,6 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
       clock,
       getCaptureImpairment: (): Nullable<CaptureImpairment> => impairment,
-      getEffectiveCaptureCodec: (): CaptureCodec => "hevc",
       isCaptureHardwareAccelerated: (): boolean => true,
       syncWindowVisibility: async (): Promise<void> => { syncs++; }
     };
@@ -911,22 +908,34 @@ describe("monitorPlaybackHealth: the tick follows the stream's interval", () => 
 
 describe("executeNativeL3Fallback: the relay is released on exactly the exits that hand the stream on", () => {
 
-  test("a successful fallback releases the relay and re-derives the codec facts from the capture decision", async () => {
+  test("a successful fallback releases the relay and labels the identity with the codec the entry carries", async () => {
 
-    /* The success arm. The relay is done - the capture pipeline owns the stream now - so it is stopped, and the identity the handler wrote is refreshed with the
-     * codec facts the capture decision actually produced. Without that refresh the entry keeps the label read off the service's manifest, describing a feed this
-     * stream stopped consuming, for the rest of its life. The injected codec answers diverge from the pending identity's null and false precisely so a fallback
-     * that skipped the refresh cannot pass by coincidence.
+    /* The success arm. The relay is done - the capture pipeline owns the stream now - so it is stopped, and the identity the handler wrote is labeled with the
+     * codec the stream registered with, the one the replacement capture encodes in. Without that label the entry keeps the one read off the service's manifest,
+     * describing a feed this stream stopped consuming, for the rest of its life. The entry's codec diverges from the manifest's label, from the pending identity's
+     * null, and from the baseline the running decision answers on this GPU-less test process, and the injected acceleration answer diverges from the pending
+     * identity's false, so a fallback that skipped the label or read the running decision cannot pass by coincidence.
      */
     const clock = new TestClock();
 
     const relay = makeProxyDouble({ errored: true });
     const swapped = makeSwappedSession();
+    const asked: CaptureCodec[] = [];
 
-    entry = { ...makeEntry(9310), identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
+    entry = { ...makeEntry(9310), codec: "hevc", identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
     registerStream(entry);
 
     const fake = makeFakePage({ clock });
+    const deps: MonitorDeps = {
+
+      ...makeDivergentDeps(clock),
+      isCaptureHardwareAccelerated: (codec: CaptureCodec): boolean => {
+
+        asked.push(codec);
+
+        return true;
+      }
+    };
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-success-1", streamInfo(9310, clock),
       (): void => { /* The breaker is not reached on this arm. */ }, async (): Promise<Nullable<TabReplacementResult>> => {
@@ -935,15 +944,16 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
         entry.identity = { ...makePendingCaptureIdentity(), captureSession: swapped };
 
         return { context: fake.page, page: fake.page };
-      }, makeDivergentDeps(clock));
+      }, deps);
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
     assert.equal(relay.stops(), 1, "the relay is released exactly once");
     assert.equal(entry.identity.mode, "capture", "the stream is capturing");
     assert.equal((entry.identity as { captureSession: unknown }).captureSession, swapped, "on the pipeline the handler installed, untouched by the refresh");
-    assert.equal(entry.identity.captureCodec, "HEVC", "with the codec the capture decision produced, not the manifest label it used to carry");
-    assert.equal((entry.identity as { hardwareAccelerated: boolean }).hardwareAccelerated, true, "and the acceleration the capture decision produced");
+    assert.equal(entry.identity.captureCodec, "HEVC", "with the codec the entry carries, not the manifest label it used to carry");
+    assert.equal((entry.identity as { hardwareAccelerated: boolean }).hardwareAccelerated, true, "and the acceleration answer for that codec");
+    assert.deepEqual(asked, ["hevc"], "the acceleration was asked once, for the entry's codec");
   });
 
   test("a failed fallback keeps the relay running and hands back the very identity it was holding", async (t) => {

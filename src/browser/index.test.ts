@@ -689,19 +689,20 @@ describe("buildLaunchOptions", () => {
 
 describe("emulateCaptureSurface", () => {
 
-  test("declares the preset's dimensions at the pixel density the page reports", async () => {
+  // The surface the rows hand the declaration: a fitted size that is no preset's, so a declaration that read the preset instead of its parameter cannot match it.
+  const FITTED_SURFACE = { height: 576, width: 1024 };
+
+  test("declares the surface it is given at the pixel density the page reports", async () => {
 
     /* The row that tells a real read apart from a hardcoded declaration: the page reports a density of 2, so the override has to carry 2 - an implementation
-     * declaring NATIVE_DENSITY, or any literal, fails here - at exactly the configured preset's dimensions, and the caller gets those same dimensions back to
-     * constrain capture with.
+     * declaring NATIVE_DENSITY, or any literal, fails here - at exactly the dimensions the caller passed, and the caller gets those same dimensions back.
      */
     const { declared, page } = makeCapturePage(async (): Promise<number> => 2);
-    const viewport = getPresetViewport(CONFIG);
 
-    const surface = await emulateCaptureSurface(page);
+    const surface = await emulateCaptureSurface(page, FITTED_SURFACE);
 
-    assert.deepEqual(declared, [{ deviceScaleFactor: 2, height: viewport.height, width: viewport.width }], "one override, at the preset size and the reported density");
-    assert.deepEqual(surface, { height: viewport.height, width: viewport.width }, "the declared dimensions come back for the capture constraints");
+    assert.deepEqual(declared, [{ deviceScaleFactor: 2, ...FITTED_SURFACE }], "one override, at the surface passed and the reported density");
+    assert.deepEqual(surface, FITTED_SURFACE, "the declared dimensions come back to the caller");
   });
 
   test("declares a fractional density exactly as the page reported it", async () => {
@@ -710,7 +711,7 @@ describe("emulateCaptureSurface", () => {
     // declare a density the display does not have, which is the disagreement the explicit declaration exists to prevent.
     const { declared, page } = makeCapturePage(async (): Promise<number> => 1.5);
 
-    await emulateCaptureSurface(page);
+    await emulateCaptureSurface(page, FITTED_SURFACE);
 
     assert.equal(declared[0]?.deviceScaleFactor, 1.5, "1.5 is declared unchanged");
   });
@@ -724,12 +725,11 @@ describe("emulateCaptureSurface", () => {
        */
       const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
       const { declared, page } = makeCapturePage(async (): Promise<number> => unusable.reported);
-      const viewport = getPresetViewport(CONFIG);
 
-      const surface = await emulateCaptureSurface(page);
+      const surface = await emulateCaptureSurface(page, FITTED_SURFACE);
 
-      assert.deepEqual(declared, [{ deviceScaleFactor: 1, height: viewport.height, width: viewport.width }], "the fallback still declares an explicit density");
-      assert.deepEqual(surface, { height: viewport.height, width: viewport.width }, "the returned dimensions are the ones declared");
+      assert.deepEqual(declared, [{ deviceScaleFactor: 1, ...FITTED_SURFACE }], "the fallback still declares an explicit density");
+      assert.deepEqual(surface, FITTED_SURFACE, "the returned dimensions are the ones declared");
       assert.equal(warn.mock.callCount(), 1, "exactly one warning covers the fallback");
 
       const args = warn.mock.calls[0]?.arguments ?? [];
@@ -745,7 +745,7 @@ describe("emulateCaptureSurface", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const { page } = makeCapturePage(async (): Promise<number> => 2);
 
-    await emulateCaptureSurface(page);
+    await emulateCaptureSurface(page, FITTED_SURFACE);
 
     assert.equal(warn.mock.callCount(), 0, "a usable reading needs no warning");
   });
@@ -757,7 +757,7 @@ describe("emulateCaptureSurface", () => {
     const failure = new Error("The page went away mid-read.");
     const { declared, page } = makeCapturePage(async (): Promise<number> => { throw failure; });
 
-    await assert.rejects(emulateCaptureSurface(page), (error: Error): boolean => error === failure, "the read's failure reaches the caller");
+    await assert.rejects(emulateCaptureSurface(page, FITTED_SURFACE), (error: Error): boolean => error === failure, "the read's failure reaches the caller");
     assert.equal(declared.length, 0, "no override is declared when the density is unknown");
   });
 
@@ -768,7 +768,7 @@ describe("emulateCaptureSurface", () => {
      */
     const { promise, resolve } = Promise.withResolvers<number>();
     const { declared, page } = makeCapturePage(() => promise);
-    const pending = emulateCaptureSurface(page);
+    const pending = emulateCaptureSurface(page, FITTED_SURFACE);
 
     await immediate();
 
@@ -781,10 +781,10 @@ describe("emulateCaptureSurface", () => {
     assert.deepEqual(declared.map((viewport) => viewport.deviceScaleFactor), [2], "the declaration lands exactly once, after the read resolved, at the density read");
   });
 
-  test("derives the declared dimensions from a non-default preset rather than a fixed pair", async () => {
+  test("declares the surface it is given whatever preset the running configuration holds", async () => {
 
-    /* The configured default preset and the getter's own fallback resolve to the same dimensions, so those numbers alone cannot tell a config-driven declaration
-     * from a hardcoded one. Configuring 4K moves the expected dimensions away from both and makes the distinction observable.
+    /* A capture page declares the stream's own surface, which the stream decided when it registered, so a preset saved since then must not reach the page.
+     * Configuring 4K puts a preset in the running configuration that differs from the surface passed, and the declaration still carries the surface passed.
      */
     const originalPreset = CONFIG.streaming.qualityPreset;
 
@@ -794,10 +794,10 @@ describe("emulateCaptureSurface", () => {
 
       const { declared, page } = makeCapturePage(async (): Promise<number> => 2);
 
-      const surface = await emulateCaptureSurface(page);
+      const surface = await emulateCaptureSurface(page, FITTED_SURFACE);
 
-      assert.deepEqual(declared, [{ deviceScaleFactor: 2, height: 2160, width: 3840 }], "the 4K preset is declared at the reported density");
-      assert.deepEqual(surface, { height: 2160, width: 3840 }, "the returned dimensions follow the preset");
+      assert.deepEqual(declared, [{ deviceScaleFactor: 2, ...FITTED_SURFACE }], "the surface passed is declared, not the running 4K preset");
+      assert.deepEqual(surface, FITTED_SURFACE, "the returned dimensions are the surface passed");
     } finally {
 
       CONFIG.streaming.qualityPreset = originalPreset;

@@ -17,12 +17,12 @@
  */
 import type { Browser, Page } from "puppeteer-core";
 import type { CaptureProbeOutcome, CreatePageWithCaptureDeps } from "./setup.ts";
+import type { Nullable, PixelSize } from "../types/index.ts";
 import { beforeEach, describe, test } from "node:test";
 import { BrowserCaptureImpairedError } from "../browser/index.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { FFmpegProcess } from "../utils/index.ts";
-import type { Nullable } from "../types/index.ts";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
@@ -97,7 +97,7 @@ const deps: CreatePageWithCaptureDeps = {
 
     return verdictAnswer();
   },
-  emulateCaptureSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+  emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
   getCurrentBrowser: async (): Promise<Browser> => {
 
     browserCalls++;
@@ -132,8 +132,8 @@ const deps: CreatePageWithCaptureDeps = {
  */
 function makeOptions(): Parameters<typeof createPageWithCapture>[0] {
 
-  return { profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(), skipManifestInterception: true, streamId: "refusal-test",
-    url: "https://static.example/page" };
+  return { codec: "h264", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(), skipManifestInterception: true, streamId: "refusal-test",
+    surface: { height: 1080, width: 1920 }, url: "https://static.example/page" };
 }
 
 /**

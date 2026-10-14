@@ -14,10 +14,13 @@
 import type { NativeProxy, NativeProxyStats } from "../native/proxy.ts";
 import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
 import { createHLSState, getNextStreamId, makePendingCaptureIdentity } from "./registry.ts";
+import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
+import { DEFAULTS } from "../config/userConfig.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { Nullable } from "../types/index.ts";
 import { declareKeysOf } from "../testing.helpers.ts";
 import { generateStreamId } from "./setup.ts";
+import { getPresetViewport } from "../config/presets.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 
 /**
@@ -34,6 +37,7 @@ export const STREAM_REGISTRY_ENTRY_KEYS = declareKeysOf<StreamRegistryEntry>()([
 
   "channelName",
   "clientAddress",
+  "codec",
   "hls",
   "id",
   "identity",
@@ -47,6 +51,7 @@ export const STREAM_REGISTRY_ENTRY_KEYS = declareKeysOf<StreamRegistryEntry>()([
   "settings",
   "startTime",
   "streamIdStr",
+  "surface",
   "url"
 ] as const);
 
@@ -83,9 +88,9 @@ export function makeNativeIdentity(overrides: Partial<NativeStreamIdentity> = {}
 
 /**
  * Constructs a StreamRegistryEntry with sensible defaults for tests. Defaults are deliberately neutral - empty/null/zero for every nullable field, a fresh
- * HLSState, a fresh id from getNextStreamId, a stable test URL, the pending capture identity a real stream is born with, and the snapshot of the default
- * settings. A test that wants native mode overrides the identity whole, exactly as production does. Tests override the subset of fields their scenario cares
- * about via the overrides parameter.
+ * HLSState, a fresh id from getNextStreamId, a stable test URL, the pending capture identity a real stream is born with, the snapshot of the default
+ * settings, the default preset's surface with reason preset, and the baseline codec. A test that wants native mode overrides the identity whole, exactly as
+ * production does. Tests override the subset of fields their scenario cares about via the overrides parameter.
  *
  * The id default comes from getNextStreamId() so registry-keyed assertions stay deterministic relative to the order of registry usage in a test file: every
  * call returns a unique id. Tests that need a specific id should set it explicitly via overrides.id.
@@ -108,6 +113,7 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
 
     channelName,
     clientAddress: null,
+    codec: CAPTURE_BASELINE_CODEC,
     hls: createHLSState(),
     id,
     identity: makePendingCaptureIdentity(),
@@ -121,6 +127,7 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
     settings: makeStreamSettings(),
     startTime: Date.now(),
     streamIdStr,
+    surface: { ...getPresetViewport(DEFAULTS), reason: "preset" },
     url,
     ...overrides
   };

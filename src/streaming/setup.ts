@@ -6,15 +6,15 @@ import type { Browser, Frame, Page } from "puppeteer-core";
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, acquireCaptureStream,
   emulateCaptureSurface, emulateLayoutSurface, getBrowserInstance, getCaptureImpairment, getCurrentBrowser, installActivationHeal, noteBrowserCaptureImpaired,
   reaffirmCaptureSurface, registerManagedPage, setCaptureProbe, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
-import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSelectionProfile } from "../types/index.ts";
+import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSelectionProfile } from "../types/index.ts";
 import { CaptureAbandonedError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
+import type { CaptureCodec, Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController,
   resolveFFmpegPath, retryOperation, runWithStreamContext, spawnFFmpeg, startTimer, timeoutSignal, toError, waitWithTimeout } from "../utils/index.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
-import type { Nullable, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import { getAuthDomainForChannel, getServiceDisplayName, resolveServiceKey } from "../config/services.ts";
 import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
@@ -217,6 +217,9 @@ export interface StreamSetupOptions {
   // Whether to click an element to start playback. Only used for ad-hoc streams. For predefined channels, this comes from the profile definition.
   clickToPlay?: boolean;
 
+  // The stream's capture codec, as its pending registry entry carries it.
+  codec: CaptureCodec;
+
   // The pending registry entry's numeric id, so the abort controller, health monitor, and other internal state reference the stream the registry holds.
   numericStreamId: number;
 
@@ -242,6 +245,9 @@ export interface StreamSetupOptions {
 
   // The pending registry entry's string id, for log correlation.
   streamId: string;
+
+  // The stream's capture surface, as its pending registry entry carries it.
+  surface: PixelSize;
 
   // The URL to stream. Required.
   url: string;
@@ -352,6 +358,10 @@ export function withSignInGuidance(userMessage: string, channelKey: Nullable<str
  */
 export interface CreatePageWithCaptureOptions {
 
+  // The stream's capture codec, the decision its registry entry carries. The capture's MIME type is this codec's, so every capture a stream establishes, its tab
+  // replacements included, encodes in the codec the stream started with.
+  codec: CaptureCodec;
+
   // Comment to embed in FFmpeg output metadata (channel name or domain).
   comment?: string;
 
@@ -381,6 +391,10 @@ export interface CreatePageWithCaptureOptions {
 
   // The stream ID string for logging (e.g., "cnn-5jecl6").
   streamId: string;
+
+  // The stream's capture surface, the one its registry entry carries. The page is emulated at it and the encoder constraints are held to it, so every capture a
+  // stream establishes, its tab replacements included, renders at the surface the stream started with.
+  surface: PixelSize;
 
   // When true, this establishment is replacing the page of a stream that is already running rather than starting a new one. It gates manifest interception: a
   // replacement has nothing to adjudicate, because the channel was verified on the tune that first established the stream.
@@ -605,7 +619,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<CreatePageWithCaptureResult> {
 
   const captureElapsed = startTimer();
-  const { comment, onFFmpegError, profile, settings, streamId, url } = options;
+  const { codec, comment, onFFmpegError, profile, settings, streamId, surface, url } = options;
 
   // Acquire every resource on a DisposableStack so that any throw - in capture initialization, navigation, or playback setup - disposes them structurally as the
   // function unwinds, in last-acquired-first order (capture session before page, so the capture stream is destroyed and STOP_RECORDING fires while the browser is
@@ -626,10 +640,10 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   registerManagedPage(page, { inFlight: true });
   resources.adopt(page, disposePage);
 
-  // Emulate the capture surface before anything else touches the page and well before capture acquires it: the dimensions the encoder is held to and the pixel
-  // density the compositor rasters at are both settled here, on a page nothing has overridden yet, and a failure unwinds through the DisposableStack exactly as
-  // every later step does.
-  const surface = await deps.emulateCaptureSurface(page);
+  // Emulate the stream's capture surface before anything else touches the page and well before capture acquires it: the dimensions the encoder is held to and the
+  // pixel density the compositor rasters at are both settled here, on a page nothing has overridden yet, and a failure unwinds through the DisposableStack exactly
+  // as every later step does.
+  await deps.emulateCaptureSurface(page, surface);
 
   await page.setBypassCSP(true);
 
@@ -641,8 +655,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   // whichever way this tab becomes the selected one, the capture's composition moves back to the emulated surface about a second later.
   await deps.installActivationHeal(page);
 
-  // The capture's Matroska MIME type carries the codec decision, which is the codec module's: it weighs the user's allowlist against the GPU's hardware encoders.
-  const captureMimeType = getCaptureMimeType();
+  // The capture's Matroska MIME type carries the stream's codec, the decision its registry entry took once, when it registered, so a replacement capture encodes in
+  // the codec the stream started with.
+  const captureMimeType = getCaptureMimeType(codec);
 
   // Resolve the FFmpeg binary path up front, before the raw capture stream is acquired below. resolveFFmpegPath is a memoized resolver that can sticky-reject; if its
   // await sat between acquiring the raw capture stream and wrapping it in a CaptureSession, a rejection would strand the stream undestroyed (STOP_RECORDING never
@@ -665,8 +680,8 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
       video: true,
       videoBitsPerSecond: settings.videoBitsPerSecond,
 
-      /* The dimension bounds hold the track to exactly the surface emulateCaptureSurface declared on this page, rather than to a second read of the configured
-       * preset, so a preset saved mid-establishment cannot leave the encoder constrained to dimensions the page was never emulated at.
+      /* The dimension bounds hold the track to exactly the surface emulateCaptureSurface declared on this page, the one the stream carries, so the encoder is
+       * constrained to the dimensions the page was emulated at, on its first capture and on every tab replacement alike.
        *
        * Both frame-rate bounds hold the stream's frame rate, so the track is held to exactly the rate the stream started with, on its first capture and on every
        * tab replacement alike. The configuration load keeps that rate inside the range the setting's metadata declares, 60 being the live-TV ceiling and 30 the
@@ -1239,8 +1254,8 @@ export async function adjudicateChannelSelection(handle: ManifestInterceptorHand
 export async function setupStream(options: StreamSetupOptions, onCircuitBreak: () => void,
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<StreamSetupResult> {
 
-  const { channel, channelName, channelSelector, clickSelector, clickToPlay, numericStreamId, onTabReplacementFactory, probeIdentity, profileOverride, settings,
-    staticCapture, streamId, url } = options;
+  const { channel, channelName, channelSelector, clickSelector, clickToPlay, codec, numericStreamId, onTabReplacementFactory, probeIdentity, profileOverride,
+    settings, staticCapture, streamId, surface, url } = options;
 
   // The stream's start instant is its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
   // registry holds.
@@ -1382,6 +1397,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
 
       const attemptOptions: CreatePageWithCaptureOptions = {
 
+        codec,
         comment: metadataComment,
         onFFmpegError: onCircuitBreak,
         persistResolution,
@@ -1389,6 +1405,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
         settings,
         skipManifestInterception: skipInterception,
         streamId,
+        surface,
         url
       };
 
@@ -1815,10 +1832,10 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
       }
     };
 
-    // Use the same capture MIME type and surface as the runtime. The stale state error occurs at the tabCapture API level before encoding matters, so matching
-    // those runtime constraints ensures the probe exercises a representative acquisition. The constraints are held to the dimensions the declaration above
-    // returned, so the probe holds its track to the surface the page actually carries rather than to a second read of the preset.
-    const captureMimeType = getCaptureMimeType();
+    // The probe acquires at the baseline codec's MIME type, whatever the codec allowlist says. The stale state error occurs at the tabCapture API level, so an
+    // acquisition fails or succeeds before encoding matters, and the probe is no stream with a codec decision of its own. The constraints are held to the
+    // dimensions the declaration above returned, so the probe holds its track to the surface the page actually carries rather than to a second read of the preset.
+    const captureMimeType = getCaptureMimeType(CAPTURE_BASELINE_CODEC);
 
     const streamOptions: CaptureStreamOptions = {
 

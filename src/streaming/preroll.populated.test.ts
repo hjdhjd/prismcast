@@ -16,7 +16,7 @@
 import { LOG, formatResolution } from "../utils/index.ts";
 import { SYNTHETIC_FFMPEG_PATH, makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder, syntheticInitSegment } from "./preroll.helpers.ts";
 import { buildPrerollEntries, buildPrerollInitUri, choosePrerollVariant, computeProgressiveReveal, ensurePrerollVariant, generatePreroll, generatePrerollPlaylist,
-  getPrerollMaxDuration, getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec, isPrerollReady, presetPrerollKey,
+  getPrerollMaxDuration, getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant, isPrerollReady, presetPrerollKey,
   setupPrerollRoutes } from "./preroll.ts";
 import { describe, test } from "node:test";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
@@ -148,6 +148,21 @@ describe("generatePreroll and the populated variant", () => {
     await generatePreroll(encoder);
 
     assert.equal(encoder.runs.length, 1, "a second boot finds the variant ready and encodes nothing");
+  });
+
+  test("with one variant ready, hasAnyPrerollVariant admits a registration and the chooser finds a variant for every codec and surface", () => {
+
+    /* The registration path is admitted on any ready variant and chooses its own afterward, so the chooser has to answer for whatever surface and codec the
+     * entry carries. The complete-encode row left the baseline's preset-sized variant as the only one ready, the narrowest set a registration can be admitted
+     * on, and every preferred key read here - each codec, at surfaces below, at and above the preset - finds that variant rather than null.
+     */
+    const ready = presetPrerollKey("h264");
+    const preferred: PrerollVariantKey[] = [ { codec: "h264", height: 480, width: 854 }, { codec: "h264", height: 2160, width: 3840 }, { ...ready, codec: "hevc" },
+      { codec: "hevc", height: 576, width: 1024 }, { codec: "hevc", height: 1440, width: 2560 } ];
+
+    assert.equal(hasAnyPrerollVariant(), true, "a ready variant admits a registration");
+    assert.ok(preferred.every((key) => !isPrerollReady(key)), "precondition: none of the preferred keys is itself ready");
+    assert.deepEqual(preferred.map((key) => choosePrerollVariant(key)), preferred.map(() => ready), "every preferred key finds the one ready variant");
   });
 
   test("the progressive playlist and the routes serve the stored variant", () => {

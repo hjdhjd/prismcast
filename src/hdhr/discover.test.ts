@@ -10,13 +10,13 @@
 import type { AddressInfo, Server } from "node:net";
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { after, before, describe, test } from "node:test";
+import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
 import type { ConfigStore } from "../config/index.ts";
 import { SEEDED_DEVICE_ID } from "../config/index.helpers.ts";
 import assert from "node:assert/strict";
 import express from "express";
 import { firstOf } from "../testing.helpers.ts";
-import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { setupHdhrEndpoints } from "./discover.ts";
 
 // makeServer spins up an Express app on an OS-assigned port (0 = let the kernel pick), wires the HDHR endpoints, and returns the server with its bound port.
@@ -393,6 +393,32 @@ describe("setupHdhrEndpoints - GET /status.json", () => {
     } finally {
 
       unregisterStream(entry.id);
+    }
+  });
+
+  test("an active capture stream carries its capture surface under PrismCast's own key, and a native stream carries none", async () => {
+
+    // The surface is the one the stream's entry carries, a fitted size no preset has, so a key read off the preset could not produce it. The native entry
+    // encodes nothing locally, so its slot sends no surface at all rather than an empty value.
+    const capture = makeRegistryEntry({ id: 1000010, info: { lastPlaylistRequest: 0, storeKey: "capture-surface-key" },
+      surface: { height: 576, reason: "fitted", width: 1024 } });
+    const native = makeRegistryEntry({ id: 1000011, identity: makeNativeIdentity(), info: { lastPlaylistRequest: 0, storeKey: "native-surface-key" } });
+
+    registerStream(capture);
+    registerStream(native);
+
+    try {
+
+      const res = await fetch(urlFor("/status.json"));
+      const body = await res.json() as Record<string, unknown>[];
+
+      assert.equal(body[0]?.["CaptureSurface"], "1024x576", "the capture slot names the surface its stream encodes at");
+      assert.equal(body[1]?.["Resource"], "tuner1", "precondition: the native stream holds the second slot");
+      assert.equal(body[1]["CaptureSurface"], undefined, "the native slot sends no capture surface");
+    } finally {
+
+      unregisterStream(capture.id);
+      unregisterStream(native.id);
     }
   });
 

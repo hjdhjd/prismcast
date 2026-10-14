@@ -30,6 +30,7 @@
  * shared resolution labels.
  */
 import { RESOLUTION_LABELS, serializeAttrs } from "../../../utils/index.ts";
+import type { CaptureSurfaceReason } from "../../../config/captureSurface.ts";
 import type { RenderedSystemStatus } from "../../../streaming/statusEmitter.ts";
 import { generateBadge } from "../../components.ts";
 
@@ -41,6 +42,7 @@ export interface StreamSummary {
 
   readonly captureCodec?: string;
   readonly captureResolution?: string;
+  readonly captureSurfaceReason?: string;
   readonly channel?: string | null;
   readonly clientCount: number;
   readonly clients: readonly { readonly count: number; readonly type: string }[];
@@ -181,6 +183,17 @@ const healthLabels: Record<string, string> = {
   stalled: "Stalled"
 };
 
+/* Capture-surface reason labels for the detail row's capture suffix. The literal is checked against the reason union, so the compiler requires a label for every
+ * reason a surface can carry, and the binding is a string record because the reason crosses the wire as a string the renderer indexes with a fallback. The
+ * forced reason reads as the capture-at-preset setting's own label, so the operator sees the setting that keeps the capture there.
+ */
+const captureSurfaceReasonLabels: Record<string, string> = {
+
+  fitted: "fitted to the source",
+  forced: "capture at preset",
+  preset: "preset"
+} satisfies Record<CaptureSurfaceReason, string>;
+
 // Client-type display labels for the detail row's client breakdown. Hoisted to module scope so formatClients does not reallocate the map on every render.
 const clientTypeLabels: Record<string, string> = {
 
@@ -212,6 +225,7 @@ const rowTints: Record<string, string> = {
  */
 export const HANDLER_CONSTANTS: readonly { readonly name: string; readonly value: unknown }[] = [
 
+  { name: "captureSurfaceReasonLabels", value: captureSurfaceReasonLabels },
   { name: "clientTypeLabels", value: clientTypeLabels },
   { name: "healthColorVars", value: healthColorVars },
   { name: "healthLabels", value: healthLabels },
@@ -456,8 +470,8 @@ function renderHealthCellContent(s: StreamSummary): string {
 }
 
 /* Detail panel codec line: "{Codec} ({Mode}){suffix}". A native stream's suffix carries the variant's bandwidth and resolution; a capture stream's carries the
- * page video's own resolution beside the size capture encodes at, so an operator can see a 720p source being captured at 1080p. Hardware-accelerated codecs prefix
- * the lightning bolt; native HLS without a captureCodec fills "Native HLS" instead.
+ * page video's own resolution beside the size capture encodes at and why it has that size, so an operator can see a 720p source being captured at 720p because
+ * the capture was fitted to it. Hardware-accelerated codecs prefix the lightning bolt; native HLS without a captureCodec fills "Native HLS" instead.
  */
 function renderDetailCodec(s: StreamSummary): string {
 
@@ -496,11 +510,15 @@ function renderDetailCodec(s: StreamSummary): string {
     }
   }
 
-  // A capture stream reports the source it is reading beside the surface it encodes to. The capture half is conditional because the pair is only worth showing
-  // once the source half is known, and the source half is what the monitor fills in on its first reading with real dimensions.
+  // A capture stream reports the source it is reading beside the surface it encodes to, and the reason the surface has its size when the status carries one. The
+  // capture half is conditional because the pair is only worth showing once the source half is known, and the source half is what the monitor fills in on its
+  // first reading with real dimensions. A reason with no label falls back to its escaped raw string, as an unlabeled resolution does.
   if((s.streamingMode !== "native") && s.sourceResolution) {
 
-    qualitySuffix = " - " + labelFor(s.sourceResolution) + " source" + (s.captureResolution ? (", " + labelFor(s.captureResolution) + " capture") : "");
+    const reasonLabel = s.captureSurfaceReason ? (captureSurfaceReasonLabels[s.captureSurfaceReason] ?? escapeHtml(s.captureSurfaceReason)) : null;
+    const captureHalf = s.captureResolution ? (", " + labelFor(s.captureResolution) + " capture" + (reasonLabel ? (" (" + reasonLabel + ")") : "")) : "";
+
+    qualitySuffix = " - " + labelFor(s.sourceResolution) + " source" + captureHalf;
   }
 
   return "<strong>Codec:</strong> " + codecLabel + " (" + modeLabel + ")" + qualitySuffix;

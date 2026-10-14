@@ -20,10 +20,12 @@ import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import type { FFmpegProcess } from "../utils/index.ts";
 import type { OpenSharedWindowTabContext } from "../browser/tabSelection.ts";
 import { PassThrough } from "node:stream";
+import type { PixelSize } from "../types/index.ts";
 import type { StartOverlayHandlingOptions } from "../browser/consent.ts";
 import assert from "node:assert/strict";
 import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createPageWithCapture } from "./setup.ts";
+import { getCaptureMimeType } from "./codec.ts";
 import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
@@ -46,8 +48,12 @@ let depsCalls: string[] = [];
 let syncPages: (Page | undefined)[] = [];
 
 // The page each capture-surface emulation received, in call order, so the assertion can check the density step landed on the very page the establishment went on to
-// capture rather than on some other page.
+// capture rather than on some other page, and the surface each emulation was handed, so a row can read that the page is declared at the stream's surface.
 let surfacePages: Page[] = [];
+let declaredSurfaces: PixelSize[] = [];
+
+// The capture surface the rows that do not measure it establish at.
+const SURFACE: PixelSize = { height: 1080, width: 1920 };
 
 // The page each activation-hook install and each surface re-affirmation received, in call order, so the assertion can check both landed on the establishment's own page.
 let healPages: Page[] = [];
@@ -86,7 +92,7 @@ function makeStubPage(): Page {
  * on the browser fails loudly (no Chrome), openSharedWindowTab records the context it was asked for and returns the recording stub page, acquireCaptureStream
  * records the options it was asked for and yields a real PassThrough so the real createCaptureSession has a stream to own (no extension protocol),
  * startOverlayHandling records each poll's phase and abort signal in place of a live poll, syncWindowVisibility records the window passes in place of CDP
- * traffic, emulateCaptureSurface records the density step and answers with a fixed surface so the capture constraints it feeds stay total, and
+ * traffic, emulateCaptureSurface records the density step and the surface it was handed and answers with that surface, and
  * installActivationHeal and reaffirmCaptureSurface record the activation heal and the surface re-affirmation rather than performing them. createPageWithCapture
  * defaults every one of these to the real functions; substituting them here is what keeps the call off a live browser, and recording the acquisition alongside the
  * rest is what makes their order observable.
@@ -104,12 +110,13 @@ const deps: CreatePageWithCaptureDeps = {
 
   // The acquisition these rows record always succeeds, so no verdict is ever asked for; the stub answers with none.
   awaitCaptureVerdict: async (): Promise<null> => null,
-  emulateCaptureSurface: async (page: Page): Promise<{ height: number; width: number }> => {
+  emulateCaptureSurface: async (page: Page, surface: PixelSize): Promise<PixelSize> => {
 
     depsCalls.push("emulateCaptureSurface");
     surfacePages.push(page);
+    declaredSurfaces.push(surface);
 
-    return { height: 1080, width: 1920 };
+    return surface;
   },
   getCurrentBrowser: async (): Promise<Browser> => ({
 
@@ -148,6 +155,7 @@ const deps: CreatePageWithCaptureDeps = {
 beforeEach(() => {
 
   acquiredOptions = [];
+  declaredSurfaces = [];
   depsCalls = [];
   healPages = [];
   openContexts = [];
@@ -168,8 +176,8 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
      */
     const profile = makeProfile({ staticCapture: true });
 
-    const result = await createPageWithCapture(
-      { profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "static-test", url: "https://static.example/page" }, deps);
+    const result = await createPageWithCapture({ codec: "h264", profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "static-test",
+      surface: SURFACE, url: "https://static.example/page" }, deps);
 
     // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
     result.captureSession.dispose();
@@ -194,8 +202,8 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
     // all: a failure before it would also leave the static poll unlaunched, and would satisfy the last assertion for the wrong reason.
     const profile = makeProfile({ staticCapture: false });
 
-    await assert.rejects(createPageWithCapture({ profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "tune-test",
-      url: "https://tune.example/live" }, deps), (error: unknown): boolean => error instanceof Error, "the tune path fails against the stub page");
+    await assert.rejects(createPageWithCapture({ codec: "h264", profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "tune-test",
+      surface: SURFACE, url: "https://tune.example/live" }, deps), (error: unknown): boolean => error instanceof Error, "the tune path fails against the stub page");
 
     assert.deepEqual(pageGotos, ["https://tune.example/live"], "the tune path reached its navigation of the requested URL");
     assert.equal(overlayCalls.filter((call) => call.phase === "staticCapture").length, 0, "no staticCapture poll runs for a non-static profile");
@@ -208,7 +216,7 @@ describe("createPageWithCapture - window visibility ordering", () => {
 
     /* Tab capture consumes the compositor's output for the shared window, and that output is only composed for capture to read while the window is presented - so
      * the sync has to land before the acquisition, never alongside or after it. The capture surface is emulated in the same window, between the two: the page has to
-     * carry the preset's dimensions and the display's density before capture acquires it, or the track is acquired against a surface nobody declared. The recorded
+     * carry the stream's surface and the display's density before capture acquires it, or the track is acquired against a surface nobody declared. The recorded
      * call order is the assertion: moving either step below capture acquisition reorders these entries and fails here. The closing entry is the pass that ends the
      * establishment, which carries the page it just built so the executor can use that tab's CDP session rather than hunting for an open page.
      *
@@ -219,8 +227,8 @@ describe("createPageWithCapture - window visibility ordering", () => {
      */
     const profile = makeProfile({ staticCapture: true });
 
-    const result = await createPageWithCapture(
-      { profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "order-test", url: "https://static.example/page" }, deps);
+    const result = await createPageWithCapture({ codec: "h264", profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "order-test",
+      surface: SURFACE, url: "https://static.example/page" }, deps);
 
     // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
     result.captureSession.dispose();
@@ -257,8 +265,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true, streamId: "frame-rate-test",
-        url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ codec: "h264", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
+        streamId: "frame-rate-test", surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -289,8 +297,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true, streamId: "rates-test",
-        url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ codec: "h264", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
+        streamId: "rates-test", surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -307,6 +315,40 @@ describe("createPageWithCapture - the stream's capture settings", () => {
       CONFIG.streaming.audioBitsPerSecond = original.audio;
       CONFIG.streaming.frameRate = original.frameRate;
       CONFIG.streaming.videoBitsPerSecond = original.video;
+    }
+  });
+
+  test("declares the stream's surface, holds the track to it, and acquires at the stream's codec while the running configuration holds others", async () => {
+
+    /* The surface and the codec are the stream's own, decided when it registered, so a capture - its first or a tab replacement's - is declared, constrained and
+     * encoded at them. The surface is a fitted size no preset has and the running preset is 4K, the codec is hevc while the allowlist holds the baseline alone,
+     * so a declaration, a bound or a MIME type that read the running configuration differs from the stream's.
+     */
+    const surface: PixelSize = { height: 576, width: 1024 };
+    const original = { codecs: CONFIG.streaming.captureCodecs, preset: CONFIG.streaming.qualityPreset };
+
+    CONFIG.streaming.captureCodecs = ["h264"];
+    CONFIG.streaming.qualityPreset = "4k";
+
+    try {
+
+      const result = await createPageWithCapture({ codec: "hevc", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(),
+        skipManifestInterception: true, streamId: "surface-test", surface, url: "https://static.example/page" }, deps);
+
+      // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
+      result.captureSession.dispose();
+
+      const options = acquiredOptions[0];
+
+      assert.deepEqual(declaredSurfaces, [surface], "the page is declared once, at the stream's surface");
+      assert.ok(options, "the acquisition received its options");
+      assert.equal(options.mimeType, getCaptureMimeType("hevc"), "the capture is acquired at the stream's codec");
+      assert.deepEqual([ options.videoConstraints.mandatory.minWidth, options.videoConstraints.mandatory.maxWidth ], [ 1024, 1024 ], "the width is held to the surface");
+      assert.deepEqual([ options.videoConstraints.mandatory.minHeight, options.videoConstraints.mandatory.maxHeight ], [ 576, 576 ], "and so is the height");
+    } finally {
+
+      CONFIG.streaming.captureCodecs = original.codecs;
+      CONFIG.streaming.qualityPreset = original.preset;
     }
   });
 });

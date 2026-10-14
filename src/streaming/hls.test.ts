@@ -1,22 +1,24 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * hls.test.ts: Unit tests for the HLS request handler module. The file covers the validation and response helpers (validateChannel, sendValidationError), the
- * capacity predicate (hasStreamCapacity), the segment route over registered entries (handleHLSSegment), buildResumeContinuity including a row over a live
- * segmenter, the setup-failure description and response (describeSetupFailure, sendSetupFailure), and the playlist wait's answer to a setup failure
- * (handleHLSPlaylist with handleSetupFailure). The browser-bound entry points (ensureChannelStream, initializeStream, completeStreamSetup) need a real Chrome
- * browser, FFmpeg subprocess, and Express runtime to exercise as written, so they are left out here.
+ * capacity predicate (hasStreamCapacity), the capture pipeline label the "Streaming..." log line carries (formatCapturePipelineLabel), the segment route over
+ * registered entries (handleHLSSegment), buildResumeContinuity including a row over a live segmenter, the setup-failure description and response
+ * (describeSetupFailure, sendSetupFailure), and the playlist wait's answer to a setup failure (handleHLSPlaylist with handleSetupFailure). The browser-bound entry
+ * points (ensureChannelStream, initializeStream, completeStreamSetup) need a real Chrome browser, FFmpeg subprocess, and Express runtime to exercise as written,
+ * so they are left out here.
  *
  * The login-mode 503 branch lives in a sibling file (hls.loginMode.test.ts), which drives the real isLoginModeActive() flag through the setLoginDeps()
  * dependency injection point - the same one browser/index.ts wires at startup - with a stub browser and page, rather than substituting the accessor.
  */
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { buildResumeContinuity, describeSetupFailure, handleHLSPlaylist, handleHLSSegment, handleSetupFailure, hasStreamCapacity, sendSetupFailure,
-  sendValidationError, validateChannel } from "./hls.ts";
+import { buildResumeContinuity, describeSetupFailure, formatCapturePipelineLabel, handleHLSPlaylist, handleHLSSegment, handleSetupFailure, hasStreamCapacity,
+  sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
 import { registerStream, unregisterStream } from "./registry.ts";
 import { setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureSurface } from "../config/captureSurface.ts";
 import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
 import type { Response } from "express";
@@ -231,6 +233,37 @@ describe("hasStreamCapacity", () => {
     // Well below the limit, every new stream is admitted.
     assert.equal(hasStreamCapacity(0, 10), true);
     assert.equal(hasStreamCapacity(5, 10), true);
+  });
+});
+
+describe("formatCapturePipelineLabel", () => {
+
+  /* The label is the capture half of the "Streaming..." log line. Each expected string is spelled out whole, the glyph as its escape, so a stray space, a lost
+   * bracket or a dropped glyph fails here rather than in a log line no row reads.
+   */
+
+  test("names a fitted surface and its reason, with the glyph only when the codec encodes in hardware", () => {
+
+    const surface: CaptureSurface = { height: 1080, reason: "fitted", width: 1920 };
+
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1920x1080 (fitted)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1920x1080 (fitted)");
+  });
+
+  test("names a preset surface and its reason, with the glyph only when the codec encodes in hardware", () => {
+
+    const surface: CaptureSurface = { height: 576, reason: "preset", width: 1024 };
+
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1024x576 (preset)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1024x576 (preset)");
+  });
+
+  test("names a forced surface and its reason, with the glyph only when the codec encodes in hardware", () => {
+
+    const surface: CaptureSurface = { height: 720, reason: "forced", width: 1280 };
+
+    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: false, surface }), "FFmpeg [H264] at 1280x720 (forced)");
+    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 H264] at 1280x720 (forced)");
   });
 });
 

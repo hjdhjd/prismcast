@@ -29,6 +29,7 @@ function makeIdleSlot(slot: number): TunerState {
   return {
 
     active: false,
+    captureSurface: null,
     channelName: null,
     channelNumber: null,
     clientAddress: null,
@@ -37,12 +38,14 @@ function makeIdleSlot(slot: number): TunerState {
   };
 }
 
-// makeActiveSlot constructs a TunerState record representing an active stream on the given slot with the given channel info.
+// makeActiveSlot constructs a TunerState record representing an active capture stream on the given slot with the given channel info. The UDP answers never read
+// the capture surface, so a fixed one serves every row.
 function makeActiveSlot(slot: number, channelName: string, channelNumber: number, clientAddress: string | null = "10.0.0.5"): TunerState {
 
   return {
 
     active: true,
+    captureSurface: { height: 720, width: 1280 },
     channelName,
     channelNumber,
     clientAddress,

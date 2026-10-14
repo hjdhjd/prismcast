@@ -3,7 +3,7 @@
  * recovery.ts: Recovery types, constants, metrics tracking, circuit breaker, and issue classification for PrismCast.
  */
 import type { Frame, Page } from "puppeteer-core";
-import type { Nullable, VideoState } from "../types/index.ts";
+import type { Nullable, PixelSize, VideoState } from "../types/index.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { StreamHealthStatus } from "./statusEmitter.ts";
@@ -809,7 +809,7 @@ export interface ResolutionPeak {
  * @param size - The size to measure.
  * @returns The area in pixels.
  */
-function resolutionArea(size: { height: number; width: number }): number {
+function resolutionArea(size: PixelSize): number {
 
   return size.width * size.height;
 }
@@ -822,7 +822,7 @@ function resolutionArea(size: { height: number; width: number }): number {
  * @param inputs - The current peak record, or null before the first reading, and the reading to fold in.
  * @returns The peak record to carry forward.
  */
-export function updateResolutionPeak(inputs: { peak: Nullable<ResolutionPeak>; reading: { height: number; width: number } }): ResolutionPeak {
+export function updateResolutionPeak(inputs: { peak: Nullable<ResolutionPeak>; reading: PixelSize }): ResolutionPeak {
 
   if(!inputs.peak || (resolutionArea(inputs.reading) > resolutionArea(inputs.peak))) {
 
@@ -838,7 +838,7 @@ export function updateResolutionPeak(inputs: { peak: Nullable<ResolutionPeak>; r
  * @param inputs - The peak record and the reading to measure against it.
  * @returns The reading's area over the peak's area.
  */
-export function resolutionAreaRatio(inputs: { peak: ResolutionPeak; reading: { height: number; width: number } }): number {
+export function resolutionAreaRatio(inputs: { peak: ResolutionPeak; reading: PixelSize }): number {
 
   return resolutionArea(inputs.reading) / resolutionArea(inputs.peak);
 }
@@ -850,7 +850,7 @@ export function resolutionAreaRatio(inputs: { peak: ResolutionPeak; reading: { h
  * @param inputs - The peak record, the reading to judge, and the area fraction below which a reading is degraded.
  * @returns True when the reading's area is below the threshold share of the peak's.
  */
-export function isResolutionDegraded(inputs: { peak: ResolutionPeak; reading: { height: number; width: number }; threshold: number }): boolean {
+export function isResolutionDegraded(inputs: { peak: ResolutionPeak; reading: PixelSize; threshold: number }): boolean {
 
   return resolutionAreaRatio(inputs) < inputs.threshold;
 }
@@ -861,7 +861,7 @@ export function isResolutionDegraded(inputs: { peak: ResolutionPeak; reading: { 
  * @param inputs - The peak record and the reading that ended the episode.
  * @returns The verb describing the outcome.
  */
-export function describeResolutionOutcome(inputs: { peak: ResolutionPeak; reading: { height: number; width: number } }): "improved" | "restored" {
+export function describeResolutionOutcome(inputs: { peak: ResolutionPeak; reading: PixelSize }): "improved" | "restored" {
 
   return (resolutionArea(inputs.reading) >= resolutionArea(inputs.peak)) ? "restored" : "improved";
 }

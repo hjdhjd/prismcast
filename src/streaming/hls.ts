@@ -4,7 +4,7 @@
  */
 import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
 import type { HLSState, SetupFailureStatus, StreamRegistryEntry } from "./registry.ts";
-import { LOG, formatError, formatResolutionLabel, runWithStreamContext, startTimer } from "../utils/index.ts";
+import { LOG, formatError, formatResolution, formatResolutionLabel, runWithStreamContext, startTimer } from "../utils/index.ts";
 import type { Nullable, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
@@ -12,7 +12,7 @@ import { StreamSetupError, createPageWithCapture, generateStreamId, reestablishC
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
   makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
-import { choosePrerollVariant, generatePrerollPlaylist, getPrerollSegmentCount, isPrerollReady, presetPrerollKey } from "./preroll.ts";
+import { choosePrerollVariant, generatePrerollPlaylist, getPrerollSegmentCount, hasAnyPrerollVariant, prerollKeyFor } from "./preroll.ts";
 import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
 import { emitCurrentSystemStatus, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
@@ -24,28 +24,32 @@ import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, termina
 import { getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
 import { markChannelFailure, markChannelSuccess } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureCodec } from "./codec.ts";
+import type { CaptureSurface } from "../config/captureSurface.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { Page } from "puppeteer-core";
-import type { PrerollVariantKey } from "./preroll.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { SegmenterContinuity } from "./fmp4Segmenter.ts";
 import type { TabReplacementResult } from "./recovery.ts";
 import { attemptNativeStreaming } from "../native/index.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { createHash } from "node:crypto";
+import { getPresetViewport } from "../config/presets.ts";
 import { getProviderBySlug } from "../browser/channelSelection.ts";
 import { registerClient } from "./clients.ts";
+import { resolveCaptureSurface } from "../config/captureSurface.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { suppressPageAudio } from "../browser/video.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { triggerShowNameUpdate } from "./showInfo.ts";
 
-/* This module handles HLS (HTTP Live Streaming) output using fMP4 (fragmented MP4) segments. HLS mode captures Matroska (the effective capture codec plus Opus)
+/* This module handles HLS (HTTP Live Streaming) output using fMP4 (fragmented MP4) segments. HLS mode captures Matroska (the stream's capture codec plus Opus)
  * from puppeteer-stream, which an FFmpeg child remuxes to fMP4 (transcoding the audio to AAC) before the fMP4 segmenter cuts it. The stream initialization flow
  * has these phases:
  *
  * Phase 1 - Registration (synchronous, in the request handler):
  *   The client requests a playlist. If no stream exists and preroll is available, a pending registry entry is registered immediately with a deferred preroll timer.
+ *   The entry decides the stream's capture surface and codec, and the preroll variant is chosen from them.
  *   The client receives a valid, playable playlist on the first request - no blocking wait for the real stream. If preroll is unavailable, the request blocks until
  *   stream setup completes (fallback path).
  *
@@ -330,12 +334,10 @@ export async function ensureChannelStream(channelName: string, req: Request, res
     return null;
   }
 
-  // When a preroll variant is ready, register a pending stream immediately with a preroll playlist so the client gets a valid playlist on the first request. The
-  // stream prefers the preset's variant in the effective capture codec and takes the nearest ready variant when that one is not ready. The full stream setup runs
-  // asynchronously. When no variant is ready (FFmpeg missing or failed), fall back to blocking initialization.
-  const prerollVariant = choosePrerollVariant(presetPrerollKey(getEffectiveCaptureCodec()));
-
-  if(prerollVariant) {
+  // When any preroll variant is ready, register a pending stream immediately with a preroll playlist so the client gets a valid playlist on the first request. The
+  // stream prefers the variant at the surface and in the codec its entry carries and takes the nearest ready variant when that one is not ready, which is why any
+  // ready variant admits it. The full stream setup runs asynchronously. When no variant is ready (FFmpeg missing or failed), fall back to blocking initialization.
+  if(hasAnyPrerollVariant()) {
 
     // Reserve a capacity slot before registering the pending entry. The pending entry occupies a registry slot the instant it is registered, so the capacity
     // decision must happen here - while the new stream is still excluded from the count - to avoid a later self-counting check rejecting it after the client has
@@ -351,7 +353,7 @@ export async function ensureChannelStream(channelName: string, req: Request, res
     }
 
     const clientAddress: Nullable<string> = req.ip ?? req.socket.remoteAddress ?? null;
-    const pending = registerPendingStream({ channel: validation.channel, channelName, clientAddress, req, variant: prerollVariant });
+    const pending = registerPendingStream({ channel: validation.channel, channelName, clientAddress, req });
 
     // Launch async setup. Errors are caught here to clean up the pending entry and prevent unhandled rejections.
     void completeStreamSetup({
@@ -776,6 +778,26 @@ function formatNativeQuality(bandwidth: number, codec: Nullable<string>, resolut
   return ", " + parts.join(" ");
 }
 
+/**
+ * Formats the capture pipeline label for the "Streaming..." log line. The codec label is prefixed with U+26A1, the high-voltage / lightning-bolt glyph, as a
+ * visual marker that capture is hardware-accelerated. The glyph is written as an escape so the source stays ASCII; it renders as the lightning bolt in the log
+ * output. The label names the surface the stream encodes at and the reason it has that size, so a fitted capture reads as one in the log.
+ *
+ * Exported for unit-test coverage of the label, which completeStreamSetup() composes for a capture stream only behind a real browser.
+ * @param options - The stream's capture decisions.
+ * @param options.codec - The capture codec the stream encodes in.
+ * @param options.hardwareAccelerated - Whether the GPU encodes that codec in hardware.
+ * @param options.surface - The capture surface the stream encodes at, with the reason it has that size.
+ * @returns The label, such as "FFmpeg [HEVC] at 1920x1080 (fitted)".
+ */
+export function formatCapturePipelineLabel({ codec, hardwareAccelerated, surface }: { codec: CaptureCodec; hardwareAccelerated: boolean;
+  surface: CaptureSurface; }): string {
+
+  const codecLabel = hardwareAccelerated ? ("\u26A1 " + codec.toUpperCase()) : codec.toUpperCase();
+
+  return "FFmpeg [" + codecLabel + "] at " + formatResolution(surface.width, surface.height) + " (" + surface.reason + ")";
+}
+
 /* The collaborators the tab replacement reaches the establishment boundary through, injected as a default parameter in the same shape createPageWithCapture and
  * the health monitor use for theirs. Substituting them is what lets a test drive the real handler - the attempt phase, the pre-swap discard, the swap's own
  * ordering - without a Chrome to establish against.
@@ -933,8 +955,9 @@ export function createTabReplacementHandler(
       return null;
     }
 
-    /* The encoder facts the replacement carries forward, read now off the identity that is still serving the stream. A replacement changes the page, not the
-     * codec decision, so this is the only source for them: the fresh capture result carries no codec or acceleration of its own.
+    /* The encoder facts the replacement carries forward, read now off the identity that is still serving the stream. The identity's codec and acceleration are
+     * the carried label of the entry's codec decision, and the replacement captures in that same codec at the same surface, so the label stays true across the
+     * swap: the fresh capture result carries no codec or acceleration of its own.
      */
     const oldCaptureCodec = isCaptureIdentity(stream) ? stream.identity.captureCodec : null;
     const oldHardwareAccelerated = isCaptureIdentity(stream) && stream.identity.hardwareAccelerated;
@@ -957,6 +980,7 @@ export function createTabReplacementHandler(
 
       captureResult = await deps.createPageWithCapture({
 
+        codec: stream.codec,
         comment: metadataComment,
         onFFmpegError: (error) => {
 
@@ -974,6 +998,7 @@ export function createTabReplacementHandler(
         profile,
         settings: stream.settings,
         streamId,
+        surface: stream.surface,
         tabReplacement: true,
         url
       });
@@ -1136,9 +1161,6 @@ interface RegisterPendingStreamOptions {
 
   // Express request object for deriving the base URL.
   readonly req: Request;
-
-  // The key of the ready preroll variant this stream serves, as the registration's chooser picked it.
-  readonly variant: PrerollVariantKey;
 }
 
 /**
@@ -1146,12 +1168,17 @@ interface RegisterPendingStreamOptions {
  * header describes, used by the HLS playlist handler. The pending entry has a real stream ID but no playlist yet - the response is held until either the preroll
  * timer fires (after PREROLL_DELAY_MS) or real content arrives from the segmenter/native proxy. This ensures that fast-tuning streams (native, most capture
  * services) skip preroll entirely, while slow streams (Xfinity/Cox at 13-15s) get preroll content after the delay.
- * @param options - The channel, its key, the client's address, the request, and the preroll variant.
- * @returns The registered pending entry, which carries the stream's ids and settings down to its setup.
+ *
+ * The entry is created first and the preroll variant is chosen after, from the surface and codec the entry carries, so the preroll a client plays and the capture
+ * that follows it agree on the surface and the codec. A stream whose exact variant is not ready plays the nearest ready one and asks the scheduler for nothing,
+ * so no encode starts beside a tune. Exported for unit-test coverage of that order: the function is synchronous and touches no browser, so its suite drives it
+ * directly. Production callers reach it only through ensureChannelStream(), which admits a registration only while some variant is ready.
+ * @param options - The channel, its key, the client's address, and the request.
+ * @returns The registered pending entry, which carries the stream's ids, settings, surface and codec down to its setup.
  */
-function registerPendingStream(options: RegisterPendingStreamOptions): StreamRegistryEntry {
+export function registerPendingStream(options: RegisterPendingStreamOptions): StreamRegistryEntry {
 
-  const { channel, channelName, clientAddress, req, variant } = options;
+  const { channel, channelName, clientAddress, req } = options;
 
   // The registration instant, read once at this composition point and used for the resume-position read and the preroll timer's arming.
   const now = systemClock.now();
@@ -1175,7 +1202,12 @@ function registerPendingStream(options: RegisterPendingStreamOptions): StreamReg
   // entry whose TTL expires mid-tune cannot leave them disagreeing.
   hls.resumePosition = getResumePosition(channelName, now);
 
-  if(isPrerollReady(variant)) {
+  // Register the pending entry, which decides the stream's surface and codec, then choose the preroll variant from them. The registration and the stamp below run
+  // in one synchronous frame, so no request can read the entry between them.
+  const entry = createPendingEntry({ channel, channelName, clientAddress, hls, numericStreamId, preTuned: false, streamIdStr, url: channel.url });
+  const variant = choosePrerollVariant(prerollKeyFor(entry.surface, entry.codec));
+
+  if(variant) {
 
     // Set preroll metadata immediately at registration so the segmenter and native proxy can read it regardless of whether the deferred timer has fired. The segment
     // count, the variant key, and the base URL are structural properties of the preroll system - they determine segment index offsets, the variant's URL paths, and
@@ -1197,8 +1229,7 @@ function registerPendingStream(options: RegisterPendingStreamOptions): StreamReg
     }, PREROLL_DELAY_MS);
   }
 
-  // Register the pending entry.
-  return createPendingEntry({ channel, channelName, clientAddress, hls, numericStreamId, preTuned: false, streamIdStr, url: channel.url });
+  return entry;
 }
 
 // Pending Entry Helpers.
@@ -1217,7 +1248,8 @@ interface CreatePendingEntryOptions {
   // Client IP address for Channels DVR API integration.
   clientAddress?: Nullable<string>;
 
-  // Pre-created HLS state. The caller seeds it with preroll content when applicable.
+  // Pre-created HLS state, which the entry carries. A preroll registration stamps its preroll fields after the entry exists, because the variant is chosen from
+  // the surface and codec the entry decides.
   hls: HLSState;
 
   // Pre-allocated numeric stream ID.
@@ -1238,22 +1270,39 @@ interface CreatePendingEntryOptions {
  * fields that are filled in asynchronously by completeStreamSetup(). This is the shared core for both the non-blocking preroll path (registerPendingStream) and the
  * blocking path (initializeStream).
  *
- * This is the one place a stream's settings are copied out of the running configuration. The entry carries the copy read-only for the stream's whole life, so a
- * save reaches the streams registered after it and never one already running.
+ * This is the one place a stream's settings are copied out of the running configuration, and the one place its capture codec and capture surface are decided.
+ * The entry carries all three read-only for the stream's whole life, so a save or a newly learned size reaches the streams registered after it and never one
+ * already running.
+ *
+ * Exported for unit-test coverage of the decision for a stream with no channel, an ad-hoc URL stream, which no exported registration path reaches without a
+ * browser. Production callers reach this only through registerPendingStream() and initializeStream().
  * @param options - Pending entry options.
- * @returns The registered entry, the one carrier of the stream's ids, settings, and start instant down to its setup.
+ * @returns The registered entry, the one carrier of the stream's ids, settings, surface, codec, and start instant down to its setup.
  */
-function createPendingEntry(options: CreatePendingEntryOptions): StreamRegistryEntry {
+export function createPendingEntry(options: CreatePendingEntryOptions): StreamRegistryEntry {
 
   const { channel, channelName, hls, numericStreamId, streamIdStr, url } = options;
 
   // The registration instant, read once so the one instant stamps both the access time and the entry's start.
   const now = systemClock.now();
+  const settings = snapshotStreamSettings(CONFIG);
+
+  /* The stream's capture surface is fitted beneath the preset to the size its channel has delivered, held to the auth domain the channel resolves to now. An
+   * ad-hoc stream has no channel to have learned a size for, so it captures at the preset.
+   */
+  const surface = resolveCaptureSurface({
+
+    captureAtPreset: settings.captureAtPreset,
+    channelKey: channel ? channelName : null,
+    domain: channel ? getAuthDomainForChannel(resolveServiceKey(channelName)) : null,
+    preset: getPresetViewport(CONFIG)
+  });
 
   const entry: StreamRegistryEntry = {
 
     channelName: channel?.name ?? null,
     clientAddress: options.clientAddress ?? null,
+    codec: getEffectiveCaptureCodec(),
     hls,
     id: numericStreamId,
     identity: makePendingCaptureIdentity(),
@@ -1268,9 +1317,10 @@ function createPendingEntry(options: CreatePendingEntryOptions): StreamRegistryE
     preTuned: options.preTuned ?? false,
     probeIdentity: null,
     profile: null,
-    settings: snapshotStreamSettings(CONFIG),
+    settings,
     startTime: now,
     streamIdStr,
+    surface,
     url
   };
 
@@ -1684,7 +1734,7 @@ interface CompleteStreamSetupOptions extends InitializeStreamOptions {
 async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise<Nullable<number>> {
 
   const { channel, channelName, channelSelector, clickSelector, clickToPlay, mpegTsClient, profileOverride, url } = options;
-  const { id: numericStreamId, settings, streamIdStr } = options.entry;
+  const { codec, id: numericStreamId, settings, streamIdStr, surface } = options.entry;
 
   /* Build the probe-cache identity once, here, and hand it onward as a value. This is the only frame that holds both halves of it on every entry path: the true
    * per-stream key (channelName is the route key for a predefined tune, the binding hash for an ad-hoc /play, the channel id for a pretune) and the binding
@@ -1731,8 +1781,8 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
   // legitimate boundary. The registration-site reservation is the single source of truth for the capacity decision.
 
   // Setup takes the entry's ids, so the abort controller, health monitor, and tab replacement handler all reference the stream the registry holds, and the entry's
-  // settings and start instant, so the stream's captures and monitor read the values the stream registered with. Pass channelName only for predefined channels:
-  // setup writes a resolved selector back to that channel's stored record, and an ad-hoc stream has none.
+  // settings, surface, codec and start instant, so the stream's captures and monitor read the values the stream registered with. Pass channelName only for
+  // predefined channels: setup writes a resolved selector back to that channel's stored record, and an ad-hoc stream has none.
   const setup = await setupStream(
     {
 
@@ -1741,6 +1791,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       channelSelector: channel ? undefined : channelSelector,
       clickSelector: channel ? undefined : clickSelector,
       clickToPlay: channel ? undefined : clickToPlay,
+      codec,
       numericStreamId,
       onTabReplacementFactory: tabReplacementFactory,
       probeIdentity,
@@ -1748,6 +1799,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       settings,
       startTime: options.entry.startTime,
       streamId: streamIdStr,
+      surface,
       url
     },
     onCircuitBreak
@@ -1813,13 +1865,9 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
         }
       }
 
-      const effectiveCodec = getEffectiveCaptureCodec();
-      const captureHwAccel = isCaptureHardwareAccelerated();
-
-      // Prefix the codec label with U+26A1, the high-voltage / lightning-bolt glyph, as a visual marker in the "Streaming..." log line that capture is
-      // hardware-accelerated. The glyph is written as an escape so the source stays ASCII; it renders as the lightning bolt in the log output.
-      const ffmpegCodec = captureHwAccel ? ("\u26A1 " + effectiveCodec.toUpperCase()) : effectiveCodec.toUpperCase();
-      const pipelineLabel = (streamingMode === "native") ? ("native HLS" + nativeQuality) : ("FFmpeg [" + ffmpegCodec + "]");
+      const captureHwAccel = isCaptureHardwareAccelerated(codec);
+      const pipelineLabel = (streamingMode === "native") ? ("native HLS" + nativeQuality) :
+        formatCapturePipelineLabel({ codec, hardwareAccelerated: captureHwAccel, surface });
       const displayName = channel?.name ?? url;
 
       const tuneTime = ((now - options.entry.startTime) / 1000).toFixed(1);
@@ -1843,7 +1891,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       // Record the codec and hardware acceleration this stream settled on, then emit the stream added event for the dashboard. The registry write is capture-only:
       // a native upgrade already wrote its manifest-derived codec into the native identity, and hardware acceleration is a capture fact the status projection
       // answers false for on a native stream. The two DTO values below are computed for both modes because the wire shape stays flat.
-      const streamCodec = (streamingMode === "native") ? nativeCodec : effectiveCodec.toUpperCase();
+      const streamCodec = (streamingMode === "native") ? nativeCodec : codec.toUpperCase();
       const hwAccelerated = (streamingMode !== "native") && captureHwAccel;
       const currentEntry = getStream(numericStreamId);
 

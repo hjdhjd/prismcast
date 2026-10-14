@@ -4,6 +4,7 @@
  */
 import type { Nullable, StreamingMode } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureSurfaceReason } from "../config/captureSurface.ts";
 import type { ClientTypeCount } from "./clients.ts";
 import { EventEmitter } from "node:events";
 import { isDeepStrictEqual } from "node:util";
@@ -25,8 +26,12 @@ export interface StreamStatus {
   bufferingDuration: Nullable<number>;
   captureCodec: Nullable<string>;
 
-  // The frame size capture encodes at, as "WIDTHxHEIGHT". Null for a native stream, whose nativeResolution is both its source and its output.
+  // The frame size capture encodes at, as "WIDTHxHEIGHT": the surface the stream's registry entry carries. Null for a native stream, whose nativeResolution is
+  // both its source and its output.
   captureResolution: Nullable<string>;
+
+  // Why the capture surface has the size it has. Null wherever captureResolution is.
+  captureSurfaceReason: Nullable<CaptureSurfaceReason>;
   channel: Nullable<string>;
   clientCount: number;
   clients: ClientTypeCount[];
@@ -171,6 +176,7 @@ export function createInitialStreamStatus(options: {
     bufferingDuration: null,
     captureCodec: options.captureCodec ?? null,
     captureResolution: null,
+    captureSurfaceReason: null,
     channel: options.channelName,
     clientCount: 0,
     clients: [],

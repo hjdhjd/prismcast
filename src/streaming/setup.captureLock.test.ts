@@ -10,6 +10,7 @@ import type { Browser, Page } from "puppeteer-core";
 import { describe, test } from "node:test";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
+import type { PixelSize } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
@@ -39,7 +40,7 @@ const deps: CreatePageWithCaptureDeps = {
 
   // The closed-page path never reaches a classification, so the verdict is a stub that answers with no verdict at all.
   awaitCaptureVerdict: async (): Promise<null> => null,
-  emulateCaptureSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+  emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
   getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => makeClosedStubPage() } as unknown as Browser),
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
   openSharedWindowTab: async (): Promise<Page> => makeClosedStubPage(),
@@ -57,8 +58,8 @@ describe("createPageWithCapture - closed-page turn recursion", () => {
     const profile = makeProfile({ staticCapture: true });
 
     await assert.rejects(
-      createPageWithCapture({ profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "closed-test", url: "https://closed.example/live" },
-        deps),
+      createPageWithCapture({ codec: "h264", profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "closed-test",
+        surface: { height: 1080, width: 1920 }, url: "https://closed.example/live" }, deps),
       (error: unknown) => (error instanceof Error) && (error.message === "Browser crashed too many times during capture initialization."),
       "the closed-page recursion exhausts the retry cap and throws the terminal error"
     );

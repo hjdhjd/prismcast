@@ -13,12 +13,11 @@ import { RECOVERY_METHODS, TINY_SEGMENT_EVIDENCE_SECONDS, checkCircuitBreaker, c
   getIssueCategory, getIssueDescription, getRecoveryMethod, isResolutionDegraded, nextNativeIssueRecord, recordRecoveryAttempt, recordRecoverySuccess,
   resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
 import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
-import { applyNativeQualityRefresh, getLastSegmentHasVideo, getLastSegmentSize, getStream, getStreamMemoryUsage, getStreamSegmenter, isCaptureIdentity,
-  isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
+import { applyNativeQualityRefresh, getCaptureSurface, getLastSegmentHasVideo, getLastSegmentSize, getStream, getStreamMemoryUsage, getStreamSegmenter,
+  isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, tuneToChannel,
   validateVideoElement, verifyFullscreen } from "../browser/video.ts";
 import { getCaptureImpairment, reaffirmCaptureSurface, syncWindowVisibility } from "../browser/index.ts";
-import { getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { StreamSettings } from "../config/streamSettings.ts";
@@ -27,9 +26,9 @@ import { clearProbeCache } from "../native/probe.ts";
 import { emitStreamHealthChanged } from "./statusEmitter.ts";
 import { getChannelLogo } from "../config/userChannels.ts";
 import { getClientSummary } from "./clients.ts";
-import { getPresetViewport } from "../config/presets.ts";
 import { getProviderBySlug } from "../browser/channelSelection.ts";
 import { getShowName } from "./showInfo.ts";
+import { isCaptureHardwareAccelerated } from "./codec.ts";
 import { refreshNativeManifest } from "../native/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -163,26 +162,25 @@ interface SegmentState {
 }
 
 /* MonitorDeps is the cross-module collaborator set the monitor reaches other layers through: the capture-impairment read the recovery ladder consults before
- * offering tab replacement, the window-visibility sync a mode revert settles the window with, and the two capture-codec reads a completed native fallback
- * re-derives its identity from. It is injected as a default parameter, mirroring CreatePageWithCaptureDeps in streaming/setup.ts and VideoTuneDeps in
- * browser/video.ts, so a test can substitute stubs at the same collaborator-injection boundary - no loader mock - while production uses the real
- * defaultMonitorDeps built from the functions this module already imports. The impairment read belongs here for a reason of its own: a replacement starts a fresh
- * capture, so whether one can succeed is a fact about the browser, and injecting the read is what lets a test drive the ladder's availability decision without a
- * live Chrome. The codec reads belong here for the mirror-image reason: their real answers depend on the host's GPU, so only an injected pair lets a test prove
- * the fallback actually consults them rather than passing on values that happen to agree. The set carries the library's Clock as one of its members: every grace
- * window, every navigation and segment mark, every recovery instant, and the tick's own cadence read it, so production wires the system clock while a test wires a
- * virtual clock and drives the monitor's whole timeline from one advance.
+ * offering tab replacement, the window-visibility sync a mode revert settles the window with, and the acceleration read a completed native fallback labels its
+ * identity with. It is injected as a default parameter, mirroring CreatePageWithCaptureDeps in streaming/setup.ts and VideoTuneDeps in browser/video.ts, so a
+ * test can substitute stubs at the same collaborator-injection boundary - no loader mock - while production uses the real defaultMonitorDeps built from the
+ * functions this module already imports. The impairment read belongs here for a reason of its own: a replacement starts a fresh capture, so whether one can
+ * succeed is a fact about the browser, and injecting the read is what lets a test drive the ladder's availability decision without a live Chrome. The
+ * acceleration read belongs here for the mirror-image reason: its real answer depends on the host's GPU, so only an injected read lets a test prove the fallback
+ * actually consults it rather than passing on a value that happens to agree. The set carries the library's Clock as one of its members: every grace window, every
+ * navigation and segment mark, every recovery instant, and the tick's own cadence read it, so production wires the system clock while a test wires a virtual
+ * clock and drives the monitor's whole timeline from one advance.
  */
 export interface MonitorDeps {
 
   readonly clock: Clock;
   readonly getCaptureImpairment: typeof getCaptureImpairment;
-  readonly getEffectiveCaptureCodec: typeof getEffectiveCaptureCodec;
   readonly isCaptureHardwareAccelerated: typeof isCaptureHardwareAccelerated;
   readonly syncWindowVisibility: typeof syncWindowVisibility;
 }
 
-const defaultMonitorDeps: MonitorDeps = { clock: systemClock, getCaptureImpairment, getEffectiveCaptureCodec, isCaptureHardwareAccelerated, syncWindowVisibility };
+const defaultMonitorDeps: MonitorDeps = { clock: systemClock, getCaptureImpairment, isCaptureHardwareAccelerated, syncWindowVisibility };
 
 /**
  * Monitors video playback health and attempts escalating recovery when issues are detected. This function runs on an interval, checking video state and triggering
@@ -343,11 +341,6 @@ export function monitorPlaybackHealth(
   // appear healthy. This catches the case where Chrome's MediaRecorder silently stops emitting data without raising an error - the input stream stays "open" but no
   // data events fire. The 20-second threshold is 4x the maximum expected moof delivery interval (5 seconds) to avoid false positives during normal bursty delivery.
   const SEGMENT_STALENESS_TIMEOUT = 20000;
-
-  // The capture surface: the size capture encodes at, reported beside the source's own size in the status the monitor emits. Read once for the monitor's lifetime,
-  // because the quality preset is restart-gated and cannot change while a stream is running, so re-deriving it on every tick would be work that can only
-  // ever produce the same answer.
-  const presetViewport = getPresetViewport(CONFIG);
 
   // Resolution degradation detection. When the video element's intrinsic resolution falls well below the best the stream has delivered, the service's ABR is stuck
   // on a low rendition. The threshold is a fraction of that best reading by pixel area. The field's stuck renditions read 16 to 27 percent of their peaks, while
@@ -643,6 +636,7 @@ export function monitorPlaybackHealth(
       bufferingDuration: null,
       captureCodec: identity.captureCodec,
       captureResolution: null,
+      captureSurfaceReason: null,
       channel: streamInfo.channelName,
       clientCount: clientSummary.total,
       clients: clientSummary.clients,
@@ -821,14 +815,14 @@ export function monitorPlaybackHealth(
         // Clear the probe cache so subsequent tunes to this channel don't re-attempt native streaming.
         clearProbeCache(entry.info.storeKey);
 
-        /* Re-derive the codec facts from the capture decision. The identity the handler wrote carried forward what the pre-swap identity held, which on this path
-         * is the pending shape the pre-flip installed - and before that, the label read off the service's manifest, which describes a feed this stream is no
-         * longer consuming. The status display would otherwise report that stale label for the rest of the stream's life. This is the one sanctioned within-variant
-         * spread: the capture session and the page the handler installed are left exactly as they are.
+        /* Label the identity with the codec the entry carries, the decision the replacement capture was established in. The identity the handler wrote carried
+         * forward what the pre-swap identity held, which on this path is the pending shape the pre-flip installed - and before that, the label read off the
+         * service's manifest, which describes a feed this stream is no longer consuming. The status display would otherwise report that stale label for the rest of
+         * the stream's life. This is the one sanctioned within-variant spread: the capture session and the page the handler installed are left exactly as they are.
          */
         if(isCaptureIdentity(entry)) {
 
-          entry.identity = { ...entry.identity, captureCodec: deps.getEffectiveCaptureCodec().toUpperCase(), hardwareAccelerated: deps.isCaptureHardwareAccelerated() };
+          entry.identity = { ...entry.identity, captureCodec: entry.codec.toUpperCase(), hardwareAccelerated: deps.isCaptureHardwareAccelerated(entry.codec) };
         }
 
         LOG.info("Switched to capture mode for %s: native streaming failed.", entry.info.storeKey);
@@ -954,17 +948,19 @@ export function monitorPlaybackHealth(
     const identity = entry?.identity;
     const nativeIdentity = (identity?.mode === "native") ? identity : null;
 
-    // The two capture-only sizes are null for a native entry: the entry's mode is the contract, not the builder.
+    // The capture-only readings are null for a native entry: the entry's mode is the contract, not the builder. The capture surface is the one the entry carries,
+    // the size every capture of the stream encodes at, reported with the reason it has that size; an entry that is gone has no surface to report.
     const captureStream = identity?.mode !== "native";
     const sourceResolution = (captureStream && lastVideoState && (lastVideoState.videoWidth > 0) && (lastVideoState.videoHeight > 0)) ?
       formatResolution(lastVideoState.videoWidth, lastVideoState.videoHeight) : null;
-    const captureResolution = captureStream ? formatResolution(presetViewport.width, presetViewport.height) : null;
+    const captureSurface = entry ? getCaptureSurface(entry) : null;
 
     const status: StreamStatus = {
 
       bufferingDuration: bufferingStartTime ? Math.round((now - bufferingStartTime) / 1000) : null,
       captureCodec: identity?.captureCodec ?? null,
-      captureResolution,
+      captureResolution: captureSurface ? formatResolution(captureSurface.width, captureSurface.height) : null,
+      captureSurfaceReason: captureSurface?.reason ?? null,
       channel: streamInfo.channelName,
       clientCount: clientSummary.total,
       clients: clientSummary.clients,

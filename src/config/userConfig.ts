@@ -627,7 +627,8 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Video quality preset. Determines capture resolution. Bitrate and frame rate can be further customized.",
+      description: "The maximum resolution for captures. A capture matches what its channel delivers, up to this preset. A channel PrismCast hasn't seen yet " +
+        "captures at the preset, as does every channel when Always Capture at Preset is on. Bitrate and frame rate can be customized separately.",
       envVar: "QUALITY_PRESET",
       label: "Quality Preset",
       path: "streaming.qualityPreset",

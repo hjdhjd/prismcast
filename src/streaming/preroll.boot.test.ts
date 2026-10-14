@@ -6,12 +6,12 @@
  * other row of this file uses. Each row holds the boot's encodes on the gated encoder from preroll.helpers.ts and releases them one at a time, the rows in
  * opposite orders, so a boot that waited on only its first variant or only its last resolves while the other encode is still held.
  */
+import type { CaptureCodec, PixelSize } from "../types/index.ts";
 import { describe, test } from "node:test";
 import { generatePreroll, isPrerollReady, presetPrerollKey } from "./preroll.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4 } from "./preroll.helpers.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureCodec } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "../testing.helpers.ts";
 import { getEffectiveCaptureCodec } from "./codec.ts";
@@ -29,7 +29,7 @@ const FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2, 2, 2 ];
  * @param options.preset - The quality preset the boot encodes at.
  * @param options.surface - The preset's surface, asserted before the boot as its precondition.
  */
-async function assertBootAwaitsEachVariant(options: { firstReleased: CaptureCodec; preset: string; surface: { height: number; width: number } }): Promise<void> {
+async function assertBootAwaitsEachVariant(options: { firstReleased: CaptureCodec; preset: string; surface: PixelSize }): Promise<void> {
 
   const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
   const originalCodecs = CONFIG.streaming.captureCodecs;

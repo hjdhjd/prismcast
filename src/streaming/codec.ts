@@ -14,8 +14,9 @@ export type { CaptureCodec } from "../types/index.ts";
 /* This module is the single source of truth for capture codec behavior. The capture's codec decision, getEffectiveCaptureCodec(), combines the user's codec
  * allowlist (CONFIG.streaming.captureCodecs), the GPU's hardware encoding capabilities, and the priority order (prefer higher-quality codecs when available).
  * Whether this GPU can capture a given codec is isCaptureCodecSupported()'s answer. The effective-codec walk and the settings form's codec items read this answer,
- * and the acceleration answer reads the effective codec's flag in CAPTURE_CODEC_CAPABILITIES. Every component that needs the decision or the per-codec answer -
- * MIME type selection, preroll generation, status display, the settings form - asks this module rather than reading the GPU capabilities itself. Codec identity
+ * and the acceleration answer reads the given codec's flag in CAPTURE_CODEC_CAPABILITIES. A stream takes the decision once, when it registers, and carries it;
+ * the MIME type and the acceleration answer take that carried codec as their input. Every component that needs the decision or the per-codec answer - stream
+ * registration, preroll generation, status display, the settings form - asks this module rather than reading the GPU capabilities itself. Codec identity
  * (RECOGNIZED_CODECS, CaptureCodec and CAPTURE_BASELINE_CODEC) lives in types/streaming.ts; this module provides the runtime logic.
  */
 
@@ -83,21 +84,23 @@ export function isCaptureCodecSupported(codec: CaptureCodec): boolean {
 }
 
 /**
- * Returns the Matroska MIME type string for the effective capture codec. Used by the capture pipeline to configure Chrome's MediaRecorder.
- * @returns The MIME type string for the current capture codec.
+ * Returns the Matroska MIME type string for a capture codec. Used by the capture pipeline to configure Chrome's MediaRecorder with the stream's codec.
+ * @param codec - The capture codec the MIME type is for.
+ * @returns The MIME type string for the codec.
  */
-export function getCaptureMimeType(): string {
+export function getCaptureMimeType(codec: CaptureCodec): string {
 
-  return CAPTURE_MIME_TYPES[getEffectiveCaptureCodec()];
+  return CAPTURE_MIME_TYPES[codec];
 }
 
 /**
- * Returns whether the effective capture codec is hardware-accelerated on the current GPU. Used for status display and stream registry metadata.
- * @returns True if the effective codec has hardware encoding support.
+ * Returns whether a capture codec is hardware-accelerated on the current GPU. Used for status display and stream registry metadata.
+ * @param codec - The capture codec the answer is for, a stream's decided codec in production.
+ * @returns True if the codec has hardware encoding support.
  */
-export function isCaptureHardwareAccelerated(): boolean {
+export function isCaptureHardwareAccelerated(codec: CaptureCodec): boolean {
 
-  // A codec other than the baseline is chosen only when its flag is set, and the baseline is chosen whether or not its own flag is set, so one read of the effective
-  // codec's flag answers every codec.
-  return getGpuCapabilities()?.[CAPTURE_CODEC_CAPABILITIES[getEffectiveCaptureCodec()]] === true;
+  // A codec other than the baseline is decided only when its flag is set, and the baseline is decided whether or not its own flag is set, so the decided codec's
+  // flag answers whether its encode runs on the GPU.
+  return getGpuCapabilities()?.[CAPTURE_CODEC_CAPABILITIES[codec]] === true;
 }

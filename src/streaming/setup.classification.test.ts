@@ -24,6 +24,7 @@ import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import type { FFmpegProcess } from "../utils/index.ts";
 import { LOG } from "../utils/index.ts";
+import type { PixelSize } from "../types/index.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { Readable } from "node:stream";
 import assert from "node:assert/strict";
@@ -102,7 +103,7 @@ const deps: CreatePageWithCaptureDeps = {
 
     return null;
   },
-  emulateCaptureSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+  emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
   getCurrentBrowser: async (): Promise<Browser> => {
 
     if(browserFailure) {
@@ -129,8 +130,9 @@ async function runFailingTune(): Promise<StreamSetupError> {
 
   try {
 
-    await setupStream({ numericStreamId: 9401, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME, staticCapture: true,
-      streamId: "classification-test", url: STREAM_URL }, (): void => { /* No circuit break on these paths. */ }, deps);
+    await setupStream({ codec: "h264", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME,
+      staticCapture: true, streamId: "classification-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL },
+    (): void => { /* No circuit break on these paths. */ }, deps);
   } catch(error) {
 
     assert.ok(error instanceof StreamSetupError, "the tune failed as a setup error");

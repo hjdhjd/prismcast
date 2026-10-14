@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * monitor.test.ts: Unit tests for the playback health monitor. monitorPlaybackHealth takes its browser-boundary collaborators through MonitorDeps (the clock, the
- * capture-impairment mark, the codec answers and the window sync) and its recovery hand-offs through the onTabReplacement and onCircuitBreak callbacks, so the
+ * capture-impairment mark, the acceleration answer and the window sync) and its recovery hand-offs through the onTabReplacement and onCircuitBreak callbacks, so the
  * coverage here is everything those injection points make drivable without a live Chrome: how the monitor schedules and bounds its health reads, what it does with
  * a read that fails or a recovery that finishes after the stream is already gone, the status it emits, the resolution ladder's decisions, and the tab-replacement
  * and breaker decisions on a browser that is or is not marked as unable to start captures. The assertions run the real module against a Page double and a virtual
@@ -24,9 +24,10 @@ import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { closePuppeteerStreamWssOnIdle, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import { emitStreamAdded, emitStreamRemoved, subscribeToStatus } from "./statusEmitter.ts";
+import { registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureCodec } from "./codec.ts";
 import type { CaptureImpairment } from "../browser/index.ts";
+import type { CaptureSurface } from "../config/captureSurface.ts";
 import { LOG } from "../utils/index.ts";
 import type { MonitorDeps } from "./monitor.ts";
 import type { Nullable } from "../types/index.ts";
@@ -36,11 +37,15 @@ import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { makeProfile } from "../config/profiles.helpers.ts";
+import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
 
 // Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
 closePuppeteerStreamWssOnIdle();
+
+// The surface the status rows' entries carry: a fitted size that is no preset's, so a projection that read the preset instead of the entry cannot report it.
+const FITTED_SURFACE: CaptureSurface = { height: 576, reason: "fitted", width: 1024 };
 
 // The cadence the monitor ticks at: the interval of the settings startMonitor hands every monitor, read from them rather than hard-coded, so an assertion that
 // depends on the cadence steps in true intervals.
@@ -132,7 +137,6 @@ function makeImpairedDeps(clock: TestClock): MonitorDeps {
 
     clock,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => IMPAIRED,
-    getEffectiveCaptureCodec: (): CaptureCodec => "h264",
     isCaptureHardwareAccelerated: (): boolean => false,
     syncWindowVisibility: async (): Promise<void> => undefined
   };
@@ -149,7 +153,6 @@ function makeHealthyDeps(clock: TestClock): MonitorDeps {
 
     clock,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => null,
-    getEffectiveCaptureCodec: (): CaptureCodec => "h264",
     isCaptureHardwareAccelerated: (): boolean => false,
     syncWindowVisibility: async (): Promise<void> => undefined
   };
@@ -246,36 +249,38 @@ describe("monitorPlaybackHealth", () => {
     handle.dispose();
   });
 
-  test("reads the capture surface once for the monitor's lifetime rather than once per tick", async () => {
+  test("reports the surface the registered entry carries on every tick, whatever preset the running configuration holds", async () => {
 
-    /* The quality preset is restart-gated, so a stream's capture surface cannot change while that stream runs. Re-deriving it on every two-second tick would
-     * spend work to reach the same answer forever. The values alone cannot tell a once-per-lifetime read from a once-per-tick one, so the assertion counts reads: a
-     * counting accessor stands in front of the configured preset, which is the single property the viewport getter consults.
+    /* A stream's capture surface is decided once, when its entry registers, and carried for the stream's life, so the status reports the entry's surface rather
+     * than a read of the preset. The entry's surface here is a fitted size no preset has, and the running preset moves to 4K between ticks: a projection that
+     * read the preset on any tick would report a preset size.
      */
     const clock = new TestClock();
 
+    const numericStreamId = 9010;
+    const entry = makeRegistryEntry({ id: numericStreamId, surface: FITTED_SURFACE });
     const configured = CONFIG.streaming.qualityPreset;
-    const descriptor = Object.getOwnPropertyDescriptor(CONFIG.streaming, "qualityPreset");
 
-    let presetReads = 0;
+    registerStream(entry);
+    emitStreamAdded({ id: numericStreamId } as unknown as StreamStatus);
 
-    Object.defineProperty(CONFIG.streaming, "qualityPreset", {
+    const reported: Nullable<string>[] = [];
 
-      configurable: true,
-      get: (): string => {
+    const unsubscribe = subscribeToStatus((event, data) => {
 
-        presetReads++;
+      if((event === "streamHealthChanged") && ((data as StreamStatus).id === numericStreamId)) {
 
-        return configured;
+        reported.push((data as StreamStatus).captureResolution);
       }
     });
 
     try {
 
       const fake = makeFakePage({ clock });
-      const handle = startMonitor(fake.page, "surface-read-1", 9010, clock);
+      const handle = startMonitor(fake.page, "surface-read-1", numericStreamId, clock);
 
-      // Four ticks, each answered with a healthy state carrying real intrinsic dimensions, so the resolution comparison runs its full body every time.
+      // Four ticks, each answered with a healthy state carrying real intrinsic dimensions, so the resolution comparison runs its full body every time. The preset
+      // moves after the first.
       for(let tick = 0; tick < 4; tick++) {
 
         // Sequential by definition: each tick's read must settle before the next firing.
@@ -285,18 +290,21 @@ describe("monitorPlaybackHealth", () => {
 
         // eslint-disable-next-line no-await-in-loop
         await flushMicrotasks();
+
+        CONFIG.streaming.qualityPreset = "4k";
       }
 
       handle.dispose();
 
       assert.equal(fake.evaluations.length, 4, "four ticks issued four health reads");
-      assert.equal(presetReads, 1, "the capture surface was read once across all four ticks");
+      assert.ok(reported.length >= 4, "every tick emitted a status update");
+      assert.deepEqual(new Set(reported), new Set(["1024x576"]), "every update reports the entry's surface and never the running preset");
     } finally {
 
-      if(descriptor) {
-
-        Object.defineProperty(CONFIG.streaming, "qualityPreset", descriptor);
-      }
+      CONFIG.streaming.qualityPreset = configured;
+      unsubscribe();
+      unregisterStream(numericStreamId);
+      emitStreamRemoved(numericStreamId);
     }
   });
 
@@ -334,17 +342,19 @@ describe("monitorPlaybackHealth", () => {
     emitStreamRemoved(numericStreamId);
   });
 
-  test("reports the source's own size beside the surface capture encodes at", async () => {
+  test("reports the source's own size beside the surface capture encodes at and the reason it has that size", async () => {
 
-    /* The pair is the point: the surface comes from the configured preset and the source size from the tick's own reading, so an operator can see a 720p source
-     * being captured at 1080p. The fixture makes the two values differ - a 1920x1080 reading under the default 720p preset - so a swap or a cross-derivation
-     * cannot pass by rendering the same number twice.
+    /* The pair is the point: the surface and its reason come from the registered entry and the source size from the tick's own reading, so an operator can see
+     * a source captured at a surface fitted to it. The fixture makes the source size and the surface differ - a 1920x1080 reading against a 1024x576 surface - so
+     * a swap or a cross-derivation cannot pass by rendering the same number twice.
      */
     const clock = new TestClock();
 
     const numericStreamId = 9011;
 
-    // The emitter drops updates for streams it has never seen, so the stream is registered before the monitor starts.
+    // The emitter drops updates for streams it has never seen, and the surface is the registry's, so the stream is registered with the emitter and the registry
+    // before the monitor starts.
+    registerStream(makeRegistryEntry({ id: numericStreamId, surface: FITTED_SURFACE }));
     emitStreamAdded({ id: numericStreamId } as unknown as StreamStatus);
 
     const payloads: StreamStatus[] = [];
@@ -368,10 +378,12 @@ describe("monitorPlaybackHealth", () => {
 
     assert.ok(reported, "the tick emitted a status update");
     assert.equal(reported.sourceResolution, "1920x1080", "the source size is the reading the tick took");
-    assert.equal(reported.captureResolution, "1280x720", "the capture size is the configured surface");
+    assert.equal(reported.captureResolution, "1024x576", "the capture size is the surface the entry carries");
+    assert.equal(reported.captureSurfaceReason, "fitted", "with the reason the entry's surface has that size");
 
     handle.dispose();
     unsubscribe();
+    unregisterStream(numericStreamId);
     emitStreamRemoved(numericStreamId);
   });
 

@@ -14,21 +14,25 @@
  * channel-map merge logic, the fallback-to-stream-name handling, and the client-address normalization live in one place, so an HDHR feature gap or a
  * refactor of the underlying registry surfaces in exactly one location.
  */
+import type { Nullable, PixelSize } from "../types/index.ts";
+import { getAllStreams, getCaptureSurface } from "../streaming/registry.ts";
 import { CONFIG } from "../config/index.ts";
-import type { Nullable } from "../types/index.ts";
 import { buildChannelMap } from "./channelMap.ts";
-import { getAllStreams } from "../streaming/registry.ts";
 import { normalizeClientAddress } from "../utils/index.ts";
 
 /**
- * Slot-indexed projection of stream state. Every configured tuner slot produces one entry; active slots carry channel and client info while idle slots carry
- * only the resource name. Wire-format conversion (to JSON for HTTP, to plain strings or space-delimited key=value strings for UDP Get replies) happens in
+ * Slot-indexed projection of stream state. Every configured tuner slot produces one entry; active slots carry channel, client and capture-surface info while idle
+ * slots carry only the resource name. Wire-format conversion (to JSON for HTTP, to plain strings or space-delimited key=value strings for UDP Get replies) happens in
  * the consumer.
  */
 export interface TunerState {
 
   // True when an active stream is bound to this slot.
   readonly active: boolean;
+
+  // The surface the slot's stream captures at, as the stream's registry entry carries it. Null for an idle slot and for a native stream, which encodes nothing
+  // locally.
+  readonly captureSurface: Nullable<PixelSize>;
 
   // Display name of the tuned channel, with fallback. Resolution order: channelMap.name (from the lineup), then stream.channelName (set at tune time, persists
   // when the channel is later removed from the map), then null when neither is known.
@@ -74,10 +78,12 @@ export function getTunerStates(): readonly TunerState[] {
     const channelName = channelEntry?.name ?? stream.channelName ?? null;
     const channelNumber = channelEntry ? channelEntry.number : null;
     const clientAddress = stream.clientAddress ? normalizeClientAddress(stream.clientAddress) : null;
+    const surface = getCaptureSurface(stream);
 
     states.push({
 
       active: true,
+      captureSurface: surface ? { height: surface.height, width: surface.width } : null,
       channelName,
       channelNumber,
       clientAddress,
@@ -93,6 +99,7 @@ export function getTunerStates(): readonly TunerState[] {
     states.push({
 
       active: false,
+      captureSurface: null,
       channelName: null,
       channelNumber: null,
       clientAddress: null,

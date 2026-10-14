@@ -2,8 +2,9 @@
  *
  * registry.ts: Stream tracking for PrismCast.
  */
-import type { MediaContainer, Nullable, ResolvedSiteProfile } from "../types/index.ts";
+import type { CaptureCodec, MediaContainer, Nullable, ResolvedSiteProfile } from "../types/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
+import type { CaptureSurface } from "../config/captureSurface.ts";
 import { EventEmitter } from "node:events";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
@@ -270,6 +271,10 @@ export interface StreamRegistryEntry {
   // IP address of the client that initiated this stream. Used to identify the Channels DVR server for show info lookup.
   clientAddress: Nullable<string>;
 
+  // The capture codec the stream encodes in, decided once from the stream's settings when this entry was created, beside them. Every capture the stream
+  // establishes, its preroll variant and its status read this one decision, so a save or a GPU change mid-stream cannot split them.
+  readonly codec: CaptureCodec;
+
   // HLS segment storage including init segment, media segments, and playlist.
   hls: HLSState;
 
@@ -316,6 +321,11 @@ export interface StreamRegistryEntry {
 
   // String identifier for logging (e.g., "cnn-5jecl6").
   streamIdStr: string;
+
+  // The surface the stream's captures render and encode at, with the reason it has that size, resolved once from the stream's settings, its channel and its
+  // domain when this entry was created, beside them. The surface declaration, the encoder constraints, the preroll variant, a tab replacement and a native
+  // fallback all read this one value, so a size learned or a preset saved mid-stream never reaches a running capture.
+  readonly surface: CaptureSurface;
 
   // The source URL being captured or proxied; either a predefined channel's configured URL or an ad-hoc URL supplied by the caller.
   url: string;
@@ -430,6 +440,18 @@ export function isCaptureIdentity(entry: StreamRegistryEntry): entry is StreamRe
 export function isHardwareAccelerated(entry: StreamRegistryEntry): boolean {
 
   return (entry.identity.mode === "capture") && entry.identity.hardwareAccelerated;
+}
+
+/**
+ * Returns the surface a stream is capturing at, or null for a native stream, which encodes nothing locally and whose manifest resolution is both its source and its
+ * output. The entry carries its surface whatever its mode, so a native fallback captures at the surface the stream registered with; the status projections read the
+ * capture-mode answer here rather than each narrowing the identity themselves.
+ * @param entry - The stream registry entry to query.
+ * @returns The capture surface with its reason, or null when the stream is native.
+ */
+export function getCaptureSurface(entry: StreamRegistryEntry): Nullable<CaptureSurface> {
+
+  return (entry.identity.mode === "capture") ? entry.surface : null;
 }
 
 /**

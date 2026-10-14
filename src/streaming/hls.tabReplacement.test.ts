@@ -292,6 +292,51 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
     assert.equal(received[0]?.settings, entry.settings, "the establishment receives the entry's settings object itself");
   });
 
+  test("the replacement capture is established at the entry's surface and codec, not the running configuration's", async () => {
+
+    /* A tab replacement re-declares the surface and re-encodes in the codec the stream started with, so the establishment is handed the entry's own values. The
+     * entry here carries a fitted surface no preset has and a codec the running configuration's allowlist excludes, while the running preset is 4K, so an
+     * establishment handed a fresh resolution of the surface or the codec differs from what the stream registered with.
+     */
+    const originalCodecs = CONFIG.streaming.captureCodecs;
+    const originalPreset = CONFIG.streaming.qualityPreset;
+
+    unregisterStream(entry.id);
+    entry = makeRegistryEntry({
+
+      codec: "hevc",
+      identity: { ...makePendingCaptureIdentity(), captureCodec: "HEVC", captureSession: oldSession, hardwareAccelerated: true },
+      page: oldPage.page,
+      surface: { height: 576, reason: "fitted", width: 1024 }
+    });
+    registerStream(entry);
+
+    CONFIG.streaming.captureCodecs = ["h264"];
+    CONFIG.streaming.qualityPreset = "4k";
+
+    try {
+
+      const establishment = makeEstablishment();
+      const received: CreatePageWithCaptureOptions[] = [];
+      const handler = makeHandler(async (options: CreatePageWithCaptureOptions): Promise<CreatePageWithCaptureResult> => {
+
+        received.push(options);
+
+        return establishment.result;
+      });
+
+      await handler();
+
+      assert.equal(received.length, 1, "precondition: the replacement established exactly once");
+      assert.equal(received[0]?.surface, entry.surface, "the establishment receives the entry's surface object itself");
+      assert.equal(received[0].codec, entry.codec, "and the entry's codec");
+    } finally {
+
+      CONFIG.streaming.captureCodecs = originalCodecs;
+      CONFIG.streaming.qualityPreset = originalPreset;
+    }
+  });
+
   test("the continuity seeding the new segmenter is read at the swap, not at the start", async () => {
 
     /* The outgoing segmenter keeps producing for the whole time the replacement page spends tuning, so its sequence advances across that window. The fixture

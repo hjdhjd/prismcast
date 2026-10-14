@@ -24,6 +24,7 @@ function makeStreamStatus(overrides: Partial<StreamStatus> = {}): StreamStatus {
     bufferingDuration: null,
     captureCodec: null,
     captureResolution: null,
+    captureSurfaceReason: null,
     channel: "test-channel",
     clientCount: 0,
     clients: [],
@@ -92,6 +93,8 @@ describe("createInitialStreamStatus", () => {
     assert.equal(status.health, "healthy", "default health is healthy");
     assert.equal(status.streamingMode, "capture", "default streaming mode is capture");
     assert.equal(status.captureCodec, null, "default codec is null");
+    assert.equal(status.captureResolution, null, "no capture surface is reported before the monitor's first tick");
+    assert.equal(status.captureSurfaceReason, null, "and no reason for one");
     assert.equal(status.hardwareAccelerated, false, "default hwAccel is false");
     assert.equal(status.logoUrl, "", "default logoUrl is empty string");
   });

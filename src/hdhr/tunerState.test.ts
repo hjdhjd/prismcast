@@ -7,19 +7,20 @@
  *   2. Active slots come first in ascending stream-id order; idle slots fill the remainder.
  *   3. Channel-info merge prefers the channel map (channelName + channelNumber), falls back to stream.channelName (channelName only), or both null when neither.
  *   4. Client address is normalized via normalizeClientAddress when present, null otherwise.
+ *   5. An active capture stream carries the capture surface its registry entry holds, as a pixel size; an idle slot and a native stream carry none.
  *
  * The tests run against a real Map-backed channel lookup (no mocking of buildChannelMap) because the registry is in-process state and behaves correctly under
  * register/unregister scaffolding. Each test isolates its stream registrations in try/finally so a failure in one test cannot strand a stream in the registry
  * for the next test.
  */
 import { afterEach, describe, test } from "node:test";
+import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
 import { CONFIG } from "../config/index.ts";
 import assert from "node:assert/strict";
 import { buildChannelMap } from "./channelMap.ts";
 import { firstOf } from "../testing.helpers.ts";
 import { getTunerStates } from "./tunerState.ts";
-import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
 
 // Stream IDs in the test range are chosen well above any real stream id to avoid collision; the registry is keyed by id so deterministic test ids are safe.
 const TEST_ID_BASE = 2000000;
@@ -59,10 +60,30 @@ describe("getTunerStates", () => {
       assert.equal(state.slot, slot, "slot index reflected on the record");
       assert.equal(state.resource, "tuner" + String(slot), "resource id derived from slot");
       assert.equal(state.active, false, "all slots idle");
+      assert.equal(state.captureSurface, null, "an idle slot carries no capture surface");
       assert.equal(state.channelName, null);
       assert.equal(state.channelNumber, null);
       assert.equal(state.clientAddress, null);
     }
+  });
+
+  test("an active capture stream carries the surface its entry holds, without the reason, and a native stream carries none", () => {
+
+    // The surface is a fitted size no preset has, so a projection that read the preset could not produce it. The projection is format-neutral and carries the
+    // dimensions alone; the reason is the status page's, not the tuner view's.
+    const captureId = TEST_ID_BASE + 6;
+    const nativeId = TEST_ID_BASE + 7;
+
+    registerStream(makeRegistryEntry({ id: captureId, info: { lastPlaylistRequest: 0, storeKey: "definitely-not-a-real-channel-key" },
+      surface: { height: 576, reason: "fitted", width: 1024 } }));
+    registeredIds.push(captureId);
+    registerStream(makeRegistryEntry({ id: nativeId, identity: makeNativeIdentity(), info: { lastPlaylistRequest: 0, storeKey: "definitely-not-a-real-channel-key" } }));
+    registeredIds.push(nativeId);
+
+    const [ capture, native ] = getTunerStates();
+
+    assert.deepEqual(capture?.captureSurface, { height: 576, width: 1024 }, "the capture slot carries the entry's surface as a pixel size");
+    assert.equal(native?.captureSurface, null, "the native slot carries no capture surface");
   });
 
   test("an active stream with a known channel populates name and number from the channel map", () => {

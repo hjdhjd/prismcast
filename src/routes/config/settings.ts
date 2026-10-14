@@ -583,7 +583,8 @@ function generateSettingField(options: SettingFieldOptions): string {
     lines.push("<select " + selectAttrs.join(" ") + ">");
 
     /* The quality preset dropdown reads the preset table directly so each option carries the preset's friendly name rather than its id. Every preset is offered
-     * unconditionally: capture renders at whichever one is chosen, because the surface is emulated rather than taken from the display.
+     * unconditionally: a capture is sized to the resolution its channel delivers, never above whichever preset is chosen, because the surface is emulated rather
+     * than taken from the display.
      */
     if(setting.path === "streaming.qualityPreset") {
 

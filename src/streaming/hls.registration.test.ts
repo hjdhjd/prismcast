@@ -1,0 +1,276 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * hls.registration.test.ts: Tests for the registration of a pending stream in hls.ts: the entry decides the stream's capture surface and codec once, and the
+ * preroll variant the stream serves is chosen from them afterward. The contracts exercised:
+ *
+ *   1. The entry's surface is the capture-surface decision over the stream's settings, its channel and the domain the channel resolves to: fitted to a learned
+ *      size beneath the preset, the preset with nothing learned, forced at the preset under the capture-at-preset setting, and the preset for an ad-hoc stream,
+ *      which has no channel. The entry's codec is the codec decision.
+ *
+ *   2. The preroll variant stamped on the stream's HLS state is the one at the entry's surface in the entry's codec when that variant is ready, and otherwise the
+ *      nearest ready one, with no encode asked for by the registration.
+ *
+ * registerPendingStream is synchronous and touches no browser, so the rows drive it directly with a stubbed request, on a health store established on a test
+ * clock and a variant cache readied through the synthetic encoder. The variant cache lives for the process and has no reset, so every variant is readied once,
+ * before the first row, and each row reads it. The ad-hoc row drives createPendingEntry, because no exported registration path reaches an entry with no channel
+ * without a browser. Every row unwinds what its registration armed and registered: the preroll timer, the registry entry and the channel's stream mapping.
+ */
+import type { PixelSize, ResolvedChannel } from "../types/index.ts";
+import { afterEach, before, beforeEach, describe, test } from "node:test";
+import { cancelPrerollTimer, createHLSState, getNextStreamId, unregisterStream } from "./registry.ts";
+import { closePuppeteerStreamWssOnIdle, flushMicrotasks } from "../testing.helpers.ts";
+import { createPendingEntry, registerPendingStream, validateChannel } from "./hls.ts";
+import { ensurePrerollVariant, getPrerollSegmentCount, prerollKeyFor } from "./preroll.ts";
+import { getAuthDomainForChannel, resolveServiceKey } from "../config/services.ts";
+import { getLearnedSize, recordDeliveredSize } from "../config/health.ts";
+import { makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
+import { CONFIG } from "../config/index.ts";
+import type { PrerollVariantKey } from "./preroll.ts";
+import type { StreamRegistryEntry } from "./registry.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
+import assert from "node:assert/strict";
+import { deleteChannelStreamId } from "./lifecycle.ts";
+import { getPresetViewport } from "../config/presets.ts";
+import { makeGpuCapabilities } from "../browser/display.helpers.ts";
+import { makeReqRes } from "../routes/express.helpers.ts";
+import { setGpuCapabilities } from "../browser/display.ts";
+import { useHealthStoreOnClock } from "../config/health.helpers.ts";
+
+// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
+closePuppeteerStreamWssOnIdle();
+
+// The predefined channel every channel row registers, and the host its stubbed request names.
+const CHANNEL_KEY = "abc";
+const HOST = "example.test:5589";
+
+// The fragment durations every readied variant answers with.
+const FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2, 2, 2 ];
+
+// The size the fitted rows record as delivered: beneath every preset above the smallest, and no preset's own size, so a fitted surface reads apart from a preset.
+const DELIVERED: PixelSize = { height: 576, width: 1024 };
+
+/**
+ * Returns the configured preset's surface, which the rows that expect the preset read as their expectation.
+ * @returns The preset's width and height.
+ */
+function presetSurface(): PixelSize {
+
+  return getPresetViewport(CONFIG);
+}
+
+/**
+ * Returns the predefined channel the rows register, resolved as the playlist handler resolves it.
+ * @returns The resolved channel.
+ */
+function resolveChannel(): ResolvedChannel {
+
+  const validation = validateChannel(CHANNEL_KEY);
+
+  assert.ok(validation.valid, "precondition: the channel validates");
+
+  return validation.channel;
+}
+
+/**
+ * Returns the auth domain the channel resolves to, the domain its learned size is held to.
+ * @returns The domain.
+ */
+function channelDomain(): string {
+
+  const domain = getAuthDomainForChannel(resolveServiceKey(CHANNEL_KEY));
+
+  assert.ok(domain, "precondition: the channel resolves to an auth domain");
+
+  return domain;
+}
+
+/**
+ * Registers a pending stream for the channel through the stubbed request.
+ * @returns The registered entry.
+ */
+function register(): StreamRegistryEntry {
+
+  return registerPendingStream({ channel: resolveChannel(), channelName: CHANNEL_KEY, clientAddress: null, req: makeReqRes({ headers: { host: HOST } }).req });
+}
+
+/**
+ * Releases what a registration armed and registered: the preroll timer, the registry entry, and the channel's stream mapping.
+ * @param entry - The registered entry.
+ */
+function unwind(entry: StreamRegistryEntry): void {
+
+  cancelPrerollTimer(entry.hls);
+  unregisterStream(entry.id);
+  deleteChannelStreamId(entry.info.storeKey);
+}
+
+describe("registerPendingStream: the entry decides the surface and codec, and the preroll variant is chosen from them", () => {
+
+  let disposeHealth: () => Promise<void>;
+  let originalAtPreset: boolean;
+  let originalCodecs: string[];
+
+  before(async () => {
+
+    // HEVC encodes in hardware on this process's GPU, so the allowlist alone decides between the baseline and HEVC row by row. The capabilities take no reset, and
+    // node:test runs each file in a fresh process, so no other suite sees them.
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+
+    // The variants every row reads: the baseline at the preset's surface and at the delivered size, and HEVC at the delivered size.
+    const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(FRAGMENT_DURATIONS) });
+
+    for(const key of [ prerollKeyFor(presetSurface(), "h264"), prerollKeyFor(DELIVERED, "h264"), prerollKeyFor(DELIVERED, "hevc") ]) {
+
+      // Sequential by definition: each variant is readied before the rows read the cache.
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(await ensurePrerollVariant(key, encoder), true, "precondition: the variant is ready");
+    }
+  });
+
+  beforeEach(async () => {
+
+    disposeHealth = await useHealthStoreOnClock(new TestClock());
+    originalAtPreset = CONFIG.streaming.captureAtPreset;
+    originalCodecs = CONFIG.streaming.captureCodecs;
+    CONFIG.streaming.captureCodecs = ["h264"];
+  });
+
+  afterEach(async () => {
+
+    CONFIG.streaming.captureAtPreset = originalAtPreset;
+    CONFIG.streaming.captureCodecs = originalCodecs;
+    await disposeHealth();
+  });
+
+  test("a channel with a learned size registers at the fitted surface and serves the variant at that surface", () => {
+
+    recordDeliveredSize(CHANNEL_KEY, channelDomain(), DELIVERED);
+
+    const entry = register();
+
+    try {
+
+      const expected = prerollKeyFor(DELIVERED, "h264");
+      const presetKey = prerollKeyFor(presetSurface(), "h264");
+
+      assert.deepEqual(entry.surface, { ...DELIVERED, reason: "fitted" }, "the entry carries the surface fitted to the learned size");
+      assert.equal(entry.codec, "h264", "and the codec the allowlist decides");
+      assert.notDeepEqual(presetKey, expected, "precondition: the preset's variant is a ready key other than the entry's");
+      assert.deepEqual(entry.hls.prerollVariant, expected, "the stream serves the variant at the entry's surface in the entry's codec");
+      assert.equal(entry.hls.prerollBaseUrl, "http://" + HOST, "the preroll URLs are built on the request's host");
+      assert.equal(entry.hls.prerollSegmentCount, getPrerollSegmentCount(expected), "the segment count is the chosen variant's");
+      assert.ok(entry.hls.prerollTimer, "and the deferred preroll timer is armed");
+    } finally {
+
+      unwind(entry);
+    }
+  });
+
+  test("the entry's codec is the codec decision, and the variant is chosen in it", () => {
+
+    CONFIG.streaming.captureCodecs = [ "h264", "hevc" ];
+    recordDeliveredSize(CHANNEL_KEY, channelDomain(), DELIVERED);
+
+    const entry = register();
+
+    try {
+
+      assert.equal(entry.codec, "hevc", "an allowlist holding HEVC on a GPU that encodes it decides HEVC");
+      assert.deepEqual(entry.hls.prerollVariant, prerollKeyFor(DELIVERED, "hevc"), "and the stream serves the HEVC variant at its surface");
+    } finally {
+
+      unwind(entry);
+    }
+  });
+
+  test("a channel with nothing learned registers at the preset and serves the preset's variant", () => {
+
+    const entry = register();
+
+    try {
+
+      assert.deepEqual(entry.surface, { ...presetSurface(), reason: "preset" }, "the entry carries the preset's surface");
+      assert.deepEqual(entry.hls.prerollVariant, prerollKeyFor(presetSurface(), "h264"), "and serves the preset's variant");
+    } finally {
+
+      unwind(entry);
+    }
+  });
+
+  test("the capture-at-preset setting holds a channel with a learned size at the preset, forced", () => {
+
+    CONFIG.streaming.captureAtPreset = true;
+    recordDeliveredSize(CHANNEL_KEY, channelDomain(), DELIVERED);
+
+    const entry = register();
+
+    try {
+
+      assert.deepEqual(entry.surface, { ...presetSurface(), reason: "forced" }, "the entry carries the preset's surface, forced by the setting");
+      assert.deepEqual(entry.hls.prerollVariant, prerollKeyFor(presetSurface(), "h264"), "and serves the preset's variant");
+    } finally {
+
+      unwind(entry);
+    }
+  });
+
+  test("a stream whose exact variant is not ready serves the nearest ready one and asks the scheduler for nothing", async () => {
+
+    /* 960x540 fits to itself beneath the preset, and no variant at it is ready, so the stream serves the nearest ready baseline variant, the delivered size's.
+     * Whether the registration asked for the exact variant is read through the gated encoder: an ask for a variant already queued or encoding joins that ask, so
+     * the gated encoder runs the exact variant's encode itself only when no earlier ask for it is in flight.
+     */
+    const learned: PixelSize = { height: 540, width: 960 };
+    const exact = prerollKeyFor(learned, "h264");
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+
+    recordDeliveredSize(CHANNEL_KEY, channelDomain(), learned);
+
+    const entry = register();
+
+    try {
+
+      assert.deepEqual(entry.surface, { ...learned, reason: "fitted" }, "precondition: the entry carries the fitted 960x540 surface");
+      assert.deepEqual(entry.hls.prerollVariant, prerollKeyFor(DELIVERED, "h264"), "the stream serves the nearest ready variant of its codec");
+
+      const asked = ensurePrerollVariant(exact, encoder);
+
+      await flushMicrotasks();
+
+      assert.deepEqual(encoder.runs.map((run): PrerollVariantKey => run.key), [exact], "the exact variant's encode is this ask's own, so the registration asked none");
+
+      encoder.releaseAll();
+
+      assert.equal(await asked, true, "precondition: the ask completes");
+    } finally {
+
+      encoder.releaseAll();
+      unwind(entry);
+    }
+  });
+
+  test("an ad-hoc stream, which has no channel, registers at the preset whatever a size recorded under its key says", () => {
+
+    /* The size is recorded under the domain the registration computes for the key, the auth domain of its resolved service key, which answers "" for a key no
+     * channel holds. The capture-surface decision reads a record only on the domain it is handed and deletes one on any other, so a record under this domain is
+     * the one it would fit to if the registration handed it the ad-hoc key, and the row fails when the registration's channel guards are dropped.
+     */
+    const channelName = "play-registration-test";
+    const domain = getAuthDomainForChannel(resolveServiceKey(channelName));
+
+    recordDeliveredSize(channelName, domain, DELIVERED);
+
+    assert.deepEqual(getLearnedSize(channelName, domain), DELIVERED, "precondition: the size is learned under the domain the key resolves to");
+
+    const entry = createPendingEntry({ channelName, hls: createHLSState(), numericStreamId: getNextStreamId(), streamIdStr: "registration-adhoc",
+      url: "https://adhoc.example/live" });
+
+    try {
+
+      assert.deepEqual(entry.surface, { ...presetSurface(), reason: "preset" }, "the entry carries the preset's surface");
+    } finally {
+
+      unwind(entry);
+    }
+  });
+});

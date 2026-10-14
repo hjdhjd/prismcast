@@ -16,6 +16,7 @@ import type { BrowserPurpose } from "../browser/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import { LOG } from "../utils/index.ts";
+import type { PixelSize } from "../types/index.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { Readable } from "node:stream";
 import type { TestContext } from "node:test";
@@ -46,8 +47,8 @@ const STREAM_START_TIME = 1700000000000;
  */
 function makeSetupOptions(): Parameters<typeof setupStream>[0] {
 
-  return { numericStreamId: 9411, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "capture-impairment-test",
-    url: STREAM_URL };
+  return { codec: "h264", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME,
+    streamId: "capture-impairment-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL };
 }
 
 // The impairment the refusing accessor reports, matching the shape a probe's verdict records.
@@ -73,7 +74,7 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
 
     // The refusal lands at the browser accessor, before any capture is attempted, so no verdict is ever asked for; the stub answers with none.
     awaitCaptureVerdict: async (): Promise<null> => null,
-    emulateCaptureSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+    emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
     getCurrentBrowser: async (purpose: BrowserPurpose): Promise<Browser> => {
 
       purposes.push(purpose);

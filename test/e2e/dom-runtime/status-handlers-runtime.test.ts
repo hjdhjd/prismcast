@@ -229,7 +229,7 @@ describe("status.handlers: createInitialState", () => {
 
 describe("status.handlers: HANDLER_CONSTANTS registry", () => {
 
-  test("exposes the five script-side constants in declaration order", () => {
+  test("exposes the script-side constants in declaration order", () => {
 
     /* HANDLER_CONSTANTS is the SSOT for the constants the emitted script needs. status.ts iterates it to emit `const NAME = <json>;` lines; tests iterate it to
      * assert the names and values. A regression that adds a new constant must register it here so the emitted script can reference it; a regression that drops
@@ -237,7 +237,15 @@ describe("status.handlers: HANDLER_CONSTANTS registry", () => {
      */
     const names = handlers.HANDLER_CONSTANTS.map((c) => c.name);
 
-    assert.deepEqual(names, [ "clientTypeLabels", "healthColorVars", "healthLabels", "resolutionLabels", "rowTints" ]);
+    assert.deepEqual(names, [ "captureSurfaceReasonLabels", "clientTypeLabels", "healthColorVars", "healthLabels", "resolutionLabels", "rowTints" ]);
+  });
+
+  test("captureSurfaceReasonLabels carries a label for every reason a capture surface can have", () => {
+
+    // The forced reason reads as the capture-at-preset setting's own label, so the operator sees the setting that holds the capture at the preset.
+    const entry = handlers.HANDLER_CONSTANTS.find((c) => c.name === "captureSurfaceReasonLabels");
+
+    assert.deepEqual(entry?.value, { fitted: "fitted to the source", forced: "capture at preset", preset: "preset" });
   });
 
   test("healthColorVars carries CSS-variable tokens for every health tag the wire emits", () => {
@@ -731,10 +739,11 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
     assert.match(html, / - 5\.0Mbps 1234x999$/);
   });
 
-  test("capture mode with both resolutions appends the source-and-capture suffix", () => {
+  test("capture mode with both resolutions and no reason appends the source-and-capture suffix", () => {
 
     /* The operator-facing point of the pair: a 720p source captured at 1080p is visible as such rather than reading as a 1080p stream. The suffix names the source
-     * first because that is the fact the operator cannot otherwise see; the capture half is the configured surface.
+     * first because that is the fact the operator cannot otherwise see; the capture half is the surface the stream encodes at. A summary carrying no reason
+     * renders the pair alone, end-anchored, so no empty parenthetical trails it.
      */
     const html = handlers.renderDetailCodec(makeStream({
 
@@ -744,6 +753,32 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
     }));
 
     assert.match(html, / - 720p source, 1080p capture$/);
+  });
+
+  test("capture mode with a reason names it after the capture surface, one label per reason", () => {
+
+    // Each reason renders under its own label, so a fitted surface, the preset's own and one the setting holds at the preset read apart on the status page.
+    const rendered = [ "fitted", "preset", "forced" ].map((reason) => handlers.renderDetailCodec(makeStream({
+
+      captureCodec: "hevc",
+      captureResolution: "1280x720",
+      captureSurfaceReason: reason,
+      sourceResolution: "1280x720"
+    })));
+
+    assert.match(rendered[0] ?? "", / - 720p source, 720p capture \(fitted to the source\)$/);
+    assert.match(rendered[1] ?? "", / - 720p source, 720p capture \(preset\)$/);
+    assert.match(rendered[2] ?? "", / - 720p source, 720p capture \(capture at preset\)$/);
+  });
+
+  test("capture mode entity-encodes a reason with no label", () => {
+
+    // A reason the label map does not hold falls back to its escaped raw string, as an unlabeled resolution does, so nothing raw reaches the page.
+    const html = handlers.renderDetailCodec(makeStream({ captureCodec: "hevc", captureResolution: "1280x720", captureSurfaceReason: "<b>new</b>",
+      sourceResolution: "1280x720" }));
+
+    assert.match(html, / 720p capture \(&lt;b&gt;new&lt;\/b&gt;\)$/);
+    assert.doesNotMatch(html, /<b>/, "no raw tag may survive in the codec line");
   });
 
   test("capture mode with only a source resolution appends the source half alone", () => {
@@ -765,11 +800,13 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
 
   test("native mode reports its variant quality and never the source pair", () => {
 
-    /* A native stream's nativeResolution is both its source and its output, so the pair would be a duplicate reading of the same number. The negative assertion is
-     * what proves the mode gate: a stream carrying a sourceResolution still renders the native suffix alone.
+    /* A native stream's nativeResolution is both its source and its output, so the pair would be a duplicate reading of the same number. The negative assertions
+     * are what prove the mode gate: a stream carrying a sourceResolution, a capture size and a reason still renders the native suffix alone.
      */
     const html = handlers.renderDetailCodec(makeStream({
 
+      captureResolution: "1280x720",
+      captureSurfaceReason: "fitted",
       nativeBandwidth: NATIVE_BANDWIDTH,
       nativeResolution: "1920x1080",
       sourceResolution: "1280x720",
@@ -778,6 +815,7 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
 
     assert.match(html, / - 5\.0Mbps 1080p$/);
     assert.doesNotMatch(html, /source/, "the capture suffix never appears on a native stream");
+    assert.doesNotMatch(html, /fitted/, "nor does a capture surface's reason");
   });
 
   test("capture mode with no captureCodec renders 'Unknown'", () => {

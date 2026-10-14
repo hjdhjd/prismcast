@@ -333,8 +333,8 @@ export interface StreamingConfig {
   // declaring failure. Increase for slow networks or sites with heavy JavaScript initialization.
   navigationTimeout: number;
 
-  // Video quality preset that determines capture resolution. The preset controls the browser viewport dimensions used for video capture. Bitrate and frame rate
-  // can be customized independently.
+  // The maximum resolution for captures. A capture matches what its channel delivers, up to this preset; a channel with no recorded size yet captures at the
+  // preset, as does every channel when captureAtPreset is on. Bitrate and frame rate can be customized separately.
   qualityPreset: string;
 
   // Video bitrate in bits per second for browser capture. This controls the quality of the stream captured by puppeteer-stream. For HLS output, FFmpeg copies

@@ -4,7 +4,7 @@
  */
 import type { Express, Request, Response } from "express";
 import { HDHR_FIRMWARE_NAME, HDHR_MANUFACTURER, HDHR_MODEL_NUMBER } from "./identity.ts";
-import { escapeXml, getPackageVersion } from "../utils/index.ts";
+import { escapeXml, formatResolution, getPackageVersion } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
 import { buildChannelMap } from "./channelMap.ts";
 import { getTunerStates } from "./tunerState.ts";
@@ -24,6 +24,10 @@ import { getTunerStates } from "./tunerState.ts";
  * Tuner status entry for the /status.json endpoint. Active tuners include channel info and signal stats; idle tuners have only Resource.
  */
 interface TunerStatusEntry {
+
+  // The surface the tuner's capture stream encodes at, as "WIDTHxHEIGHT". PrismCast's own key, which HDHomeRun clients ignore; absent on idle tuners and native
+  // streams.
+  CaptureSurface?: string;
 
   // RF tuning frequency in Hz. Always 0 for IP-based tuners.
   Frequency?: number;
@@ -223,7 +227,10 @@ export function setupHdhrEndpoints(app: Express, boundPort: () => number): void 
         // so the entry never sends an empty VctName or TargetIP.
         ...((state.channelNumber !== null) ? { VctNumber: String(state.channelNumber) } : {}),
         ...(state.channelName ? { VctName: state.channelName } : {}),
-        ...(state.clientAddress ? { TargetIP: state.clientAddress } : {})
+        ...(state.clientAddress ? { TargetIP: state.clientAddress } : {}),
+
+        // PrismCast's own key, which HDHomeRun clients ignore: the surface an active capture stream encodes at, for a monitoring dashboard to show.
+        ...(state.captureSurface ? { CaptureSurface: formatResolution(state.captureSurface.width, state.captureSurface.height) } : {})
       };
     });
 

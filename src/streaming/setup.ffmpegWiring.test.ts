@@ -23,6 +23,7 @@ import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import type { FFmpegProcess } from "../utils/index.ts";
 import type { FakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { PassThrough } from "node:stream";
+import type { PixelSize } from "../types/index.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import assert from "node:assert/strict";
 import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
@@ -67,7 +68,7 @@ const deps: CreatePageWithCaptureDeps = {
 
   // The acquisition succeeds on every row here, so no verdict is ever asked for; the stub answers with none.
   awaitCaptureVerdict: async (): Promise<null> => null,
-  emulateCaptureSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+  emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
   getCurrentBrowser: async (): Promise<Browser> => ({ connected: false } as unknown as Browser),
   installActivationHeal: async (): Promise<void> => { /* Nothing to enrol on a stub page. */ },
   openSharedWindowTab: async (): Promise<Page> => makeStubPage(),
@@ -109,11 +110,13 @@ async function establish(settings: StreamSettings = makeStreamSettings()): Promi
 
   const result = await createPageWithCapture({
 
+    codec: "h264",
     onFFmpegError: (error: Error): void => { faults.push(error); },
     profile: makeProfile({ staticCapture: true }),
     settings,
     skipManifestInterception: true,
     streamId: "ffmpeg-wiring-test",
+    surface: { height: 1080, width: 1920 },
     url: "https://static.example/page"
   }, deps);
 

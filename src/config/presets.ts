@@ -2,14 +2,14 @@
  *
  * presets.ts: Quality presets for PrismCast configuration.
  */
-import type { Config } from "../types/index.ts";
+import type { Config, PixelSize } from "../types/index.ts";
 
-/* Presets define video quality profiles that determine capture resolution (viewport) and provide default values for bitrate and frame rate. The selected preset is
- * stored in configuration and determines the viewport dimensions at runtime.
+/* Presets define video quality profiles: each carries the dimensions that are the ceiling of every capture surface and the size of every layout surface, and the
+ * default bitrate and frame rate a stream starts from. The selected preset is stored in configuration by its id.
  *
- * Viewport is derived from the preset via getPresetViewport() and is not stored in CONFIG. That one getter is the whole viewport story: the browser launches with
- * its result as Puppeteer's viewport, so every page renders at those dimensions, and capture constraints, preroll sizing, and resolution monitoring all measure
- * against the same numbers.
+ * The dimensions are derived from the preset via getPresetViewport() and are not stored in CONFIG. A stream's capture surface is decided once, when the stream
+ * registers, by the capture-surface resolver in config/captureSurface.ts, which fits the size a channel delivers beneath the preset's dimensions. A page that is
+ * laid out but never captured - a guide walk, the capture probe - is declared at the preset's dimensions themselves.
  */
 
 /**
@@ -152,21 +152,40 @@ export function getValidPresetIds(): string[] {
 }
 
 /**
- * Returns the viewport dimensions for the currently configured quality preset. This is the single source of truth for the capture surface: Chrome launches with
- * these dimensions as Puppeteer's viewport, which emulates them on every page, and every consumer that has to agree with what capture produces - the capture
- * constraints, the preroll encode, the resolution monitor - reads them from here. Viewport is derived on demand rather than stored in CONFIG. The CONFIG
- * parameter is passed explicitly to avoid circular dependency issues between presets.ts and config/index.ts.
- * @param config - The configuration object containing the quality preset.
- * @returns The viewport dimensions for the configured preset, or the default preset's dimensions when the configured id matches no preset.
+ * Returns a preset's dimensions, the viewport values it carries.
+ * @param preset - The preset.
+ * @returns The preset's width and height.
  */
-export function getPresetViewport(config: Config): { height: number; width: number } {
-
-  const presetId = config.streaming.qualityPreset;
-  const preset = VIDEO_QUALITY_PRESETS.find((p) => p.id === presetId) ?? DEFAULT_PRESET;
+function viewportOf(preset: QualityPreset): PixelSize {
 
   return {
 
     height: preset.values["browser.viewport.height"],
     width: preset.values["browser.viewport.width"]
   };
+}
+
+/**
+ * Returns the viewport dimensions of the configured quality preset: the ceiling every capture surface is fitted beneath and the size every layout surface is
+ * declared at. The dimensions are derived on demand rather than stored in CONFIG. The CONFIG parameter is passed explicitly to avoid circular dependency issues
+ * between presets.ts and config/index.ts.
+ * @param config - The configuration object containing the quality preset.
+ * @returns The viewport dimensions for the configured preset, or the default preset's dimensions when the configured id matches no preset.
+ */
+export function getPresetViewport(config: Config): PixelSize {
+
+  const presetId = config.streaming.qualityPreset;
+
+  return viewportOf(VIDEO_QUALITY_PRESETS.find((p) => p.id === presetId) ?? DEFAULT_PRESET);
+}
+
+/**
+ * Returns the dimensions of the smallest preset by pixel area, the floor a fitted capture surface never drops beneath.
+ * @returns The smallest preset's dimensions.
+ */
+export function getSmallestPresetViewport(): PixelSize {
+
+  const area = (preset: QualityPreset): number => preset.values["browser.viewport.width"] * preset.values["browser.viewport.height"];
+
+  return viewportOf(VIDEO_QUALITY_PRESETS.reduce((smallest, preset) => (area(preset) < area(smallest)) ? preset : smallest));
 }

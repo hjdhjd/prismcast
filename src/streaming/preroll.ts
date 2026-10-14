@@ -5,11 +5,11 @@
 import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, formatResolution, resolvePrerollFFmpegPath, timeoutSignal } from "../utils/index.ts";
+import type { Nullable, PixelSize } from "../types/index.ts";
 import { createMP4BoxParser, offsetMoofTimestamps, parseMoovTrackInfo } from "./mp4Parser.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { Nullable } from "../types/index.ts";
 import type { PlaylistSegmentEntry } from "./playlistBuilder.ts";
 import type { ResumePosition } from "./hlsResume.ts";
 import { buildPlaylist } from "./playlistBuilder.ts";
@@ -65,7 +65,7 @@ const PREROLL_ENCODE_CONCURRENCY = 2;
 
 // The surfaces whose variants are generated directly after the preset's, in this order, ahead of every other surface by ascending area. They are the standard HD
 // sizes, the ones a stream fitted to its source is likeliest to ask for, so ranking them early shortens the wait for the most fitted tunes.
-const PREROLL_PRIORITY_SURFACES: readonly Pick<PrerollVariantKey, "height" | "width">[] = [ { height: 720, width: 1280 }, { height: 1080, width: 1920 } ];
+const PREROLL_PRIORITY_SURFACES: readonly PixelSize[] = [ { height: 720, width: 1280 }, { height: 1080, width: 1920 } ];
 
 /* The video encoder arguments for each capture codec's preroll variant. The table is keyed by the codec union, so the compiler holds every recognized codec to its
  * own encoder arguments: a codec added to the recognized list does not compile until its preroll variant can be encoded.
@@ -89,18 +89,12 @@ const PREROLL_VIDEO_ARGUMENTS: Readonly<Record<CaptureCodec, readonly string[]>>
 
 /**
  * Identifies one preroll variant: the capture codec it is encoded in and the surface it is encoded at. The surface is held as numbers, so the chooser and the
- * priority order compare areas directly, and prerollVariantId() is the key's one spelling as a string.
+ * priority order compare areas directly, prerollKeyFor() is the key's one constructor, and prerollVariantId() is the key's one spelling as a string.
  */
-export interface PrerollVariantKey {
+export interface PrerollVariantKey extends PixelSize {
 
   // The capture codec the variant is encoded in.
   readonly codec: CaptureCodec;
-
-  // The surface's height in pixels.
-  readonly height: number;
-
-  // The surface's width in pixels.
-  readonly width: number;
 }
 
 /**
@@ -154,17 +148,26 @@ export function prerollVariantId(key: PrerollVariantKey): string {
 }
 
 /**
- * Returns the key of a codec's variant at the configured quality preset's surface, the surface capture renders and encodes at. This is the one derivation of the
- * preset's key and the one read of the preset in the preroll path: boot generates the preset's variants from it, stream registration prefers the preset's variant
- * through it, and the scheduler ranks the preset's surface first by it.
+ * Returns the key of a codec's variant at a surface, the key's one constructor. The key takes the surface's width and height and nothing else, so a capture
+ * surface carrying the reason it has its size never carries that reason into a key.
+ * @param surface - The surface the variant is encoded at.
+ * @param codec - The capture codec the variant is encoded in.
+ * @returns The variant's key.
+ */
+export function prerollKeyFor(surface: PixelSize, codec: CaptureCodec): PrerollVariantKey {
+
+  return { codec, height: surface.height, width: surface.width };
+}
+
+/**
+ * Returns the key of a codec's variant at the configured quality preset's surface. This is the one derivation of the preset's key and the one read of the preset
+ * in the preroll path: boot generates the preset's variants from it, and the scheduler ranks the preset's surface first by it.
  * @param codec - The capture codec.
  * @returns The key of the codec's preset-sized variant.
  */
 export function presetPrerollKey(codec: CaptureCodec): PrerollVariantKey {
 
-  const { height, width } = getPresetViewport(CONFIG);
-
-  return { codec, height, width };
+  return prerollKeyFor(getPresetViewport(CONFIG), codec);
 }
 
 // Public Accessors.
@@ -178,6 +181,16 @@ export function isPrerollReady(key: PrerollVariantKey): boolean {
   const variant = prerollVariants.get(prerollVariantId(key));
 
   return (variant !== undefined) && (variant.mediaSegments.length > 0);
+}
+
+/**
+ * Returns true when any preroll variant is ready, whatever its codec and surface. A variant is stored only once its encode produced media and is never evicted, and
+ * the chooser falls back to any ready variant, so a stream registration this answer admits always finds a variant to serve.
+ * @returns True when at least one variant is ready.
+ */
+export function hasAnyPrerollVariant(): boolean {
+
+  return prerollVariants.size > 0;
 }
 
 /**
@@ -260,7 +273,7 @@ export function getPrerollMaxDuration(key: PrerollVariantKey): number {
  * Chooses the ready variant a new stream takes, preferring the given key. The preferred variant itself when it is ready; otherwise the ready variant of the same
  * codec nearest it in pixel area, because a codec change at the preroll-to-live boundary forces a decoder reinitialization; otherwise another codec's ready variant,
  * in the recognized codecs' order, at the preferred surface first and the nearest surface after. Any ready variant is better than none, so null means nothing is
- * ready at all, the answer that sends registration down the blocking path.
+ * ready at all - the case hasAnyPrerollVariant() rules out before a stream takes the preroll path.
  * @param preferred - The variant the stream would ideally take.
  * @returns The variant to serve, or null when no variant is ready.
  */
@@ -282,7 +295,7 @@ export function choosePrerollVariant(preferred: PrerollVariantKey): Nullable<Pre
 
   for(const codec of otherCodecs) {
 
-    const atSurface: PrerollVariantKey = { codec, height: preferred.height, width: preferred.width };
+    const atSurface = prerollKeyFor(preferred, codec);
 
     if(isPrerollReady(atSurface)) {
 
@@ -340,7 +353,7 @@ function findNearestReadyVariant(target: PrerollVariantKey, codec: CaptureCodec)
  * @param surface - The surface.
  * @returns Its width times its height.
  */
-function pixelArea(surface: Pick<PrerollVariantKey, "height" | "width">): number {
+function pixelArea(surface: PixelSize): number {
 
   return surface.width * surface.height;
 }
@@ -449,7 +462,7 @@ async function runPrerollAsk(ask: PrerollAsk): Promise<void> {
  * @param preset - The configured quality preset's surface.
  * @returns A negative number, zero, or a positive number, as Array.prototype.sort reads it.
  */
-function comparePrerollPriority(a: PrerollVariantKey, b: PrerollVariantKey, preset: Pick<PrerollVariantKey, "height" | "width">): number {
+function comparePrerollPriority(a: PrerollVariantKey, b: PrerollVariantKey, preset: PixelSize): number {
 
   // The preset's surface is the first tier, each priority surface the next in turn, and every other surface shares the last.
   const tier = (key: PrerollVariantKey): number => {
@@ -1051,7 +1064,7 @@ function findRouteVariant(req: Request): PrerollVariant | undefined {
     return undefined;
   }
 
-  return prerollVariants.get(prerollVariantId({ codec, height: Number(surface[2]), width: Number(surface[1]) }));
+  return prerollVariants.get(prerollVariantId(prerollKeyFor({ height: Number(surface[2]), width: Number(surface[1]) }, codec)));
 }
 
 /**

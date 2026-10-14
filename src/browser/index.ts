@@ -5,7 +5,7 @@
 import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
-import type { Config, Nullable } from "../types/index.ts";
+import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import { LOG, boundedWait, evaluateWithAbort, formatError, isProcessRunning, listProcesses, setChromeUserAgent, startTimer } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
@@ -1334,31 +1334,31 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
 }
 
 /**
- * Declares a device-metrics override on a page: the configured quality preset's dimensions at the density the caller names. Every surface this module declares is
- * built here, so the preset reaches a page's emulation through exactly one read and one command.
+ * Declares a device-metrics override on a page: the given dimensions at the density the caller names. Every surface this module declares is built here, so a
+ * page's emulation goes through exactly one command.
  * @param page - The page to declare the surface on.
+ * @param surface - The dimensions to declare.
  * @param deviceScaleFactor - The pixel density to declare. NATIVE_DENSITY leaves the display's own density in effect.
  * @returns The dimensions declared on the page.
  */
-async function declareSurface(page: Page, deviceScaleFactor: number): Promise<{ height: number; width: number }> {
+async function declareSurface(page: Page, surface: PixelSize, deviceScaleFactor: number): Promise<PixelSize> {
 
-  const viewport = getPresetViewport(CONFIG);
+  await page.setViewport({ deviceScaleFactor, height: surface.height, width: surface.width });
 
-  await page.setViewport({ deviceScaleFactor, height: viewport.height, width: viewport.width });
-
-  return { height: viewport.height, width: viewport.width };
+  return { height: surface.height, width: surface.width };
 }
 
 /**
- * Emulates the capture surface on a page that is about to be captured: the configured quality preset's dimensions, declared at the pixel density the display
- * actually has. Chrome composes an active tab's capture from the window presentation unless the page's device-metrics override declares a density explicitly
- * and that density matches the display's real one, so the density is read from the page itself - a page carrying no declared density reports the display's own -
- * and declared back before capture acquires the page. The declared dimensions are returned so the caller holds its capture constraints to the surface that was
- * emulated rather than reading the preset a second time.
+ * Emulates a capture surface on a page that is about to be captured: the dimensions the caller hands it, the stream's own surface, declared at the pixel density
+ * the display actually has. The surface arrives as a parameter because the stream decided it once, when it registered, so every capture the stream establishes -
+ * its first and each tab replacement - declares the same surface whatever a later save or a later learned size says. Chrome composes an active tab's capture
+ * from the window presentation unless the page's device-metrics override declares a density explicitly and that density matches the display's real one, so the
+ * density is read from the page itself - a page carrying no declared density reports the display's own - and declared back before capture acquires the page.
  * @param page - The page to emulate the capture surface on.
+ * @param surface - The dimensions to declare, the stream's capture surface.
  * @returns The dimensions declared on the page.
  */
-export async function emulateCaptureSurface(page: Page): Promise<{ height: number; width: number }> {
+export async function emulateCaptureSurface(page: Page, surface: PixelSize): Promise<PixelSize> {
 
   const reportedDensity = await evaluateWithAbort(page, (): number => window.devicePixelRatio);
 
@@ -1372,23 +1372,25 @@ export async function emulateCaptureSurface(page: Page): Promise<{ height: numbe
     LOG.warn("The capture page reported a pixel density of %s. Emulating the capture surface at a density of %d instead.", reportedDensity, deviceScaleFactor);
   }
 
-  const surface = await declareSurface(page, deviceScaleFactor);
+  const declared = await declareSurface(page, surface, deviceScaleFactor);
 
-  LOG.debug("browser:lifecycle", "Emulated the capture surface at %dx%d with a pixel density of %s.", surface.width, surface.height, deviceScaleFactor);
+  LOG.debug("browser:lifecycle", "Emulated the capture surface at %dx%d with a pixel density of %s.", declared.width, declared.height, deviceScaleFactor);
 
-  return surface;
+  return declared;
 }
 
 /**
  * Emulates the layout surface on a page that is laid out but never captured: the configured quality preset's dimensions at the display's own density. The guide
  * walks were written against that layout and the launch-gate capture probe acquires against it, so declaring it is what keeps both on the surface they were
- * validated on. The density stays the display's, because nothing reads this page's pixels.
+ * validated on. The preset is read from the running configuration at each declaration, because a layout page belongs to no stream, so the next guide walk after a
+ * saved preset lays out at the new one. The density stays the display's, because nothing reads this page's pixels. The declared dimensions are returned so the
+ * caller holds its capture constraints to the surface that was emulated rather than reading the preset a second time.
  * @param page - The page to emulate the layout surface on.
  * @returns The dimensions declared on the page.
  */
-export async function emulateLayoutSurface(page: Page): Promise<{ height: number; width: number }> {
+export async function emulateLayoutSurface(page: Page): Promise<PixelSize> {
 
-  return declareSurface(page, NATIVE_DENSITY);
+  return declareSurface(page, getPresetViewport(CONFIG), NATIVE_DENSITY);
 }
 
 /**
@@ -1719,7 +1721,7 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
           gpu: {
             devices: { deviceString: string; driverVendor: string; driverVersion: string; vendorString: string }[];
             featureStatus?: Record<string, string>;
-            videoEncoding: { maxFramerateDenominator: number; maxFramerateNumerator: number; maxResolution: { height: number; width: number }; profile: string }[];
+            videoEncoding: { maxFramerateDenominator: number; maxFramerateNumerator: number; maxResolution: PixelSize; profile: string }[];
           };
           modelName: string;
         };
