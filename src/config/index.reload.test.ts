@@ -49,10 +49,6 @@ import type { MemoryConfigStore } from "./index.helpers.ts";
 import type { Nullable } from "../types/index.ts";
 import type { UserConfig } from "./userConfig.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The outcome line a reconcile logs when its save reported something.
 const OUTCOME_LINE = "Configuration saved and reconciled with the running process.";

@@ -25,7 +25,6 @@ import { TestClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { applyLogSizeChanges, closeMainServer, createRequestLogger, defaultBootServicesDeps, defaultStartupFailureDeps, elapsedMillis, handleStartupFailure,
   releaseInstanceSlot, skipInErrorsMode, skipInFilteredMode, skipRequestLog, stampRequestStart, startBootServices } from "./app.ts";
-import { closePuppeteerStreamWssOnIdle, withTempDir } from "./testing.helpers.ts";
 import { existsSync, promises, statSync, writeFileSync } from "node:fs";
 import { getServerPidFilePath, initializeDataDir } from "./config/paths.ts";
 import { initializeFileLogger, shutdownFileLogger } from "./utils/fileLogger.ts";
@@ -46,9 +45,7 @@ import { hasConfigChangeHandler } from "./config/reactivity.ts";
 import { initDebugFilter } from "./utils/debugFilter.ts";
 import { join } from "node:path";
 import { startHdhrServer } from "./hdhr/index.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
+import { withTempDir } from "./testing.helpers.ts";
 
 /* The hooks clear the PRISMCAST_DATA_DIR env var before each test and restore the surrounding value after it, so the suite leaves the variable exactly as it
  * found it. The data directory config/paths.ts resolves is module-level and deliberately persists across rows: the row after the ownership row relies on the

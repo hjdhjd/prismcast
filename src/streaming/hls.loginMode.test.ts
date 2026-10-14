@@ -10,11 +10,7 @@ import type { Browser, Page } from "puppeteer-core";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearLoginState, setLoginDeps, startLoginMode } from "../browser/login.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { validateChannel } from "./hls.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // Minimal login-page stub. startLoginMode opens a page and calls goto/on against it, neither of which needs real behavior here; the stub mirrors the login.test.ts
 // and precaching.revalidation.test.ts shape.

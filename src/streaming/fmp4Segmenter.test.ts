@@ -20,13 +20,9 @@ import type { PrerollVariantKey } from "./preroll.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildResumeContinuity } from "./hls.ts";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { presetVariantKey } from "./preroll.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The preroll variant the resumed-preroll rows' segmenters list, whose codec and surface their preroll URLs name. Its surface is not the default preset's, because
 // a segmenter that read the preset's key in place of the one it carries would otherwise build the same URLs and pass.

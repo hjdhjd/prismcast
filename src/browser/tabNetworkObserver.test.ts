@@ -9,14 +9,11 @@
  * and this file isolates the observer's behavior from Chrome.
  */
 import type { CDPSession, Page } from "puppeteer-core";
-import { FakeCdpSession, FakeConnection, closePuppeteerStreamWssOnIdle, makeFakeCdpPage, noop } from "../testing.helpers.ts";
+import { FakeCdpSession, FakeConnection, makeFakeCdpPage, noop } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import type { ObservedResponse } from "./tabNetworkObserver.ts";
 import assert from "node:assert/strict";
 import { observeTabResponses } from "./tabNetworkObserver.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer so the runner exits cleanly after the suite resolves.
-closePuppeteerStreamWssOnIdle();
 
 // CDP method names hoisted for grep-friendliness and DRY in command-list assertions.
 const NETWORK_ENABLE = "Network.enable";

@@ -20,10 +20,6 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The interception window every install() helper passes. The timeout parameter is required now that no production caller relies on a shared default; stating it in
 // the test is strictly clearer, and the timeout-path tests tick just past this value.

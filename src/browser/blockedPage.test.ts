@@ -8,14 +8,11 @@
 import type { BlockedPageSignals, SignInContainerRecord } from "./blockedPage.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { classifyBlockedPage, collectSignInContainers, decideBlockedPage } from "./blockedPage.ts";
-import { closePuppeteerStreamWssOnIdle, firstOf, withDocument } from "../testing.helpers.ts";
+import { firstOf, withDocument } from "../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly (consent.ts loads transitively).
-closePuppeteerStreamWssOnIdle();
 
 // The collector arguments the production adapter passes. Mirrored here so collector tests exercise the same bounds production uses.
 const COLLECTOR_ARGS = { maxDepth: 6, textLimit: 500 };

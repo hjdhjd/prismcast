@@ -10,44 +10,13 @@ import type { AttemptNativeStreamingOptions, RefreshedFeedMetadata } from "./ind
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildProbeCacheStamp, clearProbeCache } from "./probe.ts";
-import { closePuppeteerStreamWssOnIdle, noop } from "../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
 import { attemptNativeStreaming } from "./index.ts";
+import { noop } from "../testing.helpers.ts";
 
 /* eslint-disable sort-keys -- fixture route maps are ordered by HLS resolution chain (master -> variant -> key), not alphabetical key strings, so the logical
  * dependency direction is visible to readers. */
-
-/* Sources of post-test handle leakage need draining for this file:
- *
- * 1. puppeteer-stream's PuppeteerStream module starts a WebSocketServer at import time. index.ts pulls in browser/manifestInterceptor.ts which in turn pulls in
- *    browser/index.ts and triggers that server creation, which keeps the event loop alive after every test resolves.
- *
- * 2. attemptNativeStreaming's interception-await bound does not leak: the boundedWait policy owns its timer's whole lifecycle and cancels it at settlement. The
- *    residual handle leakage drained here is the per-stream token-refresh timer scheduled by scheduleTokenRefresh (cancelled only on proxy.stop()) plus the
- *    puppeteer-stream WebSocketServer from point 1.
- *
- * Strategy: monkey-patch globalThis.setTimeout to call unref() on every Timeout it produces inside this test file. Production code in attemptNativeStreaming has
- * no contract that timers stay reffed; the unref makes the timer non-blocking for event-loop draining without changing its callback firing time. Combined with
- * the Server-handle scan from streaming/lifecycle.test.ts, this lets the file exit cleanly the moment the last test resolves.
- */
-const originalSetTimeout = globalThis.setTimeout;
-
-// We replace globalThis.setTimeout with a wrapper that unrefs every timer it produces. Test code paths that rely on setTimeout keeping the loop alive (none here)
-// would observe early exit, but the orchestration tests in this file all complete via direct fetch/promise resolution, not by waiting for a timer to fire. The
-// double cast through unknown reaches across the wider typeof setTimeout signature (which carries the legacy __promisify__ field) without re-implementing it.
-globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]): NodeJS.Timeout => {
-
-  const timer = (originalSetTimeout as unknown as (h: TimerHandler, t?: number, ...a: unknown[]) => NodeJS.Timeout)(handler, timeout, ...args);
-
-  timer.unref();
-
-  return timer;
-}) as unknown as typeof globalThis.setTimeout;
-
-// In addition, do a one-shot scan after the file's test queue settles to drain any other handles (notably the WebSocketServer from puppeteer-stream).
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /* makeFakePage returns a minimal Page stub for tests that need to construct the AttemptNativeStreamingOptions; attemptNativeStreaming does not call any methods
  * on the page during the success/failure branches exercised here (it just stores the reference for scheduleTokenRefresh to use).
@@ -118,6 +87,11 @@ function makeAttemptOptions(overrides: Partial<AttemptNativeStreamingOptions> = 
   return {
 
     channelName,
+
+    // Every deadline and token-refresh timer an attempt arms sits on a virtual clock, so nothing an orchestration row leaves armed is a host timer that holds the
+    // process open. A row that drives or reads the clock passes its own.
+    clock: new TestClock(BASE_TIME_MS),
+
     interceptionPromise: Promise.resolve(null),
     onError: noop,
     onFeedApplied: (metadata): void => {
@@ -485,8 +459,8 @@ describe("attemptNativeStreaming", () => {
 
     assert.ok(result, "exp-token URL still produces a result");
 
-    // proxy.stop() cancels the token refresh timer; if it had not been scheduled correctly, stop() would not crash but the timer would leak. The
-    // lifecycle.test.ts pattern (the setTimeout unref wrapper plus closePuppeteerStreamWssOnIdle) backstops handle leakage at the file level if anything escapes.
+    // proxy.stop() cancels the token refresh timer; if it had not been scheduled correctly, stop() would not crash but the timer would leak onto the row's virtual clock,
+    // which holds no handle open.
     assert.doesNotThrow(() => {
 
       result.proxy.stop();

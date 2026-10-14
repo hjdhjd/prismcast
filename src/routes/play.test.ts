@@ -12,7 +12,6 @@
 import type { AddressInfo, Server } from "node:net";
 import { after, before, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../testing.helpers.ts";
 import express from "express";
 import { setupPlayEndpoint } from "./play.ts";
 
@@ -68,7 +67,6 @@ before(async () => {
 after(async () => {
 
   await closeServer(sharedServer);
-  await closePuppeteerStreamWss();
 });
 
 describe("setupPlayEndpoint - GET /play (validation paths)", () => {

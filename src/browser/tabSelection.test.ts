@@ -18,12 +18,8 @@ import { CONFIG } from "../config/index.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
-
-// This file imports the module that imports puppeteer-stream, which spawns a WebSocketServer at load and would otherwise hold the runner open.
-closePuppeteerStreamWssOnIdle();
 
 // A tab in the fake browser: what the extension would report for it, plus the mutable selected flag the fake's own updates move.
 interface FakeTab {

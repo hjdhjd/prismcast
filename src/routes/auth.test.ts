@@ -8,7 +8,6 @@
 import type { AddressInfo, Server } from "node:net";
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../testing.helpers.ts";
 import express from "express";
 import { setupAuthEndpoint } from "./auth.ts";
 
@@ -73,7 +72,6 @@ before(async () => {
 after(async () => {
 
   await closeServer(sharedServer);
-  await closePuppeteerStreamWss();
 });
 
 describe("setupAuthEndpoint - POST /auth/login (validation paths)", () => {

@@ -21,15 +21,11 @@ import type { Page } from "puppeteer-core";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { TabReplacementDeps } from "./hls.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createTabReplacementHandler } from "./hls.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /**
  * A capture session that records its own teardown. Every row's real question is how many times a given pipeline was disposed, so the count is the fixture's

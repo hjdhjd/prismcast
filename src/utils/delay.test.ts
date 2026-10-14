@@ -223,8 +223,8 @@ describe("waitWithTimeout", () => {
 
   test("settles cleanly when many bounded waits run back-to-back (no leaked handles)", async () => {
 
-    // Running many waits back-to-back exercises the cancel path in bulk: a leaked handle would surface as the runner hanging at exit rather than as a failed
-    // assertion, which the fast pass here plus the --test-force-exit safety net in the test scripts together rule out.
+    // Running many waits back-to-back exercises the cancel path in bulk: a leaked handle would surface as the file's process staying open after its last test,
+    // held for each timer's full timeout, rather than as a failed assertion, so the file exiting on its own once this fast pass settles is what rules it out.
     const promises = Array.from({ length: 50 }, async (_, i) => waitWithTimeout(Promise.resolve(i), 10000));
 
     const results = await Promise.all(promises);

@@ -28,7 +28,6 @@ import type { PrecachingDeps } from "../browser/precaching.ts";
 import type { ServiceDiscoveryDeps } from "./services.ts";
 import type { StartOverlayHandlingOptions } from "../browser/consent.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../testing.helpers.ts";
 import express from "express";
 import { setupServicesEndpoint } from "./services.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -354,7 +353,6 @@ after(async () => {
   await closeServer(delegatingServer);
   await closeServer(bareServer);
   await closeServer(sequencedServer);
-  await closePuppeteerStreamWss();
 });
 
 beforeEach(() => {

@@ -19,13 +19,9 @@ import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createCaptureSession } from "./captureSession.ts";
 import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { setGracefulShutdown } from "../browser/index.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The reference instant the rows that measure a stream's lifetime count from, so their expected durations read as offsets rather than absolute epochs.
 const BASE = 1700000000000;

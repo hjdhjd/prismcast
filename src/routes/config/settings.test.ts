@@ -15,7 +15,6 @@ import type { PendingSetting, SettingsFormContext } from "./settings.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { buildSaveResponseData, collectPendingSettings, generateAdvancedTabContent, generateCollapsibleSection, generateSettingsFormFooter,
   generateSettingsTabContent, setupSettingsRoutes } from "./settings.ts";
-import { closePuppeteerStreamWssOnIdle, withTempDir } from "../../testing.helpers.ts";
 import { getAdvancedSections, getSettingByPath, readConfig } from "../../config/userConfig.ts";
 import { getConfigFilePath, initializeDataDir } from "../../config/paths.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../../browser/display.ts";
@@ -28,15 +27,13 @@ import { existsSync } from "node:fs";
 import { makeExpressStub } from "../express.helpers.ts";
 import { makeGpuCapabilities } from "../../browser/display.helpers.ts";
 import os from "node:os";
+import { withTempDir } from "../../testing.helpers.ts";
 
 /* The Settings footer reads the resolved data directory via getDataDir(). In production this is set during startup; in tests we initialize it once
  * with a temp-dir-style path so the footer renderer (and any path resolution downstream) can produce a deterministic value. We use os.tmpdir() as a
  * stable absolute path that exists on all platforms; we never write to it.
  */
 initializeDataDir(os.tmpdir());
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /* The Express stub helper (makeExpressStub) is shared across route tests; it lives in ../express.helpers.ts.
  */

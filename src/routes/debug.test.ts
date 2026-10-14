@@ -17,7 +17,6 @@ import type { ChangeRejection } from "../config/reactivity.ts";
 import type { ConfigStore } from "../config/index.ts";
 import { SEEDED_DEVICE_ID } from "../config/index.helpers.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../testing.helpers.ts";
 import express from "express";
 import { initializeDataDir } from "../config/paths.ts";
 import os from "node:os";
@@ -112,7 +111,6 @@ after(async () => {
   // Restore the runtime filter, CONFIG, and the loaded snapshot so other test files see the original.
   initDebugFilter(ORIGINAL_DEBUG_FILTER);
   await initializeConfiguration(undefined, emptyStore);
-  await closePuppeteerStreamWss();
 });
 
 describe("setupDebugEndpoint - GET /debug (HTML page render)", () => {

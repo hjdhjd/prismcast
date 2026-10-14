@@ -16,7 +16,6 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { RouteCapture } from "./express.helpers.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../testing.helpers.ts";
 import express from "express";
 import { initializeDataDir } from "../config/paths.ts";
 import os from "node:os";
@@ -103,7 +102,6 @@ after(async () => {
 
   await closeServer(sharedServer);
   await rm(tempDataDir, { force: true, recursive: true });
-  await closePuppeteerStreamWss();
 });
 
 describe("setupLogsEndpoint - GET /logs (file mode, no log file)", () => {

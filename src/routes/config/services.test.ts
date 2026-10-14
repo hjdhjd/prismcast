@@ -11,7 +11,6 @@ import { generateCustomProfilesPanel, generateProfileWizardModal, setupProfileRo
 import type { ChannelSelectionConfig } from "../../types/index.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../../testing.helpers.ts";
 import { makeExpressStub } from "../express.helpers.ts";
 import { validateProfile } from "../../config/userProfiles.ts";
 
@@ -32,9 +31,6 @@ function extractRegistry(html: string, startMarker: string, endMarker: string): 
 
   return JSON.parse(html.slice(from, end));
 }
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /* The Express stub helper (makeExpressStub) is a shared cross-cutting test helper imported from ../express.helpers.ts. It records every route registration AND
  * captures handler references so individual handlers can be invoked with synthetic req/res for branch-coverage tests. Wiring tests below use only `calls`;

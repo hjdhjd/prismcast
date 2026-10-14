@@ -19,13 +19,9 @@ import { getStream, registerStream, unregisterStream } from "./../streaming/regi
 import type { NativeProxyOptions } from "./proxy.ts";
 import type { PrerollVariantKey } from "./../streaming/preroll.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createNativeProxy } from "./proxy.ts";
 import { makeRegistryEntry } from "./../streaming/registry.helpers.ts";
 import { presetVariantKey } from "./../streaming/preroll.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The URL the harness always polls for the video variant, and the audio variant for the split-track cases.
 const VARIANT_URL = "https://cdn.test/variant.m3u8";

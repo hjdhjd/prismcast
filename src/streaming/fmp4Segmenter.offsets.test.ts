@@ -21,15 +21,11 @@ import { registerStream, unregisterStream } from "./registry.ts";
 import { PassThrough } from "node:stream";
 import type { PrerollVariantKey } from "./preroll.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { getSegment } from "./hlsSegments.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { offsetMoofTimestamps } from "./mp4Parser.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /* makeBox builds a minimal MP4 box: 4-byte size + 4-byte type + payload. The size includes the 8-byte header.
  */

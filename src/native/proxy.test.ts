@@ -13,7 +13,6 @@ import { createNativeProxy, manifestFailureThreshold, pruneKeyCache, resolveSegm
 import { describe, test } from "node:test";
 import type { NativeProxyOptions } from "./proxy.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { deriveIvFromSequence } from "./decrypt.ts";
 
 /* A Disposable double standing in for the handle a clock's schedule answers with, paired with the count of its own disposals. That count is the whole
@@ -31,9 +30,6 @@ function makeRefreshHandle(): { disposals: number; handle: Disposable } {
 
   return record;
 }
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /* makeProxyOptions builds a NativeProxyOptions literal with sensible defaults. Tests override the encryption mode, audio variant URL, and prerollSegmentCount as
  * needed. The onError callback defaults to a no-op; tests that need to observe error escalation override it. The proxy does not hold a CDP session reference;

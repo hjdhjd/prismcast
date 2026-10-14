@@ -21,7 +21,6 @@
  */
 import { CONFIG, ConfigurationRejectedError, getLoadedConfiguration, initializeConfiguration, saveConfiguration } from "./index.ts";
 import { beforeEach, describe, test } from "node:test";
-import { closePuppeteerStreamWssOnIdle, withTempDir } from "../testing.helpers.ts";
 import { disablePredefinedChannels, markSetupCompleted, mutateChannelDisplayPrefs, updatePredefinedChannels } from "./userChannels.ts";
 import { getConfigFilePath, initializeDataDir } from "./paths.ts";
 import { mutateConfig, readConfig } from "./userConfig.ts";
@@ -31,9 +30,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
 import { stat } from "node:fs/promises";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
+import { withTempDir } from "../testing.helpers.ts";
 
 // The real time a row gives a pending write to reach its callback were the store's queue free: the read, write and readback of a small file, with room to spare.
 const FILE_IO_SETTLE_MS = 300;

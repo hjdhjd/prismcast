@@ -38,7 +38,6 @@ import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../testing.helpers.ts";
 import express from "express";
 
 // Module-level mock-state injection point. Each handler invocation reads through this object via the closures captured by the deps object below; tests mutate
@@ -193,7 +192,6 @@ beforeEach(() => {
 after(async () => {
 
   await closeServer(sharedServer);
-  await closePuppeteerStreamWss();
 });
 
 describe("setupHealthEndpoint - GET /health (browser disconnected)", () => {

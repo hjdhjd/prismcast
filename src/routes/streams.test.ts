@@ -15,7 +15,6 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { RouteCapture } from "./express.helpers.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../testing.helpers.ts";
 import { emitChannelUpdate } from "../streaming/statusEmitter.ts";
 import express from "express";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
@@ -85,7 +84,6 @@ before(async () => {
 after(async () => {
 
   await closeServer(sharedServer);
-  await closePuppeteerStreamWss();
 });
 
 describe("setupStreamsEndpoint - GET /streams", () => {

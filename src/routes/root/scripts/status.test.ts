@@ -8,13 +8,9 @@ import { describe, test } from "node:test";
 import { HANDLER_FUNCTIONS } from "./status.handlers.ts";
 import assert from "node:assert/strict";
 import { clientEscapeHtml } from "./clientEscape.ts";
-import { closePuppeteerStreamWssOnIdle } from "../../../testing.helpers.ts";
 import { generateBadge } from "../../components.ts";
 import { generateStatusScript } from "./status.ts";
 import vm from "node:vm";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 describe("generateStatusScript", () => {
 

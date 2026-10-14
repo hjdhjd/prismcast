@@ -12,7 +12,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { renderVersionHtml, setupRootEndpoint } from "./index.ts";
 import { ACTIONS } from "../clientActions.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../../testing.helpers.ts";
 import express from "express";
 import { initializeDataDir } from "../../config/paths.ts";
 import { tmpdir } from "node:os";
@@ -81,11 +80,6 @@ describe("setupRootEndpoint", () => {
 
       rmSync(sharedTempDir, { force: true, recursive: true });
     }
-
-    // Drain background-server handles (puppeteer-stream's WebSocketServer, pulled in transitively via routes/root/content.ts -> routes/config/index.ts ->
-    // browser/index.ts's closeBrowser import) now that our own Express server has been closed above. Without this drain the test runner would hang on
-    // subprocess exit.
-    await closePuppeteerStreamWss();
   });
 
   test("registers the GET / route and the response is a complete HTML document", async () => {

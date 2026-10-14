@@ -16,13 +16,9 @@ import { CONFIG } from "../config/index.ts";
 import { CaptureLaunchError } from "../browser/index.ts";
 import { LOG } from "../utils/index.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { getEffectiveCaptureCodec } from "./codec.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { setGpuCapabilities } from "../browser/display.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 describe("verifyCaptureSystem", () => {
 

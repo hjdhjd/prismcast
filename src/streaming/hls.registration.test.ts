@@ -23,7 +23,6 @@
 import type { Nullable, PixelSize, ResolvedChannel } from "../types/index.ts";
 import { afterEach, before, beforeEach, describe, test } from "node:test";
 import { cancelPrerollTimer, createHLSState, getNextStreamId, unregisterStream } from "./registry.ts";
-import { closePuppeteerStreamWssOnIdle, flushMicrotasks } from "../testing.helpers.ts";
 import { createDeliveredSizeRecorder, createPendingEntry, registerPendingStream, validateChannel } from "./hls.ts";
 import { ensurePrerollVariant, getPrerollSegmentCount, prerollKeyFor } from "./preroll.ts";
 import { getLearnedSize, recordDeliveredSize } from "../config/health.ts";
@@ -36,14 +35,12 @@ import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { deleteChannelStreamId } from "./lifecycle.ts";
+import { flushMicrotasks } from "../testing.helpers.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
 import { setGpuCapabilities } from "../browser/display.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The predefined channel every channel row registers, and the host its stubbed request names.
 const CHANNEL_KEY = "abc";

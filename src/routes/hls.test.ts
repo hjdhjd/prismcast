@@ -8,7 +8,6 @@
 import type { AddressInfo, Server } from "node:net";
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../testing.helpers.ts";
 import express from "express";
 import { setupHLSRoutes } from "./hls.ts";
 
@@ -61,7 +60,6 @@ before(async () => {
 after(async () => {
 
   await closeServer(sharedServer);
-  await closePuppeteerStreamWss();
 });
 
 describe("setupHLSRoutes - GET /hls/:name/stream.m3u8", () => {

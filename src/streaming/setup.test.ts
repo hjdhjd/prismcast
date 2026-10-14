@@ -17,15 +17,11 @@ import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.
 import type { Nullable } from "../types/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { initializeDataDir } from "../config/paths.ts";
 import { initializeUserChannels } from "../config/userChannels.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import os from "node:os";
 import path from "node:path";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 describe("StreamSetupError", () => {
 

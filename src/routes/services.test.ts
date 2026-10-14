@@ -16,7 +16,6 @@ import { initializeUserChannels, mutateChannels } from "../config/userChannels.t
 import { mkdtemp, rm } from "node:fs/promises";
 import type { ServiceDiscoveryDeps } from "./services.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWss } from "../testing.helpers.ts";
 import express from "express";
 import { initializeDataDir } from "../config/paths.ts";
 import os from "node:os";
@@ -72,7 +71,6 @@ before(async () => {
 after(async () => {
 
   await closeServer(sharedServer);
-  await closePuppeteerStreamWss();
 });
 
 describe("setupServicesEndpoint - GET /services/:slug/channels (unknown slug)", () => {

@@ -8,7 +8,6 @@
 import type { PipelineShape, ProbeCacheIdentity } from "./probe.ts";
 import { afterEach, describe, mock, test } from "node:test";
 import { buildProbeCacheStamp, clearProbeCache, getCachedEncryption, probeManifest } from "./probe.ts";
-import { closePuppeteerStreamWssOnIdle, noop } from "../testing.helpers.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { NativeProxy } from "./proxy.ts";
 import type { Nullable } from "../types/index.ts";
@@ -16,26 +15,9 @@ import type { Page } from "puppeteer-core";
 import type { RefreshedFeedMetadata } from "./index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { noop } from "../testing.helpers.ts";
 import { refreshNativeManifest } from "./index.ts";
 import { subscribeToLogs } from "../utils/index.ts";
-
-/* closePuppeteerStreamWssOnIdle() performs its own dynamic import of puppeteer-stream, which starts a WebSocketServer; that server is what keeps the event loop
- * alive after every test resolves, and closePuppeteerStreamWssOnIdle() is also what closes it. We unref every Server handle and timers to drain handles
- * immediately. The same pattern is documented in streaming/lifecycle.test.ts and the companion index.test.ts.
- */
-const originalSetTimeout = globalThis.setTimeout;
-
-globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]): NodeJS.Timeout => {
-
-  const timer = (originalSetTimeout as unknown as (h: TimerHandler, t?: number, ...a: unknown[]) => NodeJS.Timeout)(handler, timeout, ...args);
-
-  timer.unref();
-
-  return timer;
-}) as unknown as typeof globalThis.setTimeout;
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /* makeFakePage returns a Page stub exposing only the methods refreshNativeManifest exercises on a stopped/closed-page path. The non-reload branches do not call
  * page.goto, so this minimal stub is sufficient.

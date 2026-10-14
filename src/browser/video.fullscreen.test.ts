@@ -15,16 +15,13 @@
 import type { Frame, Page } from "puppeteer-core";
 import type { ResolvedSiteProfile, VideoSelectorType } from "../types/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
-import { closePuppeteerStreamWssOnIdle, seedVideoSelector, withDocument } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import { ensureFullscreen, ensurePlayback } from "./video.ts";
+import { seedVideoSelector, withDocument } from "../testing.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { FullscreenDeps } from "./video.ts";
 import type { SelectedTab } from "./tabSelection.ts";
 import assert from "node:assert/strict";
-
-// The module under test reaches puppeteer-stream through its own imports, which spawns a WebSocketServer at load and would otherwise hold the runner open.
-closePuppeteerStreamWssOnIdle();
 
 // The video selector type every row drives. Which strategy it names is immaterial here - it is carried through to the doubles unread.
 const SELECTOR_TYPE: VideoSelectorType = "selectFirstVideo";

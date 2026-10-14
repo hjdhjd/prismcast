@@ -6,11 +6,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../../../testing.helpers.ts";
 import { generateConfigSubtabScript } from "./config.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 describe("generateConfigSubtabScript", () => {
 

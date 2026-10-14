@@ -27,7 +27,6 @@ import { buildPrerollEntries, buildPrerollInitUri, choosePrerollVariant, compute
   ensureLearnedPrerollVariants, ensurePrerollVariant, generatePreroll, generatePrerollPlaylist, getPrerollMaxDuration, getPrerollSegmentCount,
   getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant, isPrerollReady, prerollKeyFor, prerollKeysForSurface,
   setupPrerollRoutes } from "./preroll.ts";
-import { closePuppeteerStreamWssOnIdle, flushMicrotasks } from "../testing.helpers.ts";
 import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, emitStreamRemoved, getStreamStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
 import { listDeliveredSizeChannels, recordDeliveredSize } from "../config/health.ts";
@@ -42,6 +41,7 @@ import type { StreamHealthStatus } from "./statusEmitter.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { flushMicrotasks } from "../testing.helpers.ts";
 import { getEffectiveCaptureCodec } from "./codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { hasConfigChangeHandler } from "../config/reactivity.ts";
@@ -53,9 +53,6 @@ import { setGracefulShutdown } from "../browser/index.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { terminateStream } from "./lifecycle.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The reference instant the playlist rows count from, so the reveal reads as an offset from the preroll's start.
 const BASE_TIME_MS = 1700000000000;

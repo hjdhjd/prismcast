@@ -28,16 +28,12 @@ import type { PixelSize } from "../types/index.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { Readable } from "node:stream";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { initializeDataDir } from "../config/paths.ts";
 import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // A URL whose domain the profile layer already maps, so profile resolution settles locally instead of following redirects to discover a destination domain.
 const STREAM_URL = "https://play.hbomax.com/channels";

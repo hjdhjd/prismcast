@@ -33,8 +33,8 @@
 import { CONFIG, initializeConfiguration, saveConfiguration } from "../../../src/config/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { closePuppeteerStreamWssOnIdle, firstOf, nthOf } from "../../../src/testing.helpers.ts";
 import { createIntegrationContext, initializePersistence, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
+import { firstOf, nthOf } from "../../../src/testing.helpers.ts";
 import { getAllChannels, getChannelListing, getChannelStationId } from "../../../src/config/userChannels.ts";
 import { getDvrHost, getShowName, setDvrHost, startShowInfoPolling, stopShowInfoPolling, triggerShowNameUpdate } from "../../../src/streaming/showInfo.ts";
 import { registerStream, unregisterStream } from "../../../src/streaming/registry.ts";
@@ -44,11 +44,6 @@ import assert from "node:assert/strict";
 import { delay } from "../../../src/utils/delay.ts";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 import { subscribeToStatus } from "../../../src/streaming/statusEmitter.ts";
-
-// test/helpers/integration.helpers.ts imports setupRoutes from src/routes/index.ts, which transitively pulls in puppeteer-stream (via browser/); that package
-// IIFE-spawns a long-lived WebSocketServer at module load that is never unref'd. Scheduling the cleanup on a 0ms unref'd timer here lets this suite exit
-// cleanly on its own even when run outside the npm test:integration script (which otherwise masks the same handle via --test-force-exit).
-closePuppeteerStreamWssOnIdle();
 
 // Types.
 

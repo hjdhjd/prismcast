@@ -7,7 +7,7 @@
  * makeFakeCdpPage) is shared via src/testing/cdp.helpers.ts with the other observers in the stack; globalThis.fetch is mocked locally to feed synthetic
  * manifest bodies into classifyHlsPlaylist.
  */
-import { FakeCdpSession, FakeConnection, closePuppeteerStreamWssOnIdle, makeFakeCdpPage, noop, pendingBodyFetch } from "../testing.helpers.ts";
+import { FakeCdpSession, FakeConnection, makeFakeCdpPage, noop, pendingBodyFetch } from "../testing.helpers.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, mock, test } from "node:test";
 import type { ObservedHlsPlaylist } from "./hlsPlaylistObserver.ts";
@@ -16,9 +16,6 @@ import { observeHlsPlaylists } from "./hlsPlaylistObserver.ts";
 
 // The manifest body fetch's own window, mirrored from hlsPlaylistObserver.ts so a row advances exactly the bound the module arms.
 const MANIFEST_BODY_FETCH_TIMEOUT = 5000;
-
-// Schedule background-server cleanup on a 0ms unref'd timer so the runner exits cleanly after the suite resolves.
-closePuppeteerStreamWssOnIdle();
 
 // Synthetic manifest bodies. Master declares one variant; media declares one segment; the VOD media adds an ENDLIST so its liveness is false; junk is body content
 // that classifyHlsPlaylist returns "unknown" for.

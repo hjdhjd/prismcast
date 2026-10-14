@@ -16,7 +16,7 @@ import type { MonitorDeps, MonitorStreamInfo } from "./monitor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { TINY_SEGMENT_FLOOR_CAP_BYTES_PER_SECOND, deriveTinySegmentThresholdBytes } from "./recovery.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { closePuppeteerStreamWssOnIdle, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
+import { flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
@@ -35,9 +35,6 @@ import assert from "node:assert/strict";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The tick step: the interval of the default settings the streamInfo helper hands a row's monitor unless the row states its own.
 const MONITOR_INTERVAL = makeStreamSettings().monitorInterval;
@@ -778,8 +775,8 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 describe("monitorPlaybackHealth: the undersized-segment floor follows the stream's settings", () => {
 
   /**
-   * Starts a monitor over a capture whose every segment carries video at the supplied size, drives a few healthy ticks, and reports what the monitor made of
-   * those segments. A row states the stream's bitrates and duration through the settings it passes, which the monitor reads its floor's inputs from at its start.
+   * Starts a monitor over a capture whose every segment carries video at the supplied size, drives a few healthy ticks, stops the monitor, and reports what it
+   * made of those segments. A row states the stream's bitrates and duration through the settings it passes, which the monitor reads its floor's inputs from at its start.
    * The segment must sit under the cap's floor at the stream's duration, so that only a floor following the stream's rates can clear it.
    * @param options - The size every segment reports, the stream's settings, the id the monitor and registry agree on, and the row's test context, which restores
    *                  its mocks at row end.
@@ -832,7 +829,22 @@ describe("monitorPlaybackHealth: the undersized-segment floor follows the stream
     // A few healthy ticks, each producing another segment of the same size.
     await driveHealthyTicks(clock, fake, 5);
 
-    return { sizeReads, undersized: countMessages(breadcrumbs, "Below-threshold segment") };
+    const judged = { sizeReads, undersized: countMessages(breadcrumbs, "Below-threshold segment") };
+
+    /* The last tick is parked at its fullscreen verification, a read issued after the drive's final pass answered the tick's health read, and a read left
+     * outstanding keeps its evaluate bound armed on the system clock after the row returns. Stopping the monitor and answering that read lets the tick finish
+     * inside the row.
+     */
+    handle.dispose();
+
+    for(const pending of fake.evaluations) {
+
+      pending.resolve(true);
+    }
+
+    await settle();
+
+    return judged;
   }
 
   test("a 300000-byte segment at a 1000000 bit-per-second video rate is not counted undersized", async (t) => {

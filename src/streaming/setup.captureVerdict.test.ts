@@ -15,12 +15,8 @@ import type { Browser } from "puppeteer-core";
 import type { CaptureImpairment } from "../browser/index.ts";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { noteCaptureInfrastructureFailure } from "./setup.ts";
-
-// This file imports the module that imports puppeteer-stream, which spawns a WebSocketServer at load and would otherwise hold the runner open.
-closePuppeteerStreamWssOnIdle();
 
 // The instance every case probes. Its only job is to be recognisable when the mark reports which browser it was handed.
 const BROWSER = { connected: true } as unknown as Browser;

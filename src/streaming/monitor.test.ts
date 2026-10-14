@@ -24,9 +24,9 @@
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
-import { closePuppeteerStreamWssOnIdle, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import { emitStreamAdded, emitStreamRemoved, subscribeToStatus } from "./statusEmitter.ts";
+import { flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
@@ -44,9 +44,6 @@ import assert from "node:assert/strict";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The surface the status rows' entries carry: a fitted size that is no preset's, so a projection that read the preset instead of the entry cannot report it.
 const FITTED_SURFACE: CaptureSurface = { height: 576, reason: "fitted", width: 1024 };
@@ -661,8 +658,11 @@ describe("monitorPlaybackHealth", () => {
 
   test("routes a page-death read failure into a context re-search within the same tick", async () => {
 
-    // A destroyed execution context means the video may simply live in a context other than the one the monitor holds, so the tick re-searches instead of
-    // treating the failure as a dead player. The follow-up read inside the same tick is the re-search's validation of the context it found.
+    /* A destroyed execution context means the video may simply live in a context other than the one the monitor holds, so the tick re-searches instead of
+     * treating the failure as a dead player. The follow-up read inside the same tick is the re-search's validation of the context it found, and it finds the
+     * video, so the tick adopts that context and finishes inside the row...a validation left unanswered would keep its evaluate bound armed on the system clock,
+     * and the video-not-found ladder behind its lapse would arm another, holding the test process after the row returns until the last of them lapses.
+     */
     const clock = new TestClock();
 
     const fake = makeFakePage({ onEvaluate: (call, index) => {
@@ -670,6 +670,9 @@ describe("monitorPlaybackHealth", () => {
       if(index === 0) {
 
         call.reject(new Error("Execution context was destroyed, most likely because of a navigation"));
+      } else if(index === 1) {
+
+        call.resolve({ found: true, readyState: 4 });
       }
     } });
 

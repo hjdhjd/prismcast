@@ -18,11 +18,7 @@ import type { ConfigChange } from "../../config/reactivity.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
 import type { ProfileInfo } from "../../config/profiles.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../../testing.helpers.ts";
 import { makeRegistryEntry } from "../../streaming/registry.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /* makeProfile builds a minimal ProfileInfo literal. Tests pass overrides for the fields they care about. The category default is "special" so plain
  * makeProfile() calls produce something that lands in a single visible bucket without polluting the others.

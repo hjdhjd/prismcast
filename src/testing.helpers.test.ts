@@ -29,8 +29,6 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "assertSameShape",
   "bufferOrStringToString",
   "capturingLog",
-  "closePuppeteerStreamWss",
-  "closePuppeteerStreamWssOnIdle",
   "declareKeysOf",
   "execFileAlwaysSucceeds",
   "execFileFromMap",

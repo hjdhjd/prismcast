@@ -15,10 +15,6 @@ import { describe, test } from "node:test";
 import { CaptureTurnTimeoutError } from "./captureLock.ts";
 import type { DeliveredSizeObservation } from "./recovery.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /* makeVideoState builds a VideoState literal with sensible defaults. Tests override only the fields they care about, mirroring the factory pattern from the
  * test conventions. The factory stays local to this file because VideoState construction is needed only here; lift it into a shared helper when a second suite

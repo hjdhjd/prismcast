@@ -24,15 +24,11 @@ import { PassThrough } from "node:stream";
 import type { Response } from "express";
 import { StreamSetupError } from "./setup.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { setServiceSelections } from "../config/services.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 describe("validateChannel", () => {
 

@@ -65,7 +65,7 @@ export class CaptureAbandonedError extends Error {
  */
 export interface CaptureLockOptions {
 
-  // The time port used for the turn-wait race, the task deadline race, and the wedge sleep. Defaults to the system clock; tests pass a virtual clock.
+  // The time port used for the turn-wait race, the task deadline race, and the wedge watchdog. Defaults to the system clock; tests pass a virtual clock.
   readonly clock?: Clock;
 
   // The wedge-derivation policy: a task's wedge bound is max(wedgeFloorMs, deadlineMs + wedgeMarginMs), computed per run() call. Deriving from the task's own
@@ -169,15 +169,17 @@ export function createCaptureLock(options: CaptureLockOptions): CaptureLock {
 
     void work.then(markSettled, markSettled);
 
-    // Arm the wedge as a flag-guarded sleep rather than a cancellable timer: if the task has not settled by the derived bound, invoke onWedge once. A late wakeup
-    // after the task already settled is a cheap no-op, so no timer handle or cancellation bookkeeping is needed. The wedge only signals; it never releases the turn.
-    void clock.delay(wedgeBoundMs).then(() => {
+    // Arm the wedge as a flag-guarded one-shot that is never cancelled: if the task has not settled by the derived bound, invoke onWedge once. A late firing
+    // after the task already settled is a cheap no-op, so the handle is dropped and no cancellation bookkeeping is needed. The wedge only signals; it never
+    // releases the turn. It is unreferenced because a watchdog that only signals must never be what keeps a process alive...a production process is held by its
+    // server, and a process left with nothing but this watchdog has nothing for it to guard.
+    clock.schedule(() => {
 
       if(!workSettled) {
 
         runOptions.onWedge?.();
       }
-    });
+    }, wedgeBoundMs, { unref: true });
 
     // Deadline phase: the caller waits up to its task deadline for the work to settle. If the deadline wins, abort the signal - letting a task that later produces a
     // resource retire it - and reject the caller. The turn is NOT released here; the settlement subscription above keeps holding it until the work truly settles.

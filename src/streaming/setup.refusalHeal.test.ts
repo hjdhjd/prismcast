@@ -25,14 +25,10 @@ import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { FFmpegProcess } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createPageWithCapture } from "./setup.ts";
 import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The two browser instances a row can tell apart: the one the refused attempt ran against, and the one a relaunch would publish in its place.
 const REFUSING_BROWSER = { connected: true } as unknown as Browser;

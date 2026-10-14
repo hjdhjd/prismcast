@@ -22,13 +22,22 @@ const HEARTBEAT_INTERVAL_MS = 30000;
 
 describe("installSseStream - response headers", () => {
 
+  let clock: TestClock;
+
+  beforeEach(() => {
+
+    // These rows never close the stream, so the heartbeat each one arms stays armed after it returns...on a virtual clock it is an entry nothing advances, where
+    // on the system clock it would be a repeating platform timer that keeps the test process alive.
+    clock = new TestClock();
+  });
+
   test("calls setHeader exactly three times in the documented order with correct argument pairs", () => {
 
     // The helper sets Cache-Control, Connection, and Content-Type in that fixed order. Locking the call shape (count, ordering, exact argument pairs) catches
     // regressions where a consumer accidentally adds, removes, or reorders headers - any of which would break proxy routing or the EventSource handshake.
     const { res, setHeader } = makeReqRes();
 
-    installSseStream(res);
+    installSseStream(res, clock);
 
     assert.equal(setHeader.mock.callCount(), 3, "exactly three setHeader calls");
     assert.deepEqual(setHeader.mock.calls[0]?.arguments, [ "Cache-Control", "no-cache" ]);
@@ -43,7 +52,7 @@ describe("installSseStream - response headers", () => {
     // that no write happens at install-time).
     const { flushHeaders, res, write } = makeReqRes();
 
-    installSseStream(res);
+    installSseStream(res, clock);
 
     assert.equal(flushHeaders.mock.callCount(), 1, "flushHeaders must run exactly once");
     assert.equal(write.mock.callCount(), 0, "no data writes occur during install (heartbeat fires later via the interval)");
@@ -154,12 +163,20 @@ describe("installSseStream - close()", () => {
 
 describe("installSseStream - sendEvent", () => {
 
+  let clock: TestClock;
+
+  beforeEach(() => {
+
+    // Like the response-header rows, these never close the stream, so each hands the installer a virtual clock for the same reason.
+    clock = new TestClock();
+  });
+
   test("named eventType writes 'event: <type>\\n' followed by 'data: <json>\\n\\n'", () => {
 
     // The named-event branch is what /streams/status uses for snapshot, streamAdded, streamRemoved, streamHealthChanged, systemStatusChanged, and channelUpdate.
     // We assert the two-write shape exactly: first the event line, then the data line with the trailing blank line that terminates the SSE frame.
     const { res, write } = makeReqRes();
-    const sse = installSseStream(res);
+    const sse = installSseStream(res, clock);
 
     sse.sendEvent("snapshot", { active: 2 });
 
@@ -174,7 +191,7 @@ describe("installSseStream - sendEvent", () => {
     // write an event: line; only write `data: <json>\n\n`. This is the fingerprint a regression here would leave - either an extra "event: null\n" line or a
     // dropped data line.
     const { res, write } = makeReqRes();
-    const sse = installSseStream(res);
+    const sse = installSseStream(res, clock);
 
     sse.sendEvent(null, { level: "info", message: "hello" });
 
@@ -186,7 +203,7 @@ describe("installSseStream - sendEvent", () => {
 
     // Each call writes its own event without any cross-call state. We fire one named, one unnamed, and confirm the wire bytes accumulate in order.
     const { res, write } = makeReqRes();
-    const sse = installSseStream(res);
+    const sse = installSseStream(res, clock);
 
     sse.sendEvent("streamAdded", { id: 1 });
     sse.sendEvent(null, { tag: "log" });
@@ -205,7 +222,7 @@ describe("installSseStream - sendEvent", () => {
     // do NOT cover BigInt or circular references - those throw under JSON.stringify and the production code never passes them; asserting negative behavior would
     // entrench a contract we don't promise.
     const { res, write } = makeReqRes();
-    const sse = installSseStream(res);
+    const sse = installSseStream(res, clock);
 
     sse.sendEvent(null, { bar: [ 2, 3 ], foo: 1 });
     sse.sendEvent(null, [ "a", "b" ]);
@@ -227,7 +244,7 @@ describe("installSseStream - sendEvent", () => {
     // JSON.stringify drops undefined-valued properties from objects. We assert this so a future shape-change (e.g., wrapping the payload in a defensive normalizer)
     // doesn't silently change wire bytes for the common case of optional fields like LogEntry.categoryTag.
     const { res, write } = makeReqRes();
-    const sse = installSseStream(res);
+    const sse = installSseStream(res, clock);
 
     sse.sendEvent(null, { drop: undefined, keep: "yes" });
 
@@ -240,7 +257,7 @@ describe("installSseStream - sendEvent", () => {
     // string "undefined". This is unspecified surface but the production code paths could in theory pass undefined; asserting current behavior as a contract
     // means a consumer relying on it knows the wire shape, and any future shift (e.g., deciding to skip the write entirely on undefined) would surface here.
     const { res, write } = makeReqRes();
-    const sse = installSseStream(res);
+    const sse = installSseStream(res, clock);
 
     sse.sendEvent(null, undefined);
 

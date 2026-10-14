@@ -14,16 +14,13 @@
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { Nullable, ResolvedSiteProfile, TuneResult } from "../types/index.ts";
 import { adjudicateChannelSelection, computeDirectTuneKind, establishChannelPlayback, establishmentBudgetMs } from "./setup.ts";
-import { assertNoUnhandledRejections, closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import type { EstablishChannelPlaybackDeps } from "./setup.ts";
 import type { InitializePlaybackOptions } from "../browser/video.ts";
 import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
+import { assertNoUnhandledRejections } from "../testing.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /* A Fox master manifest URL in the shape the live provider verifier decodes: the call sign sits in a fixed segment, so this URL reads as "fnc". The verifier-
  * bearing adjudication rows drive both directions off this one fixture by varying only the selector they compare it against.

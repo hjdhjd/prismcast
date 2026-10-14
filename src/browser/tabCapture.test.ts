@@ -23,15 +23,11 @@ import { EventEmitter } from "node:events";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import { TAB_NOT_SELECTED_MESSAGE } from "./tabSelection.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
-
-// This file imports the module that imports puppeteer-stream, which spawns a WebSocketServer at load and would otherwise hold the runner open.
-closePuppeteerStreamWssOnIdle();
 
 // The capture options every row asks for, unless it needs a different shape. The constraint numbers are incidental here - what matters is that they arrive at the
 // extension unchanged.

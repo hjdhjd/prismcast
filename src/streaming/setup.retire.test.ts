@@ -11,12 +11,8 @@ import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { retireRawStream } from "./setup.ts";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /**
  * Builds a stub capture over a real PassThrough, with the completion signal the row wants.

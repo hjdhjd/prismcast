@@ -26,15 +26,11 @@ import { PassThrough } from "node:stream";
 import type { PixelSize } from "../types/index.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createPageWithCapture } from "./setup.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The binary the resolver each row starts from answers, a path no host carries, so a spawn handed it can only have taken it from the injected resolver.
 const RESOLVED_BINARY = "/test/resolved/ffmpeg";

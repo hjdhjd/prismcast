@@ -12,10 +12,6 @@ import { describe, test } from "node:test";
 import { startPretunePolling, stopPretunePolling } from "./pretune.ts";
 import assert from "node:assert/strict";
 import { clearPretuneSafetyTimer } from "./pretuneTimers.ts";
-import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 describe("startPretunePolling / stopPretunePolling", () => {
 
@@ -56,8 +52,8 @@ describe("startPretunePolling / stopPretunePolling", () => {
 
     // Each pair re-enters the start guard cleanly. We exercise three cycles to ensure the cleanup truly resets state. The trailing assert.ok(true) is intentional:
     // the loop body would throw on regression (start or stop raising, internal Maps growing without bound), and the success criterion is "this completes without
-    // throwing and the process can exit cleanly under the unref'd cleanup timer at the top of this file." There is no observable per-cycle guarantee to assert
-    // on; the test's value is in exercising the lifecycle without regression.
+    // throwing and the process exits on its own once the file's last test settles." There is no observable per-cycle guarantee to assert on; the test's value is
+    // in exercising the lifecycle without regression.
     for(let i = 0; i < 3; i++) {
 
       startPretunePolling();

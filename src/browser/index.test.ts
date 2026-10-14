@@ -31,8 +31,8 @@
  *   - decideRestartQuietPeriod (the pure maintenance quiet-period decision the restart check's tick carries out)
  *   - applyStalePageCleanupChanges (a saved cleanup interval re-arming the running sweep on the clock its start received, and arming nothing while it is stopped)
  *
- * Importing this module pulls in puppeteer-stream which starts a WebSocketServer at evaluation time. The test runner uses --test-force-exit so that handle does
- * not prevent the file from exiting cleanly.
+ * Importing this module starts nothing: the capture adapter loads puppeteer-stream, and with it the capture extension's WebSocket server, only when a launch asks
+ * for it, and no row here launches, so the file exits on its own once its last test settles.
  */
 import type { Browser, Page } from "puppeteer-core";
 import type { Config, Nullable, StreamingMode } from "../types/index.ts";
@@ -43,7 +43,7 @@ import { SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOption
   pickCarrierPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, seedProfilePreferences, setGracefulShutdown,
   startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, unregisterManagedPage } from "./index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
-import { afterEach, before, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { CONFIG } from "../config/index.ts";
@@ -75,17 +75,10 @@ before(() => {
   initializeDataDir(tempDataDir);
 });
 
-// Best-effort cleanup. The test runner uses --test-force-exit so a failure to remove this directory at the end of the file does not hang the process; however, we
-// attempt cleanup so the temp dir is not left behind on success.
-process.on("beforeExit", () => {
+// The runner's own hook removes the temp directory once every test in the file has run, so no run leaves it behind.
+after(() => {
 
-  try {
-
-    rmSync(tempDataDir, { force: true, recursive: true });
-  } catch {
-
-    // Ignore - the OS will eventually clean up tmpdir entries.
-  }
+  rmSync(tempDataDir, { force: true, recursive: true });
 });
 
 /* fakePage returns a minimal Page-shaped object suitable for use with the WeakMap-based page registry. The registry only stores the reference; it never invokes

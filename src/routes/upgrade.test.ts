@@ -11,13 +11,13 @@
  */
 import type { AddressInfo, Server } from "node:net";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
-import { closePuppeteerStreamWss, firstOf } from "../testing.helpers.ts";
 import type { InstallInfo } from "../upgrade/detection.ts";
 import { LOG } from "../utils/index.ts";
 import type { UpgradeDeps } from "./upgrade.ts";
 import type { UpgradeStep } from "../upgrade/lifecycle.ts";
 import assert from "node:assert/strict";
 import express from "express";
+import { firstOf } from "../testing.helpers.ts";
 import { setupUpgradeEndpoint } from "./upgrade.ts";
 
 interface UpgradeInfoResponse {
@@ -79,7 +79,6 @@ before(async () => {
 after(async () => {
 
   await closeServer(sharedServer);
-  await closePuppeteerStreamWss();
 });
 
 /* The /upgrade/info handler calls fetchLatestVersion which hits the npm registry. We mock globalThis.fetch in beforeEach/afterEach so each test controls the

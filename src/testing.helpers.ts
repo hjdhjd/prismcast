@@ -4,7 +4,6 @@
  * import paths stable as the implementation modules evolve. The thematic submodules under src/testing/ each own one concern:
  *
  *   - cdp.helpers.ts          FakeCdpSession, FakeConnection, makeFakeCdpPage, CapturedCdpCommand, CdpSessionListenerOp (puppeteer CDP stubs)
- *   - cleanup.helpers.ts      closePuppeteerStreamWss, closePuppeteerStreamWssOnIdle
  *   - configLeaves.helpers.ts listConfigLeafPaths (the configuration's leaf paths, for the reactivity drift tests)
  *   - document.helpers.ts     withDocument (a happy-dom document and window installed as the process globals for a body's duration), seedVideoSelector
  *   - exec.helpers.ts         FakeExecFileResult, FakeExecFile, bufferOrStringToString, makeExecFileError, execFileFromMap, execFileAlwaysSucceeds
@@ -30,7 +29,6 @@ export { assertNoUnhandledRejections, expectAt } from "./testing/process.helpers
 export { assertSameShape, declareKeysOf } from "./testing/parity.helpers.ts";
 export { bufferOrStringToString, execFileAlwaysSucceeds, execFileFromMap, makeExecFileError } from "./testing/exec.helpers.ts";
 export { capturingLog, silentLog } from "./testing/loggers.helpers.ts";
-export { closePuppeteerStreamWss, closePuppeteerStreamWssOnIdle } from "./testing/cleanup.helpers.ts";
 export { firstOf, nthOf } from "./testing/narrowing.helpers.ts";
 export { flushMicrotasks, noop } from "./testing/fn.helpers.ts";
 export { makeDocumentResponse, makeFakePage } from "./testing/page.helpers.ts";

@@ -12,7 +12,6 @@ import { generateApiReferenceContent, generateChannelsTabContent, generateConfig
 import { mkdtempSync, rmSync } from "node:fs";
 import { CONFIG } from "../../config/index.ts";
 import assert from "node:assert/strict";
-import { closePuppeteerStreamWssOnIdle } from "../../testing.helpers.ts";
 import { initializeDataDir } from "../../config/paths.ts";
 import { tmpdir } from "node:os";
 
@@ -32,9 +31,6 @@ after(() => {
     rmSync(sharedTempDir, { force: true, recursive: true });
   }
 });
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 /**
  * Renders the Configuration tab with the service flag set to a value, or unset, and restores the caller's value after, so a row can read the page each mode

@@ -13,14 +13,11 @@ import { DEFAULTS, readConfig } from "../config/userConfig.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { clearShowName, fetchFromDvr, getDvrHost, getShowName, matchesM3uDevice, setDvrHost } from "./showInfo.ts";
-import { closePuppeteerStreamWssOnIdle, pendingBodyFetch, withTempDir } from "../testing.helpers.ts";
+import { pendingBodyFetch, withTempDir } from "../testing.helpers.ts";
 import { LOG } from "../utils/index.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
 import os from "node:os";
-
-// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
-closePuppeteerStreamWssOnIdle();
 
 // The DVR request's own window, mirrored from showInfo.ts so a row advances exactly the bound the module arms.
 const API_TIMEOUT_MS = 5000;
