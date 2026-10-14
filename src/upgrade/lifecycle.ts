@@ -126,8 +126,9 @@ export interface UpgradeLifecycleStrategy {
  *
  * Sequence:
  *
- *   1. Wait for the parent process to exit, through WAIT_FOR_PARENT, which tolerates the (theoretical) case where the parent has already exited between us
- *      being spawned and the wait beginning.
+ *   1. Wait up to PARENT_WAIT_SECONDS for the parent process to exit, through WAIT_FOR_PARENT, which tolerates the (theoretical) case where the parent has
+ *      already exited between us being spawned and the wait beginning. A parent still running when the wait lapses is hung, so the helper logs that it gave
+ *      up and exits 1, leaving the task and the installed version untouched.
  *   2. If a service task is registered, disable it (so RestartOnFailure does not interfere) and stop it through TASK_STOP_AND_POLL, which polls for the task
  *      to leave Running with a 30-second ceiling, because Stop-ScheduledTask returns before the task's process has exited.
  *   3. Run the upgrade command via cmd.exe /c so npm/brew shell-style command lines parse correctly. Output is captured for the log; the exit code is captured

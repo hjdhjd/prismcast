@@ -4,10 +4,11 @@
  * composition row reads the script block and the literals after it; the invocation row reads the hidden-window flags, -Command and the command in order; the
  * indent row reads each depth's prefix; and the spawn rows hand the detached spawn a recording stand-in for Node's spawn, reading the options, the unref and
  * the warning a failed start logs,
- * without starting a process. Each fragment row reads the fragment's lines by exact equality against lines written out here.
+ * without starting a process. Each fragment row reads the fragment's lines by exact equality against lines written out here, and the parent wait's bound is
+ * read as its value.
  */
-import { HELPER_LOG_FUNCTION, POWERSHELL_HIDDEN_FLAGS, TASK_STOP_AND_POLL, WAIT_FOR_PARENT, composePowerShellCommand, indent, powerShellInvocation,
-  powerShellLiteral, spawnDetached } from "./powershell.ts";
+import { HELPER_LOG_FUNCTION, PARENT_WAIT_SECONDS, POWERSHELL_HIDDEN_FLAGS, TASK_STOP_AND_POLL, WAIT_FOR_PARENT, composePowerShellCommand, indent,
+  powerShellInvocation, powerShellLiteral, spawnDetached } from "./powershell.ts";
 import { describe, test } from "node:test";
 import { EventEmitter } from "node:events";
 import { LOG } from "../utils/index.ts";
@@ -120,13 +121,22 @@ describe("the script fragments", () => {
     ]);
   });
 
-  test("WAIT_FOR_PARENT logs around the wait on $ParentPid", () => {
+  test("WAIT_FOR_PARENT logs around a bounded wait on $ParentPid and gives up with exit 1 when the parent is still running", () => {
 
     assert.deepEqual(WAIT_FOR_PARENT, [
       "Write-HelperLog ('Helper started; waiting for parent PID ' + $ParentPid + ' to exit.')",
-      "try { Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue } catch {}",
+      "try { Wait-Process -Id $ParentPid -Timeout 120 -ErrorAction SilentlyContinue } catch {}",
+      "if(Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {",
+      "  Write-HelperLog 'Parent did not exit within 120 seconds; giving up.'",
+      "  exit 1",
+      "}",
       "Write-HelperLog 'Parent exited.'"
     ]);
+  });
+
+  test("the parent wait's bound is 120 seconds", () => {
+
+    assert.equal(PARENT_WAIT_SECONDS, 120);
   });
 
   test("TASK_STOP_AND_POLL stops the task and polls until it leaves Running", () => {

@@ -104,12 +104,23 @@ export const HELPER_LOG_FUNCTION: readonly string[] = [
   "}"
 ];
 
-/* Waits for the process $ParentPid names to exit, logging through Write-HelperLog as the wait begins and once it ends. The wait tolerates a parent that has
- * already exited by the time it begins: -ErrorAction SilentlyContinue and the catch absorb the error Wait-Process reports for a process it cannot find.
+/* How long a helper waits for its parent to exit, in seconds. It sits well above the exit sequence's worst-case drain and the response's flush delay together,
+ * so a parent still running when it lapses is hung rather than slow.
+ */
+export const PARENT_WAIT_SECONDS = 120;
+
+/* Waits up to PARENT_WAIT_SECONDS for the process $ParentPid names to exit, logging through Write-HelperLog as the wait begins and once it ends. -ErrorAction
+ * SilentlyContinue and the catch absorb the error Wait-Process reports for a parent that had already exited when the wait began, and the one it reports when
+ * the timeout lapses. A parent still running once the wait ends is hung, and the script logs that it gave up and exits 1 before any later line runs, because
+ * a hung parent still holds its port and its task is still running.
  */
 export const WAIT_FOR_PARENT: readonly string[] = [
   "Write-HelperLog ('Helper started; waiting for parent PID ' + $ParentPid + ' to exit.')",
-  "try { Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue } catch {}",
+  "try { Wait-Process -Id $ParentPid -Timeout " + String(PARENT_WAIT_SECONDS) + " -ErrorAction SilentlyContinue } catch {}",
+  "if(Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {",
+  "  Write-HelperLog 'Parent did not exit within " + String(PARENT_WAIT_SECONDS) + " seconds; giving up.'",
+  "  exit 1",
+  "}",
   "Write-HelperLog 'Parent exited.'"
 ];
 
