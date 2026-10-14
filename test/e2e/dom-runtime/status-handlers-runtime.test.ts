@@ -712,8 +712,8 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
 
   test("native HLS with bandwidth + resolution appends the quality suffix", () => {
 
-    /* The suffix shape: ' - {Mbps}Mbps {resolution-label}'. The resolution label comes from the shared label map keyed by the height (the second component of
-     * a 'WIDTHxHEIGHT' string). We assert the full happy-path: 5Mbps + 1920x1080 -> ' - 5.0Mbps 1080p'.
+    /* The suffix shape: ' - {Mbps}Mbps {resolution-label}'. The resolution label comes from the shared label map keyed by the exact 'WIDTHxHEIGHT' size. We
+     * assert the full happy-path: 5Mbps + 1920x1080 -> ' - 5.0Mbps 1080p'.
      */
     const html = handlers.renderDetailCodec(makeStream({
 
@@ -725,9 +725,9 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
     assert.match(html, / - 5\.0Mbps 1080p$/);
   });
 
-  test("native HLS with unrecognized resolution height falls back to the raw resolution string", () => {
+  test("native HLS with an unrecognized resolution falls back to the raw resolution string", () => {
 
-    /* The label-or-raw-string fallback ensures non-standard resolutions still render. A 1234x999 stream (height 999 is not in the label map) must surface the raw
+    /* The label-or-raw-string fallback ensures non-standard resolutions still render. A 1234x999 stream (a size the label map does not hold) must surface the raw
      * '1234x999' instead of dropping the resolution.
      */
     const html = handlers.renderDetailCodec(makeStream({
@@ -774,6 +774,20 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
     assert.match(rendered[2] ?? "", / - 720p source, 720p capture \(Always Capture at Preset is on\)$/);
     assert.match(rendered[3] ?? "", / - 720p source, 720p capture \(the channel fills the preset\)$/);
     assert.match(rendered[4] ?? "", / - 720p source, 720p capture \(below the smallest preset\)$/);
+  });
+
+  test("capture mode names a capture size at a standard height and a non-standard width by its dimensions", () => {
+
+    // A label names an exact size, so a 1440x1080 capture reads as its dimensions rather than as the 1080p label its height alone would suggest.
+    const html = handlers.renderDetailCodec(makeStream({
+
+      captureCodec: "hevc",
+      captureResolution: "1440x1080",
+      captureSurfaceReason: "fitted",
+      sourceResolution: "1280x720"
+    }));
+
+    assert.match(html, / - 720p source, 1440x1080 capture \(matched to the channel\)$/);
   });
 
   test("capture mode entity-encodes a reason with no label", () => {
@@ -2299,7 +2313,7 @@ describe("status.handlers: status-field render-boundary escaping", () => {
     assert.doesNotMatch(out, /<b>/, "no raw tag may survive in the codec line");
   });
 
-  test("renderDetailCodec entity-encodes the nativeResolution fallback when the height is not a known label", () => {
+  test("renderDetailCodec entity-encodes the nativeResolution fallback when the resolution has no known label", () => {
 
     const out = handlers.renderDetailCodec(makeStream({ nativeBandwidth: NATIVE_BANDWIDTH, nativeResolution: "<script>evil</script>", streamingMode: "native" }));
 

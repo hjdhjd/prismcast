@@ -100,11 +100,12 @@ export function formatTimeAgo(timestamp: number, now: number = systemClock.now()
 }
 
 /**
- * Display labels for the standard vertical resolutions, keyed by the height in pixels. This is the single source of truth for the label a resolution is shown
- * under: the native HLS quality suffix in the log, the stream detail's codec line in the web UI, and anything else that renders a resolution to a person all
- * read it from here. A height with no entry has no standard label, and its caller falls back to the raw resolution string.
+ * Display labels for the standard resolutions, keyed by the exact "WIDTHxHEIGHT" size each names. This is the single source of truth for the label a resolution
+ * is shown under: the native HLS quality suffix and the capture size in the log, the stream detail's codec line in the web UI, and anything else that renders a
+ * resolution to a person all read it from here. A label names an exact width and height, so a size that deviates from a standard one in its width or its height
+ * reads as its dimensions: a 1440x1080 capture is not a 1080p one. A size with no entry has no standard label, and its caller falls back to the raw resolution string.
  */
-export const RESOLUTION_LABELS: Record<string, string> = { "1080": "1080p", "2160": "4K", "360": "360p", "480": "480p", "720": "720p" };
+export const RESOLUTION_LABELS: Record<string, string> = { "1280x720": "720p", "1920x1080": "1080p", "3840x2160": "4K", "640x360": "360p", "854x480": "480p" };
 
 /**
  * Formats a pixel size as the "WIDTHxHEIGHT" string the codebase carries resolutions in. This is the one producer of that form, and it matches the shape the
@@ -120,16 +121,15 @@ export function formatResolution(width: number, height: number): string {
 }
 
 /**
- * Formats a "WIDTHxHEIGHT" resolution string as its standard display label, falling back to the resolution string itself when the height carries no standard
- * label. The fallback is what keeps a non-standard rendition visible rather than dropped: a 1234x999 variant renders as "1234x999" instead of disappearing.
+ * Formats a "WIDTHxHEIGHT" resolution string as its standard display label when it is exactly a standard size, falling back to the resolution string itself
+ * otherwise. The fallback is what keeps a non-standard rendition visible rather than dropped: a 1234x999 variant renders as "1234x999" instead of disappearing,
+ * and a 1440x1080 one renders as "1440x1080" rather than under the 1080p label it does not match.
  * @param resolution - The resolution as "WIDTHxHEIGHT".
- * @returns The display label, or the resolution string when the height has no label.
+ * @returns The display label, or the resolution string when it is no standard size.
  */
 export function formatResolutionLabel(resolution: string): string {
 
-  const height = resolution.split("x")[1];
-
-  return (height ? RESOLUTION_LABELS[height] : undefined) ?? resolution;
+  return RESOLUTION_LABELS[resolution] ?? resolution;
 }
 
 /**

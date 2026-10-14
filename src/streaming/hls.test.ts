@@ -1,19 +1,19 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * hls.test.ts: Unit tests for the HLS request handler module. The file covers the validation and response helpers (validateChannel, sendValidationError), the
- * capacity predicate (hasStreamCapacity), the capture pipeline label the "Streaming..." log line carries (formatCapturePipelineLabel), the segment route over
- * registered entries (handleHLSSegment), buildResumeContinuity including a row over a live segmenter, the setup-failure description and response
- * (describeSetupFailure, sendSetupFailure), and the playlist wait's answer to a setup failure (handleHLSPlaylist with handleSetupFailure). The browser-bound entry
- * points (ensureChannelStream, initializeStream, completeStreamSetup) need a real Chrome browser, FFmpeg subprocess, and Express runtime to exercise as written,
- * so they are left out here.
+ * capacity predicate (hasStreamCapacity), the capture pipeline label and the native quality suffix the "Streaming..." log line carries
+ * (formatCapturePipelineLabel, formatNativeQuality), the segment route over registered entries (handleHLSSegment), buildResumeContinuity including a row over a
+ * live segmenter, the setup-failure description and response (describeSetupFailure, sendSetupFailure), and the playlist wait's answer to a setup failure
+ * (handleHLSPlaylist with handleSetupFailure). The browser-bound entry points (ensureChannelStream, initializeStream, completeStreamSetup) need a real Chrome
+ * browser, FFmpeg subprocess, and Express runtime to exercise as written, so they are left out here.
  *
  * The login-mode 503 branch lives in a sibling file (hls.loginMode.test.ts), which drives the real isLoginModeActive() flag through the setLoginDeps()
  * dependency injection point - the same one browser/index.ts wires at startup - with a stub browser and page, rather than substituting the accessor.
  */
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { buildResumeContinuity, describeSetupFailure, formatCapturePipelineLabel, handleHLSPlaylist, handleHLSSegment, handleSetupFailure, hasStreamCapacity,
-  sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
+import { buildResumeContinuity, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality, handleHLSPlaylist, handleHLSSegment, handleSetupFailure,
+  hasStreamCapacity, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
 import { registerStream, unregisterStream } from "./registry.ts";
 import { setChannelStreamId, terminateStream } from "./lifecycle.ts";
@@ -246,8 +246,8 @@ describe("formatCapturePipelineLabel", () => {
 
     const surface: CaptureSurface = { height: 1080, reason: "fitted", width: 1920 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1920x1080 (matched to the channel)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1920x1080 (matched to the channel)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1080p (matched to the channel)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1080p (matched to the channel)");
   });
 
   test("names a preset surface and its reason, with the glyph only when the codec encodes in hardware", () => {
@@ -262,16 +262,62 @@ describe("formatCapturePipelineLabel", () => {
 
     const surface: CaptureSurface = { height: 720, reason: "forced", width: 1280 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: false, surface }), "FFmpeg [H264] at 1280x720 (Always Capture at Preset is on)");
-    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 H264] at 1280x720 (Always Capture at Preset is on)");
+    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: false, surface }), "FFmpeg [H264] at 720p (Always Capture at Preset is on)");
+    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 H264] at 720p (Always Capture at Preset is on)");
   });
 
   test("names a filled surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 1080, reason: "filled", width: 1920 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1920x1080 (the channel fills the preset)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1920x1080 (the channel fills the preset)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1080p (the channel fills the preset)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1080p (the channel fills the preset)");
+  });
+
+  test("names a floored surface and its reason, with the glyph only when the codec encodes in hardware", () => {
+
+    const surface: CaptureSurface = { height: 480, reason: "floored", width: 854 };
+
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 480p (below the smallest preset)");
+    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 480p (below the smallest preset)");
+  });
+});
+
+describe("formatNativeQuality", () => {
+
+  /* The suffix is the native half of the "Streaming..." log line. Each expected string is spelled out whole, so a lost comma, a stray space or a dropped part
+   * fails here rather than in a log line no row reads.
+   */
+
+  test("names the codec, the bandwidth in megabits per second and a standard resolution by its label", () => {
+
+    assert.equal(formatNativeQuality(5000000, "HEVC", "1920x1080"), ", HEVC 5.0Mbps 1080p");
+  });
+
+  test("drops the codec's part when the codec is absent", () => {
+
+    assert.equal(formatNativeQuality(5000000, null, "1920x1080"), ", 5.0Mbps 1080p");
+  });
+
+  test("drops the bandwidth's part when the bandwidth is zero", () => {
+
+    // A manifest that declares no bandwidth arrives as zero, so the part is dropped rather than read as 0.0Mbps.
+    assert.equal(formatNativeQuality(0, "HEVC", "1920x1080"), ", HEVC 1080p");
+  });
+
+  test("drops the resolution's part when the resolution is absent", () => {
+
+    assert.equal(formatNativeQuality(5000000, "HEVC", null), ", HEVC 5.0Mbps");
+  });
+
+  test("answers an empty string when every part is absent, so the log line carries no dangling comma", () => {
+
+    assert.equal(formatNativeQuality(0, null, null), "");
+  });
+
+  test("names a resolution the label map does not hold by its raw dimensions", () => {
+
+    assert.equal(formatNativeQuality(5000000, "HEVC", "1440x1080"), ", HEVC 5.0Mbps 1440x1080");
   });
 });
 

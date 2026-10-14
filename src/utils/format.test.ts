@@ -193,26 +193,49 @@ describe("formatResolution", () => {
 
 describe("formatResolutionLabel", () => {
 
-  test("maps a standard height to its display label", () => {
+  test("maps a standard size to its display label", () => {
 
     assert.equal(formatResolutionLabel("1920x1080"), "1080p");
   });
 
-  test("maps the 2160 height to the 4K label rather than a 2160p one", () => {
+  test("maps the 1280x720 size to the 720p label", () => {
 
-    // The one entry whose label is not the height plus a "p". Asserting it separately is what keeps a mechanical rewrite of the map from quietly renaming 4K.
+    assert.equal(formatResolutionLabel("1280x720"), "720p");
+  });
+
+  test("maps the 3840x2160 size to the 4K label rather than a 2160p one", () => {
+
+    // The one entry whose label is not its height plus a "p". Asserting it separately is what keeps a mechanical rewrite of the map from quietly renaming 4K.
     assert.equal(formatResolutionLabel("3840x2160"), "4K");
   });
 
-  test("falls back to the resolution string when the height carries no standard label", () => {
+  test("maps the 854x480 size to the 480p label", () => {
 
-    // The fallback is what keeps a non-standard rendition visible. Dropping it would render an empty label for every variant outside the five standard heights.
+    // The key must match the preset table's smallest viewport, so the floor a capture surface is raised to reads as 480p in the log and on the status page.
+    assert.equal(formatResolutionLabel("854x480"), "480p");
+  });
+
+  test("maps the 640x360 size to the 360p label", () => {
+
+    // The key must match the standard 360p width of 640, so a 640x360 rendition reads as 360p rather than as its dimensions.
+    assert.equal(formatResolutionLabel("640x360"), "360p");
+  });
+
+  test("falls back to the resolution string when the size carries no standard label", () => {
+
+    // The fallback is what keeps a non-standard rendition visible. Dropping it would render an empty label for every variant at a size the map does not hold.
     assert.equal(formatResolutionLabel("1234x999"), "1234x999");
+  });
+
+  test("falls back to the resolution string for a standard height at a non-standard width", () => {
+
+    // A label names an exact size, so a 1440x1080 capture, whose height is the 1080p label's and whose width is not, reads as its dimensions rather than as 1080p.
+    assert.equal(formatResolutionLabel("1440x1080"), "1440x1080");
   });
 
   test("falls back for a string carrying no height at all", () => {
 
-    // Boundary: a value with no separator has no second component to look up, so the raw string is all there is to show.
+    // Boundary: a value that is no "WIDTHxHEIGHT" size matches no entry in the map, so the raw string is all there is to show.
     assert.equal(formatResolutionLabel("unknown"), "unknown");
   });
 });

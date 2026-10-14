@@ -474,13 +474,8 @@ function renderDetailCodec(s: StreamSummary): string {
     (s.streamingMode === "native" ? "Native HLS" : "Unknown");
   const modeLabel = s.streamingMode === "native" ? "Native HLS" : "Capture";
 
-  // Both suffixes name a resolution the same way, and both fall back to the escaped raw string when the height carries no standard label.
-  const labelFor = (resolution: string): string => {
-
-    const height = resolution.split("x")[1];
-
-    return (height ? resolutionLabels[height] : undefined) ?? escapeHtml(resolution);
-  };
+  // The native and capture suffixes name a resolution the same way, and a size with no standard label reads as its escaped dimensions.
+  const labelFor = (resolution: string): string => resolutionLabels[resolution] ?? escapeHtml(resolution);
 
   let qualitySuffix = "";
 

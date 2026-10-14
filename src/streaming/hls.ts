@@ -746,12 +746,14 @@ function sendSegment(data: Buffer, segmentName: string, res: Response): void {
 /**
  * Formats the native HLS quality string for the "Streaming..." log line. Combines codec, bandwidth (as Mbps), and resolution (as standard label like "1080p")
  * into a compact suffix. Returns an empty string when no values are available, or a comma-prefixed string like ", H264 12.1Mbps 1080p" for inclusion in the log.
+ *
+ * Exported for unit-test coverage of the suffix, which startNativeProxy() composes for a native stream only behind a real browser.
  * @param bandwidth - Declared bandwidth in bits per second from the manifest. Zero when absent.
  * @param codec - Video codec label (e.g., "H264", "HEVC"), or null when absent.
  * @param resolution - Resolution string from the manifest (e.g., "1920x1080"), or null when absent.
  * @returns Formatted quality string for log output.
  */
-function formatNativeQuality(bandwidth: number, codec: Nullable<string>, resolution: Nullable<string>): string {
+export function formatNativeQuality(bandwidth: number, codec: Nullable<string>, resolution: Nullable<string>): string {
 
   const parts: string[] = [];
 
@@ -781,22 +783,23 @@ function formatNativeQuality(bandwidth: number, codec: Nullable<string>, resolut
 /**
  * Formats the capture pipeline label for the "Streaming..." log line. The codec label is prefixed with U+26A1, the high-voltage / lightning-bolt glyph, as a
  * visual marker that capture is hardware-accelerated. The glyph is written as an escape so the source stays ASCII; it renders as the lightning bolt in the log
- * output. The label names the surface the stream encodes at and puts the reason it has that size in the words the status page uses, so the log and the page
- * read alike.
+ * output. The label names the surface the stream encodes at by the label the native quality suffix and the status page give a resolution, its raw dimensions
+ * where no standard label fits, and puts the reason it has that size in the words the status page uses, so the log and the page read alike.
  *
  * Exported for unit-test coverage of the label, which completeStreamSetup() composes for a capture stream only behind a real browser.
  * @param options - The stream's capture decisions.
  * @param options.codec - The capture codec the stream encodes in.
  * @param options.hardwareAccelerated - Whether the GPU encodes that codec in hardware.
  * @param options.surface - The capture surface the stream encodes at, with the reason it has that size.
- * @returns The label, such as "FFmpeg [HEVC] at 1920x1080 (matched to the channel)".
+ * @returns The label, such as "FFmpeg [HEVC] at 1080p (matched to the channel)".
  */
 export function formatCapturePipelineLabel({ codec, hardwareAccelerated, surface }: { codec: CaptureCodec; hardwareAccelerated: boolean;
   surface: CaptureSurface; }): string {
 
   const codecLabel = hardwareAccelerated ? ("\u26A1 " + codec.toUpperCase()) : codec.toUpperCase();
+  const sizeLabel = formatResolutionLabel(formatResolution(surface.width, surface.height));
 
-  return "FFmpeg [" + codecLabel + "] at " + formatResolution(surface.width, surface.height) + " (" + CAPTURE_SURFACE_REASON_LABELS[surface.reason] + ")";
+  return "FFmpeg [" + codecLabel + "] at " + sizeLabel + " (" + CAPTURE_SURFACE_REASON_LABELS[surface.reason] + ")";
 }
 
 /* The collaborators the tab replacement reaches the establishment boundary through, injected as a default parameter in the same shape createPageWithCapture and
