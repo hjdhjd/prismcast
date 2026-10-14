@@ -3,7 +3,7 @@
  * settings.ts: Settings UI and route handlers for the PrismCast configuration interface.
  */
 import type { AdvancedSection, SettingMetadata, UserConfig } from "../../config/userConfig.ts";
-import type { ApplyConfigurationResult, RestartResult } from "./index.ts";
+import type { ApplyConfigurationResult, RestartResult } from "./save.ts";
 import type { ApplyResult, ChangeRejection, ConfigChange, ConfigChangePartition } from "../../config/reactivity.ts";
 import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS } from "../../types/index.ts";
 import { CONFIG_METADATA, getAdvancedSections, getEnvOverrides, getNestedValue, getSettingsTabSections, getUITabs, isEqualToDefault, readConfig,
@@ -13,7 +13,7 @@ import { ConfigurationRejectedError, getConfigurationGap, getDefaults, getLoaded
 import type { Express, Request, Response } from "express";
 import { LOG, escapeHtml, isRunningAsService, sanitizeString, serializeAttrs, stringifySorted } from "../../utils/index.ts";
 import { PENDING_PATH_ATTRIBUTE, REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
-import { applyConfigurationChange, describeConfigurationOutcome } from "./index.ts";
+import { applyConfigurationChange, describeConfigurationOutcome, scheduleRestartExit } from "./save.ts";
 import { sendErrorResponse, sendFormErrors, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { ACTIONS } from "../clientActions.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
@@ -21,7 +21,6 @@ import { generateBadge } from "../components.ts";
 import { getConfigFilePath } from "../../config/paths.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 import { isCaptureCodecSupported } from "../../streaming/codec.ts";
-import { systemClock } from "homebridge-plugin-utils";
 
 /* The checkboxList setting type renders a grid of checkboxes backed by a hidden JSON array input. Each checkboxList field specifies a listItemsKey that identifies
  * which item provider to use. The registry maps keys to functions that return the list of items to render. Keeping the registry in the routes layer (not the config
@@ -1450,13 +1449,7 @@ export function setupSettingsRoutes(app: Express): void {
 
     sendSuccess(res, { message: "Server is restarting..." });
 
-    // Close the browser first to avoid orphan Chrome processes. The delay gives the success response above time to
-    // reach the client before the process exits.
-    systemClock.schedule(() => {
-
-      LOG.info("Exiting for forced service manager restart.");
-
-      void import("../../browser/index.js").then(async (mod) => mod.closeBrowser()).then(() => { process.exit(0); }).catch(() => { process.exit(1); });
-    }, 500);
+    // A forced restart runs the same exit sequence a scheduled one does, and that sequence's delay lets the success response above reach the client first.
+    scheduleRestartExit("after a forced restart request");
   });
 }

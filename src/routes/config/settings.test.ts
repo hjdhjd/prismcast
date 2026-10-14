@@ -6,13 +6,14 @@
  * and every generator draws the disabled fields, the badges and the pending markers from the copy it was handed. Internal helpers (formatValueForDisplay,
  * parseFormValue, validateSettingValue, etc.) are not exported and are exercised through the public surface. The route-aggregator setupSettingsRoutes has
  * its pre-I/O validation short-circuit branches exercised directly through the Express stub's invoke helper. The rows that save or import go through the
- * real file store in a data directory of their own; the restart-scheduling continuation stays untested here because it requires a live Express runtime.
+ * real file store in a data directory of their own, and the restart-scheduling continuation is exercised by the service-branch describe with the scheduled
+ * exit's timer stubbed.
  */
 import type { AdvancedSection, SettingMetadata } from "../../config/userConfig.ts";
 import { CONFIG, getConfigurationGap, getLoadedConfiguration, initializeConfiguration, saveConfiguration } from "../../config/index.ts";
 import type { ChangeRejection, ConfigChange } from "../../config/reactivity.ts";
 import type { PendingSetting, SettingsFormContext } from "./settings.ts";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildSaveResponseData, collectPendingSettings, generateAdvancedTabContent, generateCollapsibleSection, generateSettingsFormFooter,
   generateSettingsTabContent, setupSettingsRoutes } from "./settings.ts";
 import { getAdvancedSections, getSettingByPath, readConfig } from "../../config/userConfig.ts";
@@ -931,7 +932,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
   test("POST /config/restart-now - returns 400 with 'not running as a service' guard when not a managed service", async () => {
 
     // In the unit-test process there is no service manager environment variable set, so isRunningAsService() returns false. The handler returns 400 with the
-    // canonical message; this is the only branch in the entire handler that doesn't trigger a real restart, so it's also the only branch that's safe to test.
+    // canonical message before it schedules anything; the service branch, which does schedule the exit, has its own row below with that exit's timer stubbed.
     const { app, invoke } = makeExpressStub();
 
     setupSettingsRoutes(app as never);
@@ -941,6 +942,60 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     assert.equal(result.statusCode, 400);
     assert.equal((result.body as { success: boolean }).success, false);
     assert.match((result.body as { error: string }).error, /not running as a service/);
+  });
+});
+
+describe("POST /config/restart-now - the service branch", () => {
+
+  // The handler reads PRISMCAST_SERVICE to decide whether a service manager can restart the process. We save and restore the variable around each row and stub
+  // setTimeout so the scheduled exit is observable without running it.
+  let originalServiceFlag: string | undefined;
+
+  beforeEach(() => {
+
+    originalServiceFlag = process.env["PRISMCAST_SERVICE"];
+  });
+
+  afterEach(() => {
+
+    if(originalServiceFlag === undefined) {
+
+      Reflect.deleteProperty(process.env, "PRISMCAST_SERVICE");
+    } else {
+
+      process.env["PRISMCAST_SERVICE"] = originalServiceFlag;
+    }
+  });
+
+  test("answers 200 with the restarting message and schedules exactly one exit at the delay", async () => {
+
+    /* The no-op setTimeout stub never runs the scheduled callback, so the browser close and the process exit inside it are never reached, while the spy reads the
+     * one schedule the handler arms and its delay. A handler that skipped the exit, armed it twice, or exited before the response could reach the client fails here.
+     */
+    process.env["PRISMCAST_SERVICE"] = "1";
+
+    const setTimeoutSpy = mock.method(globalThis, "setTimeout", () => 0 as unknown as NodeJS.Timeout);
+
+    try {
+
+      const { app, invoke } = makeExpressStub();
+
+      setupSettingsRoutes(app as never);
+
+      const result = await invoke("post", "/config/restart-now", {});
+
+      assert.equal(result.statusCode, 200);
+      assert.deepEqual(result.body, { message: "Server is restarting...", success: true });
+      assert.equal(setTimeoutSpy.mock.callCount(), 1, "the forced restart schedules exactly one exit");
+
+      const delay = setTimeoutSpy.mock.calls[0]?.arguments[1];
+
+      assert.equal(typeof delay, "number", "delay argument is a number");
+      assert.ok((delay ?? 0) >= 500, "scheduled delay is at least 500ms");
+    } finally {
+
+      setTimeoutSpy.mock.restore();
+    }
   });
 });
 

@@ -32,7 +32,6 @@ import fs from "node:fs";
 import { getPresetViewport } from "../config/presets.ts";
 import path from "node:path";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
-import { startPrecaching } from "./precaching.ts";
 
 const { promises: fsPromises } = fs;
 
@@ -154,8 +153,8 @@ function onSupervisorStateChange(next: BrowserLifecycle, previous: BrowserLifecy
 type CaptureProbe = (browser: Browser) => Promise<void>;
 
 /* The capture-readiness probe (capability tier of the launch gate). Null until streaming/setup.ts injects the real capture probe at module load, which the import
- * order places ahead of any launch: index.ts value-imports app.ts, app.ts value-imports streaming/hls.ts, and hls.ts value-imports streaming/setup.ts, so the
- * injection has run by the time index.ts's own body calls startServer. launchReadyBrowser refuses to publish a browser if it is somehow still null (see the call
+ * order places ahead of any launch: src/index.ts value-imports src/app.ts, app.ts value-imports streaming/hls.ts, and hls.ts value-imports streaming/setup.ts, so the
+ * injection has run by the time src/index.ts's own body calls startServer. launchReadyBrowser refuses to publish a browser if it is somehow still null (see the call
  * site), rather than serving an unverified one.
  */
 let captureProbe: Nullable<CaptureProbe> = null;
@@ -180,8 +179,8 @@ export function setCaptureProbe(probe: CaptureProbe): void {
 type StreamTerminator = (streamId: number, channelName: string, reason: string) => void;
 
 /* The authoritative stream terminator. Null until streaming/lifecycle.ts injects terminateStream at module load, which the import order places ahead of any
- * browser launch: index.ts value-imports app.ts, app.ts value-imports streaming/lifecycle.ts, and a module body finishes before the body of anything that
- * imports it, so the injection has run by the time index.ts's own body calls startServer - the earliest moment a launch, and so a disconnect, can happen. A
+ * browser launch: src/index.ts value-imports src/app.ts, app.ts value-imports streaming/lifecycle.ts, and a module body finishes before the body of anything that
+ * imports it, so the injection has run by the time src/index.ts's own body calls startServer - the earliest moment a launch, and so a disconnect, can happen. A
  * still-null terminator at readiness loss is reported at ERROR and the teardown carries on (see the call site), because losing the rest of the teardown on top
  * of the stream cleanup would make a recoverable situation worse.
  */
@@ -195,6 +194,30 @@ let streamTerminator: Nullable<StreamTerminator> = null;
 export function setStreamTerminator(terminator: StreamTerminator): void {
 
   streamTerminator = terminator;
+}
+
+/* A capture-ready browser matters to modules above this one: precaching requests a lineup walk over every listed service, because a launched browser starts with
+ * every provider cache empty. The launch sequence reports that moment to an injected observer rather than importing the module that acts on it, so the browser
+ * layer never names a feature module above it and the dependency runs one way, the boundary setStreamTerminator draws with the streaming layer. The observer
+ * runs before the supervisor publishes the browser, so it returns at once, without awaiting the browser, and defers its own work until after publication.
+ */
+type BrowserReadyObserver = () => void;
+
+/* The browser-ready observer. Null until src/app.ts registers one at the composition root: startServer wires precaching's launch request ahead of its warm-up
+ * launch, and src/index.ts calls startServer from its server branch alone, the only path that boots the browser, so every launch finds the slot wired. A
+ * still-null observer at a launch is reported at ERROR and a throwing one at WARN, and the launch carries on whatever the fault (see the call site), because a
+ * fault there costs only the work the observer would have started, never the browser itself.
+ */
+let browserReadyObserver: Nullable<BrowserReadyObserver> = null;
+
+/**
+ * Registers the observer the launch sequence notifies each time a browser becomes capture-ready. Called once from src/app.ts's startServer. Separating the wiring
+ * from the call keeps browser/index.ts from importing browser/precaching.ts, which already imports this module, so the dependency stays one-directional.
+ * @param observer - The function to call, with no arguments, once a launch has a capture-ready browser and before the supervisor publishes it.
+ */
+export function setBrowserReadyObserver(observer: BrowserReadyObserver): void {
+
+  browserReadyObserver = observer;
 }
 
 // The identity of the periodic sweep on the stale-page owner's registry.
@@ -494,10 +517,9 @@ export class CaptureLaunchError extends Error {
  * so acts on that page's window: a page that has closed would carry the command nowhere, whether it arrived as the caller's preference or as the first page the
  * browser happened to report.
  *
- * The instance stays private to this module and every caller reaches it through the exported function just below. That split is what makes the symbol safe to
- * reference at module-evaluation time: a function declaration is hoisted, so the setLoginDeps call further down - and any sibling module whose own body
- * evaluates while this module is still evaluating, precaching.ts among them - resolves it whatever the declaration order turns out to be. A bare exported const
- * would leave those readers in the temporal dead zone, which no placement inside this file can fix for a reader in another file.
+ * The instance stays private to this module and every caller reaches it through the exported function just below. A function declaration is hoisted, so the
+ * module-body setLoginDeps call further down reads that function whatever the declaration order turns out to be, where a bare exported const could leave the
+ * reader in the temporal dead zone.
  */
 const windowVisibilitySync = createWindowVisibilitySync({
 
@@ -1961,11 +1983,11 @@ export async function getCurrentBrowser(purpose: BrowserPurpose): Promise<Browse
 }
 
 /**
- * The supervisor's `launch` port: spawns Chrome, runs the readiness gate, performs post-launch initialization (display detection, version/UA capture, precaching),
- * and resolves ONLY with a capture-ready browser. It builds into a local instance and publishes nothing - the supervisor owns publication and transitions to
- * "ready" only after this resolves. A launch that fails the gate tears down its own Chrome here and throws, so a broken instance is never handed up; the supervisor
- * counts the failure and decides whether to relaunch immediately or cool down. The gate throws rather than logging a failed extension load as a warning and serving
- * the broken browser anyway, so only a verified-capturing instance is ever published.
+ * The supervisor's `launch` port: spawns Chrome, runs the readiness gate, performs post-launch initialization (display detection, version/UA capture, notifying
+ * the browser-ready observer), and resolves ONLY with a capture-ready browser. It builds into a local instance and publishes nothing - the supervisor owns
+ * publication and transitions to "ready" only after this resolves. A launch that fails the gate tears down its own Chrome here and throws, so a broken instance is
+ * never handed up; the supervisor counts the failure and decides whether to relaunch immediately or cool down. The gate throws rather than logging a failed
+ * extension load as a warning and serving the broken browser anyway, so only a verified-capturing instance is ever published.
  * @returns The capture-ready browser instance.
  * @throws If the launch or the readiness gate fails.
  */
@@ -2069,10 +2091,21 @@ async function launchReadyBrowser(): Promise<Browser> {
 
     LOG.debug("timing:browser", "Browser ready. Total: %sms.", browserElapsed());
 
-    // Start background precaching of selected service channel lineups. Fire-and-forget - the delay startPrecaching() arms on its own clock defers the work until
-    // after this launch settles and the supervisor has published the ready browser, so its getCurrentBrowser() resolves immediately rather than re-entering this
-    // launch.
-    startPrecaching();
+    // Notify the browser-ready observer before the supervisor publishes this browser. The observer returns at once and defers its own work, so the launch never
+    // waits on it, and a fault in it never fails the launch: a throw is contained at WARN, and an unwired slot is reported at ERROR while the launch carries on.
+    if(browserReadyObserver) {
+
+      try {
+
+        browserReadyObserver();
+      } catch(error) {
+
+        LOG.warn("The browser-ready observer failed: %s.", formatError(error));
+      }
+    } else {
+
+      LOG.error("No browser-ready observer is wired, so background precaching will not start.");
+    }
 
     /* The reaper belongs to the browser instance the supervisor is about to publish: puppeteer drops a closed browser's listeners along with the instance, and
      * a relaunch comes back through this same path and installs its own. It goes in ahead of the disconnect handler so that handler stays the last step before

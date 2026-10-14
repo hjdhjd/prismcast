@@ -225,9 +225,7 @@ function releasePrecacheGuard(deps: PrecachingDeps): void {
  * mock - while production uses the real defaultPrecachingDeps built from the functions this module already imports. startOverlayHandling belongs here for the same
  * reason the browser accessors do: run for real it drives a poll against the page, so a test injects a recording stub to observe the discovery poll's phase and
  * abort timing without a live poll. The lineup store's members belong here for the same reason again: run for real they touch a file, so a test observes the
- * write - and injects a failing one - and states the saved lineup the plausibility guard reads against, both at this boundary. It is kept as an in-module const,
- * NOT a separate *.context.ts adapter: browser/index.ts imports startPrecaching and precaching.ts imports these accessors, so a separate adapter file would sit
- * inside that value-import cycle, whereas the in-module const adds no new import edge.
+ * write - and injects a failing one - and states the saved lineup the plausibility guard reads against, both at this boundary.
  * The interface carries the library's Clock itself as one of its members, so the scheduler's time source arrives at the same boundary as its collaborators.
  */
 export interface PrecachingDeps {

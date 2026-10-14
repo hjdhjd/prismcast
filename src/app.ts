@@ -9,7 +9,7 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, assertNever, boundedWait, claim, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, handleRequestError,
   isDebugLogging, release, resolveFFmpegPath, setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
-import { closeBrowser, ensureDataDirectory, getCurrentBrowser, isGracefulShutdown, killStaleChrome, setGracefulShutdown, setLoginModeEndObserver,
+import { closeBrowser, ensureDataDirectory, getCurrentBrowser, isGracefulShutdown, killStaleChrome, setBrowserReadyObserver, setGracefulShutdown, setLoginModeEndObserver,
   startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, syncWindowVisibility } from "./browser/index.ts";
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
 import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/preroll.ts";
@@ -19,7 +19,7 @@ import { getDebugEnv, getLogFilePath, getServerPidFilePath } from "./config/path
 import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChannels.ts";
 import { initializeFileLogger, setMaxLogSize, shutdownFileLogger } from "./utils/fileLogger.ts";
 import { loadResumeState, saveResumeState } from "./streaming/hlsResume.ts";
-import { revalidateDomainAuth, stopPrecaching } from "./browser/precaching.ts";
+import { revalidateDomainAuth, startPrecaching, stopPrecaching } from "./browser/precaching.ts";
 import { startHdhrServer, stopHdhrServer } from "./hdhr/index.ts";
 import { startPretunePolling, stopPretunePolling } from "./streaming/pretune.ts";
 import { startShowInfoPolling, stopShowInfoPolling } from "./streaming/showInfo.ts";
@@ -949,6 +949,12 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // can clear the flag without waiting for the next precache cycle. Composition-root wiring - login.ts stays free of discovery knowledge, and revalidateDomainAuth
   // never rejects, so voiding the promise is safe.
   setLoginModeEndObserver((url) => void revalidateDomainAuth(url));
+
+  // Wire the browser-ready observer: each launch that yields a capture-ready browser requests a precache cycle over every listed service, since a new browser starts
+  // with every provider cache empty. Composition-root wiring - the browser module never imports precaching, so the dependency runs one way. The arrow keeps the
+  // observer's no-argument signature apart from startPrecaching's injected-dependencies parameter, and the wiring precedes the warm-up launch below, so the first
+  // launch finds it.
+  setBrowserReadyObserver(() => startPrecaching());
 
   // Run the cross-store consistency probe now that every store is loaded. It logs each foreign-key-style inconsistency spanning multiple stores that an operator
   // must act on, such as a variant whose canonical is missing, and changes nothing. Errors do not block startup.

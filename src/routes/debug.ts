@@ -4,7 +4,7 @@
  */
 import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, initDebugFilter, isCategoryEnabled, serializeAttrs } from "../utils/index.ts";
 import type { Express, Request, Response } from "express";
-import { applyConfigurationChange, describeConfigurationOutcome } from "./config/index.ts";
+import { applyConfigurationChange, describeConfigurationOutcome } from "./config/save.ts";
 import { generateBaseStyles, generatePageWrapper } from "./ui.ts";
 import { ConfigurationRejectedError } from "../config/index.ts";
 import type { DebugCategory } from "../utils/index.ts";

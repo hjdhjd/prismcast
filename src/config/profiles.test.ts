@@ -3,12 +3,32 @@
  * profiles.test.ts: Unit tests for the profile resolution module. The module resolves a URL to its domain configuration by the full-hostname-before-concise-domain
  * precedence, composes inheritance chains, resolves URL- and channel-level overrides, and gates the validation of inheritance cycles and missing references at
  * startup. We exercise every resolution path and every error-collection branch of validateProfiles. The user-profile/domain registry is left at its default
- * (empty) state so resolution exercises only the static builtin tables.
+ * (empty) state so resolution exercises only the static builtin tables. categorizeProfiles, the grouping of the UI listing by declared category, is exercised
+ * as a pure function over literal ProfileInfo entries: one bucket per PROFILE_CATEGORIES entry, each profile in exactly one bucket in input order, and fresh
+ * arrays that leave the input untouched.
  */
+import { categorizeProfiles, getDomainConfig, getProfileForChannel, getProfileForUrl, getProfiles, resolveProfile, validateProfiles } from "./profiles.ts";
 import { describe, test } from "node:test";
-import { getDomainConfig, getProfileForChannel, getProfileForUrl, getProfiles, resolveProfile, validateProfiles } from "./profiles.ts";
 import { DEFAULT_SITE_PROFILE } from "./sites.ts";
+import { PROFILE_CATEGORIES } from "../types/index.ts";
+import type { ProfileInfo } from "./profiles.ts";
 import assert from "node:assert/strict";
+
+/* makeProfileInfo builds a minimal ProfileInfo literal. Tests pass overrides for the fields they care about. The category default is "special" so plain
+ * makeProfileInfo() calls produce something that lands in a single visible bucket without polluting the others.
+ */
+function makeProfileInfo(overrides: Partial<ProfileInfo> = {}): ProfileInfo {
+
+  return {
+
+    category: "special",
+    description: "",
+    name: "test",
+    source: "builtin",
+    summary: "",
+    ...overrides
+  };
+}
 
 describe("resolveProfile", () => {
 
@@ -375,6 +395,101 @@ describe("getProfiles", () => {
     const keyboardFullscreen = profiles.find((p) => p.name === "keyboardFullscreen");
 
     assert.equal(keyboardFullscreen?.source, "builtin");
+  });
+});
+
+describe("categorizeProfiles", () => {
+
+  test("categorizeProfiles returns exactly one bucket per table entry", () => {
+
+    /* The runtime half of a compile-time relationship: ProfileCategory derives from the table's keys, so a category added to the table without a bucket in
+     * categorizeProfiles is a type error. This reads the same rule from the other side, over the empty input where every bucket must still be present.
+     */
+    const groups = categorizeProfiles([]);
+
+    assert.deepEqual(Object.keys(groups).toSorted(), PROFILE_CATEGORIES.map((category) => category.key).toSorted(),
+      "one bucket per table entry, no more and no fewer");
+  });
+
+  test("returns a record with one bucket per ProfileCategory, all empty for an empty input", () => {
+
+    // Boundary: zero-input case must still produce every category key so callers can index into the result without optional-chaining noise.
+    const groups = categorizeProfiles([]);
+
+    assert.deepEqual(groups.api, []);
+    assert.deepEqual(groups.custom, []);
+    assert.deepEqual(groups.keyboard, []);
+    assert.deepEqual(groups.multiChannel, []);
+    assert.deepEqual(groups.special, []);
+  });
+
+  test("routes each profile into exactly one bucket based on its category field", () => {
+
+    const apiProfile = makeProfileInfo({ category: "api", name: "fullscreenApi" });
+    const keyboardProfile = makeProfileInfo({ category: "keyboard", name: "keyboardDynamic" });
+    const multiProfile = makeProfileInfo({ category: "multiChannel", name: "huluLive" });
+    const specialProfile = makeProfileInfo({ category: "special", name: "staticPage" });
+    const customProfile = makeProfileInfo({ category: "custom", name: "myCustom", source: "user" });
+
+    const groups = categorizeProfiles([ apiProfile, keyboardProfile, multiProfile, specialProfile, customProfile ]);
+
+    assert.deepEqual(groups.api, [apiProfile]);
+    assert.deepEqual(groups.keyboard, [keyboardProfile]);
+    assert.deepEqual(groups.multiChannel, [multiProfile]);
+    assert.deepEqual(groups.special, [specialProfile]);
+    assert.deepEqual(groups.custom, [customProfile]);
+  });
+
+  test("preserves input order within each category bucket", () => {
+
+    const a = makeProfileInfo({ category: "api", name: "a" });
+    const b = makeProfileInfo({ category: "api", name: "b" });
+    const c = makeProfileInfo({ category: "api", name: "c" });
+
+    const groups = categorizeProfiles([ c, a, b ]);
+
+    assert.deepEqual(groups.api.map((p) => p.name), [ "c", "a", "b" ], "filter is stable; insertion order survives");
+  });
+
+  test("does not drop or duplicate profiles across categories", () => {
+
+    // Boundary: every input must end up in exactly one bucket. Sum of bucket sizes must equal the input length.
+    const profiles = [
+      makeProfileInfo({ category: "api", name: "p1" }),
+      makeProfileInfo({ category: "api", name: "p2" }),
+      makeProfileInfo({ category: "keyboard", name: "p3" }),
+      makeProfileInfo({ category: "multiChannel", name: "p4" }),
+      makeProfileInfo({ category: "special", name: "p5" }),
+      makeProfileInfo({ category: "custom", name: "p6" })
+    ];
+
+    const groups = categorizeProfiles(profiles);
+    const total = groups.api.length + groups.custom.length + groups.keyboard.length + groups.multiChannel.length + groups.special.length;
+
+    assert.equal(total, profiles.length, "every profile lands in exactly one bucket");
+  });
+
+  test("does not mutate the input array", () => {
+
+    const input = [ makeProfileInfo({ category: "api", name: "x" }), makeProfileInfo({ category: "custom", name: "y" }) ];
+    const snapshot = input.slice();
+
+    categorizeProfiles(input);
+
+    assert.deepEqual(input, snapshot, "input must remain untouched");
+  });
+
+  test("returns fresh arrays so callers can mutate without affecting source", () => {
+
+    // The buckets come from Array.prototype.filter which creates new arrays. Mutating one bucket must not bleed into another call.
+    const profiles = [makeProfileInfo({ category: "api", name: "x" })];
+    const groups = categorizeProfiles(profiles);
+
+    groups.api.push(makeProfileInfo({ category: "api", name: "injected" }));
+
+    const groups2 = categorizeProfiles(profiles);
+
+    assert.equal(groups2.api.length, 1, "fresh call sees only the original source profile");
   });
 });
 

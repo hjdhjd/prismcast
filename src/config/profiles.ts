@@ -517,3 +517,22 @@ export function getProfiles(): ProfileInfo[] {
 
   return result;
 }
+
+/**
+ * Groups profiles by their declared category for UI display. Each profile declares its own category and this helper simply filters by that field. The record is
+ * written out key by key rather than built from PROFILE_CATEGORIES, so a category added to the table without a bucket here is a compile error. Display order
+ * belongs to the table, and every caller renders in it.
+ * @param profiles - List of available profiles with category, descriptions, and summaries.
+ * @returns Object with profiles grouped by category.
+ */
+export function categorizeProfiles(profiles: readonly ProfileInfo[]): Record<ProfileCategory, ProfileInfo[]> {
+
+  return {
+
+    api: profiles.filter((p) => (p.category === "api")),
+    custom: profiles.filter((p) => (p.category === "custom")),
+    keyboard: profiles.filter((p) => (p.category === "keyboard")),
+    multiChannel: profiles.filter((p) => (p.category === "multiChannel")),
+    special: profiles.filter((p) => (p.category === "special"))
+  };
+}

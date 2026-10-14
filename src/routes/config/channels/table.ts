@@ -5,6 +5,7 @@
 import type { ChannelListingEntry, CustomizableField } from "../../../types/index.ts";
 import { ICON_BOLT, ICON_COPY, ICON_DELETE, ICON_DISABLE, ICON_EDIT, ICON_ENABLE, ICON_FILTER, ICON_HEALTH, ICON_LINK, ICON_LOGIN, ICON_MANAGE,
   ICON_REVERT, ICON_TRANSFER } from "../../icons.ts";
+import { categorizeProfiles, getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
 import { compareChannelSort, getChannelSortKey } from "../../../config/channelSort.ts";
 import { escapeHtml, formatTimeAgo } from "../../../utils/index.ts";
 import { generateBadge, generateWizardModal } from "../../components.ts";
@@ -15,13 +16,11 @@ import { getAllServiceTags, getChannelServiceLabel, getChannelServiceTags, getEn
   isChannelAvailableByService, isServiceTagEnabled, resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey } from "../../../config/services.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelHealth, getDomainAuthState } from "../../../config/health.ts";
-import { getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../channels/index.ts";
 import { PROFILE_CATEGORIES } from "../../../types/index.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
-import { categorizeProfiles } from "../index.ts";
 
 /**
  * Generates an annotated service display span. The client-side page-load script processes these elements via serviceIconHtml, rendering the appropriate
