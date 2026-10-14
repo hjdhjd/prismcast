@@ -3,8 +3,9 @@
  * logs.test.ts: HTTP-level integration coverage for the log-viewing route (src/routes/logs.ts). GET /logs reads the on-disk log file at getLogFilePath(CONFIG),
  * which - with the default (null) config.paths.logFile - resolves to <dataDir>/prismcast.log, the very path the harness exposes as pathInDataDir(ctx,
  * "prismcast.log"). We seed a raw log fixture at that path and assert the parse contract: an info line (no level bracket) maps to level "info", a [WARN]/[ERROR]
- * line maps to the matching level, a [DEBUG:category] line maps to level "debug" and surfaces the category as categoryTag, and a line that does not match
- * LOG_LINE_PATTERN is dropped. total counts only the parsed (matching) lines.
+ * line maps to the matching level, a [DEBUG:category] line maps to level "debug" and surfaces the category as categoryTag, a line that does not open with a
+ * timestamp joins the entry above it after a newline so a multi-line entry reads back whole, and such a line with no entry above it is dropped. total counts
+ * entries, however many file lines each spans.
  *
  * The file logger (src/utils/fileLogger.ts) is initialized only by app.ts's startup path via initializeFileLogger(); bootApp deliberately does not call it, so
  * the logger stays in its startup window and no runtime log lines are appended to the seeded file during the test. That makes the parsed set exactly the fixture, so the
@@ -40,15 +41,20 @@ interface LogsResponse {
   total: number;
 }
 
-/* A fixture with one line per parse outcome: an info line (no level bracket), a [WARN] line, an [ERROR] line, a [DEBUG:tuning:hulu] line whose category must be
- * extracted, and a trailing junk line that does not match LOG_LINE_PATTERN and must be dropped. The leading lines are the entries GET /logs must parse.
- * Timestamps use the file logger's YYYY/MM/DD HH:MM:SS.mmm shape so LOG_LINE_PATTERN accepts them.
+/* A fixture with one entry per parse outcome: a leading junk line with no entry above it, which must be dropped, an info line (no level bracket), a [WARN]
+ * line, a [WARN] entry whose message continues on an indented line that must join it, an [ERROR] line, and a [DEBUG:tuning:hulu] line whose category must be
+ * extracted. The junk line leads because any line after an entry joins that entry rather than being dropped. Timestamps use the file logger's
+ * YYYY/MM/DD HH:MM:SS.mmm shape so LOG_LINE_PATTERN accepts them.
  */
+const JUNK_LINE = "this line is not a valid log entry and must be dropped";
 const INFO_LINE = "[2026/07/04 10:15:30.100] An informational startup line.";
 const WARN_LINE = "[2026/07/04 10:15:31.200] [WARN] A cautionary warning line.";
+const MULTILINE_WARN_LINE = "[2026/07/04 10:15:31.700] [WARN] A relayed browser error with its stack:";
+// The file logger colors an entry's body with SGR codes, so a colored entry that spans lines ends its last line with the reset code, which the fold strips.
+const CONTINUATION_TEXT = "    at relayError (https://example.test/player.js:12:5)";
+const CONTINUATION_LINE = CONTINUATION_TEXT + "\u001b[39m";
 const ERROR_LINE = "[2026/07/04 10:15:32.300] [ERROR] A fatal error line.";
 const DEBUG_LINE = "[2026/07/04 10:15:33.400] [DEBUG:tuning:hulu] A hulu tuning debug line.";
-const JUNK_LINE = "this line is not a valid log entry and must be dropped";
 
 /**
  * Composes the seed fixture as a newline-joined block. Kept as a helper so every test in the suite seeds byte-identical content.
@@ -56,12 +62,12 @@ const JUNK_LINE = "this line is not a valid log entry and must be dropped";
  */
 function fixtureContent(): string {
 
-  return [ INFO_LINE, WARN_LINE, ERROR_LINE, DEBUG_LINE, JUNK_LINE ].join("\n") + "\n";
+  return [ JUNK_LINE, INFO_LINE, WARN_LINE, MULTILINE_WARN_LINE, CONTINUATION_LINE, ERROR_LINE, DEBUG_LINE ].join("\n") + "\n";
 }
 
 describe("GET /logs - file-mode parse contract", () => {
 
-  test("parses the fixture, maps levels and category, drops the junk line, and counts only parsed lines", async () => {
+  test("parses the fixture, maps levels and category, joins the continuation line to its entry, drops the leading junk line, and counts entries", async () => {
 
     await using ctx = await createIntegrationContext();
 
@@ -83,11 +89,12 @@ describe("GET /logs - file-mode parse contract", () => {
 
     assert.equal(body.mode, "file", "the handler read the file rather than reporting console mode");
 
-    // The junk line does not match LOG_LINE_PATTERN, so it is excluded from the parsed set. total counts the parsed entries.
-    assert.equal(body.total, 4, "total counts the four parsable lines and excludes the junk line");
-    assert.equal(body.entries.length, 4, "all four parsed entries are returned under the default 100-line cap");
+    // The junk line has no entry above it, so it is dropped, and the continuation line joins its entry, so total counts each entry once.
+    assert.equal(body.total, 5, "total counts each entry once, the multi-line warning included, and excludes the junk line");
+    assert.equal(body.entries.length, 5, "every entry is returned under the default 100-entry cap");
+    assert.ok(body.entries.every((entry) => !entry.message.includes(JUNK_LINE)), "the leading junk line joins no entry");
 
-    const [ info, warn, error, debug ] = body.entries;
+    const [ info, warn, multiline, error, debug ] = body.entries;
 
     // A missing level bracket maps to info; the message is the text after the timestamp.
     assert.ok(info, "the info entry is present");
@@ -100,6 +107,13 @@ describe("GET /logs - file-mode parse contract", () => {
     assert.ok(warn, "the warn entry is present");
     assert.equal(warn.level, "warn", "a [WARN] line maps to warn");
     assert.equal(warn.message, "A cautionary warning line.", "the warn message excludes the level bracket");
+
+    // The indented line after the second [WARN] line opens with no timestamp, so it joins that entry's message after a newline, its indentation kept and its
+    // reset code stripped.
+    assert.ok(multiline, "the multi-line warning entry is present");
+    assert.equal(multiline.level, "warn", "the multi-line entry keeps the level of its first line");
+    assert.equal(multiline.timestamp, "2026/07/04 10:15:31.700", "the multi-line entry keeps the timestamp of its first line");
+    assert.equal(multiline.message, "A relayed browser error with its stack:\n" + CONTINUATION_TEXT, "the continuation line joins the message after a newline");
 
     // [ERROR] maps to error.
     assert.ok(error, "the error entry is present");
@@ -136,7 +150,7 @@ describe("GET /logs?level=error - level filter", () => {
 
     // The filter keeps only entries whose level equals the requested value; the fixture has exactly one error line.
     assert.equal(body.filtered, 1, "exactly one fixture entry survives the error filter");
-    assert.equal(body.total, 4, "total still counts every parsed entry, unaffected by the filter");
+    assert.equal(body.total, 5, "total still counts every parsed entry, unaffected by the filter");
     assert.equal(body.entries.length, 1, "only the surviving entry is returned");
 
     const [only] = body.entries;
@@ -167,17 +181,16 @@ describe("GET /logs?lines=1 - last-N slice", () => {
 
     const body = await response.json() as LogsResponse;
 
-    // slice(-1) keeps only the final parsed entry. The junk line never becomes an entry, so the last entry is the DEBUG line, the last fixture line that
-    // parses, not the trailing junk. total is unaffected by the slice.
-    assert.equal(body.total, 4, "total counts every parsed entry, independent of the line cap");
-    assert.equal(body.entries.length, 1, "the line cap returns exactly one entry");
+    // slice(-1) keeps only the final entry, the DEBUG line the fixture ends on. total is unaffected by the slice.
+    assert.equal(body.total, 5, "total counts every parsed entry, independent of the entry cap");
+    assert.equal(body.entries.length, 1, "the lines cap returns exactly one entry");
 
     const [last] = body.entries;
 
     assert.ok(last, "the single sliced entry is present");
     assert.equal(last.level, "debug", "slice(-1) returns the last parsed entry, which is the debug line");
     assert.equal(last.categoryTag, "tuning:hulu", "the sliced entry retains its extracted categoryTag");
-    assert.equal(last.message, "A hulu tuning debug line.", "the sliced entry is the debug line, not the dropped junk line");
+    assert.equal(last.message, "A hulu tuning debug line.", "the sliced entry is the debug line the fixture ends on");
   });
 });
 

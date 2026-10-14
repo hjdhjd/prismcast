@@ -159,7 +159,7 @@ function parseLogLine(line: string): Nullable<LogEntry> {
 
 /**
  * Reads and parses the log file, returning the most recent entries.
- * @param lines - Maximum number of lines to return.
+ * @param lines - Maximum number of entries to return, an entry counted once however many file lines its message spans.
  * @param levelFilter - The validated level to narrow to, or null for every level.
  * @returns The parsed log entries and metadata.
  */
@@ -178,17 +178,24 @@ async function readLogEntries(lines: number, levelFilter: Nullable<LogLevelFilte
     const content = await fsPromises.readFile(logFilePath, "utf-8");
     const allLines = content.split("\n").filter((line) => line.trim().length > 0);
 
-    // parseLogLine returns null for a line that fails to match LOG_LINE_PATTERN; such lines are silently skipped here rather than surfaced as parse errors,
-    // since partial writes and non-log content in the file are an expected artifact, not an exceptional condition worth reporting to the caller.
+    /* A line that does not open with a timestamp is the continuation of the entry above it - a value that spans several lines, a relayed browser error, a
+     * stack - so it joins that entry's message after a newline, and the entry reads back whole. A line with no entry above it has nothing to join and is
+     * dropped. A last line the logger has only partly written when the file is read can miss the timestamp match and join the entry above it until a later
+     * read finds it whole.
+     */
     const allEntries: LogEntry[] = [];
 
     for(const line of allLines) {
 
       const entry = parseLogLine(line);
+      const previous = allEntries.at(-1);
 
       if(entry) {
 
         allEntries.push(entry);
+      } else if(previous) {
+
+        previous.message += "\n" + stripAnsiCodes(line);
       }
     }
 
@@ -204,7 +211,7 @@ async function readLogEntries(lines: number, levelFilter: Nullable<LogLevelFilte
 
     const filtered = filteredEntries.length;
 
-    // Return the most recent entries (last N lines).
+    // Return the most recent entries, the last N of them.
     const recentEntries = filteredEntries.slice(-lines);
 
     return { entries: recentEntries, filtered, mode: "file", total };
