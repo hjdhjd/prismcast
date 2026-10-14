@@ -416,9 +416,11 @@ export default hbPluginUtils({
    * reading out fixture-shaped data (no-non-null-assertion). The block scoped to the src types directory enforces the project-local helper-location rule
    * against everything under it. The block scoped to the src and test TypeScript sources, excluding the testing helpers' own implementation directory,
    * enforces barrel-only imports for the testing helpers, since that directory is itself the barrel's implementation and must import from its own submodules.
-   * The block scoped to the src TypeScript sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server code
-   * goes through the Clock port. The block with the same scope and the same ignore list enforces the config-write-entry rule, so every configuration write in
-   * server code goes through config/index.ts.
+   * The block with the same scope, excluding the capture adapter, refuses an import of puppeteer-stream anywhere but that adapter, because evaluating the
+   * package starts the capture extension's WebSocket server and the adapter is what holds that start until Chrome launches. The block scoped to the src
+   * TypeScript sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server code goes through the Clock port.
+   * The block with the same scope and the same ignore list enforces the config-write-entry rule, so every configuration write in server code goes through
+   * config/index.ts.
    */
   extraConfigs: [
     {
@@ -456,6 +458,20 @@ export default hbPluginUtils({
       rules: {
 
         "prismcast/testing-helpers-barrel-only": "error"
+      }
+    },
+    {
+
+      files: [ "src/**/*.ts", "test/**/*.ts" ],
+      ignores: ["src/browser/puppeteerStream.ts"],
+      rules: {
+
+        "no-restricted-imports": [ "error", { paths: [{
+
+          message: "Reach puppeteer-stream through src/browser/puppeteerStream.ts, the one module that imports it, so the capture extension's WebSocket " +
+            "server starts when Chrome launches rather than when a module is loaded.",
+          name: "puppeteer-stream"
+        }] } ]
       }
     },
     {

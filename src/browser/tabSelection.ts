@@ -34,7 +34,7 @@ import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { TargetType } from "puppeteer-core";
-import { getExtensionPage } from "puppeteer-stream";
+import { getExtensionPage } from "./puppeteerStream.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* The extension's options page can reach the chrome.* APIs, and this Node program cannot. Declaring the two namespaces at module scope rather than in the
@@ -94,7 +94,7 @@ interface ExtensionTab {
 }
 
 /**
- * The library value this module talks to, injected so a test can drive a whole hold without a browser.
+ * The capture adapter's lookup this module talks to, injected so a test can drive a whole hold without a browser.
  */
 export interface TabSelectionDeps {
 
@@ -102,7 +102,7 @@ export interface TabSelectionDeps {
 }
 
 /**
- * The collaborators an open runs through: the window topology, and the library lookup this module already talks to.
+ * The collaborators an open runs through: the window topology, and the capture adapter's lookup this module already talks to.
  *
  * A sibling of TabSelectionDeps rather than an extension of it, because TabSelectionDeps has to stay satisfiable by its own default for the three consumers that
  * take it that way. The two topology functions answer questions about CDP's window table, which this module structurally cannot ask - it speaks to the capture
@@ -113,7 +113,7 @@ export interface SharedWindowTabDeps {
   // Reports whether a page ended up in the shared window. True when no identity was ever recorded, false when the page's window cannot be read.
   readonly confirmPlacement: (page: Page) => Promise<boolean>;
 
-  // The library's lookup for the extension's options page. Defaults to the real one.
+  // The capture adapter's lookup for the extension's options page. Defaults to the real one.
   readonly getExtensionPage?: typeof getExtensionPage;
 
   // Picks the page the open is evaluated on, or null when the browser has none that qualifies.
@@ -131,7 +131,7 @@ export interface OpenSharedWindowTabContext {
   // The time port the ceiling runs on. Defaults to the system clock; tests inject a virtual clock.
   readonly clock?: Clock;
 
-  // The topology collaborators and the library lookup.
+  // The topology collaborators and the capture adapter's lookup.
   readonly deps: SharedWindowTabDeps;
 }
 
@@ -161,7 +161,7 @@ export interface WithTabSelectedContext {
   // The time port the ceiling runs on. Defaults to the system clock; tests inject a virtual clock.
   readonly clock?: Clock;
 
-  // The library collaborators. Defaults to the real ones.
+  // The capture adapter's lookup. Defaults to the real one.
   readonly deps?: TabSelectionDeps;
 }
 

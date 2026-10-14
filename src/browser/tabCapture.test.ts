@@ -304,10 +304,9 @@ function makeDeps(extension: FakeExtension, server: FakeServer, onSelect?: () =>
 
   const timeline = extension.timeline;
 
-  // The two resolutions of the ws types (this file's and the library declaration's) are structurally the same server with different nominal identities, so the
-  // fake is handed over through the same cast every page double in the suite uses.
   return {
 
+    captureServer: async (): Promise<WebSocketServer> => server.server,
     getExtensionPage: async (): Promise<Page> => extension.page,
     withTabSelected: async <T>(_page: Page, body: (tab: SelectedTab) => Promise<T>, _context?: WithTabSelectedContext): Promise<T> => {
 
@@ -330,8 +329,7 @@ function makeDeps(extension: FakeExtension, server: FakeServer, onSelect?: () =>
 
         timeline.push("release");
       }
-    },
-    wss: Promise.resolve(server.server) as unknown as TabCaptureDeps["wss"]
+    }
   };
 }
 

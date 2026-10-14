@@ -7,12 +7,12 @@ import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./brow
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import { LOG, boundedWait, evaluateWithAbort, formatError, isProcessRunning, listProcesses, setChromeUserAgent, startTimer } from "../utils/index.ts";
+import { PUPPETEER_STREAM_EXTENSION_ID, getExtensionPage, launchWithCapture } from "./puppeteerStream.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
 import { getCachedTabId, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab } from "./tabSelection.ts";
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
-import { getExtensionPage, launch } from "puppeteer-stream";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import { minimizeWindow, unminimizeWindow, withCDPSession } from "./cdp.ts";
 import { CONFIG } from "../config/index.ts";
@@ -31,7 +31,6 @@ import { evaluateStalePages } from "./pageStaleness.ts";
 import fs from "node:fs";
 import { getPresetViewport } from "../config/presets.ts";
 import path from "node:path";
-import { launch as puppeteerLaunch } from "puppeteer-core";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
 import { startPrecaching } from "./precaching.ts";
 
@@ -1187,13 +1186,6 @@ export function getExecutablePath(): string {
   throw new Error("No Chrome installation found. Set CHROME_BIN environment variable.");
 }
 
-/* Chrome extension ID for puppeteer-stream's bundled capture extension. This is the deterministic ID Chrome assigns based on the extension's public key, mirrored
- * from their dist at node_modules/puppeteer-stream/dist/PuppeteerStream.js (the extensionId constant). We pass it below via --allowlisted-extension-id as a
- * defensive duplicate of the flag puppeteer-stream's own launch() call already re-adds; see the "--allowlisted-extension-id" entry in buildLaunchOptions for
- * the full rationale.
- */
-const PUPPETEER_STREAM_EXTENSION_ID = "jjndjgheafjngoipoacpjgeicjeomjli";
-
 // Chrome's documented value for disabling the device-scale-factor part of a metrics override, leaving the display's own density in effect. Naming it keeps the
 // sentinel from reading as a literal density of zero.
 const NATIVE_DENSITY = 0;
@@ -1985,10 +1977,10 @@ async function launchReadyBrowser(): Promise<Browser> {
   // this is the one function every launch passes through, so it is also the only place that runs before the first-ever launch on a fresh install.
   seedProfilePreferences(getChromeDataDir(CONFIG));
 
-  // The launch function from puppeteer-stream wraps a standard Puppeteer launch to inject the streaming extension. We hand it puppeteer-core's own launch as its
-  // launch port, so the browser comes from the puppeteer-core this module depends on rather than whichever copy puppeteer-stream resolves for itself. This happens
-  // on first stream request, after a browser crash, during server warmup, or during a governed relaunch.
-  const browser = await launch({ launch: puppeteerLaunch }, buildLaunchOptions());
+  // The launch goes through puppeteerStream.ts, the one module that imports puppeteer-stream: the package's launch wraps a standard Puppeteer launch to inject the
+  // streaming extension, and the adapter starts the extension's WebSocket server before it, for the reason stated beside that wait. This happens on first stream
+  // request, after a browser crash, during server warmup, or during a governed relaunch.
+  const browser = await launchWithCapture(buildLaunchOptions());
 
   try {
 
@@ -2843,9 +2835,9 @@ export function stopBrowserRestartChecking(): void {
   restartTimers = null;
 }
 
-/* Re-export the capture acquisition for the streaming module. The browser directory owns every conversation with puppeteer-stream - index.ts launches it and
- * tabCapture.ts speaks its extension's protocol - so no other layer imports the library, and the streaming layer asks this module for a capture the same way it
- * asks it for a browser.
+/* Re-export the capture acquisition for the streaming module. The browser directory owns every conversation with puppeteer-stream - puppeteerStream.ts is the
+ * one module that imports it, index.ts launches through that adapter and tabCapture.ts speaks its extension's protocol - so no other layer reaches the library,
+ * and the streaming layer asks this module for a capture the same way it asks it for a browser.
  */
 export { acquireCaptureStream } from "./tabCapture.ts";
 export type { CaptureStream, CaptureStreamOptions } from "./tabCapture.ts";

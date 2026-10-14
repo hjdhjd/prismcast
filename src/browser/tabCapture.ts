@@ -24,7 +24,7 @@
  */
 import { LOG, formatError, pollUntil, startTimer, toError } from "../utils/index.ts";
 import type { RawData, WebSocket, WebSocketServer } from "ws";
-import { getExtensionPage, wss } from "puppeteer-stream";
+import { captureServer, getExtensionPage } from "./puppeteerStream.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { IncomingMessage } from "node:http";
@@ -144,14 +144,14 @@ export interface CaptureStream extends Readable {
 }
 
 /**
- * The collaborators this module talks through, injected so a test can drive the whole acquisition without a browser or a listening socket: the two library values
- * and the tab-selection primitive whose hold the acquisition runs inside.
+ * The collaborators this module talks through, injected so a test can drive the whole acquisition without a browser or a listening socket: the capture adapter's
+ * server and extension-page lookup, and the tab-selection primitive whose hold the acquisition runs inside.
  */
 export interface TabCaptureDeps {
 
+  readonly captureServer: () => Promise<WebSocketServer>;
   readonly getExtensionPage: typeof getExtensionPage;
   readonly withTabSelected: typeof withTabSelected;
-  readonly wss: typeof wss;
 }
 
 /**
@@ -162,7 +162,7 @@ export interface AcquireCaptureStreamContext {
   // The time port driving the grant poll and the elapsed measurements. Defaults to the system clock; tests inject a virtual clock.
   readonly clock?: Clock;
 
-  // The library collaborators. Defaults to the real ones.
+  // The capture adapter's functions and the tab-selection primitive. Defaults to the real ones.
   readonly deps?: TabCaptureDeps;
 }
 
@@ -205,7 +205,7 @@ class CaptureStartRefusedError extends Error {
 }
 
 // The production collaborators.
-export const defaultTabCaptureDeps: TabCaptureDeps = { getExtensionPage, withTabSelected, wss };
+export const defaultTabCaptureDeps: TabCaptureDeps = { captureServer, getExtensionPage, withTabSelected };
 
 // The socket index each capture publishes under. It only ever moves forward, so no two captures in this process - including two attempts of the same
 // acquisition - can be confused for one another on the shared server.
@@ -469,7 +469,7 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
   const { clock = systemClock, deps = defaultTabCaptureDeps } = context;
   const acquisitionElapsed = startTimer(clock);
   const extension = await deps.getExtensionPage(page.browser());
-  const server = await deps.wss;
+  const server = await deps.captureServer();
 
   /* The launch gate already established the extension's readiness before this browser was published, so this asks once rather than retrying: reaching it means
    * the extension went away underneath a published browser, which is a fault to report rather than a condition to wait out. It reads the same statement of the
