@@ -22,17 +22,23 @@ export interface ExitRig {
 
   // The deps the row passes to the scheduled exit.
   readonly deps: ResponseExitDeps;
+
+  // The relaunch option each run of the exit sequence was handed, in the order they ran, recorded apart from the call log so the call log's strings read the
+  // same whatever the option.
+  readonly relaunches: (boolean | undefined)[];
 }
 
 /**
- * Builds a fresh clock and an exit sequence that only writes its message to one call log, so a row reads when the sequence runs, how often, and with what message,
- * with no step of the real sequence running. The sequence's own latch, steps and exit are read in the exit sequence's suite.
+ * Builds a fresh clock and an exit sequence that only writes its message to one call log and its relaunch option to another, so a row reads when the sequence
+ * runs, how often, with what message and whether it was asked to relaunch, with no step of the real sequence running. The sequence's own latch, steps and exit
+ * are read in the exit sequence's suite.
  * @returns The rig a row drives the scheduled exit through.
  */
 export function makeExitRig(): ExitRig {
 
   const calls: string[] = [];
   const clock = new TestClock();
+  const relaunches: (boolean | undefined)[] = [];
 
   return {
 
@@ -41,10 +47,12 @@ export function makeExitRig(): ExitRig {
     deps: {
 
       clock,
-      runExitSequence: async ({ message }: { message: string }): Promise<void> => {
+      runExitSequence: async ({ message, relaunch }: { message: string; relaunch?: boolean }): Promise<void> => {
 
         calls.push("sequence " + message);
+        relaunches.push(relaunch);
       }
-    }
+    },
+    relaunches
   };
 }

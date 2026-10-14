@@ -13,6 +13,7 @@ import type { StreamRegistryEntry } from "./streaming/registry.ts";
 import { flushHealthStateNow } from "./config/health.ts";
 import { releaseInstanceSlot } from "./instanceSlot.ts";
 import { saveResumeState } from "./streaming/hlsResume.ts";
+import { scheduleRelaunch } from "./service/relaunch.ts";
 import { shutdownFileLogger } from "./utils/fileLogger.ts";
 import { stopHdhrServer } from "./hdhr/index.ts";
 import { stopPrecaching } from "./browser/precaching.ts";
@@ -183,6 +184,9 @@ export interface ExitSequenceDeps {
   // Persists the resume state collected from the capture streams, stamped with the given instant.
   readonly saveResumeState: (entries: ResumeStreamData[], now: number) => void;
 
+  // Spawns the helper that starts the process again once it has exited, where the platform's service layer needs one.
+  readonly scheduleRelaunch: () => void;
+
   // Sets the browser module's graceful-shutdown flag.
   readonly setGracefulShutdown: (value: boolean) => void;
 
@@ -216,6 +220,7 @@ export const defaultExitSequenceDeps: ExitSequenceDeps = {
   latch: processExitLatch,
   releaseInstanceSlot,
   saveResumeState,
+  scheduleRelaunch,
   setGracefulShutdown,
   shutdownFileLogger,
   stopHdhrServer,
@@ -261,16 +266,20 @@ export function collectResumeEntries(streams: readonly StreamRegistryEntry[]): R
 /**
  * Ends the process through the one exit sequence every exit runs. The sequence runs once per latch: the first call arms the latch and owns the exit, and a later
  * call, whether it comes due during the drain or after it, returns before logging, because the exit already under way ends the process. It takes no exit code,
- * because a stop and a restart end the same way, and relaunching the process is the service layer's concern rather than the exit's. The flush delay that lets a
- * restart's or an upgrade's response reach its client belongs to the scheduler that calls the sequence. Every step after the graceful-shutdown flag is caught:
- * the awaited steps run through a step runner that bounds the ones that could stall, and the synchronous steps through a guard that awaits nothing, so the
- * sequence reaches its exit whatever a step does.
+ * because a stop and a restart end the same way, and relaunching the process is the relaunch step's and the service layer's concern rather than the exit
+ * code's. A restart asks for the relaunch step through its relaunch option, and the step spawns the helper a platform's service layer needs to start the
+ * process again, where one does. The flush delay that lets a restart's or an upgrade's response reach its client belongs to the scheduler that calls the
+ * sequence. Every step after the graceful-shutdown flag is caught: the awaited steps run through a step runner that bounds the ones that could stall, and the
+ * synchronous steps through a guard that awaits nothing, so the sequence reaches its exit whatever a step does.
  * @param options - The exit's options.
  * @param options.message - The INFO line logged as the exit begins, a complete sentence saying why the process is exiting.
+ * @param options.relaunch - Whether the exit runs the relaunch step, which a restart asks for; a stop, a signal and an upgrade, whose own helper starts its
+ * task again, leave it false.
  * @param deps - The steps the sequence runs; defaults to defaultExitSequenceDeps, injectable so a suite drives the sequence on recording stand-ins.
  * @returns A promise that resolves once the exit port has been called, and at once when an exit had already begun.
  */
-export async function runExitSequence({ message }: { message: string }, deps: ExitSequenceDeps = defaultExitSequenceDeps): Promise<void> {
+export async function runExitSequence({ message, relaunch = false }: { message: string; relaunch?: boolean },
+  deps: ExitSequenceDeps = defaultExitSequenceDeps): Promise<void> {
 
   // An exit that begins while another is under way, a second signal or a scheduled restart or upgrade exit that comes due during the drain among them, meets the
   // latch the first one armed and returns.
@@ -324,6 +333,15 @@ export async function runExitSequence({ message }: { message: string }, deps: Ex
       LOG.warn("The %s failed during the exit: %s. The exit continues.", name, formatError(error));
     }
   };
+
+  /* A restart that asks for the relaunch spawns its helper here: after the latch, so an exit refused at the latch spawns no second helper, and before the
+   * drain, so the helper is already waiting on this process's ID, an ID that still exists, when the exit comes. It runs through the guard, so a helper that
+   * fails to spawn costs the restart its return and never the exit.
+   */
+  if(relaunch) {
+
+    guardStep({ name: "relaunch helper", step: deps.scheduleRelaunch });
+  }
 
   // Tear down the background services. HDHR is torn down first and awaited so its HTTP and UDP sockets fully release before the rest of the exit proceeds. The
   // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache scheduler, whose cycles browser launches

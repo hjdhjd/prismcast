@@ -26,8 +26,8 @@ export interface ResponseExitDeps {
   // The clock the flush delay runs on.
   readonly clock: Clock;
 
-  // Runs the exit sequence, which logs the message it is handed as the exit begins.
-  readonly runExitSequence: (options: { message: string }) => Promise<void>;
+  // Runs the exit sequence, which logs the message it is handed as the exit begins and runs the relaunch step when it is asked to.
+  readonly runExitSequence: (options: { message: string; relaunch?: boolean }) => Promise<void>;
 }
 
 // The production ports, exported so a test reads their wiring by identity, as upgrade.ts exports its own.
@@ -38,22 +38,25 @@ export const defaultResponseExitDeps: ResponseExitDeps = {
 };
 
 /**
- * Schedules the exit that follows a response announcing it. Once the flush delay has passed, the callback runs the exit sequence with the message it was handed,
- * so the response reaches the client before the sequence begins, and the process ends the way a service stop ends it whatever waits on the exit: a service
- * manager to start it again, or the Windows upgrade helper to take the file locks npm must rename through.
+ * Schedules the exit that follows a response announcing it. Once the flush delay has passed, the callback runs the exit sequence with the message and the
+ * relaunch option it was handed, so the response reaches the client before the sequence begins, and the process ends the way a service stop ends it whatever
+ * waits on the exit: a service manager to start it again, the Windows relaunch helper to start the service task again, or the Windows upgrade helper to take
+ * the file locks npm must rename through.
  *
  * The sequence owns the latch, the log line and every step. A callback that comes due after another exit began, a second schedule or a signal-driven shutdown
  * among them, meets that latch inside the sequence and returns before logging, and a schedule that never comes due logs nothing, because the line is the
  * sequence's to log as the exit begins rather than the scheduler's to log when it schedules.
  * @param options - The exit's options.
  * @param options.message - The INFO line the sequence logs as the exit begins, a complete sentence saying why the process is exiting.
+ * @param options.relaunch - Whether the sequence runs its relaunch step, which a restart asks for.
  * @param deps - The clock and the exit sequence the scheduled callback acts through; defaults to defaultResponseExitDeps, injectable so a test can drive the
  * scheduled callback.
  */
-export function scheduleExitAfterResponse({ message }: { message: string }, deps: ResponseExitDeps = defaultResponseExitDeps): void {
+export function scheduleExitAfterResponse({ message, relaunch = false }: { message: string; relaunch?: boolean },
+  deps: ResponseExitDeps = defaultResponseExitDeps): void {
 
   deps.clock.schedule(() => {
 
-    void deps.runExitSequence({ message });
+    void deps.runExitSequence({ message, relaunch });
   }, RESPONSE_FLUSH_DELAY_MS);
 }

@@ -62,7 +62,9 @@ export interface UpgradeDeps {
  */
 export function scheduleShutdownAfterUpgrade(deps?: ResponseExitDeps): void {
 
-  scheduleExitAfterResponse({ message: "Exiting to complete the upgrade." }, deps);
+  // The upgrade asks for no relaunch. A Windows upgrade always takes the handoff, whose own helper stops, installs and starts the task, and a second helper
+  // would race it; a POSIX upgrade comes back through its service manager.
+  scheduleExitAfterResponse({ message: "Exiting to complete the upgrade.", relaunch: false }, deps);
 }
 
 // The production collaborators, exported so a test reads their wiring by identity, as app.ts exports its boot dependencies.

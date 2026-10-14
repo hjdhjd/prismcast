@@ -2,10 +2,12 @@
  *
  * responseExit.test.ts: Unit tests for scheduleExitAfterResponse, the delay a restart or an upgrade response schedules before the exit sequence runs. Every
  * scheduling row drives the scheduled callback on the recording rig from responseExit.helpers.ts, a TestClock with an exit sequence that only records its
- * message, so no row runs a real step, exits the runner or arms production's latch, and each reads the sequence calls on the rig's call log: nothing before the
- * flush delay and nothing logged at schedule time, one sequence call with the message at the delay, and one sequence call for each schedule, whether a second
- * comes due beside the first or after it. The default ports are read by identity against the system clock and the exit sequence, the wiring that makes a
- * restart or an upgrade exit run the sequence. The latch that refuses a second exit is the sequence's own, and its rows live in the exit sequence's suite.
+ * message and its relaunch option, so no row runs a real step, exits the runner or arms production's latch, and each reads the sequence calls on the rig's
+ * call log: nothing before the flush delay and nothing logged at schedule time, one sequence call with the message at the delay, and one sequence call for
+ * each schedule, whether a second comes due beside the first or after it. The relaunch row reads the option each schedule was handed reaching its sequence
+ * call, and false for a schedule handed none, from the rig's relaunches. The default ports are read by identity against the system clock and the exit
+ * sequence, the wiring that makes a restart or an upgrade exit run the sequence. The latch that refuses a second exit is the sequence's own, and its rows live
+ * in the exit sequence's suite.
  */
 import { defaultResponseExitDeps, scheduleExitAfterResponse } from "./responseExit.ts";
 import { describe, test } from "node:test";
@@ -89,6 +91,19 @@ describe("scheduleExitAfterResponse", () => {
     assert.deepEqual(clock.requested, [ 500, 500 ], "the second schedule asks for its own wait of the flush delay");
     assert.deepEqual(calls, [ "sequence Exiting for a unit test.", "sequence Exiting again for a unit test." ], "the second callback runs the sequence too");
     assert.equal(clock.pending, 0, "the second callback has run and no timer stays pending");
+  });
+
+  test("the relaunch option each schedule is handed reaches its sequence call, and a schedule handed none passes false", async () => {
+
+    const { calls, clock, deps, relaunches } = makeExitRig();
+
+    scheduleExitAfterResponse({ message: "Exiting to restart for a unit test.", relaunch: true }, deps);
+    scheduleExitAfterResponse({ message: "Exiting for a unit test." }, deps);
+    clock.advance(500);
+    await settle();
+
+    assert.deepEqual(calls, [ "sequence Exiting to restart for a unit test.", "sequence Exiting for a unit test." ], "each schedule ran the sequence once");
+    assert.deepEqual(relaunches, [ true, false ], "the restart asked for the relaunch, and the schedule handed no option asked for none");
   });
 });
 

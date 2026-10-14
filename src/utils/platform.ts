@@ -81,8 +81,8 @@ export function getServiceManager(): Nullable<ServiceManager> {
 
 /**
  * Checks whether PrismCast is running as a managed service. This is determined by the presence of the PRISMCAST_SERVICE environment variable, which is set in the
- * service definition file. This allows the application to adapt its restart behavior - when running as a service, exiting will trigger an automatic restart by the
- * service manager, but when running standalone, the user must restart manually.
+ * service definition file. This allows the application to adapt its restart behavior - when running as a service, exiting lets the service layer start it
+ * again, but when running standalone, the user must restart manually.
  * @returns True if running as a managed service, false otherwise.
  */
 export function isRunningAsService(): boolean {

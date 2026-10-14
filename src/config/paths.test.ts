@@ -7,8 +7,8 @@
 import type * as PathsModule from "./paths.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getChannelsFilePath, getChromeDataDir, getConfigFilePath, getDataDir, getDebugEnv, getDefaultLogFilePath, getHealthFilePath, getLogFilePath,
-  getLogsDirectory, getProfilesFilePath, getResumeFilePath, getServerPidFilePath, getServiceFileDirectory, getServiceFilePath, getStartupLogFilePath,
-  initializeDataDir, serviceFileExists } from "./paths.ts";
+  getLogsDirectory, getProfilesFilePath, getRestartLogPath, getResumeFilePath, getServerPidFilePath, getServiceFileDirectory, getServiceFilePath,
+  getStartupLogFilePath, getUpgradeLogPath, initializeDataDir, serviceFileExists } from "./paths.ts";
 import type { Config } from "../types/index.ts";
 import { SERVICE_ID } from "../identity.ts";
 import assert from "node:assert/strict";
@@ -269,6 +269,34 @@ describe("getServerPidFilePath", () => {
 
       initializeDataDir(dir);
       assert.equal(getServerPidFilePath(), path.join(dir, "prismcast.pid"));
+
+      return Promise.resolve();
+    });
+  });
+});
+
+describe("getUpgradeLogPath", () => {
+
+  test("returns dataDir + upgrade.log", async () => {
+
+    await withTempDir((dir) => {
+
+      initializeDataDir(dir);
+      assert.equal(getUpgradeLogPath(), path.join(dir, "upgrade.log"));
+
+      return Promise.resolve();
+    });
+  });
+});
+
+describe("getRestartLogPath", () => {
+
+  test("returns dataDir + restart.log", async () => {
+
+    await withTempDir((dir) => {
+
+      initializeDataDir(dir);
+      assert.equal(getRestartLogPath(), path.join(dir, "restart.log"));
 
       return Promise.resolve();
     });

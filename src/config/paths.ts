@@ -179,6 +179,15 @@ export function getUpgradeLogPath(): string {
 }
 
 /**
+ * Returns the path to the log the Windows restart helper appends its progress to.
+ * @returns The absolute path to restart.log inside the data directory.
+ */
+export function getRestartLogPath(): string {
+
+  return path.join(getDataDir(), "restart.log");
+}
+
+/**
  * Returns the directory path for service stdout/stderr output. This is the same as the data directory today; the named alias documents intent at the call site
  * (a service generator asking for "where do my logs go?" rather than reaching directly for the data dir) and leaves room to diverge if a future platform wants
  * its service logs elsewhere.

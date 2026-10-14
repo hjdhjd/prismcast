@@ -4,7 +4,9 @@
  * arguments it received, a LOG.info mock writes the message into the same log, the clock is a TestClock and the latch is the rig's own, so no row closes a real
  * browser, ends the runner or arms production's latch. The rows read every step in the sequence's order with its arguments over one capture stream, a restart's
  * exit over several capture streams saving every resume entry ahead of the terminations, a second call that returns at the latch, and a browser close held open
- * while no later step runs. The rows for the step runner and the synchronous guard read each bounded step that never finishes lapsing at the step bound with
+ * while no later step runs. The relaunch rows read the relaunch step running once, after the graceful-shutdown flag and before the HDHomeRun stop, when an
+ * exit asks for it, never when an exit does not, never for a second call refused at the latch, and logged through the guard when it throws while the sequence
+ * still reaches its exit. The rows for the step runner and the synchronous guard read each bounded step that never finishes lapsing at the step bound with
  * its warning, each step that throws logged while the sequence still reaches its exit, and the browser close and the file logger drain, which carry bounds of
  * their own, holding the sequence past the step bound with no exit. collectResumeEntries is read over capture streams with and without a store key or a
  * segmenter and over a native stream. The default ports are read by identity against the functions their modules export, except the exit and the latch, which
@@ -30,6 +32,7 @@ import { flushHealthStateNow } from "./config/health.ts";
 import { getAllStreams } from "./streaming/registry.ts";
 import { releaseInstanceSlot } from "./instanceSlot.ts";
 import { saveResumeState } from "./streaming/hlsResume.ts";
+import { scheduleRelaunch } from "./service/relaunch.ts";
 import { shutdownFileLogger } from "./utils/fileLogger.ts";
 import { stopHdhrServer } from "./hdhr/index.ts";
 import { stopPrecaching } from "./browser/precaching.ts";
@@ -49,7 +52,7 @@ const INIT_VERSION = 3;
 type AsyncPort = "closeBrowser" | "closeMainServer" | "disposeBackgroundServices" | "flushHealthStateNow" | "shutdownFileLogger" | "stopHdhrServer";
 
 // The ports whose steps the sequence catches, through the step runner or the synchronous guard, any of which a row can make throw.
-type CaughtPort = AsyncPort | "releaseInstanceSlot" | "saveResumeState" | "stopPrecaching" | "terminateStream";
+type CaughtPort = AsyncPort | "releaseInstanceSlot" | "saveResumeState" | "scheduleRelaunch" | "stopPrecaching" | "terminateStream";
 
 // The line the runner and the guard each log for a step that throws, and the line the runner logs for a bounded step that lapses.
 const FAILURE_LINE = "The %s failed during the exit: %s. The exit continues.";
@@ -172,6 +175,10 @@ function makeSequenceRig({ held = {}, overrides = {}, streams = [], throwing }: 
 
         record("saveResumeState", entries, now);
       },
+      scheduleRelaunch: (): void => {
+
+        record("scheduleRelaunch");
+      },
       setGracefulShutdown: (value: boolean): void => {
 
         record("setGracefulShutdown", value);
@@ -287,7 +294,7 @@ describe("runExitSequence", () => {
 
   test("a restart's exit over several capture streams saves every resume entry ahead of every termination and before the browser close", async (t) => {
 
-    const message = "Exiting for service manager restart after a forced restart request.";
+    const message = "Exiting to restart after a forced restart request.";
     const first = makeCaptureStream({ segmentIndex: 7, storeKey: "first" });
     const second = makeCaptureStream({ segmentIndex: 2, storeKey: "second" });
     const rig = makeSequenceRig({ streams: [ first, second ] });
@@ -322,6 +329,93 @@ describe("runExitSequence", () => {
     assert.equal(rig.calls.length, ran, "the second call ran no step and no second exit");
     assert.deepEqual(info.mock.calls.map((call) => call.arguments[0]), [MESSAGE], "one INFO line, the first call's message");
     assert.equal(rig.deps.latch.armed, true, "the latch stays armed");
+  });
+
+  /* These rows hold the relaunch step. It runs once when an exit asks for it, after the graceful-shutdown flag and before the HDHomeRun stop, so the helper it
+   * spawns is waiting on the process before any drain step begins; it never runs for an exit that does not ask; a second call the latch refuses spawns no
+   * second helper; and a relaunch that throws is caught by the guard, so the restart loses its return and never its exit.
+   */
+  test("an exit that asks for the relaunch runs the relaunch step once, after the graceful-shutdown flag and before the HDHomeRun stop", async (t) => {
+
+    const stream = makeCaptureStream();
+    const rig = makeSequenceRig({ streams: [stream] });
+
+    t.mock.method(LOG, "info", (...received: unknown[]): void => {
+
+      rig.calls.push({ name: "log", received });
+    });
+
+    await runExitSequence({ message: MESSAGE, relaunch: true }, rig.deps);
+
+    assert.deepEqual(rig.calls, [
+      { name: "log", received: [MESSAGE] },
+      { name: "setGracefulShutdown", received: [true] },
+      { name: "scheduleRelaunch", received: [] },
+      { name: "stopHdhrServer", received: [] },
+      { name: "disposeBackgroundServices", received: [] },
+      { name: "stopPrecaching", received: [] },
+      { name: "getAllStreams", received: [] },
+      { name: "saveResumeState", received: [ [expectedEntry("alpha", 4)], CLOCK_START ] },
+      { name: "terminateStream", received: [ stream.id, "alpha", "server shutdown" ] },
+      { name: "flushHealthStateNow", received: [] },
+      { name: "closeBrowser", received: [] },
+      { name: "releaseInstanceSlot", received: [] },
+      { name: "closeMainServer", received: [] },
+      { name: "shutdownFileLogger", received: [] },
+      { name: "exit", received: [] }
+    ], "the relaunch step ran once, between the flag and the HDHomeRun stop, and every other step ran as it does for any exit");
+  });
+
+  test("an exit that does not ask for the relaunch, or asks for none, never runs the relaunch step", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    const absent = makeSequenceRig();
+    const declined = makeSequenceRig();
+
+    await runExitSequence({ message: MESSAGE }, absent.deps);
+    await runExitSequence({ message: MESSAGE, relaunch: false }, declined.deps);
+
+    assert.equal(callNames(absent).includes("scheduleRelaunch"), false, "an exit with no relaunch option runs no relaunch step");
+    assert.equal(callNames(declined).includes("scheduleRelaunch"), false, "an exit that declines the relaunch runs no relaunch step");
+    assert.equal(callNames(absent).at(-1), "exit", "the exit still ran");
+  });
+
+  test("a second call that asks for the relaunch, refused at the latch, runs no relaunch step", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    // A double click: each exit asks for the relaunch, and only the one that armed the latch spawns a helper.
+    const twice = makeSequenceRig();
+
+    await runExitSequence({ message: MESSAGE, relaunch: true }, twice.deps);
+    await runExitSequence({ message: MESSAGE, relaunch: true }, twice.deps);
+
+    assert.equal(callNames(twice).filter((name) => name === "scheduleRelaunch").length, 1, "one relaunch step across the calls");
+
+    // An exit already under way that did not ask, met by a restart that does: the restart is refused and spawns nothing.
+    const afterStop = makeSequenceRig();
+
+    await runExitSequence({ message: MESSAGE }, afterStop.deps);
+    await runExitSequence({ message: MESSAGE, relaunch: true }, afterStop.deps);
+
+    assert.equal(callNames(afterStop).includes("scheduleRelaunch"), false, "the refused restart ran no relaunch step");
+  });
+
+  test("the relaunch step, when it throws, is logged with its error, and the sequence still runs every later step and reaches the exit", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const rig = makeSequenceRig({ streams: [makeCaptureStream()], throwing: "scheduleRelaunch" });
+
+    await assert.doesNotReject(runExitSequence({ message: MESSAGE, relaunch: true }, rig.deps), "the sequence never rejects for a relaunch that throws");
+
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ FAILURE_LINE, "relaunch helper", "The scheduleRelaunch port failed" ]],
+      "the guard's failure line, with the step's name and the error");
+    assert.deepEqual(callNames(rig), [ "setGracefulShutdown", "scheduleRelaunch", "stopHdhrServer", "disposeBackgroundServices", "stopPrecaching", "getAllStreams",
+      "saveResumeState", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot", "closeMainServer", "shutdownFileLogger", "exit" ],
+    "every later step ran once and the exit ran last");
   });
 
   test("the browser close finishes before any later step or the exit runs", async (t) => {
@@ -547,6 +641,7 @@ describe("defaultExitSequenceDeps", () => {
     assert.equal(defaultExitSequenceDeps.getAllStreams, getAllStreams, "the stream read is the registry's own");
     assert.equal(defaultExitSequenceDeps.releaseInstanceSlot, releaseInstanceSlot, "the slot release is the instance slot module's own");
     assert.equal(defaultExitSequenceDeps.saveResumeState, saveResumeState, "the resume save is the resume module's own");
+    assert.equal(defaultExitSequenceDeps.scheduleRelaunch, scheduleRelaunch, "the relaunch step is the relaunch module's own");
     assert.equal(defaultExitSequenceDeps.setGracefulShutdown, setGracefulShutdown, "the flag setter is the browser module's own");
     assert.equal(defaultExitSequenceDeps.shutdownFileLogger, shutdownFileLogger, "the logger drain is the file logger's own");
     assert.equal(defaultExitSequenceDeps.stopHdhrServer, stopHdhrServer, "the HDHomeRun stop is the HDHomeRun module's own");

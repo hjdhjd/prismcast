@@ -9,9 +9,9 @@
  * InstallInfo, both UpgradeStep kinds, and the failed-command path, each with its own shutdown expectation. Injecting the boundary is what makes those branches
  * testable at all - running them for real would invoke a package manager and exit the process. Actually installing anything remains e2e territory.
  *
- * The shutdown the real dependencies wire, scheduleShutdownAfterUpgrade, runs on the recording rig from responseExit.helpers.ts, so its row reads the message the
- * upgrade hands the exit sequence on a virtual clock, and no step of the real sequence runs. The wiring itself is read by identity against the exported
- * defaultUpgradeDeps, which no injected row can see.
+ * The shutdown the real dependencies wire, scheduleShutdownAfterUpgrade, runs on the recording rig from responseExit.helpers.ts, so its rows read the message
+ * and the relaunch option the upgrade hands the exit sequence on a virtual clock, and no step of the real sequence runs. The wiring itself is read by identity
+ * against the exported defaultUpgradeDeps, which no injected row can see.
  */
 import type { AddressInfo, Server } from "node:net";
 import { LOG, isRunningAsService } from "../utils/index.ts";
@@ -423,6 +423,17 @@ describe("scheduleShutdownAfterUpgrade", () => {
     await settle();
 
     assert.deepEqual(rig.calls, ["sequence Exiting to complete the upgrade."], "one sequence call, with the upgrade message");
+  });
+
+  test("asks the exit sequence for no relaunch step, because the upgrade's own helper or its service manager brings PrismCast back", async () => {
+
+    const rig = makeExitRig();
+
+    scheduleShutdownAfterUpgrade(rig.deps);
+    rig.clock.advance(RESPONSE_FLUSH_DELAY_MS);
+    await settle();
+
+    assert.deepEqual(rig.relaunches, [false], "the upgrade's one sequence call declines the relaunch step");
   });
 
   test("the default dependencies wire the shutdown and the service probe to their own modules' functions", () => {

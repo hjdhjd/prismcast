@@ -1,11 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * save.test.ts: Unit tests for the settings-surface save module. scheduleServerRestart branches on PRISMCAST_SERVICE and the active stream count and may schedule
- * the delayed exit; scheduleRestartExit arms that exit's one sequence on a timer with the message it composes from the reason; and describeConfigurationOutcome
- * lets a scheduled restart's message stand alone, reports a refusal with its first reason, and otherwise composes the saved sentence with one sentence for the
- * settings applied live and one for the settings that apply to new streams. No row that reaches the exit runs a real close or a real exit: a row replaces
- * setTimeout with a double that never runs the scheduled callback, or hands the scheduled exit the recording rig from routes/responseExit.helpers.ts, whose
- * exit sequence only records the message it was handed.
+ * the delayed exit; scheduleRestartExit arms that exit's one sequence on a timer with the message it composes from the reason and asks it for the relaunch
+ * step; and describeConfigurationOutcome lets a scheduled restart's message stand alone, reports a refusal with its first reason, and otherwise composes the
+ * saved sentence with one sentence for the settings applied live and one for the settings that apply to new streams. No row that reaches the exit runs a real
+ * close or a real exit: a row replaces setTimeout with a double that never runs the scheduled callback, or hands the scheduled exit the recording rig from
+ * routes/responseExit.helpers.ts, whose exit sequence only records the message and the relaunch option it was handed.
  * applyConfigurationChange (the save, status emission and restart-scheduling entry point) is covered through the settings and debug route rows and the e2e
  * settings reactivity suite.
  */
@@ -320,6 +320,17 @@ describe("scheduleRestartExit", () => {
     rig.clock.advance(RESPONSE_FLUSH_DELAY_MS);
     await settle();
 
-    assert.deepEqual(rig.calls, ["sequence Exiting for service manager restart for unit test."], "one sequence call, with the restart message composed from the reason");
+    assert.deepEqual(rig.calls, ["sequence Exiting to restart for unit test."], "one sequence call, with the restart message composed from the reason");
+  });
+
+  test("asks the exit sequence for the relaunch step", async () => {
+
+    const rig = makeExitRig();
+
+    scheduleRestartExit("for unit test", rig.deps);
+    rig.clock.advance(RESPONSE_FLUSH_DELAY_MS);
+    await settle();
+
+    assert.deepEqual(rig.relaunches, [true], "the restart's one sequence call asks for the relaunch step");
   });
 });
