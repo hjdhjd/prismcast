@@ -3,15 +3,18 @@
  * exitSequence.test.ts: Unit tests for the exit sequence module. runExitSequence is driven on a recording rig: every port writes one ordered call log with the
  * arguments it received, a LOG.info mock writes the message into the same log, the clock is a TestClock and the latch is the rig's own, so no row closes a real
  * browser, ends the runner or arms production's latch. The rows read every step in the sequence's order with its arguments over one capture stream, a second
- * call that returns at the latch, and a browser close held open while no later step runs. collectResumeEntries is read over capture streams with and without a
- * store key or a segmenter and over a native stream. The default ports are read by identity against the functions their modules export, except the exit and
- * the latch, which no identity row can read. The background-services stack is disposed through the module's own handoff, the main server's close step is driven
- * through setMainServer with its bound crossed on a test clock, and beginExit, the latch's one test-and-set, is read on a fresh latch literal.
+ * call that returns at the latch, and a browser close held open while no later step runs. The rows for the step runner and the synchronous guard read each
+ * bounded step that never finishes lapsing at the step bound with its warning, each step that throws logged while the sequence still reaches its exit, and the
+ * browser close and the file logger drain, which carry bounds of their own, holding the sequence past the step bound with no exit. collectResumeEntries is read
+ * over capture streams with and without a store key or a segmenter and over a native stream. The default ports are read by identity against the functions their
+ * modules export, except the exit and the latch, which no identity row can read. The background-services stack is disposed through the module's own handoff,
+ * the main server's close step is driven through setMainServer, alone and through the sequence's runner on its test clock, and beginExit, the latch's one
+ * test-and-set, is read on a fresh latch literal.
  */
 import type { CaptureStreamIdentity, StreamRegistryEntry } from "./streaming/registry.ts";
+import { EXIT_STEP_BOUND_MS, beginExit, closeMainServer, collectResumeEntries, defaultExitSequenceDeps, disposeBackgroundServices, runExitSequence,
+  setBackgroundServices, setMainServer } from "./exitSequence.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
-import { beginExit, closeMainServer, collectResumeEntries, defaultExitSequenceDeps, disposeBackgroundServices, runExitSequence, setBackgroundServices,
-  setMainServer } from "./exitSequence.ts";
 import { closeBrowser, setGracefulShutdown } from "./browser/index.ts";
 import { describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./streaming/registry.helpers.ts";
@@ -45,6 +48,40 @@ const INIT_VERSION = 3;
 // The ports that return a promise, which a row can hold open on a promise of its own.
 type AsyncPort = "closeBrowser" | "closeMainServer" | "disposeBackgroundServices" | "flushHealthStateNow" | "shutdownFileLogger" | "stopHdhrServer";
 
+// The ports whose steps the sequence catches, through the step runner or the synchronous guard, any of which a row can make throw.
+type CaughtPort = AsyncPort | "releaseInstanceSlot" | "saveResumeState" | "stopPrecaching" | "terminateStream";
+
+// The line the runner and the guard each log for a step that throws, and the line the runner logs for a bounded step that lapses.
+const FAILURE_LINE = "The %s failed during the exit: %s. The exit continues.";
+const LAPSE_LINE = "The %s did not finish within %dms, so the exit continues.";
+
+// Every step the sequence catches, by the name its lines carry and the port it calls.
+const CAUGHT_STEPS: readonly { readonly name: string; readonly port: CaughtPort }[] = [
+  { name: "HDHomeRun stop", port: "stopHdhrServer" },
+  { name: "background services disposal", port: "disposeBackgroundServices" },
+  { name: "precache stop", port: "stopPrecaching" },
+  { name: "resume state save", port: "saveResumeState" },
+  { name: "stream termination", port: "terminateStream" },
+  { name: "health flush", port: "flushHealthStateNow" },
+  { name: "browser close", port: "closeBrowser" },
+  { name: "instance slot release", port: "releaseInstanceSlot" },
+  { name: "HTTP server close", port: "closeMainServer" },
+  { name: "file logger drain", port: "shutdownFileLogger" }
+];
+
+// The steps the runner bounds, and the steps that carry a bound of their own and run unbounded.
+const BOUNDED_STEPS: readonly { readonly name: string; readonly port: AsyncPort }[] = [
+  { name: "HDHomeRun stop", port: "stopHdhrServer" },
+  { name: "background services disposal", port: "disposeBackgroundServices" },
+  { name: "health flush", port: "flushHealthStateNow" },
+  { name: "HTTP server close", port: "closeMainServer" }
+];
+
+const SELF_BOUNDED_STEPS: readonly { readonly name: string; readonly port: AsyncPort }[] = [
+  { name: "browser close", port: "closeBrowser" },
+  { name: "file logger drain", port: "shutdownFileLogger" }
+];
+
 /**
  * One entry in the rig's call log: the port that ran, or "log" for the INFO line, and the arguments it received.
  */
@@ -76,17 +113,25 @@ interface SequenceRig {
  * @param options - The rig's options.
  * @param options.held - The promise each named port returns once it has recorded itself, so the row decides when that step finishes; an absent port finishes at
  * once.
+ * @param options.overrides - Ports that replace the recording ones, such as the real server close a row drives through the runner.
  * @param options.streams - The streams the stream read returns.
+ * @param options.throwing - The port that throws once it has recorded itself: an asynchronous port rejects and a synchronous one throws outright.
  * @returns The rig a row drives the sequence through.
  */
-function makeSequenceRig({ held = {}, streams = [] }: { held?: Partial<Record<AsyncPort, Promise<void>>>; streams?: StreamRegistryEntry[] } = {}): SequenceRig {
+function makeSequenceRig({ held = {}, overrides = {}, streams = [], throwing }: { held?: Partial<Record<AsyncPort, Promise<void>>>;
+  overrides?: Partial<ExitSequenceDeps>; streams?: StreamRegistryEntry[]; throwing?: CaughtPort; } = {}): SequenceRig {
 
   const calls: RecordedCall[] = [];
   const clock = new TestClock(CLOCK_START);
 
-  const record = (name: string, ...received: unknown[]): void => {
+  const record = (name: CaughtPort | "exit" | "getAllStreams" | "setGracefulShutdown", ...received: unknown[]): void => {
 
     calls.push({ name, received });
+
+    if(name === throwing) {
+
+      throw new Error("The " + name + " port failed.");
+    }
   };
 
   const asyncPort = (name: AsyncPort): (() => Promise<void>) => async (): Promise<void> => {
@@ -140,10 +185,15 @@ function makeSequenceRig({ held = {}, streams = [] }: { held?: Partial<Record<As
       terminateStream: (streamId: number, channelName: string, reason: string): void => {
 
         record("terminateStream", streamId, channelName, reason);
-      }
+      },
+      ...overrides
     }
   };
 }
+
+// A promise that never settles, the stand-in for a step that never reports.
+// eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+const neverSettles = (): Promise<void> => Promise.withResolvers<void>().promise;
 
 // The names of the calls a row's rig recorded, in order.
 const callNames = (rig: SequenceRig): string[] => rig.calls.map((call) => call.name);
@@ -335,6 +385,108 @@ describe("runExitSequence", () => {
 
     await running;
   });
+
+  /* A bounded step that never finishes. The row reads the sequence waiting on the step one millisecond short of the bound, and then the lapse's warning and the
+   * exit once the bound has passed, so a step the runner did not bound would hold the sequence and a step it did not await would let the exit through early.
+   */
+  for(const { name, port } of BOUNDED_STEPS) {
+
+    test("the " + name + ", when it never finishes, lapses at the step bound with a warning, and the sequence reaches the exit", async (t) => {
+
+      t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const held: Partial<Record<AsyncPort, Promise<void>>> = {};
+
+      held[port] = neverSettles();
+
+      const rig = makeSequenceRig({ held });
+
+      void runExitSequence({ message: MESSAGE }, rig.deps);
+      await settle();
+
+      rig.clock.advance(EXIT_STEP_BOUND_MS - 1);
+      await settle();
+
+      assert.equal(callNames(rig).at(-1), port, "one millisecond short of the bound, the sequence still waits on the step");
+      assert.equal(warn.mock.callCount(), 0, "no lapse is logged before the bound");
+
+      rig.clock.advance(1);
+      await settle();
+
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ LAPSE_LINE, name, EXIT_STEP_BOUND_MS ]], "the lapse was logged once with the step's name");
+      assert.equal(callNames(rig).at(-1), "exit", "the sequence ran every later step and reached the exit");
+    });
+  }
+
+  /* A step that throws. The row runs several capture streams, so each stream's termination is a step of its own: a throwing termination is logged for each
+   * stream and every later stream is still terminated. Every step is still called, the throwing one included, and the sequence reaches the exit, whichever step
+   * threw.
+   */
+  for(const { name, port } of CAUGHT_STEPS) {
+
+    test("the " + name + ", when it throws, is logged with its error, and the sequence still runs every later step and reaches the exit", async (t) => {
+
+      t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const rig = makeSequenceRig({ streams: [ makeCaptureStream({ storeKey: "first" }), makeCaptureStream({ storeKey: "second" }) ], throwing: port });
+
+      await assert.doesNotReject(runExitSequence({ message: MESSAGE }, rig.deps), "the sequence never rejects for a step that throws");
+
+      const failure = [ FAILURE_LINE, name, "The " + port + " port failed" ];
+
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments), (port === "terminateStream") ? [ failure, failure ] : [failure],
+        "the failure was logged with the step's name and the error, once for each call of the step");
+      assert.deepEqual(callNames(rig), [ "setGracefulShutdown", "stopHdhrServer", "disposeBackgroundServices", "stopPrecaching", "getAllStreams", "saveResumeState",
+        "terminateStream", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot", "closeMainServer", "shutdownFileLogger", "exit" ],
+      "every step ran once for the sequence and once for each stream, and the exit ran last");
+    });
+  }
+
+  /* A step that carries a bound of its own, held open well past the step bound. The row reads no lapse and no exit there, so a bound the runner added would end
+   * the step early, and then reads the rest of the sequence once the step finishes, so a step the runner did not await would let the exit through first.
+   */
+  for(const { name, port } of SELF_BOUNDED_STEPS) {
+
+    test("the " + name + ", held open past the step bound, holds the sequence with no exit until it finishes", async (t) => {
+
+      t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const held: Partial<Record<AsyncPort, Promise<void>>> = {};
+
+      held[port] = promise;
+
+      const rig = makeSequenceRig({ held });
+      const running = runExitSequence({ message: MESSAGE }, rig.deps);
+
+      await settle();
+
+      rig.clock.advance(EXIT_STEP_BOUND_MS * 2);
+      await settle();
+
+      assert.equal(callNames(rig).at(-1), port, "past the step bound, the sequence still waits on the step");
+      assert.equal(warn.mock.callCount(), 0, "no lapse is logged for a step the runner does not bound");
+
+      resolve();
+      await running;
+
+      assert.equal(callNames(rig).at(-1), "exit", "the exit runs once the step has finished");
+    });
+  }
+});
+
+// The step bound's value, which the exit's worst-case drain time is reckoned from, so a change to it reddens a row of its own.
+describe("EXIT_STEP_BOUND_MS", () => {
+
+  test("the bound the sequence's bounded steps take is 5000ms", () => {
+
+    assert.equal(EXIT_STEP_BOUND_MS, 5000, "the step bound is 5000ms");
+  });
 });
 
 describe("collectResumeEntries", () => {
@@ -402,7 +554,8 @@ describe("disposeBackgroundServices", () => {
 });
 
 /* The main server's close step. Each row hands the module an http.Server that never listens through setMainServer and mocks that server's close with the outcome
- * the row reads: a reported error, a close that never reports, a close that throws. The close step clears the server before it closes it, so every row leaves no
+ * the row reads: a reported error, a close that never reports, a close that throws. The step runner carries the close's bound and its catch, so the rows that
+ * read those run the real close step through the sequence on the rig's clock. The close step clears the server before it closes it, so every row leaves no
  * server behind for the next one.
  */
 describe("closeMainServer", () => {
@@ -429,37 +582,29 @@ describe("closeMainServer", () => {
       "the close's error was logged at error level with the error in the sentence");
   });
 
-  test("a close that never reports lets the shutdown continue once its bound lapses on the clock the close step is handed", async (t) => {
+  test("a close that never reports lets the exit continue once the step bound lapses on the sequence's clock", async (t) => {
 
     t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const httpServer = createServer();
-    const clock = new TestClock();
-
-    let closed = false;
+    const rig = makeSequenceRig({ overrides: { closeMainServer } });
 
     t.mock.method(httpServer, "close", (): Server => httpServer);
 
     setMainServer(httpServer);
 
-    const closing = closeMainServer(clock).then(() => {
+    void runExitSequence({ message: MESSAGE }, rig.deps);
+    await settle();
 
-      closed = true;
-    });
+    assert.equal(callNames(rig).includes("exit"), false, "precondition: the sequence waits while the close has not reported");
+    assert.equal(rig.clock.advanceToNext(), true, "the step runner armed its bound on the sequence's clock");
 
     await settle();
 
-    assert.equal(closed, false, "precondition: the close step waits while the close has not reported");
-    assert.equal(clock.advanceToNext(), true, "the close step armed its bound on the clock it was handed");
-
-    await settle();
-
-    assert.equal(closed, true, "the close step resolved once its bound lapsed, with no real time spent");
-    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ["The HTTP server did not close within %dms, so the shutdown continues."],
-      "the lapse was logged once at warn level");
-
-    await closing;
+    assert.equal(callNames(rig).at(-1), "exit", "the sequence reached the exit once the bound lapsed, with no real time spent");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ LAPSE_LINE, "HTTP server close", EXIT_STEP_BOUND_MS ]],
+      "the runner's lapse was logged once at warn level");
   });
 
   test("a close step with no server bound closes nothing and logs nothing, so a repeated shutdown close is a no-op", async (t) => {
@@ -488,12 +633,12 @@ describe("closeMainServer", () => {
     assert.equal(info.mock.callCount() + error.mock.callCount() + warn.mock.callCount(), logged, "the second close step logged nothing");
   });
 
-  test("the close step destroys the open connections once, before it starts its bound", async (t) => {
+  test("the close step destroys the open connections once, before the step runner starts its bound", async (t) => {
 
     t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
     const httpServer = createServer();
-    const clock = new TestClock();
+    const rig = makeSequenceRig({ overrides: { closeMainServer } });
     const pendingAtDestroy: number[] = [];
 
     t.mock.method(httpServer, "close", (callback?: (failure?: Error) => void): Server => {
@@ -505,20 +650,23 @@ describe("closeMainServer", () => {
 
     const closeAll = t.mock.method(httpServer, "closeAllConnections", (): void => {
 
-      pendingAtDestroy.push(clock.pending);
+      pendingAtDestroy.push(rig.clock.pending);
     });
 
     setMainServer(httpServer);
-    await closeMainServer(clock);
+    await runExitSequence({ message: MESSAGE }, rig.deps);
 
     assert.equal(closeAll.mock.callCount(), 1, "every open connection was destroyed once, so the close waits on no heartbeat stream");
     assert.deepEqual(pendingAtDestroy, [0], "the connections were destroyed before the bound was armed");
   });
 
-  test("a close that throws is caught and logged, and the close step still resolves", async (t) => {
+  test("a close that throws is caught and logged by the step runner, and the sequence still reaches the exit", async (t) => {
 
-    const error = t.mock.method(LOG, "error", () => { /* Captured via the mock. */ });
+    t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const httpServer = createServer();
+    const rig = makeSequenceRig({ overrides: { closeMainServer } });
 
     t.mock.method(httpServer, "close", (): Server => {
 
@@ -526,10 +674,11 @@ describe("closeMainServer", () => {
     });
 
     setMainServer(httpServer);
-    await assert.doesNotReject(closeMainServer(), "a throwing close never rejects the close step, so the shutdown reaches its exit");
+    await assert.doesNotReject(runExitSequence({ message: MESSAGE }, rig.deps), "a throwing close never rejects the sequence");
 
-    assert.deepEqual(error.mock.calls.map((call) => call.arguments), [[ "The HTTP server could not be closed during shutdown: %s.", "The close threw" ]],
-      "the throw was logged at error level with the error in the sentence");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ FAILURE_LINE, "HTTP server close", "The close threw" ]],
+      "the runner's failure line was logged at warn level with the error in the sentence");
+    assert.equal(callNames(rig).at(-1), "exit", "the sequence reached the exit");
   });
 });
 

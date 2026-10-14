@@ -65,9 +65,11 @@ export function beginExit(latch: ExitLatch = processExitLatch): boolean {
 // The main HTTP server, held here so the sequence's close step closes it. The boot hands it over through setMainServer() once the bind succeeds.
 let server: Nullable<Server> = null;
 
-// How long shutdown waits for the HTTP server to finish closing. The bound keeps a socket the close cannot reach from holding the process open through its own
-// shutdown, exactly as the file logger's drain bound does for a wedged filesystem operation.
-const SERVER_CLOSE_BOUND_MS = 5000;
+/* The one bound the exit sequence's bounded steps take. A bounded step that has not finished by then is logged and left behind, so a socket a close cannot reach
+ * or a write a wedged filesystem holds cannot keep the process open through its own exit, exactly as the file logger's drain bound does for a wedged filesystem
+ * operation. A step that carries a bound of its own, the browser close's termination waits and the file logger's drain among them, takes none from the sequence.
+ */
+export const EXIT_STEP_BOUND_MS = 5000;
 
 /* The background-services stack the boot arms. Each long-lived background service registers its stop on it the moment it starts, so the exit sequence disposes
  * them wholesale and no service can be started without also being torn down. It is an AsyncDisposableStack rather than the synchronous DisposableStack, so the
@@ -108,11 +110,11 @@ export async function disposeBackgroundServices(): Promise<void> {
  * Closes the main HTTP server, the exit sequence's step for the listener the boot's tail bound. Connections are destroyed first because the status and log SSE
  * streams (routes/streams.ts and routes/logs.ts) hold their sockets open with a heartbeat, and the close waits on every one of them; the CDP proxy's WebSocket
  * clients have already closed themselves with 1001 in response to the browser disconnect the sequence awaits before this step. An in-flight request ends with the
- * process, because the exit follows immediately. The server reference is taken and cleared before the close, so a close that runs again finds no server.
- * @param clock - The clock the close bound runs on, the system clock in production and a test clock in a row that crosses the bound.
- * @returns A promise that resolves once the server closes or its bound lapses, and at once when no server is bound.
+ * process, because the exit follows immediately. The server reference is taken and cleared before the close, so a close that runs again finds no server. The
+ * sequence's step runner bounds the close and catches a close that throws, so this step carries neither.
+ * @returns A promise that resolves once the server closes, and at once when no server is bound.
  */
-export async function closeMainServer(clock: Clock = systemClock): Promise<void> {
+export async function closeMainServer(): Promise<void> {
 
   const current = server;
 
@@ -123,45 +125,34 @@ export async function closeMainServer(clock: Clock = systemClock): Promise<void>
     return;
   }
 
-  // The outer catch keeps a close that throws from rejecting, because the sequence runs unawaited from its caller and a rejection here would skip the exit the
-  // sequence ends with.
-  try {
+  const { promise: closed, resolve } = Promise.withResolvers<boolean>();
 
-    const { promise: closed, resolve } = Promise.withResolvers<boolean>();
+  current.close((error?: Error): void => {
 
-    current.close((error?: Error): void => {
+    if(error) {
 
-      if(error) {
+      LOG.error("The HTTP server reported an error while closing during shutdown: %s.", formatError(error));
+    } else {
 
-        LOG.error("The HTTP server reported an error while closing during shutdown: %s.", formatError(error));
-      } else {
-
-        LOG.info("HTTP server closed successfully.");
-      }
-
-      resolve(true);
-    });
-
-    current.closeAllConnections();
-
-    if((await boundedWait(closed, SERVER_CLOSE_BOUND_MS, { clock })) === null) {
-
-      LOG.warn("The HTTP server did not close within %dms, so the shutdown continues.", SERVER_CLOSE_BOUND_MS);
+      LOG.info("HTTP server closed successfully.");
     }
-  } catch(error) {
 
-    LOG.error("The HTTP server could not be closed during shutdown: %s.", formatError(error));
-  }
+    resolve(true);
+  });
+
+  current.closeAllConnections();
+
+  await closed;
 }
 
-/* ExitSequenceDeps is the exit sequence as ports: one per step, with the clock the resume state is stamped with and the latch that lets only the first exit run.
- * It is injected as a default parameter, after the BootServicesDeps precedent in app.ts, so a suite drives the whole sequence on recording stand-ins with a
- * virtual clock, a latch of its own and an exit that ends nothing, while production runs defaultExitSequenceDeps, built from the real functions. The members
- * carry explicit function types, so the exported interface states each step's contract without naming another module's function type.
+/* ExitSequenceDeps is the exit sequence as ports: one per step, with the clock the resume state is stamped with and the step bound runs on, and the latch that
+ * lets only the first exit run. It is injected as a default parameter, after the BootServicesDeps precedent in app.ts, so a suite drives the whole sequence on
+ * recording stand-ins with a virtual clock, a latch of its own and an exit that ends nothing, while production runs defaultExitSequenceDeps, built from the real
+ * functions. The members carry explicit function types, so the exported interface states each step's contract without naming another module's function type.
  */
 export interface ExitSequenceDeps {
 
-  // The clock the saved resume state is stamped with.
+  // The clock the saved resume state is stamped with and the step bound runs on.
   readonly clock: Clock;
 
   // Closes the browser and every page it holds.
@@ -270,7 +261,9 @@ export function collectResumeEntries(streams: readonly StreamRegistryEntry[]): R
  * Ends the process through the one exit sequence. The sequence runs once per latch: the first call arms the latch and owns the exit, and a later call, whether
  * it comes due during the drain or after it, returns before logging, because the exit already under way ends the process. It takes no exit code, because a stop
  * and a restart end the same way, and relaunching the process is the service layer's concern rather than the exit's. A delay before the exit, such as the one
- * that lets a response reach its client, belongs to whoever schedules the call.
+ * that lets a response reach its client, belongs to whoever schedules the call. Every step after the graceful-shutdown flag is caught: the awaited steps run
+ * through a step runner that bounds the ones that could stall, and the synchronous steps through a guard that awaits nothing, so the sequence reaches its exit
+ * whatever a step does.
  * @param options - The exit's options.
  * @param options.message - The INFO line logged as the exit begins, a complete sentence saying why the process is exiting.
  * @param deps - The steps the sequence runs; defaults to defaultExitSequenceDeps, injectable so a suite drives the sequence on recording stand-ins.
@@ -287,44 +280,86 @@ export async function runExitSequence({ message }: { message: string }, deps: Ex
   LOG.info(message);
 
   // Set the browser's graceful-shutdown flag before the first await, so page close errors are suppressed during stream termination and the boot's shutdown
-  // check, which reads the flag, sees the exit from its first step.
+  // check, which reads the flag, sees the exit from its first step. It runs outside the step closures below, because it is synchronous and cannot throw.
   deps.setGracefulShutdown(true);
+
+  /* Every step from here to the exit is caught, so no step can keep the sequence from its exit. A step that returns a promise runs through the runner, which
+   * calls it, awaits its promise inside the catch and logs a step that throws or rejects. A bounded step that has not finished when EXIT_STEP_BOUND_MS lapses
+   * is logged and left behind, so a close or a write that never reports cannot hold the process open, and a step that carries a bound of its own runs unbounded
+   * here, so its own bound decides when it ends. A synchronous step runs through the guard, which catches and logs a throw and awaits nothing, so the stream
+   * read, the resume save and every termination run in one synchronous stretch, with no turn between them in which a stream could register or change.
+   */
+  const runStep = async ({ bounded, name, step }: { bounded: boolean; name: string; step: () => Promise<void> }): Promise<void> => {
+
+    try {
+
+      const promise = step();
+
+      if(!bounded) {
+
+        await promise;
+
+        return;
+      }
+
+      if((await boundedWait(promise, EXIT_STEP_BOUND_MS, { clock: deps.clock })) === null) {
+
+        LOG.warn("The %s did not finish within %dms, so the exit continues.", name, EXIT_STEP_BOUND_MS);
+      }
+    } catch(error) {
+
+      LOG.warn("The %s failed during the exit: %s. The exit continues.", name, formatError(error));
+    }
+  };
+
+  const guardStep = ({ name, step }: { name: string; step: () => void }): void => {
+
+    try {
+
+      step();
+    } catch(error) {
+
+      LOG.warn("The %s failed during the exit: %s. The exit continues.", name, formatError(error));
+    }
+  };
 
   // Tear down the background services. HDHR is torn down first and awaited so its HTTP and UDP sockets fully release before the rest of the exit proceeds. The
   // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache scheduler, whose cycles browser launches
   // and saves request rather than the boot starting them, is cancelled separately - its graceful-shutdown guard has already neutralized it through the flag set
   // above, and this clears its pending timers.
-  await deps.stopHdhrServer();
-  await deps.disposeBackgroundServices();
-  deps.stopPrecaching();
+  await runStep({ bounded: true, name: "HDHomeRun stop", step: deps.stopHdhrServer });
+  await runStep({ bounded: true, name: "background services disposal", step: deps.disposeBackgroundServices });
+  guardStep({ name: "precache stop", step: deps.stopPrecaching });
 
   // Terminate all streams. terminateStream() runs every per-stream cleanup except the page close, which it skips during graceful shutdown because the browser
   // close below closes every page.
   const streams = deps.getAllStreams();
 
   // Save the capture streams' resume state before termination destroys their segmenters.
-  deps.saveResumeState(collectResumeEntries(streams), deps.clock.now());
+  guardStep({ name: "resume state save", step: (): void => { deps.saveResumeState(collectResumeEntries(streams), deps.clock.now()); } });
 
+  // Each stream's termination is a step of its own, so a termination that throws skips that stream alone.
   for(const stream of streams) {
 
-    deps.terminateStream(stream.id, stream.info.storeKey, "server shutdown");
+    guardStep({ name: "stream termination", step: (): void => { deps.terminateStream(stream.id, stream.info.storeKey, "server shutdown"); } });
   }
 
   // Flush any pending debounced health-state write so the final channel/domain health is durably persisted even when the exit lands inside the FLUSH_DELAY window.
-  await deps.flushHealthStateNow();
+  await runStep({ bounded: true, name: "health flush", step: deps.flushHealthStateNow });
 
-  // Close the browser.
-  await deps.closeBrowser();
+  // Close the browser, unbounded here because its own termination waits bound it.
+  await runStep({ bounded: false, name: "browser close", step: deps.closeBrowser });
 
   // Release the server instance slot so the next startup does not see a stale identity file.
-  deps.releaseInstanceSlot();
+  guardStep({ name: "instance slot release", step: deps.releaseInstanceSlot });
 
   // Close the HTTP server, awaited so its own line lands while the file logger is still open, which the step after it ends.
-  await deps.closeMainServer();
+  await runStep({ bounded: true, name: "HTTP server close", step: deps.closeMainServer });
 
   // Drain the file logger, awaited because the drain settles the outstanding write chain before its final synchronous flush, and the exit below would otherwise
-  // cut that drain short. It runs whatever the logging mode, because in console mode the logger is never initialized and its own state check returns at once.
-  await deps.shutdownFileLogger();
+  // cut that drain short. It is unbounded here because its own drain bound ends it. It runs whatever the logging mode, because in console mode the logger is
+  // never initialized and its own state check returns at once.
+  await runStep({ bounded: false, name: "file logger drain", step: deps.shutdownFileLogger });
 
   deps.exit();
 }
