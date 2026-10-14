@@ -30,7 +30,7 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 - **Plex integration** - Builtin HDHomeRun emulation lets Plex discover PrismCast as a network tuner. Add it as a DVR source in Plex for live TV and recording.
 - **Multiple concurrent streams** - Stream up to 10 channels simultaneously (configurable), perfect for recording multiple shows at once.
 - **Session persistence** - Log in to your TV provider once and Chrome remembers your session across restarts.
-- **Quality presets** - Choose from 480p to 1080p presets that set the Chrome viewport dimensions. These presets influence the resolution that services deliver, though Chrome and the service ultimately determine the actual stream quality.
+- **Quality presets** - Choose from 480p to 4K presets that set the Chrome viewport dimensions. These presets influence the resolution that services deliver, though Chrome and the service ultimately determine the actual stream quality.
 
 ### Web Interface
 - **Real-time dashboard** - Monitor all active streams with live health status, duration, memory usage, and (when recording via Channels DVR) the name of the show being recorded.
@@ -257,13 +257,14 @@ Your TV provider sessions are stored in the persistent volume and survive contai
 
 ### Display Resolution
 
-The virtual display resolution must match or exceed your configured quality preset. The default is 1920x1080, which supports all presets up to 1080p High. Adjust `SCREEN_WIDTH` and `SCREEN_HEIGHT` if you need a different resolution.
+The virtual display resolution must match or exceed your configured quality preset. The default is 1920x1080, which supports all presets up to 1080p High; the 4K preset needs 3840x2160. Adjust `SCREEN_WIDTH` and `SCREEN_HEIGHT` if you need a different resolution.
 
 | Preset | Minimum Resolution |
 |--------|-------------------|
 | 480p | 854x480 |
 | 720p / 720p High | 1280x720 |
 | 1080p / 1080p High | 1920x1080 |
+| 4K | 3840x2160 |
 
 ### GPU Acceleration
 
@@ -311,7 +312,8 @@ The container accepts environment variables for both the virtual display and Pri
 | `PORT` | 5589 | HTTP server port |
 | `HOST` | 0.0.0.0 | HTTP server bind address |
 | `CHROME_BIN` | (auto) | Path to Chrome executable |
-| `QUALITY_PRESET` | 720p-high | Video quality: 480p, 720p, 720p-high, 1080p, 1080p-high |
+| `QUALITY_PRESET` | 720p-high | Video quality: 480p, 720p, 720p-high, 1080p, 1080p-high, 4k |
+| `CAPTURE_AT_PRESET` | false | Always capture at the quality preset's resolution instead of the resolution each channel delivers |
 | `VIDEO_BITRATE` | 12000000 | Video bitrate in bps |
 | `AUDIO_BITRATE` | 256000 | Audio bitrate in bps |
 | `FRAME_RATE` | 60 | Target frame rate |

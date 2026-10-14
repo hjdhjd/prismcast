@@ -21,6 +21,9 @@ export interface StreamSettings {
   // The audio bitrate, in bits per second, the stream's captures and its FFmpeg encoder run at.
   readonly audioBitsPerSecond: Config["streaming"]["audioBitsPerSecond"];
 
+  // Whether the stream's captures stay at the quality preset's resolution rather than the size its channel delivers.
+  readonly captureAtPreset: Config["streaming"]["captureAtPreset"];
+
   // The frame rate the stream's capture bounds hold.
   readonly frameRate: Config["streaming"]["frameRate"];
 
@@ -46,6 +49,7 @@ export function snapshotStreamSettings(config: Config): StreamSettings {
   return Object.freeze({
 
     audioBitsPerSecond: config.streaming.audioBitsPerSecond,
+    captureAtPreset: config.streaming.captureAtPreset,
     frameRate: config.streaming.frameRate,
     monitorInterval: config.playback.monitorInterval,
     segmentDuration: config.hls.segmentDuration,

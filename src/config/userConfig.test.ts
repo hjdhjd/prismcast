@@ -43,6 +43,7 @@ describe("DEFAULTS", () => {
     assert.equal(DEFAULTS.streaming.qualityPreset, "720p-high");
     assert.equal(DEFAULTS.streaming.captureMode, "ffmpeg");
     assert.deepEqual(DEFAULTS.streaming.captureCodecs, [ "h264", "hevc" ]);
+    assert.equal(DEFAULTS.streaming.captureAtPreset, false);
     assert.equal(DEFAULTS.recovery.circuitBreakerThreshold, 10);
     assert.equal(DEFAULTS.recovery.circuitBreakerWindow, 300000);
     assert.equal(DEFAULTS.hdhr.enabled, true);
@@ -521,6 +522,16 @@ describe("getSettingsTabSections", () => {
     assert.ok(!sections.some((s) => s.displayName === "Startup"), "no section is labelled Startup");
   });
 
+  test("the capture section lists the capture-at-preset setting directly after the quality preset", () => {
+
+    // A path the sections leave out falls to the Advanced tab, so the placement is read from the section the Settings tab renders.
+    const paths = getSettingsTabSections().find((s) => s.id === "capture")?.settings.map((s) => s.path) ?? [];
+    const preset = paths.indexOf("streaming.qualityPreset");
+
+    assert.ok(preset >= 0, "precondition: the capture section lists the quality preset");
+    assert.equal(paths[preset + 1], "streaming.captureAtPreset", "the capture-at-preset setting follows the quality preset");
+  });
+
   test("each section's settings array contains resolved SettingMetadata entries", () => {
 
     const sections = getSettingsTabSections();
@@ -645,7 +656,7 @@ describe("reactivity classification", () => {
     [ "restart", [ "server.host", "server.port" ] ],
 
     // Copied into each stream's settings when the stream registers.
-    [ "next-stream", [ "streaming.audioBitsPerSecond", "streaming.frameRate", "streaming.videoBitsPerSecond" ] ],
+    [ "next-stream", [ "streaming.audioBitsPerSecond", "streaming.captureAtPreset", "streaming.frameRate", "streaming.videoBitsPerSecond" ] ],
 
     // The preroll is encoded once at boot from them.
     [ "restart", [ "streaming.captureCodecs", "streaming.captureMode", "streaming.qualityPreset" ] ],

@@ -23,6 +23,7 @@ import { snapshotStreamSettings } from "./streamSettings.ts";
 export const STREAM_SETTINGS_KEYS = declareKeysOf<StreamSettings>()([
 
   "audioBitsPerSecond",
+  "captureAtPreset",
   "frameRate",
   "monitorInterval",
   "segmentDuration",

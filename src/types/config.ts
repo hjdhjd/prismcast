@@ -303,6 +303,10 @@ export interface StreamingConfig {
   // stereo audio; lower values (128kbps) work for speech-heavy content.
   audioBitsPerSecond: number;
 
+  // Whether every capture renders at the quality preset's resolution. Off by default: a capture matches the resolution its channel delivers, up to the preset, so
+  // a channel whose source tops out below the preset is captured at the size it fills rather than upscaled. Copied into each stream's settings.
+  captureAtPreset: boolean;
+
   // Codecs allowed for browser capture. H.264 is always available as the universal baseline. HEVC provides better compression at the same bitrate when GPU hardware
   // encoding is available. The system selects the highest-priority allowed codec that the GPU supports.
   captureCodecs: string[];

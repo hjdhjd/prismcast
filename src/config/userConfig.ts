@@ -637,6 +637,16 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
+      description: "Capture every channel at the quality preset's resolution. When this is off, PrismCast matches each capture to the resolution the channel " +
+        "delivers, up to the preset, so a 720p channel is captured at 720p instead of being upscaled.",
+      envVar: "CAPTURE_AT_PRESET",
+      label: "Always Capture at Preset",
+      path: "streaming.captureAtPreset",
+      reactivity: "next-stream",
+      type: "boolean"
+    },
+    {
+
       description: "Audio bitrate for browser capture. HLS copies this stream directly (no re-encoding). 256kbps provides high-quality stereo audio.",
       displayDivisor: 1000,
       displayUnit: "kbps",
@@ -808,6 +818,7 @@ export interface UserServerConfig {
 export interface UserStreamingConfig {
 
   audioBitsPerSecond?: number;
+  captureAtPreset?: boolean;
   captureCodecs?: string[];
   captureMode?: string;
   frameRate?: number;
@@ -1515,6 +1526,7 @@ export const DEFAULTS: Config = {
   streaming: {
 
     audioBitsPerSecond: 256000,
+    captureAtPreset: false,
     captureCodecs: [ CAPTURE_BASELINE_CODEC, "hevc" ],
     captureMode: "ffmpeg",
     frameRate: 60,
@@ -1938,8 +1950,8 @@ const SETTINGS_TAB_SECTIONS: { displayName: string; id: string; paths: string[] 
 
     displayName: "Capture",
     id: "capture",
-    paths: [ "streaming.captureMode", "streaming.captureCodecs", "streaming.qualityPreset", "streaming.videoBitsPerSecond", "streaming.audioBitsPerSecond",
-      "streaming.frameRate" ]
+    paths: [ "streaming.captureMode", "streaming.captureCodecs", "streaming.qualityPreset", "streaming.captureAtPreset", "streaming.videoBitsPerSecond",
+      "streaming.audioBitsPerSecond", "streaming.frameRate" ]
   },
   {
 
