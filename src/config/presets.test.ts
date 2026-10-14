@@ -1,9 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * presets.test.ts: Unit tests for the quality preset module. The presets are the single source of truth for the capture surface's dimensions, bitrates, and frame
- * rates, and getPresetViewport is the one getter every consumer reads. Nothing outside configuration participates in the answer: the surface is emulated at the
- * configured preset on every page, so there is no display, window, or cache state for these tests to arrange. We exercise the table, the id list, and every
- * branch of the viewport getter including its fallback.
+ * presets.test.ts: Unit tests for the quality preset module. Each preset carries the dimensions that are the size of every layout surface and the ceiling of every
+ * capture surface, with the bitrate and frame rate a stream starts from; the capture-surface resolver decides each stream's capture surface beneath those
+ * dimensions. Nothing outside the preset table participates in a preset's dimensions, so there is no display, window, or cache state for these tests to arrange.
+ * We exercise the table, the id list, and every branch of the viewport getters including the fallback for an unknown id.
  */
 import { VIDEO_QUALITY_PRESETS, getPresetViewport, getPresetViewportFor, getSmallestPresetViewport, getValidPresetIds } from "./presets.ts";
 import { describe, test } from "node:test";
@@ -103,8 +103,9 @@ describe("getPresetViewport", () => {
 
   test("returns the same dimensions on every call for a given preset (nothing outside configuration is consulted)", () => {
 
-    /* Nothing but configuration feeds this getter: the surface is emulated at the configured preset, so two calls at any point in the process lifetime have to
-     * agree. A regression that introduced ambient state - a cache, a live measurement, a display read - would show up here as two different answers.
+    /* Nothing but configuration feeds this getter: a preset's dimensions are a fixed row of the preset table, never a measurement of the display or a page, so
+     * two calls at any point in the process lifetime have to agree. A regression that introduced ambient state - a cache, a live measurement, a display read -
+     * would show up here as two different answers.
      */
     const first = getPresetViewport(makeConfig("4k"));
     const second = getPresetViewport(makeConfig("4k"));

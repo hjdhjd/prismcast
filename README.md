@@ -176,7 +176,7 @@ PrismCast includes a web-based configuration interface at `http://localhost:5589
 
 - **Manage channels** - View all available channels, add your own custom channels, or override the defaults
 - **Filter services** - Choose which streaming services are active in your environment and filter channels accordingly
-- **Adjust quality settings** - Choose from presets like 720p or 1080p
+- **Adjust quality settings** - Choose from presets like 720p, 1080p, or 4K
 - **Configure HLS parameters** - Segment duration, buffer size, idle timeout
 - **Configure HDHomeRun** - Enable or disable Plex integration, set the HDHR port and device name
 - **Tune recovery behavior** - Adjust how aggressively PrismCast recovers from playback issues

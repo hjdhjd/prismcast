@@ -10,11 +10,14 @@
  * statuses they set, so the settle period and the settle timer run on that clock's advance.
  *
  * The variant cache and the scheduler's state live for the process and have no reset, so the rows run in order: every degradation of the boot's variant first,
- * while the cache is still empty, then the complete boot encode, then the rows that generate other variants. Each of those uses surfaces no other row uses and
- * releases every encode it holds before it ends, so no row's leftovers starve a later one, and a variant one row readies is never encoded again by a later one.
- * A row that only reads the cache may lean on variants earlier rows left, and asserts them ready as its precondition. The no-variant branches stay in
- * preroll.test.ts, which needs the cache empty for the whole file, and the boot's side-by-side encode of the preset's baseline and HEVC variants stays in
- * preroll.boot.test.ts, whose own process starts with neither variant ready.
+ * while the cache is still empty, then the complete boot encode, then the rows that generate other variants. Each of those readies surfaces no other row
+ * readies and releases every encode it holds before it ends, so no row's leftovers starve a later one, and a variant one row readies is never encoded again by
+ * a later one. A row that only reads the cache may lean on variants earlier rows left, and asserts them ready as its precondition. A row may also lean on a
+ * later row not having run. The 4K preset's baseline variant stays unready until the row that saves the 4K preset readies it, so the row whose save touches
+ * none of the settings, which shows the handler asking for nothing through that variant, runs ahead of it; and the rows that save a 4K candidate beside a
+ * learned size fail their 4K encode on purpose, so the rows after them still find that variant unready. Each of those rows asserts the variant unready as its
+ * precondition. The no-variant branches stay in preroll.test.ts, which needs the cache empty for the whole file, and the boot's side-by-side encode of the
+ * preset's baseline and HEVC variants stays in preroll.boot.test.ts, whose own process starts with neither variant ready.
  */
 import type { GatedPrerollEncoder, GatedPrerollRun } from "./preroll.helpers.ts";
 import { LOG, formatResolution } from "../utils/index.ts";
@@ -348,8 +351,9 @@ describe("the variant scheduler and the chooser", () => {
 
   test("the chooser takes the exact variant, then the nearest of its codec, then another codec's at its surface, then that codec's nearest", async () => {
 
-    /* The boot row left the baseline's preset-sized variant ready. This row readies the baseline at 2560x1440 beside it, so the baseline holds a surface below
-     * and a surface above the targets read here, and readies no HEVC variant until its last step, so the cross-codec answers are read while HEVC has nothing.
+    /* The complete-encode row left the baseline's preset-sized variant ready. This row readies the baseline at 2560x1440 beside it, so the baseline holds a
+     * surface below and a surface above the targets read here, and readies no HEVC variant until its last step, so the cross-codec answers are read while HEVC
+     * has nothing.
      */
     const preset = presetVariantKey("h264");
     const quadHd: PrerollVariantKey = { codec: "h264", height: 1440, width: 2560 };

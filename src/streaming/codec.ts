@@ -68,7 +68,7 @@ export function getEffectiveCaptureCodec(allowedCodecs: readonly string[]): Capt
  * Answers whether this GPU can capture a codec. The baseline needs no GPU encoding, so it is always supported; any other codec is supported when CODEC_PRIORITY
  * holds it and the GPU reports the hardware encoding flag CAPTURE_CODEC_CAPABILITIES keys to it, and a codec the list does not hold is not. Capabilities not yet
  * detected read as unsupported, because a GPU whose encoders are unknown must never be offered a codec it may not encode. The effective-codec walk and the settings
- * form's codec items read this answer, and the acceleration answer reads the effective codec's flag in CAPTURE_CODEC_CAPABILITIES.
+ * form's codec items read this answer, and the acceleration answer reads the given codec's flag in CAPTURE_CODEC_CAPABILITIES.
  * @param codec - The codec to test.
  * @returns True when this GPU can capture the codec.
  */

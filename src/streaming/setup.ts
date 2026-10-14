@@ -690,8 +690,8 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
        *
        * Both frame-rate bounds hold the stream's frame rate, so the track is held to exactly the rate the stream started with, on its first capture and on every
        * tab replacement alike. The configuration load keeps that rate inside the range the setting's metadata declares, 60 being the live-TV ceiling and 30 the
-       * floor below which motion judders. The readiness probe (attemptCaptureProbe) instead holds both bounds to a flat 30 because its acquisition fails or
-       * succeeds at the tabCapture API level before encoding matters, so a representative-but-minimal constraint set suffices there.
+       * floor below which motion judders. The readiness probe's options live in probeCaptureOptions, which holds both frame-rate bounds at a fixed 30 because
+       * the probe's acquisition fails or succeeds at the tabCapture API level before encoding matters, so a representative-but-minimal constraint set suffices there.
        */
       videoConstraints: {
 
@@ -1792,6 +1792,38 @@ export async function verifyCaptureSystem(browser: Browser, clock: Clock = syste
 type CaptureProbeMode = { boundMs: number; kind: "gate" } | { boundMs: number; kind: "midlife"; signal: AbortSignal };
 
 /**
+ * Returns the options the capture probe acquires with. The probe acquires at the baseline codec's MIME type, whatever the codec allowlist says. The stale state
+ * error occurs at the tabCapture API level, so an acquisition fails or succeeds before encoding matters, and the probe is no stream with a codec decision of its
+ * own. The constraints are held to the dimensions the probe page's layout declaration returned, so the probe holds its track to the surface the page actually
+ * carries rather than to a second read of the preset.
+ *
+ * Exported for unit-test coverage of the options, which attemptCaptureProbe() acquires with only behind a real browser.
+ * @param surface - The surface the probe page's layout declaration returned.
+ * @returns The capture stream options.
+ */
+export function probeCaptureOptions(surface: PixelSize): CaptureStreamOptions {
+
+  return {
+
+    audio: true,
+    mimeType: getCaptureMimeType(CAPTURE_BASELINE_CODEC),
+    video: true,
+    videoConstraints: {
+
+      mandatory: {
+
+        maxFrameRate: 30,
+        maxHeight: surface.height,
+        maxWidth: surface.width,
+        minFrameRate: 30,
+        minHeight: surface.height,
+        minWidth: surface.width
+      }
+    }
+  };
+}
+
+/**
  * Executes a single capture probe attempt. Creates a temporary page on the given browser, tries to start a capture stream, and tears everything down cleanly. A
  * failed attempt never throws in any mode: it returns null on success or an error-message string on failure, so callers branch on the string. Opening the page
  * and emulating its layout surface run inside the same try as the acquisition, so a rejection from either is reported the same way, releasing the page when one
@@ -1819,8 +1851,8 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
     openedPage = page;
     registerManagedPage(page);
 
-    // The probe page carries the preset-sized layout at the display's density, the surface a capture page starts from before its own declaration, so the probe's
-    // acquisition keeps the shape the field validated.
+    // The probe page carries the preset-sized layout at the display's density, the layout every layout page declares, while a capture page declares its own
+    // capture surface. The probe's acquisition keeps the shape the field validated.
     const surface = await emulateLayoutSurface(page);
 
     // Tears the probe page down cleanly: retire the raw capture stream (destroy plus the stop confirmation) while the browser is still connected, unregister the
@@ -1837,29 +1869,7 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
       }
     };
 
-    // The probe acquires at the baseline codec's MIME type, whatever the codec allowlist says. The stale state error occurs at the tabCapture API level, so an
-    // acquisition fails or succeeds before encoding matters, and the probe is no stream with a codec decision of its own. The constraints are held to the
-    // dimensions the declaration above returned, so the probe holds its track to the surface the page actually carries rather than to a second read of the preset.
-    const captureMimeType = getCaptureMimeType(CAPTURE_BASELINE_CODEC);
-
-    const streamOptions: CaptureStreamOptions = {
-
-      audio: true,
-      mimeType: captureMimeType,
-      video: true,
-      videoConstraints: {
-
-        mandatory: {
-
-          maxFrameRate: 30,
-          maxHeight: surface.height,
-          maxWidth: surface.width,
-          minFrameRate: 30,
-          minHeight: surface.height,
-          minWidth: surface.width
-        }
-      }
-    };
+    const streamOptions = probeCaptureOptions(surface);
 
     // GATE mode: bound the acquisition with an internal timeout. On a lapse the acquisition is still running, so attach a both-callback handler that retires a
     // late-arriving stream (best-effort; the page may already be closing) and consumes a late rejection. The bounded wait already observes the promise's rejection,

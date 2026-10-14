@@ -4,15 +4,22 @@
  * opens its page and declares the page's layout surface inside its own error handling, so an attempt whose emulation rejects is reported the way any failed
  * capture is: the page it opened is released and the gate goes on to its next attempt. The rows drive the gate against a stub browser whose pages reject the
  * emulation, on a virtual clock that carries the wait between attempts, so no Chrome is involved and no real time passes.
+ *
+ * The options every attempt acquires with are composed by probeCaptureOptions, which the attempt calls with the surface its page declared, so their row reads
+ * the composition directly: the baseline codec's MIME type whatever the GPU and the allowlist would decide for a stream, and the track held to that surface.
  */
 import type { Browser, Page } from "puppeteer-core";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
+import { probeCaptureOptions, verifyCaptureSystem } from "./setup.ts";
+import { CONFIG } from "../config/index.ts";
 import { CaptureLaunchError } from "../browser/index.ts";
 import { LOG } from "../utils/index.ts";
 import assert from "node:assert/strict";
 import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
-import { verifyCaptureSystem } from "./setup.ts";
+import { getEffectiveCaptureCodec } from "./codec.ts";
+import { makeGpuCapabilities } from "../browser/display.helpers.ts";
+import { setGpuCapabilities } from "../browser/display.ts";
 
 // Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
 closePuppeteerStreamWssOnIdle();
@@ -60,5 +67,36 @@ describe("verifyCaptureSystem", () => {
     assert.equal(pages.length, 3, "each attempt opened a page of its own");
     assert.deepEqual(pages.map((page) => page.closes), [ 1, 1, 1 ], "and every page was closed once");
     assert.equal(warn.mock.callCount(), 2, "each attempt before the last reported its failure and the retry");
+  });
+});
+
+describe("probeCaptureOptions", () => {
+
+  test("acquires at the baseline codec's MIME type while a stream would decide HEVC, with the track held to the declared surface", () => {
+
+    /* HEVC encodes in hardware here and the allowlist names it, so a stream registering under them would decide HEVC; the probe is no stream, and its options
+     * keep the baseline's MIME type. The expected options are spelled out whole, so a member added, dropped or changed fails the row. The capabilities take no reset,
+     * and node:test runs each file in a fresh process, so no other suite sees them.
+     */
+    const originalCodecs = CONFIG.streaming.captureCodecs;
+
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+
+    try {
+
+      CONFIG.streaming.captureCodecs = [ "h264", "hevc" ];
+
+      assert.equal(getEffectiveCaptureCodec(CONFIG.streaming.captureCodecs), "hevc", "precondition: a stream registering under this GPU and allowlist would decide HEVC");
+      assert.deepEqual(probeCaptureOptions({ height: 576, width: 1024 }), {
+
+        audio: true,
+        mimeType: "video/x-matroska;codecs=h264,opus",
+        video: true,
+        videoConstraints: { mandatory: { maxFrameRate: 30, maxHeight: 576, maxWidth: 1024, minFrameRate: 30, minHeight: 576, minWidth: 1024 } }
+      });
+    } finally {
+
+      CONFIG.streaming.captureCodecs = originalCodecs;
+    }
   });
 });

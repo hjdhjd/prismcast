@@ -286,7 +286,7 @@ export interface ServerConfig {
 
 /**
  * The capture mode setting. Every stream captures through FFmpeg, so the setting names the capture mode in effect and no capture path branches on it.
- * - "ffmpeg": The capture mode every stream uses, which captures Matroska (the effective capture codec plus Opus) and uses FFmpeg to transcode audio to AAC.
+ * - "ffmpeg": The capture mode every stream uses, which captures Matroska (the stream's capture codec plus Opus) and uses FFmpeg to transcode audio to AAC.
  * - "native": Names Chrome's direct fMP4 (H264+AAC) recording, which no capture path implements and which every configuration corrects to "ffmpeg".
  *
  * Chrome's native fMP4 MediaRecorder produces corrupt output after 20-30 minutes of recording, so every configuration the server builds corrects "native" to
@@ -311,7 +311,7 @@ export interface StreamingConfig {
   // encoding is available. The system selects the highest-priority allowed codec that the GPU supports.
   captureCodecs: string[];
 
-  // The capture mode in effect. "ffmpeg", the capture mode every stream uses, captures Matroska (the effective capture codec plus Opus) and uses FFmpeg to
+  // The capture mode in effect. "ffmpeg", the capture mode every stream uses, captures Matroska (the stream's capture codec plus Opus) and uses FFmpeg to
   // transcode audio to AAC. "native" names Chrome's direct fMP4 (H264+AAC) recording, which no capture path implements. Every configuration built corrects
   // any other value to "ffmpeg", and the warning is logged at startup and by a save whose write lands, because Chrome's native fMP4 MediaRecorder corrupts output
   // after 20-30 minutes of recording.

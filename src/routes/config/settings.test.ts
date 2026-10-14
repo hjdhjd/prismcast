@@ -99,8 +99,9 @@ describe("generateSettingsTabContent", () => {
   test("offers every quality preset by friendly name, with no display-driven qualifier or warning", () => {
 
     /* The preset dropdown is rendered from the preset table itself, so the list of options is the list of presets and each label is the preset's own name. Every
-     * preset is offered unconditionally: capture renders at whichever one is chosen, because the surface is emulated rather than taken from the display. The
-     * negative halves are the point - a qualifier on a label, or a warning under the field, would be telling the operator their choice will not be honoured.
+     * preset is offered unconditionally: a capture is sized to the resolution its channel delivers, never above whichever preset is chosen, because the surface is
+     * emulated rather than taken from the display. The negative halves are the point - a qualifier on a label, or a warning under the field, would be telling the
+     * operator their choice will not be honoured.
      */
     const html = generateSettingsTabContent(NO_CONTEXT) + generateAdvancedTabContent(NO_CONTEXT);
 

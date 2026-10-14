@@ -35,12 +35,12 @@ import type { DomainConfig, ResolvedSiteProfile, SiteProfile } from "../types/in
  * Fullscreen is a family name here rather than an action. Each family names the native mechanism the site's player supports, and whether a profile actually
  * invokes that mechanism depends on whose layout owns the player's box. Wherever the video sits in a page we can style, PrismCast fills the capture by styling
  * the video to the viewport (applyVideoStyles in browser/video.ts), which works from a background tab and leaves whatever application the user has in front of
- * them where it is. The recording's dimensions come from the quality preset's emulated capture surface, not from the browser window, so the styling costs the
- * picture nothing there. The iframe families are the exception: styling applied inside the frame fills the frame, but the iframe element's box on the top page
- * belongs to the site's own layout and nothing done from within reaches it, so those profiles invoke the native mechanism their players expose. A provider
- * profile opts into the native path where its player requires one, and a custom profile turns a native trigger on for a single site; every one of them does it
- * through the option that carries the mechanism - fullscreenKey for the keypress, fullscreenSelector for the player's own control, useRequestFullscreen for the
- * JavaScript API.
+ * them where it is. The recording's dimensions come from the capture surface the stream declares, which the capture-surface resolver decides beneath the quality
+ * preset, not from the browser window, so the styling costs the picture nothing there. The iframe families are the exception: styling applied inside the frame
+ * fills the frame, but the iframe element's box on the top page belongs to the site's own layout and nothing done from within reaches it, so those profiles
+ * invoke the native mechanism their players expose. A provider profile opts into the native path where its player requires one, and a custom profile turns a
+ * native trigger on for a single site; every one of them does it through the option that carries the mechanism - fullscreenKey for the keypress,
+ * fullscreenSelector for the player's own control, useRequestFullscreen for the JavaScript API.
  *
  * When adding support for a new streaming site, first check if an existing profile matches its behavior. Only create a new profile if the site requires unique
  * handling not covered by existing profiles.

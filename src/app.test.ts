@@ -42,9 +42,9 @@ import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
 import { createServer } from "node:http";
 import { ensureLearnedPrerollVariants } from "./streaming/preroll.ts";
 import express from "express";
+import { hasConfigChangeHandler } from "./config/reactivity.ts";
 import { initDebugFilter } from "./utils/debugFilter.ts";
 import { join } from "node:path";
-import { registerConfigChangeHandler } from "./config/reactivity.ts";
 import { startHdhrServer } from "./hdhr/index.ts";
 
 // Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
@@ -943,10 +943,10 @@ describe("applyLogSizeChanges", () => {
     CONFIG.logging.maxSize = ORIGINAL_LIMIT;
   });
 
-  test("registering a second handler for the log size limit throws, because the module registered its own at load", () => {
+  test("the module registers its handler for the log size limit when it loads", () => {
 
-    assert.throws(() => { registerConfigChangeHandler("logging.maxSize", applyLogSizeChanges); },
-      { message: "A config change handler is already registered for prefix \"logging.maxSize\"." });
+    // No other module registers the leaf, and a second registration would throw at load, so a handler under it is this module's own.
+    assert.equal(hasConfigChangeHandler("logging.maxSize"), true);
   });
 
   test("a smaller limit in the candidate trims the open file to at most half of it", async () => {

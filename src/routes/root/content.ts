@@ -120,7 +120,7 @@ export function generateOverviewContent(baseUrl: string): string {
     // Video Quality.
     "<div class=\"section\">",
     "<h3>Video Quality</h3>",
-    "<p><strong>PrismCast delivers H.264 video with AAC stereo audio</strong> at configurable quality presets ranging from 480p to 1080p. ",
+    "<p><strong>PrismCast delivers H.264 video with AAC stereo audio</strong> at configurable quality presets ranging from 480p to 4K. ",
     "Quality presets can be changed in the <a href=\"#config/settings\">Configuration</a> tab.</p>",
     "<p>For screen-captured channels, this is <em>not</em> a replacement for native 4K, HDR, Dolby Vision, or surround sound &mdash; PrismCast ",
     "captures directly from Chrome's media pipeline with <strong>no video transcoding</strong>, which is why tuning is fast and CPU usage stays low. ",

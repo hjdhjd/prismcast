@@ -822,10 +822,11 @@ describe("displayConfiguration", () => {
     assert.equal(warnSpy.mock.calls.length, 0, "the startup block raises no warnings");
   });
 
-  test("states the configured preset with the dimensions every page will render at", () => {
+  test("states the configured preset with its dimensions, the ceiling of every capture surface", () => {
 
-    /* The preset row is the operator's confirmation of the capture surface, so it carries the dimensions rather than the id alone. Those dimensions come from
-     * the same getter the browser launches with, which is what makes the row a true statement about what capture will produce rather than a second opinion.
+    /* The preset row is the operator's confirmation of the preset in force, so it carries the dimensions rather than the id alone: the size every layout page is
+     * declared at and the ceiling the capture-surface resolver fits each stream's capture beneath. Those dimensions come from getPresetViewport, the same getter
+     * the layout surface reads, which is what makes the row a true statement about what capture can reach rather than a second opinion.
      */
     const viewport = getPresetViewport(CONFIG);
     const expected = "Quality preset: " + CONFIG.streaming.qualityPreset + " (" + String(viewport.width) + "\u00d7" + String(viewport.height) + ")";

@@ -35,8 +35,8 @@ import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { PrecachingDeps } from "./precaching.ts";
 import type { StartOverlayHandlingOptions } from "./consent.ts";
 import assert from "node:assert/strict";
+import { hasConfigChangeHandler } from "../config/reactivity.ts";
 import { setImmediate as immediate } from "node:timers/promises";
-import { registerConfigChangeHandler } from "../config/reactivity.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // Mutable state the deps stubs read, so each test can shape the provider registry and browser behavior without re-registering stubs.
@@ -1671,10 +1671,10 @@ describe("the deferred discovery re-attempt", () => {
       assert.equal(clock.pending, 0, "and armed no re-attempt");
     });
 
-    test("registering a second handler for the precache list throws, because the module registered its own at load", () => {
+    test("the module registers its handler for the precache list when it loads", () => {
 
-      assert.throws(() => { registerConfigChangeHandler("channels.precacheServices", applyPrecacheConfigChanges); },
-        { message: "A config change handler is already registered for prefix \"channels.precacheServices\"." });
+      // No other module registers the leaf, and a second registration would throw at load, so a handler under it is this module's own.
+      assert.equal(hasConfigChangeHandler("channels.precacheServices"), true);
     });
 
     test("stopPrecaching disposes a save's pending cycle and a pending re-attempt alike, leaving no timer on the clock", async () => {

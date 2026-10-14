@@ -233,8 +233,9 @@ describe("minimizeWindow", () => {
 
   test("issues exactly one setWindowBounds call, carrying windowState: minimized and no dimensions", async () => {
 
-    /* The window's size is not this function's business: pages render at the emulated preset viewport, so a dimension write here would be asking the OS for a
-     * size nothing reads. The assertion is both halves - one bounds call, and that call carrying state alone.
+    /* The window's size is not this function's business: a capture page renders at the stream's capture surface and a layout page at the preset, each emulated
+     * on the page itself, so a dimension write here would be asking the OS for a size nothing reads. The assertion is both halves - one bounds call, and that
+     * call carrying state alone.
      */
     const cdpStub = makeCdpStub();
 
