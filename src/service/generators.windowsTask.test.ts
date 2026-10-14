@@ -2,13 +2,40 @@
  *
  * generators.windowsTask.test.ts: Unit tests for createWindowsSchedulerGenerator (the Windows Task Scheduler generator). Pure leaves live in generators.test.ts;
  * getServicePaths and detectStalePaths variants live in generators.paths.test.ts; macOS LaunchAgent lives in generators.launchAgent.test.ts; Linux systemd lives
- * in generators.systemd.test.ts.
+ * in generators.systemd.test.ts. The register ledger row reads the install's register command by exact equality against the register script's lines written
+ * out in this file, and the launcher's ArgumentList line is read by exact equality for an entry point with a space in it.
  */
 import { definitionFixture, makeFakeIO } from "./generators.helpers.ts";
 import { describe, test } from "node:test";
 import { execFileAlwaysSucceeds, firstOf, makeExecFileError, nthOf } from "../testing.helpers.ts";
 import assert from "node:assert/strict";
 import { getServiceGenerator } from "./generators.ts";
+
+/* The register script's lines, written out here rather than composed from the shared stop-and-poll fragment, so the ledger row reads the command the install
+ * runs against a text that does not come from the module composing it.
+ */
+const REGISTER_SCRIPT_LINES = [
+  "param($TaskName, $Launcher)",
+  "$existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue",
+  "if($existing) {",
+  "  Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
+  "  $deadline = (Get-Date).AddSeconds(30)",
+  "  while((Get-Date) -lt $deadline) {",
+  "    $state = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State",
+  "    if(($null -eq $state) -or ($state -ne 'Running')) { break }",
+  "    Start-Sleep -Milliseconds 250",
+  "  }",
+  "}",
+  "$userId = $env:USERDOMAIN + '\\' + $env:USERNAME",
+  "if(-not $env:USERDOMAIN) { $userId = $env:COMPUTERNAME + '\\' + $env:USERNAME }",
+  "$taskArg = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"' + $Launcher + '\"'",
+  "$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArg",
+  "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId",
+  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) " +
+    "-MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)",
+  "$principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited",
+  "Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null"
+];
 
 describe("createWindowsSchedulerGenerator (via getServiceGenerator on windows)", () => {
 
@@ -49,6 +76,48 @@ describe("createWindowsSchedulerGenerator (via getServiceGenerator on windows)",
     // The full command string is the last argv element; it should reference Register-ScheduledTask in the first call.
     assert.match(String(registerCall.args.at(-1)), /Register-ScheduledTask/);
     assert.match(String(startCall.args.at(-1)), /Start-ScheduledTask/);
+  });
+
+  test("install: the register call runs the register script's lines in order, with the task name and the launcher path as literals", async () => {
+
+    // The ledger row: the register call's whole argv by exact equality against the lines written out above, so a line the composition drops, adds or
+    // reorders fails it, as does a flag or a literal out of place.
+    const launcherPath = "C:\\ProgramData\\PrismCast\\prismcast-service.ps1";
+    const { calls, io } = makeFakeIO({
+
+      execFile: execFileAlwaysSucceeds(),
+      platform: "windows",
+      serviceFileDirectory: "C:\\ProgramData\\PrismCast",
+      serviceFilePath: launcherPath
+    });
+
+    await getServiceGenerator(io)?.install(definitionFixture());
+
+    const registerCall = nthOf(calls.filter((c) => (c.method === "execFile") && (c.args[0] === "powershell.exe")), 0, "PowerShell call");
+
+    assert.deepEqual(registerCall.args, [ "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+      "& { " + REGISTER_SCRIPT_LINES.join("\n") + " } 'PrismCast' 'C:\\ProgramData\\PrismCast\\prismcast-service.ps1'" ],
+    "the register call is the register script's lines and its literals, exactly");
+  });
+
+  test("install: the launcher's ArgumentList double-quotes the entry point inside its single-quoted literal, so a path with a space stays one argument", async () => {
+
+    // The inner double quotes are what keep an entry point with a space in it one argument on node's command line, and Windows forbids a double quote in a
+    // path, so the wrapping is always well-formed. The launcher joins its lines with CRLF, so the row splits on that.
+    const { io, writes } = makeFakeIO({
+
+      execFile: execFileAlwaysSucceeds(),
+      platform: "windows",
+      serviceFileDirectory: "C:\\ProgramData\\PrismCast",
+      serviceFilePath: "C:\\ProgramData\\PrismCast\\prismcast-service.ps1"
+    });
+
+    await getServiceGenerator(io)?.install(definitionFixture({ entryPoint: "C:\\Program Files\\PrismCast\\dist\\index.js" }));
+
+    const lines = firstOf(writes, "launcher write").content.split("\r\n");
+
+    assert.deepEqual(lines.filter((line) => line.startsWith("  ArgumentList = ")), ["  ArgumentList = '\"C:\\Program Files\\PrismCast\\dist\\index.js\"'"],
+      "the launcher carries one ArgumentList line, the entry point double-quoted inside the single-quoted literal");
   });
 
   test("isInstalled: returns true when the IS_INSTALLED PowerShell script exits 0", async () => {

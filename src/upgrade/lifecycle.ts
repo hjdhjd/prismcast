@@ -13,7 +13,7 @@
  *   - UpgradeLifecycleStrategy (this file) - a strategy record with the platforms it serves and a `perform` function that resolves with an UpgradeStep
  *   - UPGRADE_LIFECYCLES (this file) - the registry, in priority order
  *   - performUpgrade (this file) - the dispatcher; picks a strategy by platform and runs it
- *   - createDefaultLifecycleContext (lifecycle.context) - the adapter; the only place that calls spawn, getDataDir, or process.pid
+ *   - createDefaultLifecycleContext (lifecycle.context) - the adapter; the only place that calls spawn, reads the upgrade log's path, or reads process.pid
  *
  * Why a strategy port at all? Windows introduces three facts that POSIX strategies never confront: (1) Windows file locks prevent
  * `npm install -g` from renaming the prismcast directory while any node.exe holds it open, so the upgrade cannot run in-process; (2) Windows Task Scheduler does
@@ -25,6 +25,7 @@
  * Adding a new platform-specific strategy is one record on the registry. The dispatcher and the adapter never change. Tests construct UpgradeLifecycleContext
  * literals inline; production calls performUpgrade(ctx, info) and the adapter wires the context to real I/O.
  */
+import { HELPER_LOG_FUNCTION, TASK_STOP_AND_POLL, WAIT_FOR_PARENT, composePowerShellCommand, indent, powerShellInvocation } from "../service/powershell.ts";
 import type { InstallInfo } from "./detection.ts";
 
 /**
@@ -125,101 +126,53 @@ export interface UpgradeLifecycleStrategy {
  *
  * Sequence:
  *
- *   1. Wait for the parent process to exit. Wait-Process with -ErrorAction SilentlyContinue tolerates the (theoretical) case where the parent has already exited
- *      between us being spawned and this line running.
- *   2. If a service task is registered, disable it (so RestartOnFailure does not interfere) and stop it. Stop-ScheduledTask is non-blocking, so we
- *      poll for the task to transition out of Running with a 30-second ceiling - the same poll pattern as service/generators.ts's WINDOWS_REGISTER_SCRIPT.
+ *   1. Wait for the parent process to exit, through WAIT_FOR_PARENT, which tolerates the (theoretical) case where the parent has already exited between us
+ *      being spawned and the wait beginning.
+ *   2. If a service task is registered, disable it (so RestartOnFailure does not interfere) and stop it through TASK_STOP_AND_POLL, which polls for the task
+ *      to leave Running with a 30-second ceiling, because Stop-ScheduledTask returns before the task's process has exited.
  *   3. Run the upgrade command via cmd.exe /c so npm/brew shell-style command lines parse correctly. Output is captured for the log; the exit code is captured
  *      so we can re-raise it as our own exit code at the very end.
  *   4. If a service task is registered, re-enable it and start it. The re-enable is necessary because Disable-ScheduledTask persists across restarts; without
  *      this step, the next reboot would silently leave the service disabled.
  *   5. Exit with the upgrade's exit code so the helper's own exit reflects the upgrade outcome (visible in the log via $LASTEXITCODE).
  *
- * Logging is best-effort: a failed Add-Content call (e.g., the directory does not exist) is swallowed by SilentlyContinue so the helper still completes its
- * primary job. The log itself is the only user-facing artifact of the helper, and we surface its path back to commands.ts as part of the UpgradeStep.
+ * Logging goes through Write-HelperLog, the best-effort append HELPER_LOG_FUNCTION defines, so a failed write (e.g., the directory does not exist) never keeps
+ * the helper from its primary job. The log itself is the only user-facing artifact of the helper, and we surface its path back to commands.ts as part of the
+ * UpgradeStep.
  */
 const WINDOWS_HANDOFF_SCRIPT = [
 
   "param($ParentPid, $TaskName, $UpgradeCommand, $WorkingDir, $LogPath)",
-  "function Write-UpgradeLog($message) {",
-  "  $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'",
-  "  try { Add-Content -Path $LogPath -Value ('[' + $stamp + '] ' + $message) -Encoding utf8 -ErrorAction SilentlyContinue } catch {}",
-  "}",
-  "Write-UpgradeLog ('Helper started; waiting for parent PID ' + $ParentPid + ' to exit.')",
-  "try { Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue } catch {}",
-  "Write-UpgradeLog 'Parent exited.'",
+  ...HELPER_LOG_FUNCTION,
+  ...WAIT_FOR_PARENT,
   "if($TaskName) {",
   "  $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue",
   "  if($existing) {",
-  "    Write-UpgradeLog ('Disabling and stopping task ' + $TaskName + '.')",
+  "    Write-HelperLog ('Disabling and stopping task ' + $TaskName + '.')",
   "    Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
-  "    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
-  "    $deadline = (Get-Date).AddSeconds(30)",
-  "    while((Get-Date) -lt $deadline) {",
-  "      $state = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State",
-  "      if(($null -eq $state) -or ($state -ne 'Running')) { break }",
-  "      Start-Sleep -Milliseconds 250",
-  "    }",
-  "    Write-UpgradeLog ('Task state after stop: ' + $state + '.')",
+  ...indent(TASK_STOP_AND_POLL, 2),
+  "    Write-HelperLog ('Task state after stop: ' + $state + '.')",
   "  } else {",
-  "    Write-UpgradeLog 'No matching scheduled task found; skipping stop/start.'",
+  "    Write-HelperLog 'No matching scheduled task found; skipping stop/start.'",
   "  }",
   "}",
   "if($WorkingDir) { Set-Location -Path $WorkingDir }",
-  "Write-UpgradeLog ('Running upgrade command: ' + $UpgradeCommand)",
+  "Write-HelperLog ('Running upgrade command: ' + $UpgradeCommand)",
   "$upgradeOutput = (& cmd.exe /c $UpgradeCommand 2>&1) | Out-String",
   "$upgradeExit = $LASTEXITCODE",
   "try { Add-Content -Path $LogPath -Value $upgradeOutput -Encoding utf8 -ErrorAction SilentlyContinue } catch {}",
-  "Write-UpgradeLog ('Upgrade exit code: ' + $upgradeExit + '.')",
+  "Write-HelperLog ('Upgrade exit code: ' + $upgradeExit + '.')",
   "if($TaskName) {",
   "  $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue",
   "  if($existing) {",
-  "    Write-UpgradeLog ('Re-enabling and starting task ' + $TaskName + '.')",
+  "    Write-HelperLog ('Re-enabling and starting task ' + $TaskName + '.')",
   "    Enable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
   "    Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
   "  }",
   "}",
-  "Write-UpgradeLog 'Helper finished.'",
+  "Write-HelperLog 'Helper finished.'",
   "exit $upgradeExit"
 ].join("\n");
-
-/**
- * Escapes a value for embedding inside a single-quoted PowerShell string. PowerShell's single-quoted strings are literal (no interpolation, no backslash
- * escapes); the only character that requires escaping is the single quote itself, written as two consecutive single quotes. Mirrors the same helper in
- * service/generators.ts so the two PowerShell-emitting modules agree on the one escape rule that matters.
- *
- * @param value - The value to escape.
- * @returns The value with internal single quotes doubled.
- */
-function escapeSingleQuoted(value: string): string {
-
-  return value.replaceAll("'", "''");
-}
-
-/**
- * Wraps a value in a PowerShell single-quoted literal.
- * @param value - The value to quote.
- * @returns The literal including its surrounding quotes.
- */
-function powerShellLiteral(value: string): string {
-
-  return "'" + escapeSingleQuoted(value) + "'";
-}
-
-/**
- * Builds the PowerShell command string that the Windows handoff strategy passes to powershell.exe via -Command. The script body is wrapped in `& { ... }` and
- * the positional arguments are appended after the closing brace, exactly as PowerShell's parser expects. Each argument is single-quote-escaped via
- * powerShellLiteral, so there is one - and only one - escape surface (the single-quote doubling rule).
- *
- * @param args - The positional arguments to pass to the helper script's param() block, in declaration order.
- * @returns The fully composed `-Command` string.
- */
-function buildHandoffCommand(args: readonly string[]): string {
-
-  const quoted = args.map((value) => powerShellLiteral(value)).join(" ");
-
-  return "& { " + WINDOWS_HANDOFF_SCRIPT + " } " + quoted;
-}
 
 /**
  * POSIX in-process strategy. macOS and Linux can run `npm install -g` (or `brew upgrade`) directly from inside the running prismcast process because POSIX
@@ -243,16 +196,17 @@ const POSIX_IN_PROCESS_LIFECYCLE: UpgradeLifecycleStrategy = {
  * current process to exit (so the prismcast directory's file locks release), runs the upgrade, then restarts the scheduled task if one exists. This is the
  * Windows EBUSY + auto-restart fix: the parent process exits cleanly with an "upgrade running in the background" message; the detached helper handles the rest.
  *
- * The PowerShell launch is identical to the rest of the codebase: -NoProfile / -NonInteractive for a clean shell, -ExecutionPolicy Bypass so installer-style
- * scripted scenarios are not gated by the interactive-use policy, -WindowStyle Hidden so the user sees no console window pop up, and -Command with our
- * single-quote-escaped script string. The launcher is spawned detached, with stdio ignored and windowsHide set, so it survives the parent's exit.
+ * The command is composed and the launch built by service/powershell.ts, which every detached helper composes and launches through: composePowerShellCommand()
+ * binds each argument to the script's param() clause as a single-quoted literal, and powerShellInvocation() runs it in a clean, hidden, non-interactive shell
+ * whose execution policy does not gate a script PrismCast composed itself. The launcher is spawned detached, with stdio ignored and windowsHide set, so it survives
+ * the parent's exit.
  */
 const WINDOWS_HANDOFF_LIFECYCLE: UpgradeLifecycleStrategy = {
 
   id: "windows-handoff",
   perform: async (ctx: UpgradeLifecycleContext, info: InstallInfo): Promise<UpgradeStep> => {
 
-    const handoffCommand = buildHandoffCommand([
+    const handoffCommand = composePowerShellCommand(WINDOWS_HANDOFF_SCRIPT, [
 
       String(ctx.parentPid),
       ctx.serviceTaskName,
@@ -261,14 +215,7 @@ const WINDOWS_HANDOFF_LIFECYCLE: UpgradeLifecycleStrategy = {
       ctx.upgradeLogPath
     ]);
 
-    ctx.spawnDetached("powershell.exe", [
-
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy", "Bypass",
-      "-WindowStyle", "Hidden",
-      "-Command", handoffCommand
-    ]);
+    ctx.spawnDetached("powershell.exe", powerShellInvocation(handoffCommand));
 
     return { kind: "handed-off", logPath: ctx.upgradeLogPath };
   },

@@ -3,8 +3,9 @@
  * lifecycle.test.ts: Unit tests for the upgrade-lifecycle strategy registry, the platform dispatcher, and the per-strategy behavior. The strategies are pure
  * functions over an UpgradeLifecycleContext that resolve with an UpgradeStep, so tests inject inline contexts that capture every side-effect (runCommand
  * invocations, spawnDetached calls) and assert against the awaited outcome. The Windows handoff strategy's PowerShell command string is asserted to contain the
- * structural elements the helper needs (positional parameters quoted correctly, the script body, etc.) without locking the exact whitespace - we want
- * regressions in argument order to fail, not stylistic rewrites of the helper.
+ * structural elements the helper needs (positional parameters quoted correctly, the script body, etc.), and one ledger row reads the whole command by exact
+ * equality against the script's lines written out in this file, so a line the composition from the shared fragments drops, adds or reorders fails that row
+ * along with any literal out of place.
  */
 import { UPGRADE_LIFECYCLES, performUpgrade, selectLifecycle } from "./lifecycle.ts";
 import type { UpgradeLifecycleContext, UpgradeRunResult } from "./lifecycle.ts";
@@ -71,6 +72,53 @@ function makeInstallInfo(overrides: Partial<InstallInfo> = {}): InstallInfo {
     ...overrides
   } as InstallInfo;
 }
+
+/* The handoff script's lines, written out here rather than composed from the shared fragments, so the ledger row reads the command the strategy composes against
+ * a text that does not come from the module composing it.
+ */
+const HANDOFF_SCRIPT_LINES = [
+  "param($ParentPid, $TaskName, $UpgradeCommand, $WorkingDir, $LogPath)",
+  "function Write-HelperLog($message) {",
+  "  $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'",
+  "  try { Add-Content -Path $LogPath -Value ('[' + $stamp + '] ' + $message) -Encoding utf8 -ErrorAction SilentlyContinue } catch {}",
+  "}",
+  "Write-HelperLog ('Helper started; waiting for parent PID ' + $ParentPid + ' to exit.')",
+  "try { Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue } catch {}",
+  "Write-HelperLog 'Parent exited.'",
+  "if($TaskName) {",
+  "  $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue",
+  "  if($existing) {",
+  "    Write-HelperLog ('Disabling and stopping task ' + $TaskName + '.')",
+  "    Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
+  "    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
+  "    $deadline = (Get-Date).AddSeconds(30)",
+  "    while((Get-Date) -lt $deadline) {",
+  "      $state = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State",
+  "      if(($null -eq $state) -or ($state -ne 'Running')) { break }",
+  "      Start-Sleep -Milliseconds 250",
+  "    }",
+  "    Write-HelperLog ('Task state after stop: ' + $state + '.')",
+  "  } else {",
+  "    Write-HelperLog 'No matching scheduled task found; skipping stop/start.'",
+  "  }",
+  "}",
+  "if($WorkingDir) { Set-Location -Path $WorkingDir }",
+  "Write-HelperLog ('Running upgrade command: ' + $UpgradeCommand)",
+  "$upgradeOutput = (& cmd.exe /c $UpgradeCommand 2>&1) | Out-String",
+  "$upgradeExit = $LASTEXITCODE",
+  "try { Add-Content -Path $LogPath -Value $upgradeOutput -Encoding utf8 -ErrorAction SilentlyContinue } catch {}",
+  "Write-HelperLog ('Upgrade exit code: ' + $upgradeExit + '.')",
+  "if($TaskName) {",
+  "  $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue",
+  "  if($existing) {",
+  "    Write-HelperLog ('Re-enabling and starting task ' + $TaskName + '.')",
+  "    Enable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
+  "    Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
+  "  }",
+  "}",
+  "Write-HelperLog 'Helper finished.'",
+  "exit $upgradeExit"
+];
 
 describe("UPGRADE_LIFECYCLES registry", () => {
 
@@ -299,6 +347,29 @@ describe("performUpgrade with the Windows handoff strategy", () => {
     assert.match(payload, /'npm install prismcast@latest'/, "upgrade command must appear as a single-quoted literal");
     assert.match(payload, /'C:\\Users\\jp\\my-app'/, "working dir must appear as a single-quoted literal");
     assert.match(payload, /'C:\\Users\\jp\\\.prismcast\\upgrade\.log'/, "log path must appear as a single-quoted literal");
+  });
+
+  test("the -Command payload is the handoff script's lines in order, followed by its positional literals in order", async () => {
+
+    // The ledger row: the whole payload by exact equality against the lines written out above, so a line the composition drops, adds or reorders fails it,
+    // as does a literal out of place.
+    const cap = makeLifecycleContext({
+
+      parentPid: 12345,
+      platform: "win32",
+      serviceTaskName: "PrismCast",
+      upgradeLogPath: "C:\\Users\\jp\\.prismcast\\upgrade.log"
+    });
+
+    await performUpgrade(cap.context, makeInstallInfo({
+
+      method: "npm-local",
+      packageDir: "C:\\Users\\jp\\my-app",
+      upgradeCommand: "npm install prismcast@latest"
+    }));
+
+    assert.equal(cap.spawnCalls[0]?.args[7], "& { " + HANDOFF_SCRIPT_LINES.join("\n") + " } '12345' 'PrismCast' 'npm install prismcast@latest' " +
+      "'C:\\Users\\jp\\my-app' 'C:\\Users\\jp\\.prismcast\\upgrade.log'", "the payload is the script's lines and the positional literals, exactly");
   });
 
   test("encodes an empty working directory as an empty single-quoted literal when the install method has no packageDir", async () => {

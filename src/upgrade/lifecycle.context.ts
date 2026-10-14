@@ -1,15 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * lifecycle.context.ts: The default adapter that produces an UpgradeLifecycleContext from real runtime I/O. The strategies in lifecycle.ts are pure functions
- * over the context; this file is the only place in the upgrade-lifecycle module that calls spawn, getDataDir, or reads process.pid / process.platform.
- * Tests bypass this file entirely by constructing UpgradeLifecycleContext literals inline.
+ * over the context; this file is the only place in the upgrade-lifecycle module that spawns a process, reads the upgrade log's path, or reads process.pid /
+ * process.platform. Tests bypass this file entirely by constructing UpgradeLifecycleContext literals inline.
  */
 import type { UpgradeLifecycleContext, UpgradeRunResult } from "./lifecycle.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { SERVICE_NAME } from "../identity.ts";
-import { getDataDir } from "../config/paths.ts";
-import path from "node:path";
+import { getUpgradeLogPath } from "../config/paths.ts";
 import { spawn } from "node:child_process";
+import { spawnDetached } from "../service/powershell.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /**
@@ -67,17 +67,17 @@ async function runShellCommand(cmd: string, options: { readonly cwd?: string; re
 /**
  * Builds the default UpgradeLifecycleContext from real runtime I/O.
  *
- * runCommand inherits the user's terminal so npm/brew output flows live; it captures only the exit outcome, not the captured stdio. spawnDetached launches a
- * fully decoupled child process - detached, stdio ignored, windowsHide on - then unref's so the child can outlive the parent. The Windows handoff strategy is
- * the sole caller; on POSIX the strategy never invokes it.
+ * runCommand inherits the user's terminal so npm/brew output flows live; it captures only the exit outcome, not the captured stdio. spawnDetached is the
+ * detached spawn in service/powershell.ts, whose doc states the options that let the child outlive the parent. The Windows handoff strategy is the sole
+ * caller; on POSIX the strategy never invokes it.
  *
  * serviceTaskName resolves to the documented PrismCast service identifier when running on Windows. It is the empty string on other platforms because the field
  * is only consumed by the Windows handoff helper. We always send the identifier (rather than gating on isRunningAsService) because the helper itself probes
  * Get-ScheduledTask for the running task and skips the stop/start steps cleanly when none is registered...the user may be running a global npm install of
  * prismcast on Windows without having registered a service yet, and the upgrade flow must still work.
  *
- * upgradeLogPath sits inside the PrismCast data directory at `upgrade.log`. The helper appends timestamped lines and the upgrade command's captured stdout to
- * this file; the user is told its location in the "handed-off" UpgradeStep so they can tail or read it.
+ * upgradeLogPath is getUpgradeLogPath(), `upgrade.log` inside the PrismCast data directory. The helper appends timestamped lines and the upgrade command's
+ * captured stdout to this file; the user is told its location in the "handed-off" UpgradeStep so they can tail or read it.
  *
  * @param options - Caller policy for the context; today only the in-process command deadline.
  * @returns An UpgradeLifecycleContext populated from the live process.
@@ -96,17 +96,7 @@ export function createDefaultLifecycleContext(options: LifecycleContextOptions =
     // carry through every call.
     runCommand: async (cmd, commandOptions) => runShellCommand(cmd, commandOptions, clock),
     serviceTaskName: (process.platform === "win32") ? SERVICE_NAME : "",
-    spawnDetached: (command: string, args: readonly string[]): void => {
-
-      const child = spawn(command, [...args], {
-
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true
-      });
-
-      child.unref();
-    },
-    upgradeLogPath: path.join(getDataDir(), "upgrade.log")
+    spawnDetached,
+    upgradeLogPath: getUpgradeLogPath()
   };
 }

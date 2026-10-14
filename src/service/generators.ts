@@ -9,6 +9,7 @@
 import { BOOTSTRAP_ENV_VARS, getLogsDirectory } from "../config/paths.ts";
 import type { Platform, ServiceManager } from "../utils/platform.ts";
 import { SERVICE_ID, SERVICE_NAME } from "../identity.ts";
+import { TASK_STOP_AND_POLL, composePowerShellCommand, indent, powerShellLiteral } from "./powershell.ts";
 import { getNodeExecutablePath, getPrismCastEntryPoint, getPrismCastWorkingDirectory } from "../utils/platform.ts";
 import { CONFIG_METADATA } from "../config/userConfig.ts";
 import type { Nullable } from "../types/index.ts";
@@ -634,40 +635,15 @@ function createSystemdGenerator(io: GeneratorIO): ServiceGenerator {
  * - Task Scheduler spawns `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "<launcher.ps1>"`. PowerShell with
  *   -WindowStyle Hidden suppresses the console window natively on Windows 10+, so no .vbs launcher is needed. VBScript was deprecated by Microsoft in 2024.
  *
- * All PowerShell invocations from Node go through invokePowerShell(), which documents the single argument-escape rule in its docstring. Values flow through Node's
- * execFile without shell interpretation, and inside the PowerShell command string the one escape surface is single-quote doubling - see invokePowerShell below.
+ * Every generator operation runs PowerShell through invokePowerShell(), whose command is composed by service/powershell.ts. Values flow through Node's execFile
+ * without shell interpretation, and inside the PowerShell command string the one escape is the single-quote doubling powerShellLiteral() performs.
  */
 
 /**
- * Escapes a value for embedding inside a single-quoted PowerShell string. PowerShell's single-quoted strings are literal (no interpolation, no backslash escapes);
- * the only character that requires escaping is the single quote itself, which is written as two consecutive single quotes.
- * @param value - The value to escape.
- * @returns The value with internal single quotes doubled.
- */
-function escapePowerShellSingleQuoted(value: string): string {
-
-  return value.replaceAll("'", "''");
-}
-
-/**
- * Wraps a value in a PowerShell single-quoted string literal, escaping any internal single quotes.
- * @param value - The value to quote.
- * @returns The PowerShell literal (including the surrounding quotes).
- */
-function powerShellLiteral(value: string): string {
-
-  return "'" + escapePowerShellSingleQuoted(value) + "'";
-}
-
-/**
- * Builds a PowerShell invocation as a function bound to the supplied IO. The scriptBody is expected to declare its inputs via a param() clause at the top; each
- * argument is serialized through powerShellLiteral() and appended to the command after the scriptblock, so PowerShell's own parser binds them to the declared
- * parameters.
- *
- * The only escape surface in this path is the single-quote doubling performed by powerShellLiteral(). That one rule is total: inside a PowerShell single-quoted
- * string, no other character has meaning - there is no interpolation, no backslash escape, no subshell, no variable expansion - and Windows filesystem rules forbid
- * the double-quote character that could let a path escape the outer literal quoting we use inside the launcher's ArgumentList. Node's execFile then passes the
- * composed command string to powershell.exe as a single UTF-16 argv element, bypassing cmd.exe entirely and eliminating shell-level quoting concerns.
+ * Builds a PowerShell invocation as a function bound to the supplied IO. The scriptBody is expected to declare its inputs via a param() clause at the top;
+ * composePowerShellCommand() appends each argument after the script block as a single-quoted literal, so PowerShell's own parser binds them to the declared
+ * parameters, and powerShellLiteral()'s doc states why that one escape is the only one a value needs. Node's execFile then passes the composed command string
+ * to powershell.exe as a single UTF-16 argv element, bypassing cmd.exe entirely and eliminating shell-level quoting concerns.
  *
  * On failure, any stderr text that PowerShell wrote (e.g., a cmdlet's error record) is folded into the thrown Error's message by runAndSurfaceStderr, and the
  * original Error is attached via the cause chain so programmatic consumers retain access to the structured failure details.
@@ -678,8 +654,7 @@ function makePowerShellInvoker(io: GeneratorIO): (scriptBody: string, args?: str
 
   return async (scriptBody: string, args: string[] = []): Promise<void> => {
 
-    const quotedArgs = args.map((value) => powerShellLiteral(value)).join(" ");
-    const command = "& { " + scriptBody + " } " + quotedArgs;
+    const command = composePowerShellCommand(scriptBody, args);
 
     await runAndSurfaceStderr("PowerShell invocation failed",
       async () => io.execFile("powershell.exe", [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command ]));
@@ -699,9 +674,8 @@ function makePowerShellInvoker(io: GeneratorIO): (scriptBody: string, args?: str
  * install --force` on a running service would leave the old node process holding port 5589 while Start-ScheduledTask spawns a new node that fails to bind,
  * triggering the 1-minute RestartOnFailure backoff and silently delaying the service becoming available for up to three minutes.
  *
- * The poll checks State every 250 ms against a 30-second ceiling. The ceiling is a belt-and-suspenders fallback - if the old process is pathologically stuck,
- * Task Scheduler's own TerminateProcess path will clean it up later. A null state means the task was unregistered concurrently, which is also a valid "not
- * running anymore" exit.
+ * The stop and the poll are TASK_STOP_AND_POLL from service/powershell.ts, whose doc states the poll's cadence, its ceiling and why a null state counts as
+ * stopped.
  *
  * The action invokes powershell.exe with -WindowStyle Hidden and -File pointing at the launcher. -ExecutionPolicy Bypass is the Microsoft-documented pattern for
  * installer-scripted scenarios - it disables the interactive-use execution policy gate without globally weakening script security on the machine.
@@ -716,13 +690,7 @@ const WINDOWS_REGISTER_SCRIPT = [
   "param($TaskName, $Launcher)",
   "$existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue",
   "if($existing) {",
-  "  Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
-  "  $deadline = (Get-Date).AddSeconds(30)",
-  "  while((Get-Date) -lt $deadline) {",
-  "    $state = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State",
-  "    if(($null -eq $state) -or ($state -ne 'Running')) { break }",
-  "    Start-Sleep -Milliseconds 250",
-  "  }",
+  ...indent(TASK_STOP_AND_POLL, 1),
   "}",
   "$userId = $env:USERDOMAIN + '\\' + $env:USERNAME",
   "if(-not $env:USERDOMAIN) { $userId = $env:COMPUTERNAME + '\\' + $env:USERNAME }",
@@ -806,7 +774,7 @@ function createWindowsSchedulerGenerator(io: GeneratorIO): ServiceGenerator {
 
     // The Start-Process ArgumentList is a PowerShell single-quoted string that contains a literal double-quoted entry-point path. Windows disallows double quotes
     // in paths, so this quoting is always well-formed.
-    const argumentList = "'\"" + escapePowerShellSingleQuoted(definition.entryPoint) + "\"'";
+    const argumentList = powerShellLiteral("\"" + definition.entryPoint + "\"");
 
     // PowerShell 5.1's default file encoding is ambiguous. A leading UTF-8 BOM (U+FEFF) ensures every supported PowerShell version parses the launcher as UTF-8.
     // Windows line endings (CRLF) are conventional for .ps1 files and match what tools like Set-Content produce.

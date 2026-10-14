@@ -170,6 +170,15 @@ export function getServerPidFilePath(): string {
 }
 
 /**
+ * Returns the path to the log the Windows upgrade helper appends its progress and the upgrade command's output to.
+ * @returns The absolute path to upgrade.log inside the data directory.
+ */
+export function getUpgradeLogPath(): string {
+
+  return path.join(getDataDir(), "upgrade.log");
+}
+
+/**
  * Returns the directory path for service stdout/stderr output. This is the same as the data directory today; the named alias documents intent at the call site
  * (a service generator asking for "where do my logs go?" rather than reaching directly for the data dir) and leaves room to diverge if a future platform wants
  * its service logs elsewhere.

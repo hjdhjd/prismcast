@@ -1,0 +1,144 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * powershell.test.ts: Unit tests for the PowerShell module. The quoting rows read a value with no quote, a value whose quote is doubled and an empty value; the
+ * composition row reads the script block and the literals after it; the invocation row reads the hidden-window flags, -Command and the command in order; the
+ * indent row reads each depth's prefix; and the spawn rows hand the detached spawn a recording stand-in for Node's spawn, reading the options, the unref and
+ * the warning a failed start logs,
+ * without starting a process. Each fragment row reads the fragment's lines by exact equality against lines written out here.
+ */
+import { HELPER_LOG_FUNCTION, POWERSHELL_HIDDEN_FLAGS, TASK_STOP_AND_POLL, WAIT_FOR_PARENT, composePowerShellCommand, indent, powerShellInvocation,
+  powerShellLiteral, spawnDetached } from "./powershell.ts";
+import { describe, test } from "node:test";
+import { EventEmitter } from "node:events";
+import { LOG } from "../utils/index.ts";
+import assert from "node:assert/strict";
+import type { spawn } from "node:child_process";
+
+describe("powerShellLiteral", () => {
+
+  test("wraps a value with no quote in single quotes", () => {
+
+    assert.equal(powerShellLiteral("C:\\Program Files\\PrismCast"), "'C:\\Program Files\\PrismCast'");
+  });
+
+  test("doubles a single quote inside the value", () => {
+
+    assert.equal(powerShellLiteral("it's"), "'it''s'", "the one quote is written as two");
+  });
+
+  test("renders an empty value as an empty literal rather than dropping it", () => {
+
+    assert.equal(powerShellLiteral(""), "''");
+  });
+});
+
+describe("composePowerShellCommand", () => {
+
+  test("wraps the body in a script block invoked with the call operator and appends each argument as a literal, in order", () => {
+
+    assert.equal(composePowerShellCommand("param($First, $Second)\nWrite-Output $First", [ "one", "it's" ]),
+      "& { param($First, $Second)\nWrite-Output $First } 'one' 'it''s'");
+  });
+});
+
+describe("powerShellInvocation", () => {
+
+  test("passes the hidden-window flags, then -Command, then the command", () => {
+
+    const argv = powerShellInvocation("& { param($A) } 'a'");
+
+    assert.deepEqual(argv, [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", "& { param($A) } 'a'" ]);
+    assert.equal(argv.length, 8, "the flags, -Command and the command, and nothing else");
+    assert.deepEqual(POWERSHELL_HIDDEN_FLAGS, argv.slice(0, 6), "the flags ahead of -Command are the exported list");
+  });
+});
+
+describe("indent", () => {
+
+  test("prefixes each line with two spaces per level and leaves the lines untouched at depth zero", () => {
+
+    assert.deepEqual(indent([ "if($a) {", "  $b", "}" ], 2), [ "    if($a) {", "      $b", "    }" ]);
+    assert.deepEqual(indent([ "a", "b" ], 0), [ "a", "b" ]);
+  });
+});
+
+describe("spawnDetached", () => {
+
+  test("starts the child detached, with its streams ignored and its window hidden, and unreferences it", () => {
+
+    const received: { args: readonly string[]; command: string; options: unknown }[] = [];
+
+    let unrefs = 0;
+
+    // The stand-in records what it is handed and returns a child whose unref is counted, so no process starts.
+    const recordingSpawn = (command: string, args: readonly string[], options: unknown): { on: () => void; unref: () => void } => {
+
+      received.push({ args, command, options });
+
+      return {
+
+        on: (): void => { /* The error row reads the listener. */ },
+        unref: (): void => {
+
+          unrefs++;
+        }
+      };
+    };
+
+    spawnDetached("powershell.exe", [ "-Command", "x" ], recordingSpawn as unknown as typeof spawn);
+
+    assert.deepEqual(received, [{ args: [ "-Command", "x" ], command: "powershell.exe", options: { detached: true, stdio: "ignore", windowsHide: true } }],
+      "one spawn with the command, its arguments and the detached options");
+    assert.equal(unrefs, 1, "the child was unreferenced once");
+  });
+
+  test("logs a child that fails to start as one warning carrying the error, rather than raising it", (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    // The stand-in's child is an event emitter, so the row emits the failure after the call returns, as Node's spawn does for an executable it cannot find. An
+    // error event with no listener throws from the emit, so a spawn that attached none fails this row.
+    const child = Object.assign(new EventEmitter(), { unref: (): void => { /* Nothing holds the loop. */ } });
+
+    spawnDetached("powershell.exe", [ "-Command", "x" ], ((): EventEmitter => child) as unknown as typeof spawn);
+    child.emit("error", new Error("spawn powershell.exe ENOENT"));
+
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "The detached helper could not be started: %s.", "spawn powershell.exe ENOENT" ]],
+      "one warning, with the spawn's error in the sentence");
+  });
+});
+
+describe("the script fragments", () => {
+
+  test("HELPER_LOG_FUNCTION defines Write-HelperLog over $LogPath", () => {
+
+    assert.deepEqual(HELPER_LOG_FUNCTION, [
+      "function Write-HelperLog($message) {",
+      "  $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'",
+      "  try { Add-Content -Path $LogPath -Value ('[' + $stamp + '] ' + $message) -Encoding utf8 -ErrorAction SilentlyContinue } catch {}",
+      "}"
+    ]);
+  });
+
+  test("WAIT_FOR_PARENT logs around the wait on $ParentPid", () => {
+
+    assert.deepEqual(WAIT_FOR_PARENT, [
+      "Write-HelperLog ('Helper started; waiting for parent PID ' + $ParentPid + ' to exit.')",
+      "try { Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue } catch {}",
+      "Write-HelperLog 'Parent exited.'"
+    ]);
+  });
+
+  test("TASK_STOP_AND_POLL stops the task and polls until it leaves Running", () => {
+
+    assert.deepEqual(TASK_STOP_AND_POLL, [
+      "Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
+      "$deadline = (Get-Date).AddSeconds(30)",
+      "while((Get-Date) -lt $deadline) {",
+      "  $state = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State",
+      "  if(($null -eq $state) -or ($state -ne 'Running')) { break }",
+      "  Start-Sleep -Milliseconds 250",
+      "}"
+    ]);
+  });
+});

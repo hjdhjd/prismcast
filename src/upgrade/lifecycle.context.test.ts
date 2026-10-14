@@ -1,18 +1,22 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * lifecycle.context.test.ts: Unit tests for the default UpgradeLifecycleContext adapter's command runner. The strategies in lifecycle.ts are pure functions over
- * the context and are covered by lifecycle.test.ts against a stubbed runCommand; the runner itself - the spawn, the deadline that kills a stalled command, and
- * the disposal that deadline owes on either exit - has no coverage there, because a stub is exactly what those tests replace it with.
+ * lifecycle.context.test.ts: Unit tests for the default UpgradeLifecycleContext adapter: its command runner and its wiring. The strategies in lifecycle.ts are
+ * pure functions over the context and are covered by lifecycle.test.ts against a stubbed runCommand; the runner itself - the spawn, the deadline that kills a
+ * stalled command, and the disposal that deadline owes on either exit - has no coverage there, because a stub is exactly what those tests replace it with.
  *
- * The deadline arms on the clock the context is built with, so both rows below read it as a value: one armed entry while a command runs, none once it has
+ * The deadline arms on the clock the context is built with, so each deadline row reads it as a value: one armed entry while a command runs, none once it has
  * settled, and a kill that arrives when virtual time crosses the deadline rather than after a real wait. Each row builds its context inside a temporary data
  * directory, because the adapter resolves the upgrade log's path from the data directory as it is constructed.
+ *
+ * The adapter's detached spawn is read by identity against the PowerShell module's, and its upgrade log against the paths module's getter, so a context wired
+ * to a spawn of its own or a log elsewhere fails here.
  */
 import { describe, test } from "node:test";
+import { getUpgradeLogPath, initializeDataDir } from "../config/paths.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { createDefaultLifecycleContext } from "./lifecycle.context.ts";
-import { initializeDataDir } from "../config/paths.ts";
+import { spawnDetached } from "../service/powershell.ts";
 import { withTempDir } from "../testing.helpers.ts";
 
 // The deadline these rows give their commands. Nothing waits it out in real time: the killed command's row crosses it on the clock, and the fast command's row
@@ -65,6 +69,24 @@ describe("createDefaultLifecycleContext - the command runner's deadline", () => 
 
       assert.deepEqual(await ctx.runCommand("exit 0", { timeoutMs: ctx.commandTimeoutMs }), { success: true }, "a command that exits zero reports success");
       assert.equal(clock.pending, 0, "and its deadline was disposed rather than left armed");
+    });
+  });
+});
+
+describe("createDefaultLifecycleContext - the detached spawn and the upgrade log", () => {
+
+  test("the detached spawn is the PowerShell module's own, and the upgrade log is the paths module's inside the data directory", async () => {
+
+    await withTempDir((dir) => {
+
+      initializeDataDir(dir);
+
+      const ctx = createDefaultLifecycleContext();
+
+      assert.equal(ctx.spawnDetached, spawnDetached, "the spawn is the PowerShell module's detached spawn");
+      assert.equal(ctx.upgradeLogPath, getUpgradeLogPath(), "the upgrade log is the paths module's, inside the temporary data directory");
+
+      return Promise.resolve();
     });
   });
 });
