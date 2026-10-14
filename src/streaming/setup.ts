@@ -15,9 +15,9 @@ import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetr
   resolveFFmpegPath, retryOperation, runWithStreamContext, spawnFFmpeg, startTimer, timeoutSignal, toError, waitWithTimeout } from "../utils/index.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
-import { getAuthDomainForChannel, getServiceDisplayName, resolveServiceKey } from "../config/services.ts";
 import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
+import { getServiceDisplayName, resolveChannelAuthDomain } from "../config/services.ts";
 import { initializePlayback, injectVideoSelector, muteExistingVideos, navigateToPage } from "../browser/video.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
@@ -343,7 +343,7 @@ export function withSignInGuidance(userMessage: string, channelKey: Nullable<str
     return userMessage;
   }
 
-  const domain = getAuthDomainForChannel(resolveServiceKey(channelKey));
+  const domain = resolveChannelAuthDomain(channelKey);
 
   if(!domain || (getDomainAuthState(domain)?.status !== "needsLogin")) {
 

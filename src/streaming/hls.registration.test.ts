@@ -21,7 +21,6 @@ import { cancelPrerollTimer, createHLSState, getNextStreamId, unregisterStream }
 import { closePuppeteerStreamWssOnIdle, flushMicrotasks } from "../testing.helpers.ts";
 import { createPendingEntry, registerPendingStream, validateChannel } from "./hls.ts";
 import { ensurePrerollVariant, getPrerollSegmentCount, prerollKeyFor } from "./preroll.ts";
-import { getAuthDomainForChannel, resolveServiceKey } from "../config/services.ts";
 import { getLearnedSize, recordDeliveredSize } from "../config/health.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { CONFIG } from "../config/index.ts";
@@ -33,6 +32,7 @@ import { deleteChannelStreamId } from "./lifecycle.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
+import { resolveChannelAuthDomain } from "../config/services.ts";
 import { setGpuCapabilities } from "../browser/display.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
@@ -77,7 +77,7 @@ function resolveChannel(): ResolvedChannel {
  */
 function channelDomain(): string {
 
-  const domain = getAuthDomainForChannel(resolveServiceKey(CHANNEL_KEY));
+  const domain = resolveChannelAuthDomain(CHANNEL_KEY);
 
   assert.ok(domain, "precondition: the channel resolves to an auth domain");
 
@@ -256,7 +256,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
      * the one it would fit to if the registration handed it the ad-hoc key, and the row fails when the registration's channel guards are dropped.
      */
     const channelName = "play-registration-test";
-    const domain = getAuthDomainForChannel(resolveServiceKey(channelName));
+    const domain = resolveChannelAuthDomain(channelName);
 
     recordDeliveredSize(channelName, domain, DELIVERED);
 

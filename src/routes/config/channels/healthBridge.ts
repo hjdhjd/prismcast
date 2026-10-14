@@ -7,7 +7,6 @@
  * Enforces that channel row presentation has a single source of truth - generateChannelRowHtml on the server. Client code never composes channel row HTML,
  * classes, or titles imperatively; every change flows through buildChannelTablePatch...emitChannelUpdate...channelTable.applyPatch.
  */
-import { getAuthDomainForChannel, resolveServiceKey } from "../../../config/services.ts";
 import { getHealthSnapshot, subscribeToHealth } from "../../../config/health.ts";
 import type { ChannelTablePatch } from "./table.ts";
 import type { HealthEvent } from "../../../config/health.ts";
@@ -15,6 +14,7 @@ import { buildChannelTablePatch } from "./table.ts";
 import { emitChannelUpdate } from "../../../streaming/statusEmitter.ts";
 import { getChannelListing } from "../../../config/userChannels.ts";
 import { getProfiles } from "../../../config/profiles.ts";
+import { resolveChannelAuthDomain } from "../../../config/services.ts";
 
 /**
  * Resolves the channel keys whose rendered state would change as a consequence of a health event. The event's channelKey is included when present (it is empty
@@ -40,9 +40,7 @@ export function resolveAffectedKeys(event: HealthEvent): string[] {
 
     for(const { key } of getChannelListing()) {
 
-      const variantKey = resolveServiceKey(key);
-
-      if(getAuthDomainForChannel(variantKey) === event.domain) {
+      if(resolveChannelAuthDomain(key) === event.domain) {
 
         keys.add(key);
       }
@@ -87,9 +85,7 @@ export function buildSnapshotChannelPatch(): ChannelTablePatch {
 
     for(const { key } of getChannelListing()) {
 
-      const variantKey = resolveServiceKey(key);
-
-      if(getAuthDomainForChannel(variantKey) === domain) {
+      if(resolveChannelAuthDomain(key) === domain) {
 
         keys.add(key);
       }

@@ -11,9 +11,8 @@ import { generateBadge, generateWizardModal } from "../../components.ts";
 import { getActiveTagVocabulary, getChannelCustomizations, getChannelEffectiveTags, getChannelListing, getChannelLogo, getChannelsParseErrorMessage,
   getEffectiveHdhrEnabled, getPredefinedScopeCounts, getTagRegistry, getUserChannelsFilePath, hasChannelsParseError, isPredefinedChannel,
   isPredefinedChannelDisabled, isUserChannel, isVisibleChannel, tagsMatch } from "../../../config/userChannels.ts";
-import { getAllServiceTags, getAuthDomainForChannel, getChannelServiceLabel, getChannelServiceTags, getEnabledServices, getPredefinedDomainMap,
-  getServiceGroup, hasMultipleServices, isChannelAvailableByService, isServiceTagEnabled, resolvePredefinedVariant,
-  resolveServiceKey } from "../../../config/services.ts";
+import { getAllServiceTags, getChannelServiceLabel, getChannelServiceTags, getEnabledServices, getPredefinedDomainMap, getServiceGroup, hasMultipleServices,
+  isChannelAvailableByService, isServiceTagEnabled, resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey } from "../../../config/services.ts";
 import { getCachedProviderChannels, getProviderDomainMap, getProviderGuideUrls, getProviderModuleInfo } from "../../../browser/channelSelection.ts";
 import { getChannelHealth, getDomainAuthState } from "../../../config/health.ts";
 import { getProfileForChannel, getProfiles } from "../../../config/profiles.ts";
@@ -951,8 +950,7 @@ export function generateChannelRowHtml(key: string, profiles: readonly ProfileIn
   const escapedKey = escapeHtml(key);
 
   // Resolve the auth domain for the currently selected service variant. Used for both login icon color and health icon lookups.
-  const variantKey = resolveServiceKey(key);
-  const authDomain = getAuthDomainForChannel(variantKey);
+  const authDomain = resolveChannelAuthDomain(key);
 
   // Position 1: Edit (all channels).
   displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-edit\" title=\"Edit\" aria-label=\"Edit\" " +

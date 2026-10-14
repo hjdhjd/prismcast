@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * services.test.ts: Unit tests for the predicates, lookups, and label dispatchers in services.ts - PREDEFINED_SUFFIX, hasPredefinedSuffix, getServiceDisplayName,
- * getCanonicalKey, isServiceTagEnabled, isChannelAvailableByService, getAllServiceTags, getAuthDomainForChannel, resolvePredefinedVariant,
+ * getCanonicalKey, isServiceTagEnabled, isChannelAvailableByService, getAllServiceTags, getAuthDomainForChannel, resolveChannelAuthDomain, resolvePredefinedVariant,
  * findPredefinedByDomain, getChannelServiceLabel, isServiceVariant, hasMultipleServices, getEnabledServices defensive copy, and getServiceTagForChannel,
  * getChannelServiceTags and hasAlternativeService over user override groups, plus the in-memory cache mutators (setEnabledServices, setServiceSelections), the
  * restriction rule that makes a persisted service list the running filter (applyServiceFilter), and the persisting mutator mutateEnabledServices against a temp
@@ -11,7 +11,7 @@ import { CONFIG, initializeConfiguration } from "./index.ts";
 import { PREDEFINED_SUFFIX, applyServiceFilter, buildServiceGroups, findPredefinedByDomain, getAllServiceTags, getAuthDomainForChannel, getCanonicalKey,
   getChannelServiceLabel, getChannelServiceTags, getEnabledServices, getServiceDisplayName, getServiceGroup, getServiceSelections, getServiceTagForChannel,
   hasAlternativeService, hasMultipleServices, hasPredefinedSuffix, isChannelAvailableByService, isServiceTagEnabled, isServiceVariant, mutateEnabledServices,
-  resolvePredefinedVariant, setEnabledServices, setServiceSelections } from "./services.ts";
+  resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey, setEnabledServices, setServiceSelections } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import type { ConfigStore } from "./index.ts";
@@ -222,6 +222,29 @@ describe("getAuthDomainForChannel", () => {
   test("returns empty string for an unknown channel key", () => {
 
     assert.equal(getAuthDomainForChannel("definitely-not-a-real-channel"), "");
+  });
+});
+
+describe("resolveChannelAuthDomain", () => {
+
+  test("answers, for every predefined channel, the auth domain of the key its service selection resolves to", () => {
+
+    const keys = Object.keys(PREDEFINED_CHANNELS);
+
+    assert.ok(keys.length > 0, "precondition: the catalog holds predefined channels");
+
+    for(const key of keys) {
+
+      // The reference is the helper's composition read apart: the service key the selection resolves to, then that key's auth domain.
+      const variantKey = resolveServiceKey(key);
+
+      assert.equal(resolveChannelAuthDomain(key), getAuthDomainForChannel(variantKey), key + " answers its selected service key's auth domain");
+    }
+  });
+
+  test("answers an empty string for a key no channel holds", () => {
+
+    assert.equal(resolveChannelAuthDomain("definitely-not-a-real-channel"), "");
   });
 });
 
@@ -680,6 +703,34 @@ describe("the :predefined entry of a user override group", () => {
 
     assert.equal(getAuthDomainForChannel("amcthrillers" + PREDEFINED_SUFFIX), "sling.com");
     assert.equal(getAuthDomainForChannel("amcthrillers"), "hulu.com", "the canonical key reads the custom URL's domain");
+  });
+
+  test("resolveChannelAuthDomain follows the stored selection and the filter's fallback to the domain of the service each resolves to", () => {
+
+    /* Each case puts the canonical key under another resolution: no selection stored, a variant selected, the :predefined entry selected, and no selection with
+     * the filter excluding the canonical's own service, which falls back to the first enabled variant. Every case names a different domain than the one before
+     * it, so a helper that read the canonical key's own domain, or read the selection without the filter, answers a case wrongly.
+     */
+    const cases: { readonly domain: string; readonly enabled: string[]; readonly selections: Record<string, string> }[] = [
+
+      { domain: "hulu.com", enabled: [], selections: {} },
+      { domain: "youtube.com", enabled: [], selections: { amcthrillers: "amcthrillers-yttv" } },
+      { domain: "sling.com", enabled: [], selections: { amcthrillers: "amcthrillers" + PREDEFINED_SUFFIX } },
+      { domain: "youtube.com", enabled: ["yttv"], selections: {} }
+    ];
+
+    for(const { domain, enabled, selections } of cases) {
+
+      setEnabledServices(enabled);
+      setServiceSelections(selections);
+
+      // The reference is the helper's composition read apart under the same selection and filter.
+      const variantKey = resolveServiceKey("amcthrillers");
+      const label = JSON.stringify({ enabled, selections });
+
+      assert.equal(resolveChannelAuthDomain("amcthrillers"), domain, label + " resolves to " + domain);
+      assert.equal(resolveChannelAuthDomain("amcthrillers"), getAuthDomainForChannel(variantKey), label + " answers its selected service key's auth domain");
+    }
   });
 });
 

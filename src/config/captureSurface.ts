@@ -4,17 +4,19 @@
  *
  * A capture renders at the quality preset's dimensions unless the channel has shown what it actually delivers. A channel whose source tops out below the preset
  * gains nothing from a larger surface: the encoder spends its bitrate on upscaled pixels, and a 720p channel encoded at 4K reads no sharper than one encoded at
- * 720p. This module is the one place that decides the surface. The channel, its domain, the preset's dimensions and the capture-at-preset setting arrive as
- * parameters, the learned size is read from the health store, and the module never reads the running configuration, so the streaming layer composes it once per
- * stream from the stream's own settings, and the next-stream census stays truthful whatever class the preset carries.
+ * 720p. This module is the one place that decides the surface. The decision reads the stream's settings and the health store, derives the channel's domain
+ * from its service selection, and reads no running configuration, so a surface is decided from the settings the stream carries, and the next-stream census stays
+ * truthful whatever class the preset carries.
  *
  * A fitted surface never drops beneath the smallest preset's dimensions. Every channel-selection strategy and overlay heuristic was written against layouts at or
  * above the smallest preset, so a surface beneath it is a layout no guide walk has run on, and a channel that delivers less is captured at that floor instead.
  * The floor is read from the preset table rather than restated here, so it follows the table.
  */
 import type { Nullable, PixelSize } from "../types/index.ts";
+import { getPresetViewportFor, getSmallestPresetViewport } from "./presets.ts";
+import type { StreamSettings } from "./streamSettings.ts";
 import { getLearnedSize } from "./health.ts";
-import { getSmallestPresetViewport } from "./presets.ts";
+import { resolveChannelAuthDomain } from "./services.ts";
 
 /**
  * Why a capture surface has the size it has. "fitted" is a surface sized to what the channel delivers, beneath the preset. "preset" is the preset's surface
@@ -94,4 +96,26 @@ export function resolveCaptureSurface({ captureAtPreset, channelKey, domain, pre
   }
 
   return { height: fitted.height, reason: "fitted", width: fitted.width };
+}
+
+/**
+ * Decides the surface a stream's capture renders at from the stream's settings and its channel: the capture-surface decision over the settings' preset and
+ * capture-at-preset setting, the channel, and the auth domain resolveChannelAuthDomain derives for it, so the learned size is read under the domain the channel's
+ * service selection resolves to at this call. Every caller deciding a surface from a stream's settings takes this composition rather than assembling the
+ * inputs itself, so the surface a stream captures at and any preroll variant sized for its channel come from one decision. An ad-hoc stream has no channel key
+ * and so no domain, and captures at the preset.
+ * @param options - The composition's inputs.
+ * @param options.channelKey - The canonical key of the channel being captured, or null for an ad-hoc stream.
+ * @param options.settings - The stream settings whose preset and capture-at-preset setting the decision reads.
+ * @returns The capture surface and the reason it has that size.
+ */
+export function resolveChannelCaptureSurface({ channelKey, settings }: { channelKey: Nullable<string>; settings: StreamSettings }): CaptureSurface {
+
+  return resolveCaptureSurface({
+
+    captureAtPreset: settings.captureAtPreset,
+    channelKey,
+    domain: (channelKey !== null) ? resolveChannelAuthDomain(channelKey) : null,
+    preset: getPresetViewportFor(settings.qualityPreset)
+  });
 }

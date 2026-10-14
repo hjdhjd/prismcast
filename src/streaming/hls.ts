@@ -19,9 +19,9 @@ import { emitCurrentSystemStatus, isLoginModeActive, unregisterManagedPage } fro
 import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
-import { getAuthDomainForChannel, getResolvedChannel, getServiceTagForChannel, isChannelAvailableByService, resolveServiceKey } from "../config/services.ts";
 import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
+import { getResolvedChannel, getServiceTagForChannel, isChannelAvailableByService, resolveChannelAuthDomain, resolveServiceKey } from "../config/services.ts";
 import { markChannelFailure, markChannelSuccess } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
@@ -34,10 +34,9 @@ import type { TabReplacementResult } from "./recovery.ts";
 import { attemptNativeStreaming } from "../native/index.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { createHash } from "node:crypto";
-import { getPresetViewportFor } from "../config/presets.ts";
 import { getProviderBySlug } from "../browser/channelSelection.ts";
 import { registerClient } from "./clients.ts";
-import { resolveCaptureSurface } from "../config/captureSurface.ts";
+import { resolveChannelCaptureSurface } from "../config/captureSurface.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { suppressPageAudio } from "../browser/video.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -1291,13 +1290,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
    * resolves to at registration, and its codec is decided from the allowlist its settings carry. The surface and the codec read the stream's own copy, so a save
    * reaches the streams registered after it and never this one. An ad-hoc stream has no channel to have learned a size for, so it captures at the preset.
    */
-  const surface = resolveCaptureSurface({
-
-    captureAtPreset: settings.captureAtPreset,
-    channelKey: channel ? channelName : null,
-    domain: channel ? getAuthDomainForChannel(resolveServiceKey(channelName)) : null,
-    preset: getPresetViewportFor(settings.qualityPreset)
-  });
+  const surface = resolveChannelCaptureSurface({ channelKey: channel ? channelName : null, settings });
 
   const entry: StreamRegistryEntry = {
 
@@ -1359,10 +1352,7 @@ export function handleSetupFailure(numericStreamId: number, channelName: string,
   // Mark channel health as failed. Only for predefined channels (channel is defined). Ad-hoc URL streams have no persistent channel identity.
   if(channel) {
 
-    const failVariantKey = resolveServiceKey(channelName);
-    const failAuthDomain = getAuthDomainForChannel(failVariantKey);
-
-    markChannelFailure(channelName, failAuthDomain);
+    markChannelFailure(channelName, resolveChannelAuthDomain(channelName));
   }
 
   // Clean up the pending entry.
@@ -1880,9 +1870,8 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       // auth is conditionally skipped when the provider module defines validateTune and the tuned channel does not prove paid access (e.g., Sling Freestream).
       if(channel) {
 
-        const successVariantKey = resolveServiceKey(channelName);
-        const successAuthDomain = getAuthDomainForChannel(successVariantKey);
-        const successServiceTag = getServiceTagForChannel(successVariantKey);
+        const successAuthDomain = resolveChannelAuthDomain(channelName);
+        const successServiceTag = getServiceTagForChannel(resolveServiceKey(channelName));
         const provider = getProviderBySlug(successServiceTag);
         const markAuth = !provider?.validateTune || provider.validateTune(channel.channelSelector ?? channelName);
 

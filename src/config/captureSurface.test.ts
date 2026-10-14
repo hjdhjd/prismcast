@@ -9,14 +9,24 @@
  *   2. The resolver answers forced at the preset under the capture-at-preset setting; the preset for an ad-hoc stream, a channel with no learned size on its
  *      domain, or a fit that fills the preset; and fitted at the fit otherwise.
  *
- * The resolver rows record their learned sizes through the health store's own verb, with the store established on a test clock, so the decision reads the
- * store as production does.
+ *   3. The composition decides from a stream's settings and its channel alone: it reads the preset and the capture-at-preset setting from the settings it is
+ *      handed, derives the channel's domain from its service selection, and answers what the resolver answers over those inputs assembled in place.
+ *
+ * The resolver and composition rows record their learned sizes through the health store's own verb, with the store established on a test clock, so the
+ * decision reads the store as production does.
  */
+import type { CaptureSurface, CaptureSurfaceOptions } from "./captureSurface.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { fitDeliveredSize, resolveCaptureSurface } from "./captureSurface.ts";
+import { fitDeliveredSize, resolveCaptureSurface, resolveChannelCaptureSurface } from "./captureSurface.ts";
+import { getAuthDomainForChannel, getServiceSelections, resolveChannelAuthDomain, resolveServiceKey, setServiceSelections } from "./services.ts";
+import { CONFIG } from "./index.ts";
+import type { Nullable } from "../types/index.ts";
+import type { StreamSettings } from "./streamSettings.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { formatResolution } from "../utils/index.ts";
+import { getPresetViewportFor } from "./presets.ts";
+import { makeStreamSettings } from "./streamSettings.helpers.ts";
 import { recordDeliveredSize } from "./health.ts";
 import { useHealthStoreOnClock } from "./health.helpers.ts";
 
@@ -161,5 +171,152 @@ describe("resolveCaptureSurface", () => {
       { ...PRESET_720, reason: "preset" }, "no domain answers the preset");
     assert.deepEqual(resolveCaptureSurface({ captureAtPreset: false, channelKey: "adhoc", domain: "adhoc.com", preset: PRESET_720 }),
       { ...PRESET_480, reason: "fitted" }, "the same record with the key and the domain present answers fitted, so the missing input is what answered the preset");
+  });
+});
+
+describe("resolveChannelCaptureSurface", () => {
+
+  // The predefined channel the rows capture. Its domain is the one its service selection resolves to, the domain its learned size is held to.
+  const CHANNEL_KEY = "nbc";
+
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    dispose = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  /**
+   * Returns the auth domain the rows' channel resolves to, asserting it resolves to one.
+   * @returns The domain.
+   */
+  function channelDomain(): string {
+
+    const domain = resolveChannelAuthDomain(CHANNEL_KEY);
+
+    assert.ok(domain, "precondition: the channel resolves to an auth domain");
+
+    return domain;
+  }
+
+  test("fits a channel with a record under the domain its service selection resolves to, beneath the preset its settings name", () => {
+
+    recordDeliveredSize(CHANNEL_KEY, channelDomain(), { height: 479, width: 853 });
+
+    assert.deepEqual(resolveChannelCaptureSurface({ channelKey: CHANNEL_KEY, settings: makeStreamSettings({ qualityPreset: "1080p" }) }),
+      { height: 480, reason: "fitted", width: 854 });
+  });
+
+  test("answers the preset its settings name for an ad-hoc stream, which has no channel key", () => {
+
+    recordDeliveredSize(CHANNEL_KEY, channelDomain(), PRESET_480);
+
+    assert.deepEqual(resolveChannelCaptureSurface({ channelKey: null, settings: makeStreamSettings({ qualityPreset: "720p" }) }), { ...PRESET_720, reason: "preset" });
+  });
+
+  test("answers the preset its settings name, forced, under the settings' capture-at-preset setting", () => {
+
+    recordDeliveredSize(CHANNEL_KEY, channelDomain(), PRESET_480);
+
+    assert.deepEqual(resolveChannelCaptureSurface({ channelKey: CHANNEL_KEY, settings: makeStreamSettings({ captureAtPreset: true, qualityPreset: "1080p" }) }),
+      { ...PRESET_1080, reason: "forced" });
+  });
+
+  test("reads the preset and the capture-at-preset setting from the settings it is handed, never the running configuration", () => {
+
+    const originalAtPreset = CONFIG.streaming.captureAtPreset;
+    const originalPreset = CONFIG.streaming.qualityPreset;
+
+    recordDeliveredSize(CHANNEL_KEY, channelDomain(), PRESET_480);
+
+    try {
+
+      CONFIG.streaming.captureAtPreset = true;
+      CONFIG.streaming.qualityPreset = "4k";
+
+      assert.deepEqual(resolveChannelCaptureSurface({ channelKey: CHANNEL_KEY, settings: makeStreamSettings({ captureAtPreset: false, qualityPreset: "720p" }) }),
+        { ...PRESET_480, reason: "fitted" }, "the settings' preset caps the fit and their capture-at-preset setting leaves it fitted");
+    } finally {
+
+      CONFIG.streaming.captureAtPreset = originalAtPreset;
+      CONFIG.streaming.qualityPreset = originalPreset;
+    }
+  });
+
+  test("reads a learned size under the domain of the service variant the channel's selection resolves to, and never under the canonical key's own", () => {
+
+    /* abc's canonical entry is on abc.com and its Hulu variant on hulu.com, so selecting the variant moves the domain the composition reads the learned size
+     * under. A record under the canonical's own domain is not read while the variant is selected, and one under the variant's domain fits, so a composition that
+     * derived the domain from the canonical key alone answers each case the other way.
+     */
+    const originalSelections = getServiceSelections();
+    const settings = makeStreamSettings({ captureAtPreset: false, qualityPreset: "1080p" });
+
+    try {
+
+      setServiceSelections({ abc: "abc-hulu" });
+
+      assert.equal(resolveChannelAuthDomain("abc"), "hulu.com", "precondition: the selection resolves abc to the Hulu variant's domain");
+      assert.equal(getAuthDomainForChannel("abc"), "abc.com", "precondition: and the canonical key's own domain is another");
+
+      recordDeliveredSize("abc", "abc.com", PRESET_480);
+
+      assert.deepEqual(resolveChannelCaptureSurface({ channelKey: "abc", settings }), { ...PRESET_1080, reason: "preset" },
+        "a record under the canonical key's own domain is not read while the variant is selected");
+
+      recordDeliveredSize("abc", "hulu.com", PRESET_480);
+
+      assert.deepEqual(resolveChannelCaptureSurface({ channelKey: "abc", settings }), { ...PRESET_480, reason: "fitted" },
+        "a record under the selected variant's domain fits");
+    } finally {
+
+      setServiceSelections(originalSelections);
+    }
+  });
+
+  test("PARITY: answers what the resolver answers over the inputs assembled in place, for a channel, an ad-hoc stream and a forced capture", () => {
+
+    /* The reference assembles the resolver's inputs the way a caller holding a stream's settings and its channel would: the settings' capture-at-preset setting
+     * and preset dimensions, the channel key or null, and the domain read apart: the service key the selection resolves to, then that key's auth domain.
+     * The cases cover each reason the composition can answer, so the parity holds on the fitted, the preset and the forced branch alike.
+     */
+    const reference = ({ channelKey, settings }: { channelKey: Nullable<string>; settings: StreamSettings }): CaptureSurface => {
+
+      const variantKey = (channelKey !== null) ? resolveServiceKey(channelKey) : null;
+      const inputs: CaptureSurfaceOptions = {
+
+        captureAtPreset: settings.captureAtPreset,
+        channelKey,
+        domain: (variantKey !== null) ? getAuthDomainForChannel(variantKey) : null,
+        preset: getPresetViewportFor(settings.qualityPreset)
+      };
+
+      return resolveCaptureSurface(inputs);
+    };
+
+    const cases: { readonly channelKey: Nullable<string>; readonly label: string; readonly settings: StreamSettings }[] = [
+
+      { channelKey: CHANNEL_KEY, label: "a channel", settings: makeStreamSettings({ qualityPreset: "1080p" }) },
+      { channelKey: null, label: "an ad-hoc stream", settings: makeStreamSettings({ qualityPreset: "1080p" }) },
+      { channelKey: CHANNEL_KEY, label: "a forced capture", settings: makeStreamSettings({ captureAtPreset: true, qualityPreset: "1080p" }) }
+    ];
+
+    recordDeliveredSize(CHANNEL_KEY, channelDomain(), { height: 540, width: 960 });
+
+    const answers = cases.map(({ channelKey, label, settings }) => {
+
+      const answer = resolveChannelCaptureSurface({ channelKey, settings });
+
+      assert.deepEqual(answer, reference({ channelKey, settings }), label + " answers what the resolver answers over its inputs assembled in place");
+
+      return answer.reason;
+    });
+
+    assert.deepEqual(answers, [ "fitted", "preset", "forced" ], "the cases reach each reason the composition answers");
   });
 });

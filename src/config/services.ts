@@ -160,6 +160,18 @@ export function getAuthDomainForChannel(key: string): string {
 }
 
 /**
+ * Returns the auth domain a channel resolves to under its current service selection: the domain of the service variant resolveServiceKey selects for the
+ * canonical key. A channel's auth domain is derived here and nowhere else, because the health store's marks, the capture-surface decision and the delivered-size
+ * records are all held to it, and a second derivation that drifted from this one would file a channel's records under a domain its reads never ask for.
+ * @param canonicalKey - The canonical channel key.
+ * @returns The auth domain of the selected service variant, or empty string if the channel or its URL cannot be resolved.
+ */
+export function resolveChannelAuthDomain(canonicalKey: string): string {
+
+  return getAuthDomainForChannel(resolveServiceKey(canonicalKey));
+}
+
+/**
  * Returns all service tags for a channel (canonical tag + all variant suffix tags). Used to determine which services offer this channel.
  * @param canonicalKey - The canonical channel key.
  * @returns Array of service tag strings.
