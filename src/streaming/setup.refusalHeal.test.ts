@@ -3,7 +3,7 @@
  * setup.refusalHeal.test.ts: Setup-tier tests for what a tune does when Chrome refuses the capture start. The refusal is browser-wide and a fresh Chrome accepts
  * at once, so the establishment releases the failed attempt's page, waits for the mid-life probe's verdict, and re-enters itself once through
  * getCurrentBrowser("capture") - whose own outcomes are the whole retry policy. What is asserted here is that policy as observable acts: how many capture starts
- * were made, which browser the second one ran against, and the order of the release against the wait.
+ * were made, which browser the second one ran against, the order of the release against the wait, and the verdict the retry's announcement names.
  *
  * The ordering row is the one that cannot be read any other way. The relaunch a failed verdict triggers waits for every in-flight page to be gone, so a tune still
  * holding its page would be waiting on a relaunch its own page forbids; the release therefore has to precede the wait, and the timeline below is where that is
@@ -23,6 +23,7 @@ import { BrowserCaptureImpairedError } from "../browser/index.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { FFmpegProcess } from "../utils/index.ts";
+import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
@@ -155,12 +156,27 @@ beforeEach(() => {
 
 describe("createPageWithCapture - the refusal retry", () => {
 
-  test("releases the refused attempt's page before it waits, then retries once and succeeds", async () => {
+  // The line the establishment logs once a verdict sends it to the retry.
+  const RETRY_LINE = "Chrome refused the capture start and the probe's verdict is %s, so the capture is retried once.";
+
+  /**
+   * Answers the arguments of every call a mocked LOG.info recorded with the retry line, in the order they were logged.
+   * @param calls - The mock's recorded calls.
+   * @returns Each such call's arguments.
+   */
+  function retryLines(calls: readonly { readonly arguments: readonly unknown[] }[]): unknown[][] {
+
+    return calls.filter((call) => call.arguments[0] === RETRY_LINE).map((call) => [...call.arguments]);
+  }
+
+  test("releases the refused attempt's page before it waits, then retries once and succeeds", async (t) => {
 
     /* The whole healed path in one row. The ordering assertion is the reason it exists: the relaunch a failed verdict triggers waits for every in-flight page,
      * so a tune that waited while still holding its own page would be waiting on something its own page forbids. The close recorded here is the second half of
      * the page disposer, whose first half releases the in-flight mark synchronously immediately before it.
      */
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
     acquisitionFailures = [new Error(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE)];
     verdictAnswer = async (): Promise<CaptureProbeOutcome> => ({ kind: "captured" });
 
@@ -172,12 +188,15 @@ describe("createPageWithCapture - the refusal retry", () => {
     assert.equal(acquisitions, 2, "the refusal is followed by exactly one more capture start");
     assert.equal(verdictCalls, 1, "and exactly one verdict was asked for");
     assert.deepEqual(timeline, [ "page:close", "verdict" ], "the failed attempt's page was released before anything waited on the verdict");
+    assert.deepEqual(retryLines(info.mock.calls), [[ RETRY_LINE, "captured" ]], "the retry is announced once, naming the probe's verdict");
   });
 
-  test("retries on the browser the second acquisition hands back when the verdict is a failure", async () => {
+  test("retries on the browser the second acquisition hands back when the verdict is a failure", async (t) => {
 
     // A failed verdict settles only once the relaunch it triggered has settled, so by the time the retry re-acquires, the accessor is answering with the fresh
     // instance. The row reads which instance each attempt's page was opened on, which is what a retry that reused the refusing browser would get wrong.
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
     acquisitionFailures = [new Error(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE)];
     browsers = [ REFUSING_BROWSER, FRESH_BROWSER ];
     verdictAnswer = async (): Promise<CaptureProbeOutcome> => ({ kind: "failed", reason: "the probe could not start a capture" });
@@ -189,6 +208,7 @@ describe("createPageWithCapture - the refusal retry", () => {
     assert.equal(acquisitions, 2, "the retry ran");
     assert.equal(openedOn[0], REFUSING_BROWSER, "the refused attempt ran against the browser that refused it");
     assert.equal(openedOn[1], FRESH_BROWSER, "and the retry ran against the instance the relaunch published");
+    assert.deepEqual(retryLines(info.mock.calls), [[ RETRY_LINE, "failed" ]], "the retry is announced once, naming the probe's verdict");
   });
 
   test("propagates the impaired refusal when the relaunch could not run", async () => {

@@ -265,7 +265,7 @@ describe("isEqualToDefault", () => {
 describe("capture corrections", () => {
 
   const MODE_CORRECTION = { configured: "native", kind: "mode", using: "ffmpeg" } as const;
-  const CORRECTION_LINE = "The configuration file write carries corrected capture values.";
+  const CORRECTION_LINE = "The configuration file is written with its capture values corrected (%s).";
 
   test("a mode other than FFmpeg is corrected to FFmpeg, carrying the configured mode", () => {
 
@@ -333,7 +333,7 @@ describe("capture corrections", () => {
 
     normalizeStoredConfig(native);
 
-    assert.deepEqual(info.mock.calls.map((call) => call.arguments), [[ CORRECTION_LINE, { corrections: [MODE_CORRECTION] } ]]);
+    assert.deepEqual(info.mock.calls.map((call) => call.arguments), [[ CORRECTION_LINE, "mode" ]]);
 
     info.mock.resetCalls();
     normalizeStoredConfig(clean);
@@ -389,7 +389,7 @@ describe("capture corrections", () => {
     });
 
     assert.deepEqual(info.mock.calls.filter((call) => call.arguments[0] === CORRECTION_LINE).map((call) => [...call.arguments]),
-      [[ CORRECTION_LINE, { corrections: [{ configured: [ "h264", "av1" ], ignored: ["av1"], kind: "unrecognizedCodecs", using: ["h264"] }] } ]],
+      [[ CORRECTION_LINE, "unrecognizedCodecs" ]],
       "the write logged its correction once");
   });
 });

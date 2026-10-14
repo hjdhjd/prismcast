@@ -908,7 +908,7 @@ describe("withTabSelected", () => {
 
     assert.ok(fixture.timeline.indexOf("focus:1") < fixture.timeline.indexOf("body"), "the window is made current before the body acts");
     assert.equal(warnings.length, 1, "one report per hold");
-    assert.match(warnings[0]?.message ?? "", /focusedTab: 'https:\/\/popup.example.test\/'/, "naming the tab that held the focus");
+    assert.match(warnings[0]?.message ?? "", /the focused tab was https:\/\/popup\.example\.test\/\./, "naming the tab that held the focus");
   });
 
   test("issues no focus and no warning when this page's own window is already the current one, or nothing is", async () => {
@@ -974,7 +974,7 @@ describe("withTabSelected", () => {
     const lapseWarnings = warnings.filter((entry) => entry.level === "warn");
 
     assert.equal(lapseWarnings.length, 1, "the lapse is reported once");
-    assert.match(lapseWarnings[0]?.message ?? "", /ceilingMs: 10000/, "naming the ceiling it was held past");
+    assert.match(lapseWarnings[0]?.message ?? "", /held past its 10000ms ceiling/, "naming the ceiling it was held past");
   });
 
   test("uses the ceiling its caller names", async () => {

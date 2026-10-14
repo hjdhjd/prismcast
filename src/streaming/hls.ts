@@ -1097,7 +1097,7 @@ export function createDeliveredSizeRecorder({ ask, channelName, domain }: Delive
 
         recordDeliveredSize(channelName, domain, event.size);
 
-        LOG.info("Learned the size this channel delivers.", { channel: channelName, size });
+        LOG.info("Learned that this channel delivers %s.", size);
 
         break;
       }

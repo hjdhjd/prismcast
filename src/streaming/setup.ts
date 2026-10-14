@@ -866,7 +866,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
         throw error;
       }
 
-      LOG.info("Chrome refused the capture start; retrying once on the probe's verdict.", { verdict: verdict.kind });
+      LOG.info("Chrome refused the capture start and the probe's verdict is %s, so the capture is retried once.", verdict.kind);
 
       return await createPageWithCapture({ ...options, _refusalRetried: true }, deps);
     }

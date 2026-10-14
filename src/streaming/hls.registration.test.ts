@@ -30,6 +30,7 @@ import { getServiceSelections, resolveChannelAuthDomain, setServiceSelections } 
 import { makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { DeliveredSizeEvent } from "./recovery.ts";
+import { LOG } from "../utils/index.ts";
 import type { PrerollVariantKey } from "./preroll.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -323,14 +324,20 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
     await (await useHealthStoreOnClock(new TestClock()))();
   });
 
-  test("a learned event records the size under the stream's domain and asks once, after the record is written", () => {
+  test("a learned event records the size under the stream's domain and asks once, after the record is written", (t) => {
 
+    const learnedLine = "Learned that this channel delivers %s.";
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const domain = channelDomain();
 
     makeRecorder(domain)({ kind: "learned", size: DELIVERED });
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), DELIVERED, "the size is learned under the domain");
     assert.deepEqual(asks, [{ learned: DELIVERED, name: CHANNEL_KEY }], "one ask for the channel, which found the record already written");
+
+    // The learned line names the size width first, the form every resolution in the codebase takes, so a size rendered height first fails here.
+    assert.deepEqual(info.mock.calls.filter((call) => call.arguments[0] === learnedLine).map((call) => [...call.arguments]), [[ learnedLine, "1024x576" ]],
+      "the learned line names the delivered size once");
   });
 
   test("a learned event opens a record of its own, so the oldest of a full history falls out", () => {

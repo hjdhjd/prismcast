@@ -131,7 +131,7 @@ export async function closeMainServer(clock: Clock = systemClock): Promise<void>
 
       if(error) {
 
-        LOG.error("The HTTP server reported an error while closing during shutdown.", { error: formatError(error) });
+        LOG.error("The HTTP server reported an error while closing during shutdown: %s.", formatError(error));
       } else {
 
         LOG.info("HTTP server closed successfully.");
@@ -144,11 +144,11 @@ export async function closeMainServer(clock: Clock = systemClock): Promise<void>
 
     if((await boundedWait(closed, SERVER_CLOSE_BOUND_MS, { clock })) === null) {
 
-      LOG.warn("The HTTP server did not close within its bound, so the shutdown continues.", { boundMs: SERVER_CLOSE_BOUND_MS });
+      LOG.warn("The HTTP server did not close within %dms, so the shutdown continues.", SERVER_CLOSE_BOUND_MS);
     }
   } catch(error) {
 
-    LOG.error("The HTTP server could not be closed during shutdown.", { error: formatError(error) });
+    LOG.error("The HTTP server could not be closed during shutdown: %s.", formatError(error));
   }
 }
 
@@ -1029,7 +1029,7 @@ export function handleStartupFailure(error: unknown, deps: StartupFailureDeps = 
     return;
   }
 
-  LOG.error("Fatal startup error occurred.", { error: formatError(error) });
+  LOG.error("PrismCast could not start: %s.", formatError(error));
 
   deps.exit(1);
 }

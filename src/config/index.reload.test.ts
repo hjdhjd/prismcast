@@ -51,7 +51,7 @@ import type { UserConfig } from "./userConfig.ts";
 import assert from "node:assert/strict";
 
 // The outcome line a reconcile logs when its save reported something.
-const OUTCOME_LINE = "Configuration saved and reconciled with the running process.";
+const OUTCOME_LINE = "Configuration saved and reconciled with the running process: %d applied, %d deferred, %d for the next stream, %d rejected.";
 
 let store: MemoryConfigStore = makeMemoryConfigStore();
 
@@ -486,8 +486,8 @@ describe("saveConfiguration - the loaded snapshot moves with the commit", () => 
 
 describe("the boot warning and the outcome line", () => {
 
-  const PARSE_WARNING = "The configuration file is not valid JSON and has no usable backup, so the configuration starts from the defaults and saves are refused " +
-    "until it is.";
+  const PARSE_WARNING = "The configuration file is not valid JSON (%s) and has no usable backup, so the configuration starts from the defaults and saves are " +
+    "refused until it is.";
   const READ_WARNING = "The configuration file could not be read, so the configuration starts from the defaults and saves are refused until it can be.";
 
   test("a store that reports a read failure logs the read-failure warning once and no parse-failure warning, and the boot starts from the defaults",
@@ -517,7 +517,9 @@ describe("the boot warning and the outcome line", () => {
 
       const messages = warn.mock.calls.map((call) => call.arguments[0]);
 
-      assert.equal(messages.filter((message) => message === PARSE_WARNING).length, 1, "the parse failure is named once");
+      // The store's parser detail is passed through as it came, so the warning carries the parser's own sentence.
+      assert.deepEqual(warn.mock.calls.filter((call) => call.arguments[0] === PARSE_WARNING).map((call) => [...call.arguments]),
+        [[ PARSE_WARNING, "Unexpected token." ]], "the parse failure is named once, carrying the parser's detail");
       assert.equal(messages.filter((message) => message === READ_WARNING).length, 0, "no read failure is reported");
       assert.equal(indexModule.CONFIG.server.port, 5589, "the configuration starts from the defaults");
     });
@@ -529,7 +531,7 @@ describe("the boot warning and the outcome line", () => {
 
     await save((current) => { current.playback = { stallThreshold: 0.2 }; });
 
-    assert.deepEqual(outcomeLines(), [[ OUTCOME_LINE, { applied: 1, deferred: 0, nextStream: 0, rejected: 0 } ]],
+    assert.deepEqual(outcomeLines(), [[ OUTCOME_LINE, 1, 0, 0, 0 ]],
       "precondition: a save that changes a setting logs the line once");
 
     info.mock.resetCalls();
@@ -539,6 +541,24 @@ describe("the boot warning and the outcome line", () => {
     assert.deepEqual(result, { applied: [], deferred: [], nextStream: [], rejected: [] }, "precondition: every bucket is empty");
     assert.deepEqual(outcomeLines(), [], "a save with nothing to report logs no outcome line");
   });
+
+  test("a save whose changes land in different numbers in each bucket logs every bucket's count in its own place", async (t) => {
+
+    // The save lands a different number of changes in each of the live, restart-class and next-stream buckets, with no handler to refuse any of them, so each
+    // count the line carries differs from every other and a count read from the wrong bucket fails the row.
+    const info = t.mock.method(LOG, "info", () => undefined);
+
+    await save((current) => {
+
+      current.hls = { segmentDuration: 4 };
+      current.playback = { monitorInterval: 3000, stallThreshold: 0.2 };
+      current.server = { host: "127.0.0.1", port: 6000 };
+      current.streaming = { frameRate: 30 };
+    });
+
+    assert.deepEqual(info.mock.calls.filter((call) => call.arguments[0] === OUTCOME_LINE).map((call) => [...call.arguments]), [[ OUTCOME_LINE, 1, 2, 3, 0 ]],
+      "the line carries the applied, deferred, next-stream and rejected counts, in that order");
+  });
 });
 
 /* A capture value the server cannot capture with is corrected in every candidate, the boot's and each save's, and the store's write hook stores the file's own
@@ -546,9 +566,9 @@ describe("the boot warning and the outcome line", () => {
  */
 describe("the boot's capture correction and the saves after it", () => {
 
-  const BASELINE_WARNING = "The configured capture codecs omit the H.264 baseline, so it is restored.";
-  const MODE_WARNING = "Native capture mode is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg capture is in use.";
-  const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize, so they are ignored.";
+  const BASELINE_WARNING = "The configured capture codecs (%s) omit the H.264 baseline, so it is restored and %s is in use.";
+  const MODE_WARNING = "The configured capture mode '%s' is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg is in use.";
+  const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.";
   const CAPTURE_WARNINGS = new Set<unknown>([ BASELINE_WARNING, MODE_WARNING, UNRECOGNIZED_WARNING ]);
   const ORIGINAL_ENV = { ...process.env };
 
@@ -688,8 +708,8 @@ describe("the boot's capture correction and the saves after it", () => {
  */
 describe("saveConfiguration - the DeviceID correction", () => {
 
-  const DEVICE_ID_GENERATED = "An HDHomeRun DeviceID was generated.";
-  const DEVICE_ID_REPLACED = "The configured HDHomeRun DeviceID fails its checksum, so a valid one takes its place.";
+  const DEVICE_ID_GENERATED = "An HDHomeRun DeviceID was generated: %s.";
+  const DEVICE_ID_REPLACED = "The configured HDHomeRun DeviceID %s fails its checksum, so %s takes its place.";
 
   /**
    * Answers the DeviceID lines among a mocked logger method's recorded calls, in the order they were logged.
@@ -713,7 +733,7 @@ describe("saveConfiguration - the DeviceID correction", () => {
 
     assert.equal(saved.hdhr?.deviceId, running, "the file keeps the running DeviceID");
     assert.equal(indexModule.CONFIG.hdhr.deviceId, running, "CONFIG keeps the running DeviceID");
-    assert.deepEqual(deviceIdLines(warn.mock.calls), [[ DEVICE_ID_REPLACED, { configured: "10000000", using: running.toUpperCase() } ]]);
+    assert.deepEqual(deviceIdLines(warn.mock.calls), [[ DEVICE_ID_REPLACED, "10000000", running.toUpperCase() ]]);
     assert.deepEqual(result.rejected, [], "the save reports no rejection for the DeviceID");
   });
 
@@ -752,7 +772,7 @@ describe("saveConfiguration - the DeviceID correction", () => {
     assert.equal(store.writes, writesBefore + 1, "the save wrote once");
     assert.ok(validateDeviceId(store.file.hdhr?.deviceId ?? ""), "the file holds a DeviceID that passes its checksum");
     assert.equal(indexModule.CONFIG.hdhr.deviceId, store.file.hdhr?.deviceId, "CONFIG runs the DeviceID the file holds");
-    assert.deepEqual(deviceIdLines(info.mock.calls), [[ DEVICE_ID_GENERATED, { deviceId: indexModule.CONFIG.hdhr.deviceId.toUpperCase() } ]]);
+    assert.deepEqual(deviceIdLines(info.mock.calls), [[ DEVICE_ID_GENERATED, indexModule.CONFIG.hdhr.deviceId.toUpperCase() ]]);
   });
 
   test("a save of another setting on a disabled emulation with no stored DeviceID leaves the file with none", async () => {
@@ -797,9 +817,9 @@ describe("saveConfiguration - the DeviceID correction", () => {
  */
 describe("writeProcessFields - the process write", () => {
 
-  const REFUSED_WRITE = "The configuration file refused a process write, so the new value applies to the running configuration alone.";
-  const HANDLER_REFUSED = "A configuration handler refused a value the process owns, so the running configuration keeps it regardless.";
-  const MODE_WARNING = "Native capture mode is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg capture is in use.";
+  const REFUSED_WRITE = "The configuration file refused a process write of %s (%s), so the new value applies to the running configuration alone.";
+  const HANDLER_REFUSED = "A configuration handler refused %s (%s), so the running configuration keeps the value regardless.";
+  const MODE_WARNING = "The configured capture mode '%s' is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg is in use.";
 
   /**
    * Writes process leaves through the store double.
@@ -891,8 +911,8 @@ describe("writeProcessFields - the process write", () => {
     const refusals = warn.mock.calls.filter((call) => call.arguments[0] === REFUSED_WRITE);
 
     assert.equal(refusals.length, 1, "the refusal warning was logged before the commit threw");
-    assert.deepEqual(refusals[0]?.arguments[1], { error: READ_FAILURE_MESSAGE.replace(/\.$/, ""), paths: ["channels.unclassified"] },
-      "the warning carries the store's error and the paths the write tried to set");
+    assert.deepEqual(refusals[0]?.arguments.slice(1), [ "channels.unclassified", READ_FAILURE_MESSAGE.replace(/\.$/, "") ],
+      "the warning carries the paths the write tried to set and the store's error");
   });
 
   test("a write the store refuses once its callback ran answers its leaves again from a clone of CONFIG and commits that answer to CONFIG alone",
@@ -933,7 +953,9 @@ describe("writeProcessFields - the process write", () => {
     await write(() => ({ "channels.channelSortField": "channelNumber" }));
 
     assert.equal(indexModule.CONFIG.channels.channelSortField, "channelNumber", "the process owns the leaf, so it is committed regardless");
-    assert.equal(countOf(warn.mock.calls, HANDLER_REFUSED), 1, "the refusal is logged once");
+    assert.deepEqual(warn.mock.calls.filter((call) => call.arguments[0] === HANDLER_REFUSED).map((call) => [...call.arguments]),
+      [[ HANDLER_REFUSED, "channels.channelSortField", "Port channelNumber is occupied, so the change was not applied." ]],
+      "the refusal is logged once, naming the refused leaf and then the handler's reason");
   });
 
   test("a file holding an object at a setting that takes a single value takes a process write, which validates nothing", async (t) => {

@@ -399,9 +399,9 @@ describe("setupDebugEndpoint - POST /debug (filter persistence)", () => {
 
     await (await fetch(urlFor("/debug"), { body: new URLSearchParams({ pattern: "tuning:hulu" }), method: "POST", redirect: "manual" })).text();
 
-    const refusals = warn.mock.calls.filter((call) => call.arguments[0] === "A configuration handler refused a change in the debug filter save.");
+    const refusals = warn.mock.calls.filter((call) => call.arguments[0] === "A configuration handler refused %s in the debug filter save (%s).");
 
-    assert.deepEqual(refusals.map((call) => call.arguments[1]), [{ path: "playback.stallThreshold", reason }], "one warning per refusal, carrying its path and reason");
+    assert.deepEqual(refusals.map((call) => call.arguments.slice(1)), [[ "playback.stallThreshold", reason ]], "one warning per refusal, carrying its path and reason");
     assert.equal(info.mock.calls.filter((call) => call.arguments[0] === "Configuration saved, but 1 change was rejected: " + reason).length, 1,
       "the outcome sentence is logged at info");
   });
@@ -411,7 +411,7 @@ describe("setupDebugEndpoint - POST /debug (filter persistence)", () => {
     // A data directory the process cannot write to fails the store's write itself, which is neither a store refusal nor a validation refusal.
     const error = t.mock.method(LOG, "error", () => undefined);
     const warn = t.mock.method(LOG, "warn", () => undefined);
-    const NOT_PERSISTED = "The debug filter is applied but was not persisted.";
+    const NOT_PERSISTED = "The debug filter is applied but was not persisted: %s.";
 
     await chmod(tempDataDir, 0o555);
 
@@ -426,7 +426,7 @@ describe("setupDebugEndpoint - POST /debug (filter persistence)", () => {
     const faults = error.mock.calls.filter((call) => call.arguments[0] === NOT_PERSISTED);
 
     assert.equal(faults.length, 1, "the fault is logged once at error");
-    assert.match(String((faults[0]?.arguments[1] as { error?: unknown } | undefined)?.error), /EACCES/, "the log carries the formatted write error");
+    assert.match(String(faults[0]?.arguments[1]), /EACCES/, "the log carries the formatted write error");
     assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === NOT_PERSISTED).length, 0, "the fault is not logged at warn");
   });
 

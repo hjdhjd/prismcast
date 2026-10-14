@@ -458,21 +458,26 @@ describe("acquireCaptureStream", () => {
     /* The refusal arrives as a bare string, which is how puppeteer delivers a page-side rejection that is not an Error - classifying on .message would miss it
      * entirely. One start is made and its refusal is this acquisition's verdict, carried to the caller unchanged; what the refusal means about the browser is
      * settled a layer up, by the establishment's probe. The two state fields the warning carries are read inside the hold, while the capture's tab was still the
-     * selected one, so the tab in the log is the tab the refused start was aimed at rather than whatever was selected by the time the warning was written.
+     * selected one, so the tab in the log is the tab the refused start was aimed at rather than whatever was selected by the time the warning was written. The
+     * start takes a span of virtual time before Chrome refuses it, shorter than the grant poll's cadence so no poll timer fires, and the warning reports the
+     * time the acquisition took.
      */
     const timeline: string[] = [];
     const server = makeFakeServer(timeline);
     const before = server.listeners();
+    const clock = new TestClock();
+    const startSpanMs = 30;
     const extension = makeFakeExtension(timeline, {
 
       onStart: async (): Promise<void> => {
+
+        clock.advance(startSpanMs);
 
         // eslint-disable-next-line @typescript-eslint/only-throw-error -- Chrome's rejection arrives as a bare string, which is exactly what is under test.
         throw CAPTURE_SOURCE_UNAVAILABLE_MESSAGE;
       }
     });
     const page = makeFakePage(timeline);
-    const clock = new TestClock();
 
     const warnings = await captureWarnings(async () => {
 
@@ -483,9 +488,8 @@ describe("acquireCaptureStream", () => {
 
     assert.equal(extension.calls.filter((call) => call.kind === "start").length, 1, "exactly one start is made for the refusal");
     assert.equal(warnings.length, 1, "exactly one warning");
-    assert.match(warnings[0]?.message ?? "", /Chrome refused to start the tab capture/, "the warning names the refusal");
-    assert.match(warnings[0]?.message ?? "", /windowState: 'normal'/, "the warning carries the window state Chrome reported at the moment of the refusal");
-    assert.match(warnings[0]?.message ?? "", /activeTab: 'https:\/\/example.test\/live'/, "and the tab the capture was aimed at");
+    assert.equal(warnings[0]?.message, "Chrome refused to start the tab capture after " + String(startSpanMs) + "ms, with the window normal and the active tab " +
+      "https://example.test/live.", "the warning names the refusal, the time the acquisition took, the window state Chrome reported, and the tab it was aimed at");
     assert.equal(server.listeners(), before, "the refused attempt left no handler on the server");
   });
 

@@ -444,7 +444,7 @@ describe("monitorPlaybackHealth", () => {
 
     handle.dispose();
 
-    assert.equal(countMessages(messages, "Video resolution has been degraded,"), 0, "a source at its own best is never judged degraded");
+    assert.equal(countMessages(messages, "Video resolution has been degraded to"), 0, "a source at its own best is never judged degraded");
     assert.equal(fake.navigations.length, 0, "and no recovery navigation was issued");
   });
 
@@ -474,7 +474,7 @@ describe("monitorPlaybackHealth", () => {
 
     handle.dispose();
 
-    assert.equal(countMessages(messages, "Video resolution has been degraded,"), 0, "a one-rung downshift is not a degradation");
+    assert.equal(countMessages(messages, "Video resolution has been degraded to"), 0, "a one-rung downshift is not a degradation");
     assert.equal(fake.navigations.length, 0, "and no recovery navigation was issued");
   });
 
@@ -502,7 +502,7 @@ describe("monitorPlaybackHealth", () => {
       // eslint-disable-next-line no-await-in-loop
       await flushMicrotasks();
 
-      if(countMessages(messages, "Video resolution has been degraded,") > 0) {
+      if(countMessages(messages, "Video resolution has been degraded to") > 0) {
 
         warnTick = tick;
 
@@ -510,7 +510,7 @@ describe("monitorPlaybackHealth", () => {
       }
     }
 
-    assert.equal(countMessages(messages, "Video resolution has been degraded,"), 1, "the ladder warned exactly once");
+    assert.equal(countMessages(messages, "Video resolution has been degraded to"), 1, "the ladder warned exactly once");
     assert.equal(warnTick, 30, "the warn landed on the reading that crossed the count threshold");
 
     await flushMicrotasks();
@@ -534,13 +534,13 @@ describe("monitorPlaybackHealth", () => {
     const clock = new TestClock();
     const intervalMs = 1000;
     const degradedThreshold = 15;
-    const warnings: { context: unknown; message: string }[] = [];
+    const warnings: { args: unknown[]; message: string }[] = [];
 
-    t.mock.method(LOG, "warn", (message: string, context?: unknown): void => { warnings.push({ context, message }); });
+    t.mock.method(LOG, "warn", (message: string, ...args: unknown[]): void => { warnings.push({ args, message }); });
 
     const fake = makeFakePage({ clock });
     const handle = startMonitor(fake.page, "resolution-interval-1", 9014, clock, { settings: makeStreamSettings({ monitorInterval: intervalMs }) });
-    const isDegradedWarning = (warning: { message: string }): boolean => warning.message.startsWith("Video resolution has been degraded,");
+    const isDegradedWarning = (warning: { message: string }): boolean => warning.message.startsWith("Video resolution has been degraded to");
 
     for(let tick = 0; (tick < 80) && !warnings.some(isDegradedWarning); tick++) {
 
@@ -553,8 +553,8 @@ describe("monitorPlaybackHealth", () => {
       await flushMicrotasks();
     }
 
-    assert.deepEqual(warnings.find(isDegradedWarning)?.context, { degradedSeconds: (degradedThreshold * intervalMs) / 1000, method: "page navigation", peak: "1280x720",
-      resolution: "480x270" }, "the warning carries the degraded time at this stream's interval beside the resolutions and the recovery it attempts");
+    assert.deepEqual(warnings.find(isDegradedWarning)?.args, [ "480x270", "1280x720", (degradedThreshold * intervalMs) / 1000, "page navigation" ],
+      "the warning carries the degraded time at this stream's interval beside the resolutions and the recovery it attempts");
 
     await flushMicrotasks();
 
@@ -591,7 +591,7 @@ describe("monitorPlaybackHealth", () => {
       await flushMicrotasks();
     }
 
-    assert.equal(countMessages(messages, "Video resolution has been degraded,"), 0, "no run of dips between readings at the peak reached the threshold");
+    assert.equal(countMessages(messages, "Video resolution has been degraded to"), 0, "no run of dips between readings at the peak reached the threshold");
     assert.equal(fake.navigations.length, 0, "and no recovery navigation was issued");
 
     for(let tick = 49; tick < 64; tick++) {
@@ -605,7 +605,7 @@ describe("monitorPlaybackHealth", () => {
       await flushMicrotasks();
     }
 
-    assert.equal(countMessages(messages, "Video resolution has been degraded,"), 1, "fifteen dips in a row reached the threshold");
+    assert.equal(countMessages(messages, "Video resolution has been degraded to"), 1, "fifteen dips in a row reached the threshold");
     assert.equal(fake.navigations.length, 1, "and issued one page navigation");
 
     // The navigation is left pending by the double, so it is failed here and allowed to settle before the monitor is disposed.
@@ -926,7 +926,7 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
       // eslint-disable-next-line no-await-in-loop
       await flushMicrotasks();
 
-      if(countMessages(messages, "Video resolution is still degraded,") > 0) {
+      if(countMessages(messages, "Video resolution is still degraded at") > 0) {
 
         return tick;
       }
@@ -961,7 +961,7 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
     const reached = await runUntilSecondStep(clock, messages);
 
     assert.equal(reached, -1, "the ladder never announced its second step");
-    assert.equal(countMessages(messages, "Video resolution has been degraded,"), 1, "though its first step ran, so the drive did reach the ladder");
+    assert.equal(countMessages(messages, "Video resolution has been degraded to"), 1, "though its first step ran, so the drive did reach the ladder");
     assert.equal(countMessages(messages, "Video resolution remains degraded"), 1, "and it skipped to acceptance, which is what proves the decision point was reached");
     assert.equal(replacements, 0, "and the replacement handler was never called");
 
@@ -992,7 +992,7 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
     const reached = await runUntilSecondStep(clock, messages);
 
     assert.notEqual(reached, -1, "the ladder announced its second step");
-    assert.equal(countMessages(messages, "Video resolution is still degraded,"), 1, "exactly once");
+    assert.equal(countMessages(messages, "Video resolution is still degraded at"), 1, "exactly once");
     assert.ok(replacements >= 1, "and the replacement handler was called");
 
     handle.dispose();

@@ -344,9 +344,9 @@ describe("LOG.withStreamId bound logger", () => {
 
 describe("LOG sentence normalization (info / warn / error)", () => {
 
-  /* The logger guarantees that every non-debug sentence ends with exactly one terminator, and a trailing context object follows that terminator rather than
-   * taking one of its own. This suite asserts every branch of the normalizer, the empty message's included, so a future regression in the helper (or a removal
-   * of the call from logWithLevel) surfaces immediately. Debug bypasses the normalizer, and the rows asserting that bypass sit in this suite too.
+  /* The logger guarantees that every non-debug sentence ends with exactly one terminator, with every argument formatted inside the sentence ahead of it. This
+   * suite asserts every branch of the normalizer, the empty message's included, so a future regression in the helper (or a removal of the call from
+   * logWithLevel) surfaces immediately. Debug bypasses the normalizer, and the rows asserting that bypass sit in this suite too.
    */
   let captured: LogEntry[];
   let unsubscribe: () => void;
@@ -469,68 +469,22 @@ describe("LOG sentence normalization (info / warn / error)", () => {
     assert.equal(captured[0]?.message, "startup failed: Invalid URL.");
   });
 
-  test("places the terminator before a trailing context object, with no period after the object", () => {
+  test("renders a message whose specifiers consume its arguments through util.format, the terminator after the last value", () => {
 
-    // The house form: a complete sentence with its details in a trailing context object, which follows the terminator as util.inspect() renders it.
-    LOG.warn("Configuration reload rejected; not applied.", { reason: "bad" });
+    // Every value of a non-debug line sits in its sentence, so the line is util.format()'s rendering of the message and its arguments, an escaped percent
+    // included, with the terminator the normalizer gives it.
+    LOG.warn("Encoder %s at %d%% of its %s budget", "x264", 95, "bitrate");
 
-    assert.equal(captured[0]?.message, "Configuration reload rejected; not applied. { reason: 'bad' }");
+    assert.equal(captured[0]?.message, "Encoder x264 at 95% of its bitrate budget.");
   });
 
-  test("gives a message without a terminator its period before the trailing context object", () => {
+  test("renders a trailing plain object through util.format inside the sentence, the terminator after it", () => {
 
-    LOG.info("No terminator here", { a: 1 });
+    // This is the row that catches the trailing-object branch returning: that branch closed the sentence before the object and rendered the object after the
+    // period, reading "Value v. { extra: 1 }". The lint rule refuses such a call outside the tests, so a test is where the shape can still be handed in.
+    LOG.warn("Value %s", "v", { extra: 1 });
 
-    assert.equal(captured[0]?.message, "No terminator here. { a: 1 }");
-  });
-
-  test("treats a null-prototype object as a trailing context object", () => {
-
-    // A plain object may have no prototype at all, so a dictionary built on Object.create(null) is context too, rendered after the terminator with
-    // util.inspect()'s null-prototype label.
-    LOG.info("Null prototype", Object.assign(Object.create(null) as object, { a: 1 }));
-
-    assert.equal(captured[0]?.message, "Null prototype. [Object: null prototype] { a: 1 }");
-  });
-
-  /* One row per specifier util.format() consumes an argument for. In each, the only argument is a plain object and the specifier consumes it, so the object stays
-   * inside the sentence and the line ends with the terminator. A specifier missing from the count would read the object as context and move it past the period.
-   */
-  for(const { expected, message, specifier } of [
-    { expected: "Value { a: 1 }.", message: "Value %s", specifier: "%s" },
-    { expected: "Value NaN.", message: "Value %d", specifier: "%d" },
-    { expected: "Value NaN.", message: "Value %i", specifier: "%i" },
-    { expected: "Value NaN.", message: "Value %f", specifier: "%f" },
-    { expected: "Value {\"a\":1}.", message: "Value %j", specifier: "%j" },
-    { expected: "Value { a: 1 }.", message: "Value %o", specifier: "%o" },
-    { expected: "Value { a: 1 }.", message: "Value %O", specifier: "%O" },
-    { expected: "Styled value.", message: "%cStyled value", specifier: "%c" }
-  ]) {
-
-    test("keeps a plain object consumed by " + specifier + " inside the sentence, the terminator after it", () => {
-
-      LOG.info(message, { a: 1 });
-
-      assert.equal(captured[0]?.message, expected);
-    });
-  }
-
-  test("strips an escaped percent before counting, so a context object after a consumed value still follows the terminator", () => {
-
-    // The escaped percent sits directly before "c", a specifier letter. Counting without the strip would read "%c" as a second specifier, find every argument
-    // consumed, and leave the object inside the sentence.
-    LOG.info("Encoder %s at 95%%cpu", "x264", { limit: 90 });
-
-    assert.equal(captured[0]?.message, "Encoder x264 at 95%cpu. { limit: 90 }");
-  });
-
-  test("renders an escaped percent in a sentence whose only argument is the context object", () => {
-
-    // util.format() renders an escaped percent only when it is given an argument, and the context object is one, so the sentence renders the escape just as
-    // util.format() does when the context goes through it with the message.
-    LOG.info("Literal %%s marker kept", { id: 1 });
-
-    assert.equal(captured[0]?.message, "Literal %s marker kept. { id: 1 }");
+    assert.equal(captured[0]?.message, "Value v { extra: 1 }.");
   });
 
   test("keeps a trailing null inside the sentence, the terminator after it", () => {
@@ -549,7 +503,7 @@ describe("LOG sentence normalization (info / warn / error)", () => {
 
   test("keeps a trailing Error inside the sentence, its stack rendered before the terminator", () => {
 
-    // An Error is a class instance rather than a plain object, so it is never context. The fixed stack keeps file paths and runtime frames out of the line.
+    // An Error renders inside the sentence like every other argument. The fixed stack keeps file paths and runtime frames out of the line.
     const error = new Error("boom");
 
     error.stack = "Error: boom\n    at fixture (file.ts:1:1)";
@@ -558,7 +512,7 @@ describe("LOG sentence normalization (info / warn / error)", () => {
     assert.equal(captured[0]?.message, "with fixed stack Error: boom\n    at fixture (file.ts:1:1).");
   });
 
-  test("leaves a debug line with a trailing object raw (debug never sets a context object apart)", () => {
+  test("leaves a debug line with a trailing object raw, the object formatted in place", () => {
 
     initDebugFilter("*");
     LOG.debug("recovery:tab", "raw fragment", { a: 1 });

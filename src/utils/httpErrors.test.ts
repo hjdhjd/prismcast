@@ -12,8 +12,8 @@ import { makeReqRes } from "../routes/express.helpers.ts";
 
 describe("handleRequestError", () => {
 
-  // The line the handler logs, with the request it failed on in the context object.
-  const LOGGED = [ "A request failed with an unhandled error.", { error: "The route failed", method: "GET", url: "/boom" } ];
+  // The line the handler logs, with the request it failed on and the error placed in the sentence.
+  const LOGGED = [ "A %s request to %s failed with an unhandled error: %s.", "GET", "/boom", "The route failed" ];
 
   test("answers 500 with a sentence and logs the error while the response has not started", (t) => {
 

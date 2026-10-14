@@ -241,7 +241,7 @@ describe("startHdhrServer - successful start", () => {
 
     assert.equal(res.status, 500, "the throwing route answered 500");
     assert.equal(await res.text(), "Internal server error.", "the body is the request error handler's sentence");
-    assert.deepEqual(error.mock.calls.map((call) => call.arguments[0]), ["A request failed with an unhandled error."], "the failure was logged once");
+    assert.deepEqual(error.mock.calls.map((call) => call.arguments[0]), ["A %s request to %s failed with an unhandled error: %s."], "the failure was logged once");
   });
 
   /**

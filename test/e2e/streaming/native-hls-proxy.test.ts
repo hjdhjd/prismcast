@@ -28,6 +28,7 @@ import { bootStubServer, createIntegrationContext, initializePersistence } from 
 import { createCipheriv, randomBytes } from "node:crypto";
 import { firstOf, nthOf } from "../../../src/testing.helpers.ts";
 import { getStream, registerStream, unregisterStream } from "../../../src/streaming/registry.ts";
+import { LOG } from "../../../src/utils/index.ts";
 import type { NativeProxy } from "../../../src/native/proxy.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
@@ -404,13 +405,17 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
     assert.deepEqual(stored.hls.segments.get("segment0.ts"), plain, "the segment must decrypt with the manifest's explicit uppercase IV");
   });
 
-  test("rejects every segment when the #EXT-X-KEY carries a malformed explicit IV, driving the error threshold through the manifest parser", async () => {
+  test("rejects every segment when the #EXT-X-KEY carries a malformed explicit IV, driving the error threshold through the manifest parser", async (t) => {
 
     /* Parity guard for the raw-value capture. The extraction hands format judgment to parseExplicitIv, so a value that is not 32 hex digits must still reject rather
      * than decrypt with a wrong or truncated IV. We publish five keyed segments under a malformed IV; each fetch resolves the IV through the real parseVariantManifest
      * path, is rejected, and counts a failure, so the fifth consecutive rejection trips MAX_SEGMENT_FAILURES and fires onError - the same fallback signal the
-     * production proxy raises. No segment reaches the registry.
+     * production proxy raises. No segment reaches the registry. The rejection warning carries the segment's sequence, the channel and the IV text the manifest
+     * gave, and the first poll fetches the manifest's segments from its media sequence up, so the first rejection names the manifest's first segment.
      */
+    const rejectionLine = "Rejecting segment %d for %s: the manifest provided a malformed explicit IV (%s).";
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
@@ -485,6 +490,8 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
     assert.ok(stored, "registry entry survives the malformed-IV poll cycle");
     assert.equal(stored.hls.segments.size, 0, "no segment may be stored when the explicit IV fails to parse");
     assert.equal(proxy.getSegmentIndex(), 0, "the segment index stays at zero because every segment was rejected");
+    assert.deepEqual(warn.mock.calls.find((call) => call.arguments[0] === rejectionLine)?.arguments,
+      [ rejectionLine, 700, "stub-iv-malformed", "notavalidivvalue" ], "the first rejection names the segment's sequence, the channel and the IV text, in order");
   });
 
   test("uses the real IV attribute when a quoted URI value contains a decoy IV= substring", async () => {

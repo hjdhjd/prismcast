@@ -2076,7 +2076,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
       if(ivResult.status === "reject") {
 
-        LOG.warn("Rejecting segment for %s: the manifest provided a malformed explicit IV.", channelName, { ivHex, sequence });
+        LOG.warn("Rejecting segment %d for %s: the manifest provided a malformed explicit IV (%s).", sequence, channelName, ivHex ?? "none");
 
         return null;
       }

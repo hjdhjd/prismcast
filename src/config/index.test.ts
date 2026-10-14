@@ -316,16 +316,17 @@ describe("validateConfiguration", () => {
  */
 describe("initializeConfiguration - the boot's capture correction", () => {
 
-  const MODE_WARNING = "Native capture mode is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg capture is in use.";
-  const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize, so they are ignored.";
-  const BASELINE_WARNING = "The configured capture codecs omit the H.264 baseline, so it is restored.";
+  const MODE_WARNING = "The configured capture mode '%s' is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg is in use.";
+  const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.";
+  const BASELINE_WARNING = "The configured capture codecs (%s) omit the H.264 baseline, so it is restored and %s is in use.";
   const CAPTURE_WARNINGS = new Set<unknown>([ BASELINE_WARNING, MODE_WARNING, UNRECOGNIZED_WARNING ]);
-  const CORRECTION_LINE = "The configuration file write carries corrected capture values.";
+  const CORRECTION_LINE = "The configuration file is written with its capture values corrected (%s).";
   const CORRECTION_LINES = new Set<unknown>([CORRECTION_LINE]);
-  const DEVICE_ID_GENERATED = "An HDHomeRun DeviceID was generated.";
-  const DEVICE_ID_REPLACED = "The configured HDHomeRun DeviceID fails its checksum, so a valid one takes its place.";
+  const DEVICE_ID_GENERATED = "An HDHomeRun DeviceID was generated: %s.";
+  const DEVICE_ID_REPLACED = "The configured HDHomeRun DeviceID %s fails its checksum, so %s takes its place.";
   const DEVICE_ID_LINES = new Set<unknown>([ DEVICE_ID_GENERATED, DEVICE_ID_REPLACED ]);
-  const WRITE_FAILURE_LINE = "The corrected configuration could not be written, so the file keeps its stored values until the next write.";
+  const WRITE_FAILURE_LINE = "The corrected configuration could not be written (%s), so the file keeps its stored values until the next write.";
+  const WRITE_FAILURE_LINES = new Set<unknown>([WRITE_FAILURE_LINE]);
   const ORIGINAL_ENV = { ...process.env };
 
   let store: MemoryConfigStore = makeMemoryConfigStore();
@@ -376,7 +377,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     await initializeConfiguration(undefined, store);
 
     assert.equal(CONFIG.streaming.captureMode, "ffmpeg");
-    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ MODE_WARNING, { configured: "native", using: "ffmpeg" } ]]);
+    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ MODE_WARNING, "native" ]]);
     assert.equal(store.writes, 1, "the boot wrote the file once");
     assert.equal(store.file.streaming?.captureMode, undefined, "the held file stores no capture mode");
   });
@@ -389,7 +390,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     await initializeConfiguration(undefined, store);
 
     assert.deepEqual(CONFIG.streaming.captureCodecs, ["h264"]);
-    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ UNRECOGNIZED_WARNING, { configured: [ "h264", "av1" ], ignored: ["av1"], using: ["h264"] } ]]);
+    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ UNRECOGNIZED_WARNING, "av1", "h264" ]]);
     assert.equal(store.writes, 1, "the boot wrote the file once");
     assert.deepEqual(store.file.streaming?.captureCodecs, ["h264"], "the held file stores the list in effect, which differs from the default");
   });
@@ -402,7 +403,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     await initializeConfiguration(undefined, store);
 
     assert.deepEqual(CONFIG.streaming.captureCodecs, [ "h264", "hevc" ]);
-    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ BASELINE_WARNING, { configured: ["hevc"], using: [ "h264", "hevc" ] } ]]);
+    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ BASELINE_WARNING, "hevc", "h264, hevc" ]]);
     assert.equal(store.writes, 1, "the boot wrote the file once");
     assert.equal(store.file.streaming?.captureCodecs, undefined, "the held file stores no codec list, because the list in effect holds the default's members");
   });
@@ -421,7 +422,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
         return async (): Promise<void> => Promise.resolve();
       });
 
-      assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, { corrections: [{ configured: "native", kind: "mode", using: "ffmpeg" }] } ]],
+      assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, "mode" ]],
         "precondition: the write before the boot stored the correction and logged it");
       assert.deepEqual(store.file, { hdhr: { deviceId: SEEDED_DEVICE_ID } }, "precondition: the held file needs no further correction");
 
@@ -456,7 +457,21 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     await initializeConfiguration(undefined, store);
 
     assert.deepEqual(CONFIG.streaming.captureCodecs, [ "h264", "hevc" ]);
-    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ BASELINE_WARNING, { configured: ["hevc"], using: [ "h264", "hevc" ] } ]]);
+    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ BASELINE_WARNING, "hevc", "h264, hevc" ]]);
+    assert.equal(store.writes, 0, "a value the environment supplies is never written");
+  });
+
+  test("an empty codec list from the environment boots with the baseline alone, its warning naming the configured list as none, and no write", async (t) => {
+
+    // A list of separators alone parses to no codec at all, which the warning names as none rather than as an empty pair of parentheses.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    store.file = { hdhr: { deviceId: SEEDED_DEVICE_ID } };
+    process.env["CAPTURE_CODECS"] = ",";
+    await initializeConfiguration(undefined, store);
+
+    assert.deepEqual(CONFIG.streaming.captureCodecs, ["h264"]);
+    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ BASELINE_WARNING, "none", "h264" ]]);
     assert.equal(store.writes, 0, "a value the environment supplies is never written");
   });
 
@@ -473,7 +488,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     assert.equal(store.writes, 1, "the stored mode asks for one write");
     assert.equal(store.file.streaming?.captureMode, undefined, "the held file stores no capture mode");
     assert.equal(store.file.streaming?.captureCodecs, undefined, "the held file stores no codec list, because the environment's is never written");
-    assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, { corrections: [{ configured: "native", kind: "mode", using: "ffmpeg" }] } ]],
+    assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, "mode" ]],
       "the info line names the stored correction and nothing the environment supplied");
   });
 
@@ -509,7 +524,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     assert.notEqual(CONFIG.hdhr.deviceId, "10000000", "the stored id is replaced");
     assert.equal(store.writes, 1, "the boot wrote the file once");
     assert.equal(store.file.hdhr?.deviceId, CONFIG.hdhr.deviceId, "the held file carries the running DeviceID");
-    assert.deepEqual(callsNaming(warn.mock.calls, DEVICE_ID_LINES), [[ DEVICE_ID_REPLACED, { configured: "10000000", using: CONFIG.hdhr.deviceId.toUpperCase() } ]]);
+    assert.deepEqual(callsNaming(warn.mock.calls, DEVICE_ID_LINES), [[ DEVICE_ID_REPLACED, "10000000", CONFIG.hdhr.deviceId.toUpperCase() ]]);
   });
 
   test("a stored lower-case DeviceID that fails its checksum is logged upper-cased, as configured and as in use", async (t) => {
@@ -519,7 +534,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     store.file = { hdhr: { deviceId: "abcdef12" } };
     await initializeConfiguration(undefined, store);
 
-    assert.deepEqual(callsNaming(warn.mock.calls, DEVICE_ID_LINES), [[ DEVICE_ID_REPLACED, { configured: "ABCDEF12", using: CONFIG.hdhr.deviceId.toUpperCase() } ]]);
+    assert.deepEqual(callsNaming(warn.mock.calls, DEVICE_ID_LINES), [[ DEVICE_ID_REPLACED, "ABCDEF12", CONFIG.hdhr.deviceId.toUpperCase() ]]);
   });
 
   test("a file with no hdhr category boots with a generated DeviceID, one write storing it, and the info line once", async (t) => {
@@ -531,7 +546,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     assert.ok(validateDeviceId(CONFIG.hdhr.deviceId), "the generated DeviceID passes its checksum");
     assert.equal(store.writes, 1, "the boot wrote the file once");
     assert.equal(store.file.hdhr?.deviceId, CONFIG.hdhr.deviceId, "the held file carries the running DeviceID");
-    assert.deepEqual(callsNaming(info.mock.calls, DEVICE_ID_LINES), [[ DEVICE_ID_GENERATED, { deviceId: CONFIG.hdhr.deviceId.toUpperCase() } ]]);
+    assert.deepEqual(callsNaming(info.mock.calls, DEVICE_ID_LINES), [[ DEVICE_ID_GENERATED, CONFIG.hdhr.deviceId.toUpperCase() ]]);
   });
 
   test("a stored DeviceID that passes its checksum boots with no write and no DeviceID line", async (t) => {
@@ -649,7 +664,10 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     assert.equal(store.writes, 0, "the store refused the write");
     assert.equal(store.file.hdhr, undefined, "the held file keeps nothing of the refused write");
     assert.ok(validateDeviceId(CONFIG.hdhr.deviceId), "the generated DeviceID keeps running");
-    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === WRITE_FAILURE_LINE).length, 1, "the could-not-be-written line, once");
+
+    // The line carries the store's error through formatError, which drops its closing period so the sentence around it supplies the punctuation.
+    assert.deepEqual(callsNaming(warn.mock.calls, WRITE_FAILURE_LINES), [[ WRITE_FAILURE_LINE, "The configuration file /memory/config.json could not be written" ]],
+      "the could-not-be-written line, once, carrying the store's error");
   });
 
   test("HDHR_ENABLED turning the emulation on over a file that turns it off generates a DeviceID, written once", async (t) => {
@@ -695,7 +713,7 @@ describe("initializeConfiguration - the HTTP log level correction", () => {
 
   test("an HTTP log level from the environment the server does not recognize boots as all, with one warning", async (t) => {
 
-    const LEVEL_WARNING = "The configured HTTP log level is not one the server recognizes, so every request is logged.";
+    const LEVEL_WARNING = "The configured HTTP log level '%s' is not one the server recognizes, so every request is logged.";
     const originalLevel = process.env["HTTP_LOG_LEVEL"];
     const warn = t.mock.method(LOG, "warn", () => undefined);
 
@@ -718,7 +736,7 @@ describe("initializeConfiguration - the HTTP log level correction", () => {
 
     assert.equal(CONFIG.logging.httpLogLevel, "all");
     assert.deepEqual(warn.mock.calls.filter((call) => call.arguments[0] === LEVEL_WARNING).map((call) => [...call.arguments]),
-      [[ LEVEL_WARNING, { configured: "verbose", using: "all" } ]]);
+      [[ LEVEL_WARNING, "verbose" ]]);
   });
 });
 

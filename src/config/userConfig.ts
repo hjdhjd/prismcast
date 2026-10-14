@@ -1232,7 +1232,7 @@ export function normalizeStoredConfig(data: UserConfig): UserConfig {
     return filterDefaults(data);
   }
 
-  LOG.info("The configuration file write carries corrected capture values.", { corrections });
+  LOG.info("The configuration file is written with its capture values corrected (%s).", corrections.map((correction) => correction.kind).join(", "));
 
   return filterDefaults({ ...data, streaming: { ...data.streaming, ...values } });
 }

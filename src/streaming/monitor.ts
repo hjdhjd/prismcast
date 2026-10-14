@@ -1887,8 +1887,8 @@ export function monitorPlaybackHealth(
     // (RESOLUTION_DEGRADED_COUNT_THRESHOLD consecutive readings) to let transient ABR dips self-heal.
     if((resolutionState.consecutiveDegradedReadings >= RESOLUTION_DEGRADED_COUNT_THRESHOLD) && (resolutionState.recoveryAttempt === 0)) {
 
-      LOG.warn("Video resolution has been degraded, so recovery will be attempted.", { degradedSeconds: degradedSeconds(), method: RECOVERY_METHODS.pageNavigation,
-        peak: formatResolution(peak.width, peak.height), resolution: formatResolution(state.videoWidth, state.videoHeight) });
+      LOG.warn("Video resolution has been degraded to %s from its peak of %s for %d seconds, so recovery will be attempted by %s.",
+        formatResolution(state.videoWidth, state.videoHeight), formatResolution(peak.width, peak.height), degradedSeconds(), RECOVERY_METHODS.pageNavigation);
 
       beginDisruption();
 
@@ -1956,8 +1956,8 @@ export function monitorPlaybackHealth(
 
       if(canReplaceTab()) {
 
-        LOG.warn("Video resolution is still degraded, so recovery will be attempted again.", { degradedSeconds: degradedSeconds(),
-          method: RECOVERY_METHODS.tabReplacement, resolution: formatResolution(state.videoWidth, state.videoHeight) });
+        LOG.warn("Video resolution is still degraded at %s after %d seconds, so recovery will be attempted again by %s.",
+          formatResolution(state.videoWidth, state.videoHeight), degradedSeconds(), RECOVERY_METHODS.tabReplacement);
 
         await executeTabReplacement("resolution degraded");
 

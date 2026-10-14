@@ -717,7 +717,7 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
 
             warnedInvalidSelectors.add(profile.dismissSelector);
 
-            LOG.warn("The configured dismiss selector is not a valid CSS selector and will be ignored.", { selector: profile.dismissSelector });
+            LOG.warn("The configured dismiss selector '%s' is not a valid CSS selector and will be ignored.", profile.dismissSelector);
           }
 
           break;

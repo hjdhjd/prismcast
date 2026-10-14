@@ -642,7 +642,8 @@ describe("startOverlayHandling", () => {
     assert.equal(firstDismissProbes.length, 1, "the malformed selector is probed once, then disabled - not re-probed on the second tick");
     assert.ok(first.stub.evaluateArgs.filter(isGateProbe).length >= 2, "the poll survived the malformed selector and ran a subsequent tick");
     assert.equal(warn.mock.calls.length, 1, "the malformed selector warns exactly once");
-    assert.match(String(warn.mock.calls[0]?.arguments[0]), /not a valid CSS selector/);
+    assert.deepEqual(warn.mock.calls[0]?.arguments, [ "The configured dismiss selector '%s' is not a valid CSS selector and will be ignored.", badSelector ],
+      "the warning names the configured selector it disabled");
 
     // A second poll instance with the SAME selector re-disables silently: the process-wide warned set already holds it, so no second warning is emitted.
     const secondController = new AbortController();

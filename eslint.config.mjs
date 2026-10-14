@@ -27,6 +27,13 @@ import path from "node:path";
  *   and an assignment, an update or a delete on a member chain rooted at CONFIG are each a write that goes around those operations. The test, helper, and
  *   client-script files are exempt by path, the same list the clock-port rule reads, because a test seeds a file through the store directly.
  *
+ * - log-format-arguments: a non-debug log line is one sentence with its values in its prose, so every argument an info, warn or error call hands the project
+ *   logger after its message is consumed by a format specifier in that message, and the count of those specifiers equals the count of those arguments. An
+ *   argument no specifier consumes renders outside the sentence, and a specifier with no argument renders as itself. The rule is syntactic: it reads a message
+ *   that is a string literal or a + concatenation of literals and leaves a message of any other shape alone, because the configuration runs no type information
+ *   and the call's own text states the convention exactly. It reads LOG and the names a logger is held under (streamLog, log and logger), and never a debug
+ *   call, because debug lines are fragments by convention.
+ *
  * Every project-local rule is exported (named) so unit tests under src/ can import it and exercise the rule logic via ESLint's RuleTester. The default
  * export of this file is the full flat config; the named `rules` export is just the rule definitions, decoupled from homebridge-plugin-utils for
  * testability.
@@ -321,6 +328,77 @@ export const rules = {
       type: "problem"
     }
   },
+  "log-format-arguments": {
+
+    create(context) {
+
+      const levels = new Set([ "error", "info", "warn" ]);
+      const receivers = new Set([ "LOG", "log", "logger", "streamLog" ]);
+
+      // The text of a message built from string literals alone, joined across its + concatenations, or null for a message of any other shape, whose specifiers
+      // cannot be read from the call.
+      const literalText = (node) => {
+
+        if((node.type === "Literal") && (typeof node.value === "string")) {
+
+          return node.value;
+        }
+
+        if((node.type !== "BinaryExpression") || (node.operator !== "+")) {
+
+          return null;
+        }
+
+        const left = literalText(node.left);
+        const right = literalText(node.right);
+
+        return ((left === null) || (right === null)) ? null : left + right;
+      };
+
+      return {
+
+        CallExpression(node) {
+
+          const callee = node.callee;
+
+          if((callee.type !== "MemberExpression") || callee.computed || (callee.object.type !== "Identifier") || !receivers.has(callee.object.name) ||
+            (callee.property.type !== "Identifier") || !levels.has(callee.property.name) || (node.arguments.length === 0)) {
+
+            return;
+          }
+
+          const message = literalText(node.arguments[0]);
+
+          if(message === null) {
+
+            return;
+          }
+
+          // An escaped percent renders as one literal percent sign and consumes no argument, so every escape is removed before the specifiers are counted, and
+          // "%%s" reads as a percent sign and an "s".
+          const specifiers = message.replaceAll("%%", "").match(/%[sdifjoOc]/g)?.length ?? 0;
+
+          if(specifiers !== (node.arguments.length - 1)) {
+
+            context.report({ messageId: "specifierCount", node });
+          }
+        }
+      };
+    },
+    meta: {
+
+      docs: {
+
+        description: "A non-debug log line is one sentence with its values in its prose, so every argument after the message is consumed by a format specifier."
+      },
+      messages: {
+
+        specifierCount: "A non-debug log call's arguments are each consumed by a specifier in its message; values belong in the sentence."
+      },
+      schema: [],
+      type: "problem"
+    }
+  },
   "no-helpers-in-types": {
 
     create(context) {
@@ -401,7 +479,7 @@ export const rules = {
 const prismcastPlugin = { rules };
 
 // The files the Node-runtime rules skip: the test suites and their helpers, the testing infrastructure, and the landing page's content and client scripts,
-// which carry code the browser runs. The clock-port and config-write-entry blocks read this one list.
+// which carry code the browser runs. The clock-port, config-write-entry and log-format-arguments blocks read this one list.
 const nodeRuntimeIgnores = [ "src/**/*.helpers.ts", "src/**/*.test.ts", "src/routes/root/content.ts", "src/routes/root/scripts/**/*.ts", "src/testing/**/*.ts",
   "src/testing.helpers.ts" ];
 
@@ -420,7 +498,8 @@ export default hbPluginUtils({
    * package starts the capture extension's WebSocket server and the adapter is what holds that start until Chrome launches. The block scoped to the src
    * TypeScript sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server code goes through the Clock port.
    * The block with the same scope and the same ignore list enforces the config-write-entry rule, so every configuration write in server code goes through
-   * config/index.ts.
+   * config/index.ts. The block with the same scope and the same ignore list enforces the log-format-arguments rule, so every non-debug log line in server code
+   * carries its values in its sentence.
    */
   extraConfigs: [
     {
@@ -492,6 +571,16 @@ export default hbPluginUtils({
       rules: {
 
         "prismcast/config-write-entry": "error"
+      }
+    },
+    {
+
+      files: ["src/**/*.ts"],
+      ignores: nodeRuntimeIgnores,
+      plugins: { prismcast: prismcastPlugin },
+      rules: {
+
+        "prismcast/log-format-arguments": "error"
       }
     }
   ],

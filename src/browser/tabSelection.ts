@@ -451,8 +451,8 @@ async function hold<T>(page: Page, body: (tab: SelectedTab) => Promise<T>, conte
 
         focusReported = true;
 
-        LOG.warn("Another browser window held the focus while a tab was selected for capture, so PrismCast brought its own window forward.",
-          { focusedTab: focused.url ?? null });
+        LOG.warn("Another browser window held the focus while a tab was selected for capture, so PrismCast brought its own window forward; the focused tab was %s.",
+          focused.url ?? "not reported");
       }
 
       await extension.evaluate((target: number) => chrome.windows.update(target, { focused: true }), windowId);
@@ -513,7 +513,7 @@ async function hold<T>(page: Page, body: (tab: SelectedTab) => Promise<T>, conte
           throw error;
         }
 
-        LOG.warn("A tab selection was held past its ceiling, so the selection was returned while the operation that took it continues.", { ceilingMs });
+        LOG.warn("A tab selection was held past its %dms ceiling, so the selection was returned while the operation that took it continues.", ceilingMs);
 
         /* The body keeps running detached and its result still reaches the caller...what ends here is the hold, so the next capture start or fullscreen request
          * is not queued behind work this module cannot bound. The promise is returned unawaited on purpose: awaiting it here would put the wait INSIDE the try,
@@ -656,7 +656,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
 
     if(retriesSpent) {
 
-      LOG.warn("A tab could not be opened in PrismCast's own browser window, so Chrome chose the window for it.", { reason });
+      LOG.warn("A tab could not be opened in PrismCast's own browser window, so Chrome chose the window for it.");
     } else {
 
       LOG.debug("browser:lifecycle", "A tab was created without the shared window's opener anchor: %s.", reason);

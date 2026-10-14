@@ -19,7 +19,7 @@ import { formatError } from "./errors.ts";
  */
 export function handleRequestError(error: unknown, req: Request, res: Response, next: NextFunction): void {
 
-  LOG.error("A request failed with an unhandled error.", { error: formatError(error), method: req.method, url: req.originalUrl });
+  LOG.error("A %s request to %s failed with an unhandled error: %s.", req.method, req.originalUrl, formatError(error));
 
   if(res.headersSent) {
 

@@ -135,8 +135,8 @@ export async function initializeConfiguration(cliOverrides?: CliOverrides, io: C
     LOG.warn("The configuration file could not be read, so the configuration starts from the defaults and saves are refused until it can be.");
   } else if(result.parseError) {
 
-    LOG.warn("The configuration file is not valid JSON and has no usable backup, so the configuration starts from the defaults and saves are refused until it is.",
-      { reason: result.parseErrorMessage });
+    LOG.warn("The configuration file is not valid JSON (%s) and has no usable backup, so the configuration starts from the defaults and saves are refused until it is.",
+      result.parseErrorMessage ?? "no detail from the parser");
   }
 
   // Capture whether a higher-priority debug source (PRISMCAST_DEBUG / --debug) already owns the active filter before we apply the persisted config filter, so a
@@ -194,7 +194,7 @@ export async function initializeConfiguration(cliOverrides?: CliOverrides, io: C
     } catch(error) {
 
       // The running configuration keeps a corrected DeviceID, and the next settings save writes it onto the file.
-      LOG.warn("The corrected configuration could not be written, so the file keeps its stored values until the next write.", { error: formatError(error) });
+      LOG.warn("The corrected configuration could not be written (%s), so the file keeps its stored values until the next write.", formatError(error));
     }
   }
 
@@ -371,8 +371,8 @@ export async function writeProcessFields(
 
     const values = fields(structuredClone(CONFIG));
 
-    LOG.warn("The configuration file refused a process write, so the new value applies to the running configuration alone.",
-      { error: formatError(error), paths: Object.keys(values) });
+    LOG.warn("The configuration file refused a process write of %s (%s), so the new value applies to the running configuration alone.",
+      Object.keys(values).join(", "), formatError(error));
 
     await commitProcessFields(values);
 
@@ -403,8 +403,7 @@ async function commitProcessFields(values: ProcessFieldValues): Promise<void> {
 
   for(const refusal of dispatch.rejected) {
 
-    LOG.warn("A configuration handler refused a value the process owns, so the running configuration keeps it regardless.",
-      { path: refusal.change.path, reason: refusal.reason });
+    LOG.warn("A configuration handler refused %s (%s), so the running configuration keeps the value regardless.", refusal.change.path, refusal.reason);
   }
 
   // Each value is cloned so CONFIG never shares an array with the loaded snapshot or with the file the store wrote.
@@ -618,7 +617,8 @@ function logConfigurationCorrection(correction: ConfigurationCorrection): void {
 
     case "baseline": {
 
-      LOG.warn("The configured capture codecs omit the H.264 baseline, so it is restored.", { configured: correction.configured, using: correction.using });
+      LOG.warn("The configured capture codecs (%s) omit the H.264 baseline, so it is restored and %s is in use.",
+        (correction.configured.length > 0) ? correction.configured.join(", ") : "none", correction.using.join(", "));
 
       break;
     }
@@ -629,11 +629,11 @@ function logConfigurationCorrection(correction: ConfigurationCorrection): void {
       // it is not announced.
       if(correction.configured !== "") {
 
-        LOG.warn("The configured HDHomeRun DeviceID fails its checksum, so a valid one takes its place.",
-          { configured: correction.configured.toUpperCase(), using: correction.using.toUpperCase() });
+        LOG.warn("The configured HDHomeRun DeviceID %s fails its checksum, so %s takes its place.",
+          correction.configured.toUpperCase(), correction.using.toUpperCase());
       } else if(correction.generated) {
 
-        LOG.info("An HDHomeRun DeviceID was generated.", { deviceId: correction.using.toUpperCase() });
+        LOG.info("An HDHomeRun DeviceID was generated: %s.", correction.using.toUpperCase());
       }
 
       break;
@@ -641,40 +641,38 @@ function logConfigurationCorrection(correction: ConfigurationCorrection): void {
 
     case "frameRate": {
 
-      LOG.warn("The configured frame rate is outside the supported range, so the nearer bound is in use.",
-        { applied: correction.applied, configured: correction.configured, max: correction.max, min: correction.min });
+      LOG.warn("The configured frame rate of %d is outside the supported range of %d to %d, so %d is in use.",
+        correction.configured, correction.min, correction.max, correction.applied);
 
       break;
     }
 
     case "httpLogLevel": {
 
-      LOG.warn("The configured HTTP log level is not one the server recognizes, so every request is logged.",
-        { configured: correction.configured, using: correction.using });
+      LOG.warn("The configured HTTP log level '%s' is not one the server recognizes, so every request is logged.", correction.configured);
 
       break;
     }
 
     case "mode": {
 
-      LOG.warn("Native capture mode is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg capture is in use.",
-        { configured: correction.configured, using: correction.using });
+      LOG.warn("The configured capture mode '%s' is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg is in use.", correction.configured);
 
       break;
     }
 
     case "qualityPreset": {
 
-      LOG.warn("The configured quality preset is not one the server recognizes, so the default preset is in use.",
-        { configured: correction.configured, using: correction.using });
+      LOG.warn("The configured quality preset '%s' is not one the server recognizes, so the default preset '%s' is in use.",
+        correction.configured, correction.using);
 
       break;
     }
 
     case "unrecognizedCodecs": {
 
-      LOG.warn("The configured capture codecs include identifiers the server does not recognize, so they are ignored.",
-        { configured: correction.configured, ignored: correction.ignored, using: correction.using });
+      LOG.warn("The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.",
+        correction.ignored.join(", "), correction.using.join(", "));
 
       break;
     }
@@ -735,7 +733,8 @@ function logReconcileOutcome(result: ApplyResult): void {
     return;
   }
 
-  LOG.info("Configuration saved and reconciled with the running process.", counts);
+  LOG.info("Configuration saved and reconciled with the running process: %d applied, %d deferred, %d for the next stream, %d rejected.",
+    counts.applied, counts.deferred, counts.nextStream, counts.rejected);
 }
 
 /**

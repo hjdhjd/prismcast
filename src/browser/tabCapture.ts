@@ -500,15 +500,15 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
 
     /* Chrome's refusal earns a line of its own, because the state it was read under is recoverable nowhere else: the window's reported state and the tab the
      * start was aimed at were gathered inside the hold, while that tab was still the selected one, and by the time this rejection reaches any other layer the
-     * selection is back where the user left it. A refusal that arrives without that state is one no selection was live for, so its fields are simply absent.
-     * The line reports and nothing more - the acquisition draws no conclusion about the browser from a single refusal.
+     * selection is back where the user left it. A refusal that arrives without that state is one no selection was live for, so the line names the state it
+     * lacks as unreported. The line reports and nothing more - the acquisition draws no conclusion about the browser from a single refusal.
      */
     if(formatError(error).includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE)) {
 
       const diagnostics = (error instanceof CaptureStartRefusedError) ? error.diagnostics : { activeTab: null, windowState: null };
 
-      LOG.warn("Chrome refused to start the tab capture.",
-        { activeTab: diagnostics.activeTab, elapsedMs: acquisitionElapsed(), windowState: diagnostics.windowState });
+      LOG.warn("Chrome refused to start the tab capture after %dms, with the window %s and the active tab %s.",
+        acquisitionElapsed(), diagnostics.windowState ?? "in an unreported state", diagnostics.activeTab ?? "unreported");
     }
 
     // The failure is already an Error: acquireOnce normalizes every rejection at the one boundary where a page-side value enters, so it travels unchanged.

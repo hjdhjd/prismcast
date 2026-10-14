@@ -153,9 +153,10 @@ describe("initializeConfiguration: invalid quality preset reset", () => {
       return (typeof arg === "string") && arg.startsWith("The configured quality preset");
     });
 
-    assert.deepEqual(warnings.map((call) => call.arguments), [[ "The configured quality preset is not one the server recognizes, so the default preset is in use.",
-      { configured: "nonexistent-preset-xyz", using: DEFAULTS.streaming.qualityPreset } ]],
-    "exactly one warning fired for the invalid preset, naming the configured and default presets");
+    assert.deepEqual(warnings.map((call) => call.arguments),
+      [[ "The configured quality preset '%s' is not one the server recognizes, so the default preset '%s' is in use.", "nonexistent-preset-xyz",
+        DEFAULTS.streaming.qualityPreset ]],
+      "exactly one warning fired for the invalid preset, naming the configured and default presets");
   });
 });
 
@@ -181,7 +182,7 @@ describe("initializeConfiguration: out-of-range frame rate clamp", () => {
   /**
    * Persists a frame rate to config.json, loads the configuration through initializeConfiguration, and collects the frame-rate warnings the load emitted.
    * @param frameRate - The frame rate to persist.
-   * @returns The arguments of each frame-rate warning, its sentence and then its context object, in call order.
+   * @returns The arguments of each frame-rate warning, its sentence and then the values it places, in call order.
    */
   async function loadFrameRate(frameRate: number): Promise<unknown[][]> {
 
@@ -201,8 +202,8 @@ describe("initializeConfiguration: out-of-range frame rate clamp", () => {
     const warnings = await loadFrameRate(24);
 
     assert.equal(CONFIG.streaming.frameRate, setting.min, "a rate below the floor is clamped up to it");
-    assert.deepEqual(warnings, [[ "The configured frame rate is outside the supported range, so the nearer bound is in use.",
-      { applied: setting.min, configured: 24, max: setting.max, min: setting.min } ]],
+    assert.deepEqual(warnings, [[ "The configured frame rate of %d is outside the supported range of %d to %d, so %d is in use.",
+      24, setting.min, setting.max, setting.min ]],
     "exactly one warning fired, naming the configured rate, the range, and the rate applied");
   });
 
@@ -213,8 +214,8 @@ describe("initializeConfiguration: out-of-range frame rate clamp", () => {
     const warnings = await loadFrameRate(120);
 
     assert.equal(CONFIG.streaming.frameRate, setting.max, "a rate above the ceiling is clamped down to it");
-    assert.deepEqual(warnings, [[ "The configured frame rate is outside the supported range, so the nearer bound is in use.",
-      { applied: setting.max, configured: 120, max: setting.max, min: setting.min } ]],
+    assert.deepEqual(warnings, [[ "The configured frame rate of %d is outside the supported range of %d to %d, so %d is in use.",
+      120, setting.min, setting.max, setting.max ]],
     "exactly one warning fired, naming the configured rate, the range, and the rate applied");
   });
 

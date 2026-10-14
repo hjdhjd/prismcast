@@ -601,16 +601,16 @@ export function setupDebugEndpoint(app: Express): void {
 
       for(const rejection of outcome.apply.rejected) {
 
-        LOG.warn("A configuration handler refused a change in the debug filter save.", { path: rejection.change.path, reason: rejection.reason });
+        LOG.warn("A configuration handler refused %s in the debug filter save (%s).", rejection.change.path, rejection.reason);
       }
     } catch(error) {
 
       if((error instanceof FileStoreRefusalError) || (error instanceof ConfigurationRejectedError)) {
 
-        LOG.warn("The debug filter is applied but was not persisted.", { error: formatError(error) });
+        LOG.warn("The debug filter is applied but was not persisted: %s.", formatError(error));
       } else {
 
-        LOG.error("The debug filter is applied but was not persisted.", { error: formatError(error) });
+        LOG.error("The debug filter is applied but was not persisted: %s.", formatError(error));
       }
     }
 

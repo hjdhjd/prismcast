@@ -370,8 +370,8 @@ describe("startBootServices", () => {
     await closeMainServer();
 
     assert.deepEqual(error.mock.calls.map((call) => call.arguments),
-      [[ "The HTTP server reported an error while closing during shutdown.", { error: "The close failed" } ]],
-      "the close's error was logged at error level with the error in the context object");
+      [[ "The HTTP server reported an error while closing during shutdown: %s.", "The close failed" ]],
+      "the close's error was logged at error level with the error in the sentence");
   });
 
   test("a close that never reports lets the shutdown continue once its bound lapses on the clock the close step is handed", async (t) => {
@@ -401,7 +401,7 @@ describe("startBootServices", () => {
     await settle();
 
     assert.equal(closed, true, "the close step resolved once its bound lapsed, with no real time spent");
-    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ["The HTTP server did not close within its bound, so the shutdown continues."],
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ["The HTTP server did not close within %dms, so the shutdown continues."],
       "the lapse was logged once at warn level");
 
     await closing;
@@ -473,8 +473,8 @@ describe("startBootServices", () => {
     await startBootServices(boot.deps);
     await assert.doesNotReject(closeMainServer(), "a throwing close never rejects the close step, so the shutdown reaches its exit");
 
-    assert.deepEqual(error.mock.calls.map((call) => call.arguments), [[ "The HTTP server could not be closed during shutdown.", { error: "The close threw" } ]],
-      "the throw was logged at error level with the error in the context object");
+    assert.deepEqual(error.mock.calls.map((call) => call.arguments), [[ "The HTTP server could not be closed during shutdown: %s.", "The close threw" ]],
+      "the throw was logged at error level with the error in the sentence");
   });
 });
 
@@ -504,8 +504,8 @@ describe("handleStartupFailure", () => {
 
     handleStartupFailure(new Error("The boot failed."), { exit, isGracefulShutdown: () => false });
 
-    assert.deepEqual(error.mock.calls.map((call) => call.arguments), [[ "Fatal startup error occurred.", { error: "The boot failed" } ]],
-      "the fatal error was logged at error level with the error in the context object");
+    assert.deepEqual(error.mock.calls.map((call) => call.arguments), [[ "PrismCast could not start: %s.", "The boot failed" ]],
+      "the fatal error was logged at error level with the error in the sentence");
     assert.deepEqual(exit.mock.calls.map((call) => call.arguments), [[1]], "the process exited once with a failure code");
   });
 
