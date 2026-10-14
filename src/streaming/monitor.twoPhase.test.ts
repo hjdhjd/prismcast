@@ -318,13 +318,16 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     let replacements = 0;
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tiny-grace-1", streamInfo(9301, clock),
-      (): void => { /* The breaker is not what this row reads. */ }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tiny-grace-1", streamInfo(9301, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
 
         return null;
-      }, makeDivergentDeps(clock));
+      }
+    }, makeDivergentDeps(clock));
 
     // Drive one tick at a time until the undersized-segment count crosses its threshold, so the window opens at an instant this row knows.
     const episodes = (): number => countMessages(messages, "Detected");
@@ -380,13 +383,16 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     let replacements = 0;
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-grace-1", streamInfo(9302, clock),
-      (): void => { /* The breaker is not what this row reads. */ }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-grace-1", streamInfo(9302, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
 
         return null;
-      }, makeDivergentDeps(clock));
+      }
+    }, makeDivergentDeps(clock));
 
     const episodes = (): number => countMessages(messages, "Tab unresponsive - recovering via");
 
@@ -445,8 +451,10 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
       syncWindowVisibility: async (): Promise<void> => { syncs++; }
     };
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-marked-1", streamInfo(9303, clock),
-      (): void => { breaks++; }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-marked-1", streamInfo(9303, clock), {
+
+      onCircuitBreak: (): void => { breaks++; },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
 
@@ -456,7 +464,8 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
         impairment = { reason: "Could not start video source", since: clock.now() };
 
         return null;
-      }, markableDeps);
+      }
+    }, markableDeps);
 
     // Three unanswered reads take the tab past its timeout streak and fire the first replacement.
     await driveTimeoutStrike(clock, true);
@@ -546,13 +555,16 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     let replacements = 0;
     let breaks = 0;
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tiny-marked-1", streamInfo(9320, clock),
-      (): void => { breaks++; }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tiny-marked-1", streamInfo(9320, clock), {
+
+      onCircuitBreak: (): void => { breaks++; },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
 
         return null;
-      }, makeMarkedDeps(clock));
+      }
+    }, makeMarkedDeps(clock));
 
     // Drive one tick at a time until the stream terminates, so nothing but the trigger's own firing decides which tick the assertions read.
     const terminations = (): number => countMessages(messages, TERMINATION_LINE);
@@ -593,13 +605,16 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     let replacements = 0;
     let breaks = 0;
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-marked-1", streamInfo(9321, clock),
-      (): void => { breaks++; }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-marked-1", streamInfo(9321, clock), {
+
+      onCircuitBreak: (): void => { breaks++; },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
 
         return null;
-      }, makeMarkedDeps(clock));
+      }
+    }, makeMarkedDeps(clock));
 
     const terminations = (): number => countMessages(messages, TERMINATION_LINE);
 
@@ -638,13 +653,16 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     let replacements = 0;
     let breaks = 0;
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-able-1", streamInfo(9322, clock),
-      (): void => { breaks++; }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-able-1", streamInfo(9322, clock), {
+
+      onCircuitBreak: (): void => { breaks++; },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
 
         return null;
-      }, makeDivergentDeps(clock));
+      }
+    }, makeDivergentDeps(clock));
 
     for(let tick = 0; (tick < 80) && (replacements === 0); tick++) {
 
@@ -679,8 +697,11 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     const controlEntryId = entry.id;
     const controlPage = makeFakePage({ clock });
     const controlHandle = monitorPlaybackHealth(controlPage.page, controlPage.page, makeProfile(), "https://two-phase.test/watch", "resumed-control-1",
-      streamInfo(9323, clock), (): void => { /* The control counts ticks and nothing else. */ },
-      async (): Promise<Nullable<TabReplacementResult>> => null, makeMarkedDeps(clock));
+      streamInfo(9323, clock), {
+
+        onCircuitBreak: (): void => { /* The control counts ticks and nothing else. */ },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeMarkedDeps(clock));
 
     const terminations = (): number => countMessages(messages, TERMINATION_LINE);
 
@@ -706,13 +727,16 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     let replacements = 0;
     let breaks = 0;
 
-    const subjectHandle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "resumed-subject-1", streamInfo(9324, clock),
-      (): void => { breaks++; }, async (): Promise<Nullable<TabReplacementResult>> => {
+    const subjectHandle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "resumed-subject-1", streamInfo(9324, clock), {
+
+      onCircuitBreak: (): void => { breaks++; },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
 
         return null;
-      }, makeMarkedDeps(clock));
+      }
+    }, makeMarkedDeps(clock));
 
     handle = subjectHandle;
 
@@ -799,8 +823,11 @@ describe("monitorPlaybackHealth: the undersized-segment floor follows the stream
     const fake = makeFakePage({ clock });
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "floor-rate-" + String(options.streamId),
-      streamInfo(options.streamId, clock, options.settings), (): void => { /* The breaker is not what these rows read. */ },
-      async (): Promise<Nullable<TabReplacementResult>> => null, makeDivergentDeps(clock));
+      streamInfo(options.streamId, clock, options.settings), {
+
+        onCircuitBreak: (): void => { /* The breaker is not what these rows read. */ },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeDivergentDeps(clock));
 
     // A few healthy ticks, each producing another segment of the same size.
     await driveHealthyTicks(clock, fake, 5);
@@ -893,7 +920,10 @@ describe("monitorPlaybackHealth: the tick follows the stream's interval", () => 
     try {
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile({ staticCapture: true }), "https://two-phase.test/watch", "tick-interval-1",
-        streamInfo(9333, clock, settings), (): void => { /* The breaker is not what this row reads. */ }, undefined, makeDivergentDeps(clock));
+        streamInfo(9333, clock, settings), {
+
+          onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ }
+        }, makeDivergentDeps(clock));
 
       clock.advance(2000);
       await settle();
@@ -937,14 +967,17 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
       }
     };
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-success-1", streamInfo(9310, clock),
-      (): void => { /* The breaker is not reached on this arm. */ }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-success-1", streamInfo(9310, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker is not reached on this arm. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         // Stands in for the real handler's swap: it installs the capture pipeline on the entry and hands back the new page.
         entry.identity = { ...makePendingCaptureIdentity(), captureSession: swapped };
 
         return { context: fake.page, page: fake.page };
-      }, deps);
+      }
+    }, deps);
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
@@ -974,8 +1007,11 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-failed-1", streamInfo(9311, clock),
-      (): void => { /* The breaker does not trip on a single failure. */ }, async (): Promise<Nullable<TabReplacementResult>> => null, makeDivergentDeps(clock));
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-failed-1", streamInfo(9311, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+    }, makeDivergentDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
@@ -1013,8 +1049,11 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     const fake = makeFakePage({ clock });
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-deferred-1", streamInfo(9312, clock),
-      (): void => { /* The breaker does not trip on a single failure. */ }, async (): Promise<Nullable<TabReplacementResult>> => null, makeDivergentDeps(clock));
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-deferred-1", streamInfo(9312, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+    }, makeDivergentDeps(clock));
 
     /* The staleness ladder needs a lapsed reload attempt before it escalates, and the entry carries no probe identity, so the reload declines and leaves the
      * attempt counted - which is exactly the "the reload did not work" signal the classifier escalates on.
@@ -1065,13 +1104,16 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     let attempts = 0;
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-fastpath-grace-1", streamInfo(9315, clock),
-      (): void => { /* The breaker does not trip on a single failure. */ }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-fastpath-grace-1", streamInfo(9315, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         attempts++;
 
         return null;
-      }, makeDivergentDeps(clock));
+      }
+    }, makeDivergentDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
@@ -1107,8 +1149,11 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     let breaks = 0;
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "exhaustion-open-page-1", streamInfo(9316, clock),
-      (): void => { breaks++; }, async (): Promise<Nullable<TabReplacementResult>> => null, makeDivergentDeps(clock));
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "exhaustion-open-page-1", streamInfo(9316, clock), {
+
+      onCircuitBreak: (): void => { breaks++; },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+    }, makeDivergentDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
@@ -1138,14 +1183,17 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     const fake = makeFakePage({ clock });
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-stopped-1", streamInfo(9313, clock),
-      (): void => { /* The breaker is not what ends this stream. */ }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-stopped-1", streamInfo(9313, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker is not what ends this stream. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         // The stream terminates while the replacement is in flight, which stops the monitor.
         handle?.dispose();
 
         return null;
-      }, makeDivergentDeps(clock));
+      }
+    }, makeDivergentDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
@@ -1168,14 +1216,17 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     let breaks = 0;
 
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-terminated-1", streamInfo(9314, clock),
-      (): void => { breaks++; }, async (): Promise<Nullable<TabReplacementResult>> => {
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-terminated-1", streamInfo(9314, clock), {
+
+      onCircuitBreak: (): void => { breaks++; },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         // The page the stream was running on is gone by the time the attempt exhausts.
         fake.setClosed(true);
 
         return null;
-      }, makeDivergentDeps(clock));
+      }
+    }, makeDivergentDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 

@@ -3,6 +3,7 @@
  * hls.ts: HLS streaming request handlers for PrismCast.
  */
 import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
+import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
 import type { HLSState, SetupFailureStatus, StreamRegistryEntry } from "./registry.ts";
 import { LOG, formatError, formatResolution, formatResolutionLabel, runWithStreamContext, startTimer } from "../utils/index.ts";
 import type { Nullable, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
@@ -12,7 +13,8 @@ import { StreamSetupError, createPageWithCapture, generateStreamId, reestablishC
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
   makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
-import { choosePrerollVariant, drainPrerollEncodes, generatePrerollPlaylist, getPrerollSegmentCount, hasAnyPrerollVariant, prerollKeyFor } from "./preroll.ts";
+import { choosePrerollVariant, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, getPrerollSegmentCount, hasAnyPrerollVariant,
+  prerollKeyFor } from "./preroll.ts";
 import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
 import { emitCurrentSystemStatus, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
@@ -22,7 +24,7 @@ import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment,
 import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
 import { getResolvedChannel, getServiceTagForChannel, isChannelAvailableByService, resolveChannelAuthDomain, resolveServiceKey } from "../config/services.ts";
-import { markChannelFailure, markChannelSuccess } from "../config/health.ts";
+import { markChannelFailure, markChannelSuccess, raiseDeliveredSize, recordDeliveredSize } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
@@ -30,7 +32,6 @@ import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.
 import type { Page } from "puppeteer-core";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { SegmenterContinuity } from "./fmp4Segmenter.ts";
-import type { TabReplacementResult } from "./recovery.ts";
 import { attemptNativeStreaming } from "../native/index.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { createHash } from "node:crypto";
@@ -1053,6 +1054,64 @@ export function createTabReplacementHandler(
   };
 }
 
+/**
+ * The options a delivered-size recorder is built with.
+ */
+interface DeliveredSizeRecorderOptions {
+
+  // Asks for a channel's fitted preroll variants. Production passes the learned-size ask under the running configuration.
+  readonly ask: (channelName: string) => Promise<void>;
+
+  // The channel key the records are kept under.
+  readonly channelName: string;
+
+  // The auth domain the channel resolved to for this stream.
+  readonly domain: string;
+}
+
+/**
+ * Creates the delivered-size recorder a channel stream's health monitor reports its first-minute observation to. A learned size opens a record for the channel
+ * and a raised one lifts the channel's newest record, each under the auth domain the caller resolved once for the stream, so a service selection changed
+ * mid-stream cannot file this source's size under another source's domain. Each event then asks for the channel's fitted preroll variants, because the record
+ * can move the surface the channel's next stream captures at and that stream should find its variant ready. The ask is not awaited, since an encode never
+ * holds up the monitor's tick.
+ *
+ * Exported so the recording and the ask are unit-tested through an injected ask, as createTabReplacementHandler is through its injected establishment; the
+ * production ask is the scheduler's.
+ * @param options - The stream's channel, its domain, and the ask.
+ * @returns The recorder the monitor calls with each observation event.
+ */
+export function createDeliveredSizeRecorder({ ask, channelName, domain }: DeliveredSizeRecorderOptions): (event: DeliveredSizeEvent) => void {
+
+  return (event: DeliveredSizeEvent): void => {
+
+    const size = formatResolution(event.size.width, event.size.height);
+
+    switch(event.kind) {
+
+      case "learned": {
+
+        recordDeliveredSize(channelName, domain, event.size);
+
+        LOG.info("Learned the size this channel delivers.", { channel: channelName, size });
+
+        break;
+      }
+
+      case "raised": {
+
+        raiseDeliveredSize(channelName, domain, event.size);
+
+        LOG.debug("recovery:resolution", "Raised the size %s delivers to %s.", channelName, size);
+
+        break;
+      }
+    }
+
+    void ask(channelName);
+  };
+}
+
 // Stream Initialization.
 
 /**
@@ -1769,6 +1828,18 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
     return createTabReplacementHandler(numericStreamId, streamId, url, profile, metadataComment, onCircuitBreak);
   };
 
+  /* A channel stream's auth domain, resolved once here for the stream's whole life: the success mark below and every delivered size the stream's monitor records
+   * are filed under it. The recorder asks for the channel's fitted variants under the running configuration, the settings the channel's next stream will register
+   * with. An ad-hoc stream has no channel identity to file anything under, so it resolves no domain and its monitor is given no recorder.
+   */
+  const channelAuthDomain = channel ? resolveChannelAuthDomain(channelName) : null;
+  const onDeliveredSize = (channelAuthDomain === null) ? undefined : createDeliveredSizeRecorder({
+
+    ask: async (name) => ensureLearnedPrerollVariants({ channelKeys: [name] }),
+    channelName,
+    domain: channelAuthDomain
+  });
+
   // Capacity was already reserved at the registration site (reserveStreamSlot in ensureChannelStream for the preroll path, and in initializeStream for the blocking
   // path) before this stream's pending entry was registered, so the new stream is excluded from its own capacity check. We deliberately do NOT re-check or reclaim
   // here: the pending entry is now counted, so a count-based check would double-count this stream against its own slot and could evict a healthy peer at the
@@ -1787,6 +1858,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       clickToPlay: channel ? undefined : clickToPlay,
       codec,
       numericStreamId,
+      onDeliveredSize,
       onTabReplacementFactory: tabReplacementFactory,
       probeIdentity,
       profileOverride,
@@ -1869,16 +1941,16 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       LOG.info("Streaming %s: %s, %s, %s. Tuned in %ss%s.", displayName, setup.serviceName, setup.profileName, pipelineLabel,
         tuneTime, setup.directTune ? " (direct)" : "");
 
-      // Mark channel health as successful. Only for predefined channels (channel is defined). Ad-hoc URL streams have no persistent channel identity. Domain
-      // auth is conditionally skipped when the provider module defines validateTune and the tuned channel does not prove paid access (e.g., Sling Freestream).
-      if(channel) {
+      // Mark channel health as successful, under the auth domain resolved for this stream above. Only for predefined channels, the ones a domain was resolved
+      // for. Ad-hoc URL streams have no persistent channel identity. Domain auth is conditionally skipped when the provider module defines validateTune and the
+      // tuned channel does not prove paid access (e.g., Sling Freestream).
+      if(channel && (channelAuthDomain !== null)) {
 
-        const successAuthDomain = resolveChannelAuthDomain(channelName);
         const successServiceTag = getServiceTagForChannel(resolveServiceKey(channelName));
         const provider = getProviderBySlug(successServiceTag);
         const markAuth = !provider?.validateTune || provider.validateTune(channel.channelSelector ?? channelName);
 
-        markChannelSuccess(channelName, successAuthDomain, markAuth);
+        markChannelSuccess(channelName, channelAuthDomain, markAuth);
       }
 
       // Record the codec and hardware acceleration this stream settled on, then emit the stream added event for the dashboard. The registry write is capture-only:

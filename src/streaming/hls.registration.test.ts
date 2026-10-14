@@ -10,20 +10,27 @@
  *   2. The preroll variant stamped on the stream's HLS state is the one at the entry's surface in the entry's codec when that variant is ready, and otherwise the
  *      nearest ready one, with no encode asked for by the registration.
  *
+ *   3. The delivered-size recorder a channel stream's monitor reports to records a learned size and raises the newest record on a raised one, each under the
+ *      domain it was built with, and asks for the channel's fitted variants once per event, after the record is written.
+ *
  * registerPendingStream is synchronous and touches no browser, so the rows drive it directly with a stubbed request, on a health store established on a test
  * clock and a variant cache readied through the synthetic encoder. The variant cache lives for the process and has no reset, so every variant is readied once,
  * before the first row, and each row reads it. The ad-hoc row drives createPendingEntry, because no exported registration path reaches an entry with no channel
  * without a browser. Every row unwinds what its registration armed and registered: the preroll timer, the registry entry and the channel's stream mapping.
+ * The recorder rows hand the recorder an ask that records its calls, so no encode runs, and reload the health store empty when they end, because a settings
+ * save and the boot ask for every learned channel's variant.
  */
-import type { PixelSize, ResolvedChannel } from "../types/index.ts";
+import type { Nullable, PixelSize, ResolvedChannel } from "../types/index.ts";
 import { afterEach, before, beforeEach, describe, test } from "node:test";
 import { cancelPrerollTimer, createHLSState, getNextStreamId, unregisterStream } from "./registry.ts";
 import { closePuppeteerStreamWssOnIdle, flushMicrotasks } from "../testing.helpers.ts";
-import { createPendingEntry, registerPendingStream, validateChannel } from "./hls.ts";
+import { createDeliveredSizeRecorder, createPendingEntry, registerPendingStream, validateChannel } from "./hls.ts";
 import { ensurePrerollVariant, getPrerollSegmentCount, prerollKeyFor } from "./preroll.ts";
 import { getLearnedSize, recordDeliveredSize } from "../config/health.ts";
+import { getServiceSelections, resolveChannelAuthDomain, setServiceSelections } from "../config/services.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { CONFIG } from "../config/index.ts";
+import type { DeliveredSizeEvent } from "./recovery.ts";
 import type { PrerollVariantKey } from "./preroll.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -32,7 +39,6 @@ import { deleteChannelStreamId } from "./lifecycle.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
-import { resolveChannelAuthDomain } from "../config/services.ts";
 import { setGpuCapabilities } from "../browser/display.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
@@ -278,6 +284,122 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     } finally {
 
       unwind(entry);
+    }
+  });
+});
+
+describe("createDeliveredSizeRecorder: an observation event records under the stream's domain and asks for the channel's variants", () => {
+
+  // The asks the recorder made, each with the learned size the store answered for the channel at the moment of the ask.
+  let asks: { learned: Nullable<PixelSize>; name: string }[];
+  let disposeHealth: () => Promise<void>;
+
+  /**
+   * Builds the recorder under test over an ask that records its calls.
+   * @param domain - The domain the recorder files the channel's records under.
+   * @returns The recorder.
+   */
+  function makeRecorder(domain: string): (event: DeliveredSizeEvent) => void {
+
+    return createDeliveredSizeRecorder({
+
+      ask: async (name): Promise<void> => {
+
+        asks.push({ learned: getLearnedSize(name, domain), name });
+      },
+      channelName: CHANNEL_KEY,
+      domain
+    });
+  }
+
+  beforeEach(async () => {
+
+    asks = [];
+    disposeHealth = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealth();
+
+    // The helper loads the store from a fresh, empty directory, so establishing it once more and disposing of it at once leaves no record behind for a later row.
+    await (await useHealthStoreOnClock(new TestClock()))();
+  });
+
+  test("a learned event records the size under the stream's domain and asks once, after the record is written", () => {
+
+    const domain = channelDomain();
+
+    makeRecorder(domain)({ kind: "learned", size: DELIVERED });
+
+    assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), DELIVERED, "the size is learned under the domain");
+    assert.deepEqual(asks, [{ learned: DELIVERED, name: CHANNEL_KEY }], "one ask for the channel, which found the record already written");
+  });
+
+  test("a learned event opens a record of its own, so the oldest of a full history falls out", () => {
+
+    /* A learned size is a new stream's record, appended beside the channel's recent ones, so with the history full the oldest - here the largest - is dropped
+     * and the channel's learned size becomes the largest of what remains. A learn that lifted the newest record instead would keep the oldest standing.
+     */
+    const domain = channelDomain();
+
+    for(const size of [ { height: 1080, width: 1920 }, { height: 360, width: 640 }, { height: 480, width: 854 } ]) {
+
+      recordDeliveredSize(CHANNEL_KEY, domain, size);
+    }
+
+    makeRecorder(domain)({ kind: "learned", size: DELIVERED });
+
+    assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), DELIVERED, "the oldest record fell out, leaving the learned size the largest");
+    assert.equal(asks.length, 1, "and one ask followed");
+  });
+
+  test("a raised event lifts the newest record rather than opening another, and asks once", () => {
+
+    /* A full history with the oldest record the largest: a raise lifts the newest in place and keeps every record, so the largest still stands, where a new record would
+     * push the oldest out of the store's history and leave the raised size as the largest.
+     */
+    const domain = channelDomain();
+    const largest: PixelSize = { height: 1080, width: 1920 };
+
+    for(const size of [ largest, { height: 360, width: 640 }, { height: 480, width: 854 } ]) {
+
+      recordDeliveredSize(CHANNEL_KEY, domain, size);
+    }
+
+    makeRecorder(domain)({ kind: "raised", size: { height: 540, width: 960 } });
+
+    assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), largest, "the oldest, largest record still stands");
+    assert.deepEqual(asks, [{ learned: largest, name: CHANNEL_KEY }], "and one ask for the channel followed");
+  });
+
+  test("a recorder files under the domain it was built with, a selected service variant's, whatever the selection reads when the event arrives", () => {
+
+    /* abc's Hulu variant is on hulu.com, so a recorder built while that variant is selected files under hulu.com. The selection then moves back to abc's own
+     * domain before the event arrives, and the record still lands under hulu.com, the source the stream was delivered from.
+     */
+    const originalSelections = getServiceSelections();
+
+    try {
+
+      setServiceSelections({ abc: "abc-hulu" });
+
+      const domain = resolveChannelAuthDomain(CHANNEL_KEY);
+
+      assert.equal(domain, "hulu.com", "precondition: the selection resolves the channel to the Hulu variant's domain");
+
+      const recorder = makeRecorder(domain);
+
+      setServiceSelections(originalSelections);
+
+      assert.notEqual(resolveChannelAuthDomain(CHANNEL_KEY), domain, "precondition: with the selection moved back, the channel resolves to another domain");
+
+      recorder({ kind: "learned", size: DELIVERED });
+
+      assert.deepEqual(getLearnedSize(CHANNEL_KEY, "hulu.com"), DELIVERED, "the size is learned under the domain the recorder was built with");
+    } finally {
+
+      setServiceSelections(originalSelections);
     }
   });
 });

@@ -2,16 +2,17 @@
  *
  * monitor.ts: Playback health monitoring for PrismCast.
  */
-import type { CircuitBreakerState, MonitorHandle, RecoveryMetrics, ResolutionPeak, TabReplacementResult } from "./recovery.ts";
+import type { CircuitBreakerState, DeliveredSizeEvent, DeliveredSizeObservation, MonitorHandle, RecoveryMetrics, ResolutionPeak,
+  TabReplacementResult } from "./recovery.ts";
 import { EvaluateTimeoutError, LOG, capitalize, formatError, formatResolution, getAbortSignal, isPageDeathError, isSessionClosedError,
   runWithStreamContext, startTimer } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
-import type { Nullable, ResolvedSiteProfile, VideoState } from "../types/index.ts";
+import type { Nullable, PixelSize, ResolvedSiteProfile, VideoState } from "../types/index.ts";
 import { RECOVERY_METHODS, TINY_SEGMENT_EVIDENCE_SECONDS, checkCircuitBreaker, classifyNativeSegmentHealth, computeNextRecoveryLevel, createRecoveryMetrics,
   deriveStreamHealth, deriveTinySegmentCountTrigger, deriveTinySegmentThresholdBytes, describeResolutionOutcome, formatIssueType, formatRecoveryDuration,
-  getIssueCategory, getIssueDescription, getRecoveryMethod, isResolutionDegraded, nextNativeIssueRecord, recordRecoveryAttempt, recordRecoverySuccess,
-  resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
+  getIssueCategory, getIssueDescription, getRecoveryMethod, isResolutionDegraded, nextNativeIssueRecord, observeDeliveredSize, recordRecoveryAttempt,
+  recordRecoverySuccess, resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
 import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
 import { applyNativeQualityRefresh, getCaptureSurface, getLastSegmentHasVideo, getLastSegmentSize, getStream, getStreamMemoryUsage, getStreamSegmenter,
   isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
@@ -121,6 +122,12 @@ interface RecoveryState {
   escalationLevel: number;
   graceUntil: number;
   inProgress: boolean;
+
+  /* The instant the most recent disruption began - any recovery action the monitor takes, from the play/unmute rung to a tab replacement - or null before the
+   * first. It is written only beside the in-progress flag and never cleared, so it outlives the flag and the grace window, which is what lets the
+   * first-minute observation ask whether a recovery began inside its window however long ago that recovery finished.
+   */
+  lastDisruptionAt: Nullable<number>;
   lastRecoveryTime: number;
   pauseCount: number;
   sourceReloadAttempted: boolean;
@@ -183,6 +190,41 @@ export interface MonitorDeps {
 const defaultMonitorDeps: MonitorDeps = { clock: systemClock, getCaptureImpairment, isCaptureHardwareAccelerated, syncWindowVisibility };
 
 /**
+ * The per-stream hand-offs the monitor reports to its stream's owner. They are the owner's, built for this one stream, where MonitorDeps holds the process-wide
+ * collaborators every monitor shares, so they travel as their own options object rather than as members of the deps.
+ */
+export interface MonitorCallbacks {
+
+  // Terminates the stream when the circuit breaker trips, or when a stream nothing else can recover is given up on.
+  readonly onCircuitBreak: () => void;
+
+  /* Receives the stream's first-minute observation: the size its channel delivered, learned once the first healthy minute closes, and any larger size a later
+   * reading raises it to. Optional, because only a stream with a channel identity has records to keep, so a monitor given none observes nothing.
+   */
+  readonly onDeliveredSize?: (event: DeliveredSizeEvent) => void;
+
+  /* Replaces the stream's tab with a fresh page and capture. When none is supplied, or the browser is marked as unable to start captures, a tab that stays
+   * unresponsive past the timeout threshold terminates the stream through the circuit breaker, because nothing else can recover it.
+   */
+  readonly onTabReplacement?: () => Promise<Nullable<TabReplacementResult>>;
+}
+
+/**
+ * Whether a tick's reading may be judged as the size the source delivers: playback progressing, not paused, errored or ended, outside the recovery grace window,
+ * and with non-zero intrinsic dimensions. A reading outside those conditions describes a player that is stalled, recovering or not yet sized, so the resolution
+ * peak and the first-minute observation, which each read sizes, take only what passes here.
+ * @param options - The tick's reading and the facts about it the gate weighs.
+ * @param options.isProgressing - Whether the video advanced since the previous tick.
+ * @param options.state - The tick's video state.
+ * @param options.withinRecoveryGrace - Whether the monitor is inside the post-recovery grace window.
+ * @returns True when the reading may be judged.
+ */
+function isGatedResolutionReading({ isProgressing, state, withinRecoveryGrace }: { isProgressing: boolean; state: VideoState; withinRecoveryGrace: boolean }): boolean {
+
+  return isProgressing && !state.paused && !state.error && !state.ended && !withinRecoveryGrace && (state.videoWidth !== 0) && (state.videoHeight !== 0);
+}
+
+/**
  * Monitors video playback health and attempts escalating recovery when issues are detected. This function runs on an interval, checking video state and triggering
  * increasingly aggressive recovery actions when playback stalls, pauses, or errors occur.
  *
@@ -193,6 +235,9 @@ const defaultMonitorDeps: MonitorDeps = { clock: systemClock, getCaptureImpairme
  * onTabReplacement callback. This closes the hung tab, creates a fresh one with new capture, and continues the stream. This is more reliable than page.goto-based
  * recovery because a hung tab may not respond to navigation commands.
  *
+ * The first-minute observation: a capture stream given an onDeliveredSize callback reports the largest size its first healthy minute delivered once that minute
+ * closes with no recovery begun inside it, and every larger size a later reading shows after that.
+ *
  * The returned cleanup function should be called when the stream ends to stop monitoring and release resources.
  *
  * @param page - The Puppeteer page object.
@@ -201,10 +246,7 @@ const defaultMonitorDeps: MonitorDeps = { clock: systemClock, getCaptureImpairme
  * @param url - The URL of the stream, needed for page reload recovery.
  * @param streamId - A concise identifier for the stream, used in log messages.
  * @param streamInfo - Stream metadata for status updates.
- * @param onCircuitBreak - Callback function called when circuit breaker trips.
- * @param onTabReplacement - Optional callback for tab replacement recovery. When provided and 3+ consecutive timeouts occur, this is called to replace the hung tab.
- *                           When no handler is supplied, or the browser is marked as unable to start captures, a tab that stays unresponsive past three timeouts
- *                           terminates the stream through the circuit breaker, because nothing else can recover it.
+ * @param callbacks - The stream owner's hand-offs: the circuit-break termination, the optional delivered-size recorder, and the optional tab replacement.
  * @param deps - The injected browser-boundary collaborators; defaults to defaultMonitorDeps. Threaded so a test drives the ladder's availability decision and the
  *               window sync without a live Chrome.
  * @returns A MonitorHandle exposing the live recovery metrics (getMetrics) and a self-contained dispose that stops the monitor's polling interval.
@@ -216,10 +258,11 @@ export function monitorPlaybackHealth(
   url: string,
   streamId: string,
   streamInfo: MonitorStreamInfo,
-  onCircuitBreak: () => void,
-  onTabReplacement?: () => Promise<Nullable<TabReplacementResult>>,
+  callbacks: MonitorCallbacks,
   deps: MonitorDeps = defaultMonitorDeps
 ): MonitorHandle {
+
+  const { onCircuitBreak, onDeliveredSize, onTabReplacement } = callbacks;
 
   /* Monitor state. These track the video's behavior over time and control recovery decisions. Mutable variables are organized into typed state objects by subsystem
    * (recovery, segments, native health, resolution) to clarify ownership and interaction boundaries. Variables that don't belong to a specific subsystem remain as
@@ -384,6 +427,7 @@ export function monitorPlaybackHealth(
     escalationLevel: 0,
     graceUntil: 0,
     inProgress: false,
+    lastDisruptionAt: null,
     lastRecoveryTime: 0,
     pauseCount: 0,
     sourceReloadAttempted: false,
@@ -436,6 +480,12 @@ export function monitorPlaybackHealth(
     peak: null,
     recoveryAttempt: 0
   };
+
+  /* The first-minute observation, folded through observeDeliveredSize in recovery.ts on every capture tick that gets past the resolution check. It is separate
+   * from the resolution state and no recovery reset touches it: the window measures what the channel delivers from the stream's first gated reading on, and a
+   * recovery inside it disqualifies the observation rather than restarting it.
+   */
+  let deliveredSizeObservation: DeliveredSizeObservation = { phase: "pending" };
 
   // How long the current degradation has lasted, in seconds: the consecutive degraded readings times this stream's own monitor interval. The figure is a lower
   // bound when a tick is skipped while a read is still outstanding, because a skipped tick takes no reading.
@@ -704,7 +754,7 @@ export function monitorPlaybackHealth(
     // supplies it, which the type states, so this frame reads it rather than testing for it.
     const reestablishManifest = identity.reestablishManifest;
 
-    recoveryState.inProgress = true;
+    beginDisruption();
 
     LOG.debug("native:monitor", "Starting L2 recovery (page reload) for %s.", entry.info.storeKey);
 
@@ -783,8 +833,9 @@ export function monitorPlaybackHealth(
      */
     entry.identity = makePendingCaptureIdentity();
 
-    // Use the existing tab replacement infrastructure. It sets recoveryState.inProgress = true internally and clears it in finalizeTabReplacement. It creates a new
-    // page with capture, navigates, sets up playback, creates a segmenter, and swaps the registry entry over to the new page and capture session.
+    // Use the existing tab replacement infrastructure. It begins a disruption through beginDisruption(), which raises the in-progress flag, and lowers the flag in
+    // finalizeTabReplacement. It creates a new page with capture, navigates, sets up playback, creates a segmenter, and swaps the registry entry over to the new
+    // page and capture session.
     const outcome = await executeTabReplacement("native fallback to capture");
 
     /* An exhaustive switch rather than a chain, so a future outcome cannot be absorbed silently into a catch-all. No rejection handling wraps the await above:
@@ -1084,6 +1135,17 @@ export function monitorPlaybackHealth(
   }
 
   /**
+   * Begins a disruption: raises the in-progress flag that holds the tick off while a recovery runs, and stamps the instant it began. Every recovery action the
+   * monitor takes - each rung of the ladder, a page navigation, a reload, a tab replacement - begins here, synchronously before its first await, so the stamp is
+   * written in one place and no recovery path can leave none. The flag and the stamp are written in one statement because they describe one event: the flag is
+   * lowered when the recovery settles, and the stamp stays behind for the first-minute observation to read.
+   */
+  function beginDisruption(): void {
+
+    Object.assign(recoveryState, { inProgress: true, lastDisruptionAt: deps.clock.now() });
+  }
+
+  /**
    * Reports whether the monitor is inside the post-recovery grace window. One state, read here by every consumer that has to honour it: the tick computes the
    * value it threads into the health checks from this, which the tiny-segment and staleness gates read, and the triggers that sit outside that thread - the
    * unresponsive-tab gate, the native fallback triggers through deferFallbackInsideGrace, and the replacement primitive's own entry gate - call it directly. A
@@ -1288,7 +1350,7 @@ export function monitorPlaybackHealth(
       return { outcome: "deferred" };
     }
 
-    recoveryState.inProgress = true;
+    beginDisruption();
     recoveryState.totalAttempts++;
     recoveryState.lastRecoveryTime = deps.clock.now();
     lastIssueType = issueType;
@@ -1558,7 +1620,7 @@ export function monitorPlaybackHealth(
     recoveryState.escalationLevel = 3;
     recoveryState.lastRecoveryTime = now;
     recoveryState.totalAttempts++;
-    recoveryState.inProgress = true;
+    beginDisruption();
 
     recordRecoveryAttempt(metrics, RECOVERY_METHODS.pageNavigation, deps.clock.now());
 
@@ -1764,7 +1826,7 @@ export function monitorPlaybackHealth(
   async function monitorResolutionDegradation(now: number, state: VideoState, isProgressing: boolean, withinRecoveryGrace: boolean): Promise<boolean> {
 
     // Only check when playback is healthy, outside recovery grace, and the video has non-zero intrinsic dimensions.
-    if(!isProgressing || state.paused || state.error || state.ended || withinRecoveryGrace || (state.videoWidth === 0) || (state.videoHeight === 0)) {
+    if(!isGatedResolutionReading({ isProgressing, state, withinRecoveryGrace })) {
 
       return false;
     }
@@ -1782,6 +1844,10 @@ export function monitorPlaybackHealth(
      */
     if(!isDegraded) {
 
+      // A reading above the degradation threshold ends any run of degraded readings, so the count stays one of consecutive readings and dips that heal on their
+      // own between ad breaks never add up to a recovery.
+      resolutionState.consecutiveDegradedReadings = 0;
+
       if(peak.accepted || (resolutionState.recoveryAttempt > 0)) {
 
         const method = (resolutionState.recoveryAttempt === 1) ? "page reload" :
@@ -1790,7 +1856,6 @@ export function monitorPlaybackHealth(
 
         LOG.info("Video resolution %s to %s\u00d7%s after %s.", verb, String(state.videoWidth), String(state.videoHeight), method);
 
-        resolutionState.consecutiveDegradedReadings = 0;
         resolutionState.graceEnd = 0;
         resolutionState.peak = { ...peak, accepted: false };
         resolutionState.recoveryAttempt = 0;
@@ -1825,7 +1890,7 @@ export function monitorPlaybackHealth(
       LOG.warn("Video resolution has been degraded, so recovery will be attempted.", { degradedSeconds: degradedSeconds(), method: RECOVERY_METHODS.pageNavigation,
         peak: formatResolution(peak.width, peak.height), resolution: formatResolution(state.videoWidth, state.videoHeight) });
 
-      recoveryState.inProgress = true;
+      beginDisruption();
 
       if(!isPageReloadAllowed()) {
 
@@ -1923,6 +1988,36 @@ export function monitorPlaybackHealth(
   }
 
   /**
+   * Folds this tick into the first-minute observation and hands any event the fold reports to the stream's delivered-size recorder. A monitor given no recorder
+   * observes nothing, and one that stopped while the tick awaited applies nothing, because the stream the event would describe is already gone.
+   * @param options - The tick's instant and its reading.
+   * @param options.now - The tick's instant.
+   * @param options.reading - The tick's intrinsic size when the reading passes the resolution gate, or null when it does not.
+   */
+  function foldDeliveredSize({ now, reading }: { now: number; reading: Nullable<PixelSize> }): void {
+
+    if(!onDeliveredSize || intervalCleared) {
+
+      return;
+    }
+
+    /* A disruption counts against an open observation when it began at or after the instant the window opened. The comparison includes the opening instant
+     * itself, because a recovery begun later in the tick that opened the window can stamp that same instant.
+     */
+    const observation = deliveredSizeObservation;
+    const disruptedAt = recoveryState.lastDisruptionAt;
+    const disrupted = (observation.phase === "open") && (disruptedAt !== null) && (disruptedAt >= observation.openedAt);
+    const result = observeDeliveredSize({ disrupted, now, observation, reading });
+
+    deliveredSizeObservation = result.observation;
+
+    if(result.event) {
+
+      onDeliveredSize(result.event);
+    }
+  }
+
+  /**
    * Handles proactive page reload for sites with maxContinuousPlayback limits. Some streaming sites enforce a maximum continuous playback duration (e.g., NBC.com cuts
    * streams after 4 hours). This function proactively reloads the page before the site's limit expires to maintain uninterrupted streaming. The reload triggers
    * PROACTIVE_RELOAD_MARGIN_MS (2 minutes) before the configured limit.
@@ -1956,7 +2051,7 @@ export function monitorPlaybackHealth(
     LOG.info("Proactive reload after %sh of continuous playback (site limit: %sh). Reloading page to prevent stream cutoff.",
       elapsedHours, String(profile.maxContinuousPlayback));
 
-    recoveryState.inProgress = true;
+    beginDisruption();
 
     // Check page reload rate limit. Proactive reload is best-effort maintenance - if the reload budget is exhausted from recent error recoveries, we gracefully
     // yield. If the site eventually cuts the stream, normal error recovery handles it.
@@ -2120,7 +2215,7 @@ export function monitorPlaybackHealth(
       segmentState.waitStartTime = null;
     }
 
-    recoveryState.inProgress = true;
+    beginDisruption();
 
     try {
 
@@ -2520,6 +2615,11 @@ export function monitorPlaybackHealth(
 
           return;
         }
+
+        // The first-minute observation takes the tick's reading through the same gate the resolution check applies, so the fold and the check judge the same sizes.
+        const gatedReading = isGatedResolutionReading({ isProgressing, state, withinRecoveryGrace });
+
+        foldDeliveredSize({ now, reading: gatedReading ? { height: state.videoHeight, width: state.videoWidth } : null });
 
         /* Stall counter management. We increment recoveryState.stallCount when the video is not progressing and not within buffering grace. We reset to 0 when
          * progression resumes. This hysteresis prevents reacting to single-frame hiccups.

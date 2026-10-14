@@ -1,18 +1,24 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * recovery.test.ts: Unit tests for the pure recovery decisions in recovery.ts: issue classification, health derivation, the recovery trigger and escalation ladder,
- * native staleness, resolution degradation, and the tiny-segment floor. Metrics tracking lives in recovery.metrics.test.ts; circuit-breaker primitives live in
- * recovery.circuitBreaker.test.ts.
+ * native staleness, resolution degradation, the first-minute delivered-size observation, and the tiny-segment floor. Metrics tracking lives in
+ * recovery.metrics.test.ts; circuit-breaker primitives live in recovery.circuitBreaker.test.ts.
  */
 import { CAPTURE_PROBE_TIMEOUT_MESSAGE, STREAM_INIT_TIMEOUT_MESSAGE } from "./setup.ts";
-import { RECOVERY_METHODS, TINY_SEGMENT_EVIDENCE_SECONDS, classifyNativeSegmentHealth, computeNextRecoveryLevel, deriveStreamHealth, deriveTinySegmentCountTrigger,
-  deriveTinySegmentThresholdBytes, describeResolutionOutcome, formatIssueType, getIssueCategory, getIssueDescription, getRecoveryMethod, isCaptureInfrastructureError,
-  isResolutionDegraded, nextNativeIssueRecord, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
+import { DELIVERED_SIZE_WINDOW_MS, RECOVERY_METHODS, TINY_SEGMENT_EVIDENCE_SECONDS, classifyNativeSegmentHealth, computeNextRecoveryLevel, deriveStreamHealth,
+  deriveTinySegmentCountTrigger, deriveTinySegmentThresholdBytes, describeResolutionOutcome, formatIssueType, getIssueCategory, getIssueDescription,
+  getRecoveryMethod, isCaptureInfrastructureError, isResolutionDegraded, nextNativeIssueRecord, observeDeliveredSize, resolutionAreaRatio, shouldTriggerRecovery,
+  updateResolutionPeak } from "./recovery.ts";
+import type { PixelSize, VideoState } from "../types/index.ts";
 import { TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE } from "../browser/tabSelection.ts";
 import { describe, test } from "node:test";
 import { CaptureTurnTimeoutError } from "./captureLock.ts";
-import type { VideoState } from "../types/index.ts";
+import type { DeliveredSizeObservation } from "./recovery.ts";
 import assert from "node:assert/strict";
+import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
+
+// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
+closePuppeteerStreamWssOnIdle();
 
 /* makeVideoState builds a VideoState literal with sensible defaults. Tests override only the fields they care about, mirroring the factory pattern from the
  * test conventions. The factory stays local to this file because VideoState construction is needed only here; lift it into a shared helper when a second suite
@@ -573,6 +579,112 @@ describe("describeResolutionOutcome", () => {
     const outcome = describeResolutionOutcome({ peak: { accepted: true, height: 720, width: 1280 }, reading: { height: 576, width: 1024 } });
 
     assert.equal(outcome, "improved");
+  });
+});
+
+describe("observeDeliveredSize", () => {
+
+  // The window's opening instant every open observation below carries, and the sizes the rows read, named for the height each carries.
+  const OPENED_AT = 5000;
+  const SIZE_540: PixelSize = { height: 540, width: 960 };
+  const SIZE_720: PixelSize = { height: 720, width: 1280 };
+  const SIZE_1080: PixelSize = { height: 1080, width: 1920 };
+  const open: DeliveredSizeObservation = { openedAt: OPENED_AT, phase: "open", size: SIZE_720 };
+
+  test("the window runs one minute", () => {
+
+    assert.equal(DELIVERED_SIZE_WINDOW_MS, 60000);
+  });
+
+  test("the first reading opens the window at its instant, seeded with itself as the size", () => {
+
+    assert.deepEqual(observeDeliveredSize({ disrupted: false, now: OPENED_AT, observation: { phase: "pending" }, reading: SIZE_720 }),
+      { event: null, observation: open });
+  });
+
+  test("a tick with no reading leaves a pending observation as it is", () => {
+
+    const pending: DeliveredSizeObservation = { phase: "pending" };
+
+    assert.deepEqual(observeDeliveredSize({ disrupted: false, now: OPENED_AT, observation: pending, reading: null }), { event: null, observation: pending });
+  });
+
+  test("an open observation keeps the larger reading by area and reports nothing before the window closes", () => {
+
+    const grown = observeDeliveredSize({ disrupted: false, now: OPENED_AT + 2000, observation: open, reading: SIZE_1080 });
+
+    assert.deepEqual(grown, { event: null, observation: { openedAt: OPENED_AT, phase: "open", size: SIZE_1080 } }, "a larger reading replaces the size");
+
+    const kept = observeDeliveredSize({ disrupted: false, now: OPENED_AT + 4000, observation: grown.observation, reading: SIZE_540 });
+
+    assert.equal(kept.observation, grown.observation, "a smaller reading leaves the observation as it is");
+    assert.equal(kept.event, null);
+  });
+
+  test("a reading equal in area to the size leaves the size in place", () => {
+
+    // The strict-greater boundary, the one the health store's raise draws too: 1280x720 and 720x1280 cover the same pixels, so neither replaces the other.
+    const result = observeDeliveredSize({ disrupted: false, now: OPENED_AT + 2000, observation: open, reading: { height: 1280, width: 720 } });
+
+    assert.equal(result.observation, open);
+  });
+
+  test("the first reading at the window's close turns the observation learned and reports the largest size the window read", () => {
+
+    // A millisecond short of the close the observation is still open; at exactly the close it learns, and the larger closing reading is the one it learns.
+    const before = observeDeliveredSize({ disrupted: false, now: OPENED_AT + DELIVERED_SIZE_WINDOW_MS - 1, observation: open, reading: SIZE_720 });
+
+    assert.equal(before.event, null, "one millisecond short of the close reports nothing");
+    assert.equal(before.observation.phase, "open", "and stays open");
+
+    const learned = observeDeliveredSize({ disrupted: false, now: OPENED_AT + DELIVERED_SIZE_WINDOW_MS, observation: open, reading: SIZE_1080 });
+
+    assert.deepEqual(learned, { event: { kind: "learned", size: SIZE_1080 }, observation: { phase: "learned", size: SIZE_1080 } });
+  });
+
+  test("a closed window with no reading on the tick waits for the next reading to learn", () => {
+
+    const result = observeDeliveredSize({ disrupted: false, now: OPENED_AT + DELIVERED_SIZE_WINDOW_MS + 2000, observation: open, reading: null });
+
+    assert.deepEqual(result, { event: null, observation: open });
+  });
+
+  test("a disruption disqualifies an open observation for good, read before the learn on the closing tick", () => {
+
+    // The closing tick carries a reading that would learn, and the disruption still wins, so a recovery that landed inside the window is never learned past.
+    const disqualified = observeDeliveredSize({ disrupted: true, now: OPENED_AT + DELIVERED_SIZE_WINDOW_MS, observation: open, reading: SIZE_1080 });
+
+    assert.deepEqual(disqualified, { event: null, observation: { phase: "disqualified" } }, "the closing tick learns nothing");
+    assert.deepEqual(observeDeliveredSize({ disrupted: true, now: OPENED_AT + 2000, observation: open, reading: null }),
+      { event: null, observation: { phase: "disqualified" } }, "and a tick with no reading disqualifies as well");
+
+    const later = observeDeliveredSize({ disrupted: false, now: OPENED_AT + (DELIVERED_SIZE_WINDOW_MS * 2), observation: disqualified.observation,
+      reading: SIZE_1080 });
+
+    assert.deepEqual(later, { event: null, observation: disqualified.observation }, "and a disqualified observation reports nothing again");
+  });
+
+  test("a learned observation raises on a larger reading and on nothing smaller or equal", () => {
+
+    const learned: DeliveredSizeObservation = { phase: "learned", size: SIZE_720 };
+
+    assert.deepEqual(observeDeliveredSize({ disrupted: false, now: 90000, observation: learned, reading: SIZE_1080 }),
+      { event: { kind: "raised", size: SIZE_1080 }, observation: { phase: "learned", size: SIZE_1080 } }, "a larger reading raises");
+    assert.deepEqual(observeDeliveredSize({ disrupted: false, now: 90000, observation: learned, reading: SIZE_540 }), { event: null, observation: learned },
+      "a smaller reading changes nothing");
+    assert.deepEqual(observeDeliveredSize({ disrupted: false, now: 90000, observation: learned, reading: { height: 1280, width: 720 } }),
+      { event: null, observation: learned }, "an equal-area reading changes nothing");
+    assert.deepEqual(observeDeliveredSize({ disrupted: false, now: 90000, observation: learned, reading: null }), { event: null, observation: learned },
+      "a tick with no reading changes nothing");
+  });
+
+  test("a disruption after the size was learned leaves the learned size to be raised", () => {
+
+    // A recovery replaces the player, but a learned size was already read from an undisturbed minute, so a later disruption takes nothing back.
+    const learned: DeliveredSizeObservation = { phase: "learned", size: SIZE_720 };
+
+    assert.deepEqual(observeDeliveredSize({ disrupted: true, now: 90000, observation: learned, reading: SIZE_1080 }),
+      { event: { kind: "raised", size: SIZE_1080 }, observation: { phase: "learned", size: SIZE_1080 } });
   });
 });
 

@@ -866,6 +866,100 @@ export function describeResolutionOutcome(inputs: { peak: ResolutionPeak; readin
   return (resolutionArea(inputs.reading) >= resolutionArea(inputs.peak)) ? "restored" : "improved";
 }
 
+/* How long a stream's first-minute observation runs, in milliseconds of monitor clock from its first gated reading. A minute gives a service's adaptive player
+ * time to climb past its opening renditions to the size the channel actually delivers, and it is short enough that a channel learns on its first ordinary tune.
+ */
+export const DELIVERED_SIZE_WINDOW_MS = 60000;
+
+/**
+ * What an observation reports to its stream's owner: the size the first healthy minute delivered, learned once the window closes, or a larger size a later
+ * reading raised it to.
+ */
+export interface DeliveredSizeEvent {
+
+  // Whether the window's close learned the size or a later reading raised it.
+  readonly kind: "learned" | "raised";
+
+  // The size learned, or the size raised to.
+  readonly size: PixelSize;
+}
+
+/**
+ * Where a stream's first-minute observation stands, one variant per phase so a phase carries exactly the facts it has: pending until the first gated reading,
+ * open from that reading with the largest size read since, learned once the window closed undisturbed with the size it learned, and disqualified for good once
+ * a recovery began inside the window.
+ */
+export type DeliveredSizeObservation = { readonly phase: "pending" } | { readonly openedAt: number; readonly phase: "open"; readonly size: PixelSize } |
+  { readonly phase: "learned"; readonly size: PixelSize } | { readonly phase: "disqualified" };
+
+/**
+ * Folds one tick into a stream's first-minute observation, answering the observation to carry forward and the event to report, if any. This is the single
+ * source of truth for what a stream teaches the health store about its channel. The first gated reading opens the window at its instant with itself as the
+ * size, and each later reading keeps the larger of the two by pixel area, so the size learned is the best the minute delivered rather than the opening rung. The
+ * first reading at or after the window's close turns the observation learned and reports that size. Disruption is read before anything else on an open
+ * observation and disqualifies it for good, the closing tick included, because a recovery disturbs the player and the readings around it describe the recovery
+ * rather than what the channel delivers. Once learned, a larger reading raises the size and reports it, and a smaller one changes nothing, so a source
+ * that steps up after its first minute is remembered at its best. A tick with no gated reading changes nothing but the disqualification. Pure over its inputs.
+ * @param options - The tick's inputs.
+ * @param options.disrupted - Whether a recovery of any kind began at or after the open observation's opening instant. Read only for an open observation.
+ * @param options.now - The tick's instant on the monitor's clock.
+ * @param options.observation - The observation as it stands.
+ * @param options.reading - The tick's intrinsic size when the reading is gated, or null when this tick has no reading the observation may use.
+ * @returns The observation to carry forward, the same object when nothing changed, and the event to report, or null.
+ */
+export function observeDeliveredSize({ disrupted, now, observation, reading }: {
+  disrupted: boolean;
+  now: number;
+  observation: DeliveredSizeObservation;
+  reading: Nullable<PixelSize>;
+}): { event: Nullable<DeliveredSizeEvent>; observation: DeliveredSizeObservation } {
+
+  switch(observation.phase) {
+
+    case "pending": {
+
+      return { event: null, observation: reading ? { openedAt: now, phase: "open", size: reading } : observation };
+    }
+
+    case "open": {
+
+      if(disrupted) {
+
+        return { event: null, observation: { phase: "disqualified" } };
+      }
+
+      if(!reading) {
+
+        return { event: null, observation };
+      }
+
+      const size = (resolutionArea(reading) > resolutionArea(observation.size)) ? reading : observation.size;
+
+      if(now >= (observation.openedAt + DELIVERED_SIZE_WINDOW_MS)) {
+
+        return { event: { kind: "learned", size }, observation: { phase: "learned", size } };
+      }
+
+      return { event: null, observation: (size === observation.size) ? observation : { ...observation, size } };
+    }
+
+    case "learned": {
+
+      if(!reading || (resolutionArea(reading) <= resolutionArea(observation.size))) {
+
+        return { event: null, observation };
+      }
+
+      return { event: { kind: "raised", size: reading }, observation: { phase: "learned", size: reading } };
+    }
+
+    case "disqualified": {
+
+      return { event: null, observation };
+    }
+  }
+}
+
 /* The rate the floor never exceeds, in bytes per second of segment duration. A dead capture pipeline emits segments a few bytes long, and one whose video has
  * died while its audio continues emits at most 64 kilobytes per second, the configuration's 512 kilobit audio ceiling. The leanest video preset, 480p at 3
  * megabits, runs at about 375 kilobytes per second, and healthy static content has been measured in the field at 311 to 391. This rate sits between the audio

@@ -10,11 +10,11 @@ import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSe
 import { CaptureAbandonedError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
 import type { CaptureCodec, Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
+import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController,
   resolveFFmpegPath, retryOperation, runWithStreamContext, spawnFFmpeg, startTimer, timeoutSignal, toError, waitWithTimeout } from "../utils/index.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
-import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
 import { getServiceDisplayName, resolveChannelAuthDomain } from "../config/services.ts";
@@ -222,6 +222,11 @@ export interface StreamSetupOptions {
 
   // The pending registry entry's numeric id, so the abort controller, health monitor, and other internal state reference the stream the registry holds.
   numericStreamId: number;
+
+  /* The recorder the stream's health monitor reports its first-minute observation to: the size its channel delivered once the first healthy minute closes, and
+   * any larger size after. Only a stream with a channel identity has records to keep, so a stream given none has a monitor that observes nothing.
+   */
+  onDeliveredSize?: (event: DeliveredSizeEvent) => void;
 
   // Factory function to create a tab replacement handler. Called with the stream's ids once the profile is resolved, so the handler holds the ids and the
   // profile. If not provided, tab replacement recovery is disabled.
@@ -1254,8 +1259,8 @@ export async function adjudicateChannelSelection(handle: ManifestInterceptorHand
 export async function setupStream(options: StreamSetupOptions, onCircuitBreak: () => void,
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<StreamSetupResult> {
 
-  const { channel, channelName, channelSelector, clickSelector, clickToPlay, codec, numericStreamId, onTabReplacementFactory, probeIdentity, profileOverride,
-    settings, staticCapture, streamId, surface, url } = options;
+  const { channel, channelName, channelSelector, clickSelector, clickToPlay, codec, numericStreamId, onDeliveredSize, onTabReplacementFactory, probeIdentity,
+    profileOverride, settings, staticCapture, streamId, surface, url } = options;
 
   // The stream's start instant is its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
   // registry holds.
@@ -1536,7 +1541,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
     };
 
     // Start the health monitor for this stream.
-    const monitor = monitorPlaybackHealth(page, context, profile, url, streamId, monitorStreamInfo, onCircuitBreak, onTabReplacement);
+    const monitor = monitorPlaybackHealth(page, context, profile, url, streamId, monitorStreamInfo, { onCircuitBreak, onDeliveredSize, onTabReplacement });
 
     // Cleanup function. Releases all resources associated with the stream. Safe to call more than once. completeStreamSetup uses it as the fallback teardown
     // when the pending entry is terminated before the capture session is installed on it; once installed, terminateStream disposes the same session (safe to

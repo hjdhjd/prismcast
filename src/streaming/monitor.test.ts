@@ -1,11 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * monitor.test.ts: Unit tests for the playback health monitor. monitorPlaybackHealth takes its browser-boundary collaborators through MonitorDeps (the clock, the
- * capture-impairment mark, the acceleration answer and the window sync) and its recovery hand-offs through the onTabReplacement and onCircuitBreak callbacks, so the
- * coverage here is everything those injection points make drivable without a live Chrome: how the monitor schedules and bounds its health reads, what it does with
- * a read that fails or a recovery that finishes after the stream is already gone, the status it emits, the resolution ladder's decisions, and the tab-replacement
- * and breaker decisions on a browser that is or is not marked as unable to start captures. The assertions run the real module against a Page double and a virtual
- * clock, so what they exercise is the shipped code path, not a re-implementation of it.
+ * capture-impairment mark, the acceleration answer and the window sync) and its hand-offs to the stream's owner through its callbacks object (the circuit break,
+ * the delivered-size recorder and the tab replacement), so the coverage here is everything those injection points make drivable without a live Chrome: how the
+ * monitor schedules and bounds its health reads, what it does with a read that fails or a recovery that finishes after the stream is already gone, the status it
+ * emits, the resolution ladder's decisions, the first-minute observation and every recovery that disqualifies it, and the tab-replacement and breaker decisions
+ * on a browser that is or is not marked as unable to start captures. The assertions run the real module against a Page double and a virtual clock, so what
+ * they exercise is the shipped code path, not a re-implementation of it.
  *
  * Two mechanics make that possible and are baked into every assertion below. The clock advances in steps no larger than one monitor interval, because a single large
  * step fires the interval once and silently skips the nested timer firings a real run would see. And microtasks are flushed between a settlement and the next
@@ -20,24 +21,27 @@
  * and stay with the e2e tier. The pure decision helpers the monitor rests on - checkCircuitBreaker, getIssueCategory, formatIssueType,
  * recordRecoveryAttempt/Success, getRecoveryMethod - live in recovery.ts and are covered by recovery.test.ts.
  */
-import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
+import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
+import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { closePuppeteerStreamWssOnIdle, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import { emitStreamAdded, emitStreamRemoved, subscribeToStatus } from "./statusEmitter.ts";
-import { registerStream, unregisterStream } from "./registry.ts";
+import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
+import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureImpairment } from "../browser/index.ts";
+import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
+import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import { LOG } from "../utils/index.ts";
 import type { MonitorDeps } from "./monitor.ts";
-import type { Nullable } from "../types/index.ts";
+import type { NativeProxy } from "../native/proxy.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import type { StreamStatus } from "./statusEmitter.ts";
-import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { makeProfile } from "../config/profiles.helpers.ts";
-import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
 
@@ -122,6 +126,31 @@ async function advance(clock: TestClock, totalMs: number): Promise<void> {
   }
 }
 
+// The step the observation rows advance their clock by. Half a second is short enough that the delays a recovery awaits inside a tick fire close to when they
+// would, so each row's timeline reads the way a running monitor's does.
+const OBSERVATION_STEP_MS = 500;
+
+/**
+ * Advances the row's clock in observation steps, letting the event loop settle after each. It is a near-duplicate of advance, kept apart because its step size
+ * and its settle primitive serve the observation rows' long timelines, where recoveries run inside ticks: the half-second step fires each delay a recovery awaits
+ * close to its instant, where a step of a whole monitor interval fires it late, and settle() yields a macrotask turn that lets a recovery's promise chain come to
+ * rest however deep it runs, where the fixed count of microtask turns advance yields can stop partway down it.
+ * @param options - The clock and how far to advance it.
+ * @param options.clock - The clock the row's monitor runs on.
+ * @param options.totalMs - How far to advance.
+ */
+async function advanceSettled({ clock, totalMs }: { clock: TestClock; totalMs: number }): Promise<void> {
+
+  for(let elapsed = 0; elapsed < totalMs; elapsed += OBSERVATION_STEP_MS) {
+
+    clock.advance(Math.min(OBSERVATION_STEP_MS, totalMs - elapsed));
+
+    // Sequential by definition: each step must let the work it released settle before the next step fires.
+    // eslint-disable-next-line no-await-in-loop
+    await settle();
+  }
+}
+
 // The impairment a marked browser reports, and the deps object that reports it. The recovery ladder consults this read before offering tab replacement, so
 // substituting it is what lets an assertion drive the ladder's availability decision with no browser anywhere in the picture.
 const IMPAIRED: CaptureImpairment = { reason: "Could not start video source", since: 0 };
@@ -164,27 +193,33 @@ function makeHealthyDeps(clock: TestClock): MonitorDeps {
  * @param streamId - The stream id string for log context and abort lookup.
  * @param numericStreamId - The numeric stream id the status and registry lookups use.
  * @param clock - The clock this row drives. The monitor arms its tick on it and reads every instant from it, so the row's advances are the whole timeline.
- * @param options - The collaborators an assertion substitutes: a tab-replacement handler, a circuit-break stub, the browser-boundary deps, and the stream's
- *                  settings. Each defaults to what the monitor sees in the assertions written before they existed - no handler, a no-op break, the unmarked-browser
- *                  reads over the row's clock, and the default settings.
+ * @param options - The collaborators an assertion substitutes: the callbacks the monitor hands off to (a circuit-break stub, a delivered-size recorder, a
+ *                  tab-replacement handler), the browser-boundary deps, the site profile, and the stream's settings. Each is optional and defaults to a no-op
+ *                  break, no recorder, no handler, the unmarked-browser reads over the row's clock, the minimal profile, and the default settings.
  * @returns The monitor handle.
  */
 function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: string, numericStreamId: number, clock: TestClock, options: {
   deps?: MonitorDeps;
   onCircuitBreak?: () => void;
+  onDeliveredSize?: (event: DeliveredSizeEvent) => void;
   onTabReplacement?: () => Promise<Nullable<TabReplacementResult>>;
+  profile?: ResolvedSiteProfile;
   settings?: StreamSettings;
 } = {}): MonitorHandle {
 
-  return monitorPlaybackHealth(page, page, makeProfile(), "https://monitor.test/watch", streamId, {
+  return monitorPlaybackHealth(page, page, options.profile ?? makeProfile(), "https://monitor.test/watch", streamId, {
 
     channelName: "Monitor Test",
     numericStreamId,
     serviceName: "monitor-test",
     settings: options.settings ?? makeStreamSettings(),
     startTime: clock.now()
-  }, options.onCircuitBreak ?? ((): void => { /* The circuit-break callback is not what these assertions exercise. */ }), options.onTabReplacement,
-  options.deps ?? makeHealthyDeps(clock));
+  }, {
+
+    onCircuitBreak: options.onCircuitBreak ?? ((): void => { /* The circuit-break callback is not what these assertions exercise. */ }),
+    onDeliveredSize: options.onDeliveredSize,
+    onTabReplacement: options.onTabReplacement
+  }, options.deps ?? makeHealthyDeps(clock));
 }
 
 /**
@@ -525,6 +560,56 @@ describe("monitorPlaybackHealth", () => {
       resolution: "480x270" }, "the warning carries the degraded time at this stream's interval beside the resolutions and the recovery it attempts");
 
     await flushMicrotasks();
+
+    // The navigation is left pending by the double, so it is failed here and allowed to settle before the monitor is disposed.
+    fake.navigations[0]?.reject(new Error("net::ERR_ABORTED"));
+
+    await flushMicrotasks();
+
+    handle.dispose();
+  });
+
+  test("counts only consecutive degraded readings, so a reading back at the peak ends the run", async (t) => {
+
+    /* Sixteen readings at 1280x720 establish the peak, then the source dips to 480x270 for ten readings at a time with one reading back at the peak between the
+     * runs, the shape of an ad break's low rendition healing on its own. No run reaches the count threshold, so the ladder never fires, where a count carried
+     * across the good readings would reach it inside the second run. Fifteen dips in a row afterwards do fire it, which shows the drive reaches the ladder.
+     */
+    const clock = new TestClock();
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+    const handle = startMonitor(fake.page, "resolution-reset-1", 9015, clock);
+    const dip = (tick: number): Record<string, unknown> => ({ ...readableState(tick + 1), videoHeight: 270, videoWidth: 480 });
+    const interleaved = (tick: number): Record<string, unknown> => ((tick < 16) || (((tick - 16) % 11) === 10)) ? resolutionReadableState(tick + 1) : dip(tick);
+
+    for(let tick = 0; tick < 49; tick++) {
+
+      // Sequential by definition: each tick's read must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+      fake.evaluations[tick]?.resolve(interleaved(tick));
+
+      // eslint-disable-next-line no-await-in-loop
+      await flushMicrotasks();
+    }
+
+    assert.equal(countMessages(messages, "Video resolution has been degraded,"), 0, "no run of dips between readings at the peak reached the threshold");
+    assert.equal(fake.navigations.length, 0, "and no recovery navigation was issued");
+
+    for(let tick = 49; tick < 64; tick++) {
+
+      // Sequential by definition: each tick's read must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+      fake.evaluations[tick]?.resolve(dip(tick));
+
+      // eslint-disable-next-line no-await-in-loop
+      await flushMicrotasks();
+    }
+
+    assert.equal(countMessages(messages, "Video resolution has been degraded,"), 1, "fifteen dips in a row reached the threshold");
+    assert.equal(fake.navigations.length, 1, "and issued one page navigation");
 
     // The navigation is left pending by the double, so it is failed here and allowed to settle before the monitor is disposed.
     fake.navigations[0]?.reject(new Error("net::ERR_ABORTED"));
@@ -906,6 +991,572 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
     assert.notEqual(reached, -1, "the ladder announced its second step");
     assert.equal(countMessages(messages, "Video resolution is still degraded,"), 1, "exactly once");
     assert.ok(replacements >= 1, "and the replacement handler was called");
+
+    handle.dispose();
+  });
+});
+
+// The first-minute observation.
+
+// The sizes the observation rows read, named for the height each carries.
+const SIZE_270: PixelSize = { height: 270, width: 480 };
+const SIZE_480: PixelSize = { height: 480, width: 854 };
+const SIZE_720: PixelSize = { height: 720, width: 1280 };
+const SIZE_1080: PixelSize = { height: 1080, width: 1920 };
+const SIZE_1440: PixelSize = { height: 1440, width: 2560 };
+
+// The marker an observed page's reading program answers for a state read the row leaves unanswered, which is how a row times the tab out.
+const HANG = Symbol("an unanswered state read");
+
+/**
+ * The construction options of an observed page.
+ */
+interface ObservedPageOptions {
+
+  // The clock the double stamps its calls with.
+  readonly clock: TestClock;
+
+  // Whether a recovery's own reads are answered, so ensurePlayback settles, or refused, so it throws.
+  readonly recoveryReads: "answered" | "refused";
+
+  // What the state read of the given index answers: a video state, null for no video at all, or HANG to leave it unanswered.
+  readonly reading: (index: number) => Nullable<Record<string, unknown>> | typeof HANG;
+}
+
+/**
+ * Builds a Page double for the observation rows that answers every call itself, so a row drives the monitor's whole timeline by advancing its clock. The state
+ * read, the one page function that reads the playhead, answers from the row's reading program by its index. Every other evaluate is a recovery's own read - play
+ * and unmute, the styling, the fullscreen check, the presence and validation probes - and is answered or refused as the row says, which decides whether
+ * ensurePlayback settles or throws. Every navigation is rejected, so each page navigation the monitor issues fails.
+ * @param options - The row's clock, its reading program, and how a recovery's reads answer.
+ * @returns The double, beside a count of the recovery reads it answered or refused.
+ */
+function makeObservedPage({ clock, reading, recoveryReads }: ObservedPageOptions): { fake: ReturnType<typeof makeFakePage>; recoveryReadCount: () => number } {
+
+  let stateReads = 0;
+  let otherReads = 0;
+
+  const fake = makeFakePage({
+
+    clock,
+    onEvaluate: (call): void => {
+
+      if(String(call.args[0]).includes("currentTime")) {
+
+        const answer = reading(stateReads++);
+
+        if(answer !== HANG) {
+
+          call.resolve(answer);
+        }
+
+        return;
+      }
+
+      otherReads++;
+
+      if(recoveryReads === "answered") {
+
+        call.resolve(true);
+
+        return;
+      }
+
+      call.reject(new Error("The recovery read was refused."));
+    },
+    onGoto: (call): void => call.reject(new Error("net::ERR_ABORTED"))
+  });
+
+  return { fake, recoveryReadCount: (): number => otherReads };
+}
+
+/**
+ * A playing state the observation can take: the playhead at the given second and the given intrinsic size. The ready state sits below the fullscreen check's
+ * threshold and the network is idle, so a tick on it issues the state read alone and never reads as buffering.
+ * @param options - The intrinsic size and the playhead.
+ * @param options.size - The intrinsic size.
+ * @param options.time - The playhead, in seconds.
+ * @returns The state.
+ */
+function playing({ size, time }: { size: PixelSize; time: number }): Record<string, unknown> {
+
+  return { currentTime: time, ended: false, error: false, muted: false, networkState: 1, paused: false, readyState: 2, videoHeight: size.height,
+    videoWidth: size.width, volume: 1 };
+}
+
+describe("monitorPlaybackHealth: the first-minute observation", () => {
+
+  test("learns the largest gated reading at the first tick at or after a minute from the first, once", async () => {
+
+    // The window opens on the first tick at two seconds and closes at sixty-two. The largest reading inside it is the one 1080p tick, so a learn that took the
+    // first or the last reading instead of the largest reads 720p, and one that fired a tick early or late fires at sixty or sixty-four seconds.
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: (index === 5) ? SIZE_1080 : ((index === 8) ? SIZE_480 : SIZE_720),
+      time: index + 1 }), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-learn-1", 9401, clock, { onDeliveredSize: (event): void => { events.push(event); } });
+
+    await advanceSettled({ clock, totalMs: 60000 });
+
+    assert.equal(events.length, 0, "nothing is learned before the window closes");
+
+    await advanceSettled({ clock, totalMs: 2000 });
+
+    assert.deepEqual(events, [{ kind: "learned", size: SIZE_1080 }], "the tick at the window's close learns the largest reading inside it");
+
+    await advanceSettled({ clock, totalMs: 20000 });
+
+    assert.equal(events.length, 1, "and nothing more is reported for readings no larger");
+
+    handle.dispose();
+  });
+
+  test("raises the learned size on a larger reading and on nothing smaller or equal", async () => {
+
+    // Learned at 720p on the window's close at sixty-two seconds, then a 480p reading, a 1440p one, a 1080p one and a second 1440p one: only the first 1440p
+    // reading is larger than what the observation holds.
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const later = [ SIZE_480, SIZE_1440, SIZE_1080, SIZE_1440 ];
+    const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: (index < 31) ? SIZE_720 : (later[index - 31] ?? SIZE_720), time: index + 1 }),
+      recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-raise-1", 9402, clock, { onDeliveredSize: (event): void => { events.push(event); } });
+
+    await advanceSettled({ clock, totalMs: 62000 });
+
+    assert.deepEqual(events, [{ kind: "learned", size: SIZE_720 }], "precondition: the observation learned 720p");
+
+    await advanceSettled({ clock, totalMs: 20000 });
+
+    assert.deepEqual(events, [ { kind: "learned", size: SIZE_720 }, { kind: "raised", size: SIZE_1440 } ], "only the first larger reading raised the size");
+
+    handle.dispose();
+  });
+
+  test("runs every tick as usual when it is given no recorder", async (t) => {
+
+    // A stream with no channel identity has no recorder, so the observation's events go nowhere. The ticks must still run as they always have: a learn that
+    // reached for a missing recorder would fail the tick that closes the window.
+    const clock = new TestClock();
+
+    const messages = captureLogs(t);
+    const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: index + 1 }), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-none-1", 9403, clock);
+
+    await advanceSettled({ clock, totalMs: 80000 });
+
+    assert.equal(fake.evaluations.length, 40, "every tick issued its read");
+    assert.equal(countMessages(messages, "Monitor check failed"), 0, "and no tick failed");
+
+    handle.dispose();
+  });
+
+  test("applies nothing once the monitor has stopped while the closing tick awaited its read", async () => {
+
+    // The tick that closes the window parks at its state read, the monitor is disposed, and only then does the read answer. The stream the learn would
+    // describe is gone, so nothing is reported.
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 30) ? HANG : playing({ size: SIZE_720, time: index + 1 })),
+      recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-stopped-1", 9404, clock, { onDeliveredSize: (event): void => { events.push(event); } });
+
+    await advanceSettled({ clock, totalMs: 62000 });
+
+    assert.equal(fake.evaluations.length, 31, "precondition: the closing tick's read is outstanding");
+
+    handle.dispose();
+    fake.evaluations[30]?.resolve(playing({ size: SIZE_720, time: 31 }));
+
+    await settle();
+
+    assert.equal(events.length, 0, "the resumed tick reported nothing for a stream already gone");
+  });
+
+  test("reports nothing for a static-capture profile over a long healthy run", async () => {
+
+    // A static capture has no video element, so its ticks emit status and read nothing, and no size reaches the observation however long the stream runs. The
+    // status count shows every tick ran, so the silence is the observation's and not a monitor that never ticked.
+    const clock = new TestClock();
+
+    const numericStreamId = 9405;
+    const events: DeliveredSizeEvent[] = [];
+
+    // The emitter drops updates for streams it has never seen, so the stream is registered with it before the monitor starts.
+    emitStreamAdded({ id: numericStreamId } as unknown as StreamStatus);
+
+    let healthEvents = 0;
+
+    const unsubscribe = subscribeToStatus((event, data) => {
+
+      if((event === "streamHealthChanged") && ((data as StreamStatus).id === numericStreamId)) {
+
+        healthEvents++;
+      }
+    });
+
+    const fake = makeFakePage({ clock });
+    const handle = startMonitor(fake.page, "observe-static-1", numericStreamId, clock, { onDeliveredSize: (event): void => { events.push(event); },
+      profile: makeProfile({ staticCapture: true }) });
+
+    try {
+
+      await advanceSettled({ clock, totalMs: 80000 });
+
+      assert.equal(healthEvents, 40, "precondition: every tick ran and emitted its status");
+      assert.equal(fake.evaluations.length, 0, "without reading the page");
+      assert.equal(events.length, 0, "nothing was reported");
+    } finally {
+
+      handle.dispose();
+      unsubscribe();
+      emitStreamRemoved(numericStreamId);
+    }
+  });
+
+  test("reports nothing for a stream whose entry carries a native identity", async () => {
+
+    // A native stream's ticks check its relay's segment delivery and read no video element, so no size reaches the observation. The relay double's segment
+    // index advances on every read and its last segment is always current, which is a native stream delivering healthily, and its read count shows the native
+    // check ran on every tick.
+    const clock = new TestClock();
+
+    const numericStreamId = 9406;
+    const events: DeliveredSizeEvent[] = [];
+
+    let segmentIndex = 0;
+
+    const nativeProxy = {
+
+      getConsecutiveErrors: (): number => 0,
+      getLastSegmentTime: (): number => clock.now(),
+      getSegmentIndex: (): number => ++segmentIndex,
+      getTargetDuration: (): number => 2,
+      hasErrored: (): boolean => false
+    } as unknown as NativeProxy;
+
+    registerStream({ ...makeRegistryEntry({ id: numericStreamId }), identity: makeNativeIdentity({ nativeProxy }) });
+
+    const fake = makeFakePage({ clock });
+    const handle = startMonitor(fake.page, "observe-native-1", numericStreamId, clock, { onDeliveredSize: (event): void => { events.push(event); } });
+
+    try {
+
+      await advanceSettled({ clock, totalMs: 80000 });
+
+      assert.equal(segmentIndex, 40, "precondition: every tick ran the native check");
+      assert.equal(fake.evaluations.length, 0, "without reading the page");
+      assert.equal(events.length, 0, "nothing was reported");
+    } finally {
+
+      handle.dispose();
+      unregisterStream(numericStreamId);
+    }
+  });
+
+  test("keeps the learned size through a later recovery, reporting no second learn while a larger reading still raises", async () => {
+
+    /* Ticking every four seconds: the window opens at four and learns 720p at sixty-four, paused readings at sixty-eight, seventy-two and seventy-six run the
+     * play/unmute rung at seventy-six, and playback resumes at eighty. A recovery after the learn leaves the observation learned, so the 720p readings after the
+     * rung report nothing and the one 1080p reading, at a hundred fifty-two, raises. An observation the rung reset would open again at eighty and learn 720p a
+     * second time at a hundred forty.
+     */
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake, recoveryReadCount } = makeObservedPage({ clock, reading: (index) => (((index >= 16) && (index <= 18)) ? { ...playing({ size: SIZE_720, time: 16 }),
+      paused: true, readyState: 4 } : playing({ size: (index === 37) ? SIZE_1080 : SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-recovered-1", 9407, clock, { onDeliveredSize: (event): void => { events.push(event); },
+      settings: makeStreamSettings({ monitorInterval: 4000 }) });
+
+    await advanceSettled({ clock, totalMs: 64000 });
+
+    assert.deepEqual(events, [{ kind: "learned", size: SIZE_720 }], "precondition: the observation learned 720p");
+    assert.equal(recoveryReadCount(), 0, "before any recovery ran");
+
+    await advanceSettled({ clock, totalMs: 96000 });
+
+    assert.ok(recoveryReadCount() > 0, "precondition: the play/unmute rung ran after the learn");
+    assert.deepEqual(events, [ { kind: "learned", size: SIZE_720 }, { kind: "raised", size: SIZE_1080 } ], "no second learn, and the larger reading raised the size");
+
+    handle.dispose();
+  });
+});
+
+describe("monitorPlaybackHealth: a recovery begun inside the first minute disqualifies the observation", () => {
+
+  /* Each row opens the window on a playing reading, runs one disruptive path inside it, and plays on past the minute without learning. Wherever the path allows,
+   * the monitor ticks at an interval longer than the grace window the path arms, so the tick after the recovery reads the stream as healthy and outside every
+   * grace: the disruption's stamp is the only trace left, and an observation that ignored it would learn at the window's close. The failing resolution reload's
+   * row says why that path cannot be timed this way.
+   */
+
+  test("the play/unmute rung", async () => {
+
+    // Ticking every four seconds: open at four, paused readings at eight, twelve and sixteen, the rung at sixteen with its three-second grace, playing again
+    // from twenty.
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake, recoveryReadCount } = makeObservedPage({ clock, reading: (index) => (((index >= 1) && (index <= 3)) ? { ...playing({ size: SIZE_720, time: 1 }),
+      paused: true, readyState: 4 } : playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-l1-1", 9411, clock, { onDeliveredSize: (event): void => { events.push(event); },
+      settings: makeStreamSettings({ monitorInterval: 4000 }) });
+
+    await advanceSettled({ clock, totalMs: 80000 });
+
+    assert.ok(recoveryReadCount() > 0, "precondition: the play/unmute rung ran");
+    assert.equal(events.length, 0, "nothing was learned");
+
+    handle.dispose();
+  });
+
+  test("the source reload rung, whose playback reads fail so it arms no grace window", async () => {
+
+    // Ticking every four seconds: open at four, an errored reading at eight that runs the source reload, whose reads are refused so it throws and arms nothing,
+    // playing again from twelve.
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake, recoveryReadCount } = makeObservedPage({ clock, reading: (index) => ((index === 1) ? { ...playing({ size: SIZE_720, time: 2 }), error: true } :
+      playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "refused" });
+    const handle = startMonitor(fake.page, "observe-l2-1", 9412, clock, { onDeliveredSize: (event): void => { events.push(event); },
+      settings: makeStreamSettings({ monitorInterval: 4000 }) });
+
+    await advanceSettled({ clock, totalMs: 80000 });
+
+    assert.ok(recoveryReadCount() > 0, "precondition: the source reload rung ran");
+    assert.equal(events.length, 0, "nothing was learned");
+
+    handle.dispose();
+  });
+
+  test("the page navigation rung", async () => {
+
+    // Ticking every twelve seconds: an errored reading at twelve runs the source reload before the window opens, a playing reading inside its grace at
+    // twenty-four, the window opening at thirty-six, and a second errored reading at forty-eight that escalates to a page navigation, which fails.
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake } = makeObservedPage({ clock, reading: (index) => (((index === 0) || (index === 3)) ? { ...playing({ size: SIZE_720, time: index + 1 }),
+      error: true } : playing({ size: SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-l3-1", 9413, clock, { onDeliveredSize: (event): void => { events.push(event); },
+      settings: makeStreamSettings({ monitorInterval: 12000 }) });
+
+    await advanceSettled({ clock, totalMs: 120000 });
+
+    assert.equal(fake.navigations.length, 1, "precondition: the ladder escalated to one page navigation");
+    assert.equal(fake.navigations[0]?.at, 48000, "inside the window");
+    assert.equal(events.length, 0, "nothing was learned");
+
+    handle.dispose();
+  });
+
+  test("the page navigation the video-not-found ladder takes", async () => {
+
+    // Ticking every twelve seconds: open at twelve, no video at twenty-four, thirty-six and forty-eight, the third escalating to a page navigation, which fails.
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake } = makeObservedPage({ clock, reading: (index) => (((index >= 1) && (index <= 3)) ? null : playing({ size: SIZE_720, time: index + 1 })),
+      recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-notfound-1", 9414, clock, { onDeliveredSize: (event): void => { events.push(event); },
+      settings: makeStreamSettings({ monitorInterval: 12000 }) });
+
+    await advanceSettled({ clock, totalMs: 108000 });
+
+    assert.equal(fake.navigations.length, 1, "precondition: the ladder escalated to one page navigation");
+    assert.equal(fake.navigations[0]?.at, 48000, "inside the window");
+    assert.equal(events.length, 0, "nothing was learned");
+
+    handle.dispose();
+  });
+
+  test("the resolution reload, which fails", async () => {
+
+    /* The reload fires on the fifteenth consecutive degraded reading after a thirty-second grace from the monitor's start, so it begins inside a minute only at
+     * an interval under about four seconds, and this row ticks every three: readings with no intrinsic size until twenty-seven, the window opening on a 720p
+     * reading at thirty, 270p from thirty-three, and the reload on the fifteenth of those at seventy-five. Its ten-second grace spans the ticks after it, so this
+     * row shows the stamp at the resolution reload's own site, where the rows above show it beyond every grace.
+     */
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: (index < 9) ? { height: 0, width: 0 } : ((index === 9) ? SIZE_720 : SIZE_270),
+      time: index + 1 }), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-resolution-1", 9415, clock, { onDeliveredSize: (event): void => { events.push(event); },
+      settings: makeStreamSettings({ monitorInterval: 3000 }) });
+
+    await advanceSettled({ clock, totalMs: 105000 });
+
+    assert.equal(fake.navigations.length, 1, "precondition: the resolution ladder issued one page navigation");
+    assert.equal(fake.navigations[0]?.at, 75000, "inside the window");
+    assert.equal(events.length, 0, "nothing was learned");
+
+    handle.dispose();
+  });
+
+  test("the resolution reload deferred by the page-reload limit, which began the attempt", async (t) => {
+
+    /* The failing row's timeline at its three-second interval, with the reload limit at zero, so the page-reload budget is already exhausted when the reload at
+     * seventy-five begins and the reload is deferred without navigating. The attempt had already begun when the limit deferred it, so the observation counts it as
+     * a disruption: as with the deferred proactive reload, a deferral is rare, and the cost is a channel that learns on a later stream.
+     */
+    const clock = new TestClock();
+
+    const messages = captureLogs(t);
+    const events: DeliveredSizeEvent[] = [];
+    const maxPageReloads = CONFIG.playback.maxPageReloads;
+    const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: (index < 9) ? { height: 0, width: 0 } : ((index === 9) ? SIZE_720 : SIZE_270),
+      time: index + 1 }), recoveryReads: "answered" });
+
+    CONFIG.playback.maxPageReloads = 0;
+
+    try {
+
+      const handle = startMonitor(fake.page, "observe-resolution-deferred-1", 9420, clock, { onDeliveredSize: (event): void => { events.push(event); },
+        settings: makeStreamSettings({ monitorInterval: 3000 }) });
+
+      await advanceSettled({ clock, totalMs: 105000 });
+
+      handle.dispose();
+    } finally {
+
+      CONFIG.playback.maxPageReloads = maxPageReloads;
+    }
+
+    assert.ok(countMessages(messages, "Resolution recovery deferred") >= 1, "precondition: the resolution reload was deferred");
+    assert.equal(fake.navigations.length, 0, "without navigating");
+    assert.equal(events.length, 0, "nothing was learned");
+  });
+
+  test("the proactive reload, which fails", async () => {
+
+    // Ticking every twelve seconds on a site that cuts playback at three minutes: open at twelve, and the reload two minutes before the cut, at sixty.
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: index + 1 }), recoveryReads: "answered" });
+    const handle = startMonitor(fake.page, "observe-proactive-1", 9416, clock, { onDeliveredSize: (event): void => { events.push(event); },
+      profile: makeProfile({ maxContinuousPlayback: 0.05 }), settings: makeStreamSettings({ monitorInterval: 12000 }) });
+
+    await advanceSettled({ clock, totalMs: 96000 });
+
+    assert.ok(fake.navigations.length >= 1, "precondition: the proactive reload navigated");
+    assert.equal(fake.navigations[0]?.at, 60000, "first inside the window");
+    assert.equal(events.length, 0, "nothing was learned");
+
+    handle.dispose();
+  });
+
+  test("a recovery begun later in the tick that opened the window", async () => {
+
+    /* A source reload at twelve seconds, before the window opens, leaves the post-recovery check watching for segments, and the registered capture's segmenter
+     * never advances. The readings carry no intrinsic size until forty-eight seconds, so the window opens on that tick's reading, and the same tick finds the
+     * pipeline stalled and replaces the tab - the one disruption inside the window. On a clock that has not moved since the window opened, the replacement stamps
+     * the opening instant itself, so the observation must count a disruption that began at its opening instant, not only one after it.
+     */
+    const clock = new TestClock();
+
+    const numericStreamId = 9419;
+    const segmenter = { getSegmentIndex: (): number => 0, markDiscontinuity: (): void => undefined } as unknown as FMP4SegmenterResult;
+    const captureSession = { segmenter } as unknown as CaptureSession;
+    const events: DeliveredSizeEvent[] = [];
+    const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 0) ? { ...playing({ size: SIZE_720, time: 1 }), error: true } :
+      playing({ size: (index < 3) ? { height: 0, width: 0 } : SIZE_720, time: index + 1 })), recoveryReads: "answered" });
+
+    let replacedAt: Nullable<number> = null;
+
+    registerStream({ ...makeRegistryEntry({ id: numericStreamId }), identity: { ...makePendingCaptureIdentity(), captureSession } });
+
+    const handle = startMonitor(fake.page, "observe-opening-1", numericStreamId, clock, {
+
+      onDeliveredSize: (event): void => { events.push(event); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacedAt ??= clock.now();
+
+        return { context: fake.page, page: fake.page };
+      },
+      settings: makeStreamSettings({ monitorInterval: 12000 })
+    });
+
+    try {
+
+      await advanceSettled({ clock, totalMs: 120000 });
+
+      assert.equal(replacedAt, 48000, "precondition: the stalled pipeline was replaced at the instant the window opened");
+      assert.equal(events.length, 0, "nothing was learned");
+    } finally {
+
+      handle.dispose();
+      unregisterStream(numericStreamId);
+    }
+  });
+
+  test("the proactive reload deferred by the page-reload limit, which began the attempt", async (t) => {
+
+    /* The reload limit stands at zero, so the reload at sixty is deferred before it navigates. The attempt had already begun, and a deferral arms a grace window
+     * on its way out, so the observation counts it as a disruption: a deferral is rare, and the cost is a channel that learns on a later stream.
+     */
+    const clock = new TestClock();
+
+    const messages = captureLogs(t);
+    const events: DeliveredSizeEvent[] = [];
+    const maxPageReloads = CONFIG.playback.maxPageReloads;
+    const { fake } = makeObservedPage({ clock, reading: (index) => playing({ size: SIZE_720, time: index + 1 }), recoveryReads: "answered" });
+
+    CONFIG.playback.maxPageReloads = 0;
+
+    try {
+
+      const handle = startMonitor(fake.page, "observe-deferred-1", 9417, clock, { onDeliveredSize: (event): void => { events.push(event); },
+        profile: makeProfile({ maxContinuousPlayback: 0.05 }), settings: makeStreamSettings({ monitorInterval: 12000 }) });
+
+      await advanceSettled({ clock, totalMs: 96000 });
+
+      handle.dispose();
+    } finally {
+
+      CONFIG.playback.maxPageReloads = maxPageReloads;
+    }
+
+    assert.ok(countMessages(messages, "Proactive reload deferred") >= 1, "precondition: the proactive reload was deferred");
+    assert.equal(fake.navigations.length, 0, "without navigating");
+    assert.equal(events.length, 0, "nothing was learned");
+  });
+
+  test("a tab replacement", async () => {
+
+    // Ticking every twelve seconds: open at twelve, then three unanswered reads - the first lapsing at the full bound, the next two at the short probe - and the
+    // replacement on the third timeout at sixty-two, after which the replaced tab plays on.
+    const clock = new TestClock();
+
+    const events: DeliveredSizeEvent[] = [];
+    const { fake } = makeObservedPage({ clock, reading: (index) => (((index >= 1) && (index <= 3)) ? HANG : playing({ size: SIZE_720, time: index + 1 })),
+      recoveryReads: "answered" });
+
+    let replacements = 0;
+
+    const handle = startMonitor(fake.page, "observe-replacement-1", 9418, clock, {
+
+      onDeliveredSize: (event): void => { events.push(event); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+
+        return { context: fake.page, page: fake.page };
+      },
+      settings: makeStreamSettings({ monitorInterval: 12000 })
+    });
+
+    await advanceSettled({ clock, totalMs: 108000 });
+
+    assert.equal(replacements, 1, "precondition: the tab was replaced once");
+    assert.equal(events.length, 0, "nothing was learned");
 
     handle.dispose();
   });
