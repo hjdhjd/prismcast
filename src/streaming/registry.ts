@@ -3,7 +3,6 @@
  * registry.ts: Stream tracking for PrismCast.
  */
 import type { MediaContainer, Nullable, ResolvedSiteProfile } from "../types/index.ts";
-import type { CaptureCodec } from "./codec.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import { EventEmitter } from "node:events";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
@@ -11,6 +10,7 @@ import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.
 import type { MonitorHandle } from "./recovery.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { Page } from "puppeteer-core";
+import type { PrerollVariantKey } from "./preroll.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { RefreshedFeedMetadata } from "../native/index.ts";
 import type { ResumePosition } from "./hlsResume.ts";
@@ -148,9 +148,6 @@ export interface HLSState {
   // The base URL for constructing absolute preroll segment URIs in the composite playlist (e.g., "http://192.168.1.100:5589"). Null when no preroll is active.
   prerollBaseUrl: Nullable<string>;
 
-  // The preroll codec variant for this stream. Determines which preroll variant is served and referenced in playlists. Null when no preroll is active.
-  prerollCodec: Nullable<CaptureCodec>;
-
   // Number of preroll segments that precede real content. Zero when no preroll is active. The segmenter uses this to know which indices in the playlist sliding
   // window are preroll entries vs real entries.
   prerollSegmentCount: number;
@@ -163,6 +160,10 @@ export interface HLSState {
   // signaled. Deliberately NOT cancelled in completeStreamSetup() - the timer must survive setup completion for native streams where the proxy's first poll cycle
   // takes 10-15+ seconds. Every path that invalidates preroll state disarms it through cancelPrerollTimer(), the single disarm point.
   prerollTimer: Nullable<Disposable>;
+
+  // The key of the preroll variant this stream serves, its codec and surface, which determines the variant the standalone preroll playlist and the composite
+  // playlists reference. Null when no preroll is active.
+  prerollVariant: Nullable<PrerollVariantKey>;
 
   // Resume continuity.
 
@@ -500,10 +501,10 @@ export function createHLSState(): HLSState {
     playlist: "",
     playlistReady,
     prerollBaseUrl: null,
-    prerollCodec: null,
     prerollSegmentCount: 0,
     prerollStartTime: null,
     prerollTimer: null,
+    prerollVariant: null,
     resumePosition: null,
     segmentBytes: 0,
     segmentEmitter,

@@ -20,12 +20,20 @@ import { buffer as streamToBuffer } from "node:stream/consumers";
 
 /* When a client requests an HLS playlist for a channel that is still starting up, PrismCast returns a startup playlist immediately to prevent HTTP timeouts. Channels
  * DVR requires at least one segment in the playlist - an empty playlist is rejected with "Playlist had no segments." This module generates PREROLL_TOTAL_DURATION
- * seconds of black+silence fMP4 at server startup, splits it into individual segments with naturally monotonic PTS, and serves them via global routes so the startup
- * playlist can reference valid media content.
+ * seconds of black+silence fMP4, splits it into individual segments with naturally monotonic PTS, and serves them via global routes so the startup playlist can
+ * reference valid media content.
  *
- * The baseline codec's variant is always generated, and the effective capture codec's variant as well when it is not the baseline (the user allows it AND the GPU
- * supports its hardware encoding). This ensures the preroll codec matches the capture codec at the preroll-to-live boundary, eliminating a cross-codec discontinuity
- * that would force a decoder reinitialization.
+ * Each preroll variant is identified by a PrerollVariantKey: the capture codec it is encoded in and the surface's width and height. Matching the key to what capture
+ * produces keeps the preroll-to-live boundary free of a cross-codec discontinuity, which would force a decoder reinitialization, and of a resolution step.
+ * prerollVariantId() is the key's one spelling: the variant cache's key and, under /preroll/, the variant's URL path, so each URL names exactly one variant and a
+ * client's day-long cache of one surface's init segment is never reused for another.
+ *
+ * Every variant is generated through one scheduler, ensurePrerollVariant(). An ask for a variant already queued or encoding joins that encode, at most
+ * PREROLL_ENCODE_CONCURRENCY encodes run at once across every ask, and queued variants start in priority order, the preset's surface first. Boot asks for the
+ * preset's variants alone - the baseline codec's, and the effective capture codec's as well when it is not the baseline (the user allows it AND the GPU supports its
+ * hardware encoding) - and waits for exactly those, so restart time never grows with the set of variants. A stream whose exact variant is not ready takes the
+ * nearest ready one through choosePrerollVariant(). Reads never generate: the accessors, the chooser and the routes start no encode.
+ *
  * Preroll encodes with the bundled ffmpeg-for-homebridge binary when it is usable, because its encoder set is known to include libx265, and with an ffmpeg from
  * the system PATH otherwise. It never uses the Channels DVR FFmpeg, whose minimal encoder set may lack HEVC support.
  *
@@ -44,12 +52,20 @@ const PREROLL_TOTAL_DURATION = 30;
 // durations from the end of a live playlist, so 4 segments gives the client 3 playable segments plus one buffer.
 const PREROLL_INITIAL_WINDOW = 4;
 
-// Deadline for a single preroll variant's encode, bounding this one-shot startup work so a wedged FFmpeg cannot hold the boot before the HTTP listener comes up.
-// The slowest legitimate encode (libx265's slow preset on weak hardware) plausibly takes tens of seconds, so the deadline sits well above that: firing early costs
-// only the preroll on a machine that was going to struggle anyway, and firing late still bounds a hung boot at a minute per variant. The boot encodes the baseline's
-// variant and at most one more, the effective codec's when it is not the baseline, in sequence, so the worst pathological boot delay is twice this deadline before
-// the server continues preroll-free.
+// Deadline for a single preroll variant's encode, so a wedged FFmpeg can neither hold its scheduler slot indefinitely nor hold the boot, which waits on the preset's
+// variants before the HTTP listener comes up. The slowest legitimate encode (libx265's slow preset at the largest surfaces on weak hardware) plausibly takes tens of
+// seconds, so the deadline sits well above that: firing early costs only that variant on a machine that was going to struggle anyway, and firing late still bounds a
+// hung encode at a minute. The boot's variants encode side by side under PREROLL_ENCODE_CONCURRENCY, so the worst pathological boot delay is one deadline before the
+// server continues preroll-free.
 const PREROLL_GENERATION_TIMEOUT_MS = 60000;
+
+// The most preroll encodes that run at once, across every ask. Each FFmpeg encode is itself multithreaded and the machine may be running live captures, so a small cap
+// keeps a burst of new variants from starving capture of CPU, while still admitting the boot's baseline and effective-codec variants together.
+const PREROLL_ENCODE_CONCURRENCY = 2;
+
+// The surfaces whose variants are generated directly after the preset's, in this order, ahead of every other surface by ascending area. They are the standard HD
+// sizes, the ones a stream fitted to its source is likeliest to ask for, so ranking them early shortens the wait for the most fitted tunes.
+const PREROLL_PRIORITY_SURFACES: readonly Pick<PrerollVariantKey, "height" | "width">[] = [ { height: 720, width: 1280 }, { height: 1080, width: 1920 } ];
 
 /* The video encoder arguments for each capture codec's preroll variant. The table is keyed by the codec union, so the compiler holds every recognized codec to its
  * own encoder arguments: a codec added to the recognized list does not compile until its preroll variant can be encoded.
@@ -57,7 +73,7 @@ const PREROLL_GENERATION_TIMEOUT_MS = 60000;
 const PREROLL_VIDEO_ARGUMENTS: Readonly<Record<CaptureCodec, readonly string[]>> = {
 
   // Baseline profile and level 3.1 match Chrome's MediaRecorder output (confirmed via parseMoovCodecConfig telemetry). Slow preset and CRF 18 produce higher
-  // quality - acceptable for a short duration of simple content generated once at startup.
+  // quality - acceptable for a short duration of simple content generated once per variant and cached for the process's life.
   h264: [
     "-c:v", "libx264", "-preset", "slow", "-tune", "stillimage", "-profile:v", "baseline", "-level", "3.1", "-pix_fmt", "yuv420p",
     "-crf", "18"
@@ -72,19 +88,35 @@ const PREROLL_VIDEO_ARGUMENTS: Readonly<Record<CaptureCodec, readonly string[]>>
 };
 
 /**
- * Per-codec preroll variant. Each variant contains a complete set of preroll buffers (init segment + media segments) and their durations. The baseline codec's
- * variant is generated at startup, and the effective capture codec's variant as well when it is not the baseline, so the preroll codec matches the capture codec at
- * the preroll-to-live boundary.
+ * Identifies one preroll variant: the capture codec it is encoded in and the surface it is encoded at. The surface is held as numbers, so the chooser and the
+ * priority order compare areas directly, and prerollVariantId() is the key's one spelling as a string.
+ */
+export interface PrerollVariantKey {
+
+  // The capture codec the variant is encoded in.
+  readonly codec: CaptureCodec;
+
+  // The surface's height in pixels.
+  readonly height: number;
+
+  // The surface's width in pixels.
+  readonly width: number;
+}
+
+/**
+ * One generated preroll variant: the key it was encoded for, its complete set of buffers (init segment + media segments), and each media segment's duration.
  */
 interface PrerollVariant {
 
   durations: number[];
   initSegment: Buffer;
+  readonly key: PrerollVariantKey;
   mediaSegments: Buffer[];
 }
 
-// Cached preroll variants keyed by capture codec. Generated once at startup and reused for all streams: the baseline codec's variant always, and the effective
-// capture codec's variant when it is not the baseline.
+// Ready preroll variants keyed by prerollVariantId(). A variant is stored only once its encode completes, and is never evicted: clients cache preroll for a day, so a
+// URL must serve the same bytes for the process's life. The set stays bounded at one variant per recognized codec for each distinct surface streams are captured at,
+// and each variant weighs under 400 KB.
 const prerollVariants = new Map<string, PrerollVariant>();
 
 // The file extension of every preroll media segment. The entries build their URLs with it and the segment route accepts exactly it, so a URL a playlist names is
@@ -92,9 +124,9 @@ const prerollVariants = new Map<string, PrerollVariant>();
 const PREROLL_SEGMENT_EXTENSION = ".m4s";
 
 /**
- * How preroll generation reaches FFmpeg: resolving the binary to encode with, and running one encode to completion. generatePreroll takes it as a defaulted
- * parameter wired to the real resolver and spawnAndCollect, the way the FFmpeg context is injected, so a test drives the resolve, split and store path with a
- * synthetic encoder in place of a real FFmpeg.
+ * How preroll generation reaches FFmpeg: resolving the binary to encode with, and running one encode to completion. ensurePrerollVariant and generatePreroll take it
+ * as a defaulted parameter wired to the real resolver and spawnAndCollect, the way the FFmpeg context is injected, so a test drives the resolve, split and store
+ * path with a synthetic encoder in place of a real FFmpeg.
  */
 export interface PrerollEncoder {
 
@@ -105,51 +137,81 @@ export interface PrerollEncoder {
   readonly run: (ffmpegBin: string, args: string[]) => Promise<Buffer>;
 }
 
+// The production encoder. Each encode resolves the binary through the memoized resolver, so only the first encode of the process probes for it.
+const DEFAULT_PREROLL_ENCODER: PrerollEncoder = { resolve: resolvePrerollFFmpegPath, run: spawnAndCollect };
+
+// Variant Keys.
+
+/**
+ * Returns a variant key's one spelling as a string, "codec/WxH": the variant cache's key and, under /preroll/, the variant's URL path. Spelling the cache key and the
+ * path from here keeps the cache, the routes and the playlist entries from ever disagreeing about which variant a URL names.
+ * @param key - The variant key.
+ * @returns The variant's id.
+ */
+export function prerollVariantId(key: PrerollVariantKey): string {
+
+  return key.codec + "/" + formatResolution(key.width, key.height);
+}
+
+/**
+ * Returns the key of a codec's variant at the configured quality preset's surface, the surface capture renders and encodes at. This is the one derivation of the
+ * preset's key and the one read of the preset in the preroll path: boot generates the preset's variants from it, stream registration prefers the preset's variant
+ * through it, and the scheduler ranks the preset's surface first by it.
+ * @param codec - The capture codec.
+ * @returns The key of the codec's preset-sized variant.
+ */
+export function presetPrerollKey(codec: CaptureCodec): PrerollVariantKey {
+
+  const { height, width } = getPresetViewport(CONFIG);
+
+  return { codec, height, width };
+}
+
 // Public Accessors.
 
 /**
  * Returns true when the specified preroll variant has been generated and is ready to serve.
- * @param codec - The preroll codec variant to check.
+ * @param key - The preroll variant to check.
  */
-export function isPrerollReady(codec: CaptureCodec): boolean {
+export function isPrerollReady(key: PrerollVariantKey): boolean {
 
-  const variant = prerollVariants.get(codec);
+  const variant = prerollVariants.get(prerollVariantId(key));
 
   return (variant !== undefined) && (variant.mediaSegments.length > 0);
 }
 
 /**
- * Returns the number of preroll segments available for the specified codec. Stream registration records the count on the stream's HLS state, from which the
- * capture segmenter and the native proxy take it as the preroll-to-real segment index boundary.
- * @param codec - The preroll codec variant.
+ * Returns the number of preroll segments the specified variant holds. Stream registration records the count on the stream's HLS state, from which the capture
+ * segmenter and the native proxy take it as the preroll-to-real segment index boundary.
+ * @param key - The preroll variant.
  * @returns The count of preroll media segments.
  */
-export function getPrerollSegmentCount(codec: CaptureCodec): number {
+export function getPrerollSegmentCount(key: PrerollVariantKey): number {
 
-  return prerollVariants.get(codec)?.mediaSegments.length ?? 0;
+  return prerollVariants.get(prerollVariantId(key))?.mediaSegments.length ?? 0;
 }
 
 /**
  * Returns the duration of a specific preroll segment in seconds. Used by the segmenter's generatePlaylist() for EXTINF values when preroll entries are in the sliding
  * window.
- * @param codec - The preroll codec variant.
+ * @param key - The preroll variant.
  * @param index - The zero-based segment index.
  * @returns The segment duration in seconds.
  */
-export function getPrerollSegmentDuration(codec: CaptureCodec, index: number): number {
+export function getPrerollSegmentDuration(key: PrerollVariantKey, index: number): number {
 
-  return prerollVariants.get(codec)?.durations[index] ?? 2;
+  return prerollVariants.get(prerollVariantId(key))?.durations[index] ?? 2;
 }
 
 /**
  * Returns the total duration of all preroll segments in seconds. Used by the fmp4Segmenter to compute PTS offsets that make the remuxed capture's real content
  * timestamps continue from where the preroll ended, eliminating the PTS discontinuity at the preroll-to-live boundary.
- * @param codec - The preroll codec variant.
+ * @param key - The preroll variant.
  * @returns The sum of all preroll segment durations in seconds.
  */
-export function getPrerollTotalDurationSec(codec: CaptureCodec): number {
+export function getPrerollTotalDurationSec(key: PrerollVariantKey): number {
 
-  const variant = prerollVariants.get(codec);
+  const variant = prerollVariants.get(prerollVariantId(key));
 
   if(!variant) {
 
@@ -167,14 +229,14 @@ export function getPrerollTotalDurationSec(codec: CaptureCodec): number {
 }
 
 /**
- * Returns the maximum duration across all preroll segments for the specified codec, rounded up to the nearest integer. Used for TARGETDURATION computation in the
+ * Returns the maximum duration across all preroll segments for the specified variant, rounded up to the nearest integer. Used for TARGETDURATION computation in the
  * standalone preroll playlist built by generatePrerollPlaylist.
- * @param codec - The preroll codec variant.
+ * @param key - The preroll variant.
  * @returns The ceiling of the maximum preroll segment duration.
  */
-export function getPrerollMaxDuration(codec: CaptureCodec): number {
+export function getPrerollMaxDuration(key: PrerollVariantKey): number {
 
-  const variant = prerollVariants.get(codec);
+  const variant = prerollVariants.get(prerollVariantId(key));
 
   if(!variant || (variant.durations.length === 0)) {
 
@@ -195,46 +257,238 @@ export function getPrerollMaxDuration(codec: CaptureCodec): number {
 }
 
 /**
- * Returns the preroll codec that should be used for new streams. The preferred codec matches the effective capture codec (determined by the user's allowlist and GPU
- * capabilities) so the preroll-to-live boundary has no codec discontinuity. If the preferred variant was not generated (e.g., generation failed), falls back to
- * whichever variant is available.
- * @returns The codec to use for preroll, or CAPTURE_BASELINE_CODEC when no variant is ready.
+ * Chooses the ready variant a new stream takes, preferring the given key. The preferred variant itself when it is ready; otherwise the ready variant of the same
+ * codec nearest it in pixel area, because a codec change at the preroll-to-live boundary forces a decoder reinitialization; otherwise another codec's ready variant,
+ * in the recognized codecs' order, at the preferred surface first and the nearest surface after. Any ready variant is better than none, so null means nothing is
+ * ready at all, the answer that sends registration down the blocking path.
+ * @param preferred - The variant the stream would ideally take.
+ * @returns The variant to serve, or null when no variant is ready.
  */
-export function getPrerollCodec(): CaptureCodec {
-
-  const preferred: CaptureCodec = getEffectiveCaptureCodec();
+export function choosePrerollVariant(preferred: PrerollVariantKey): Nullable<PrerollVariantKey> {
 
   if(isPrerollReady(preferred)) {
 
     return preferred;
   }
 
-  // Any generated variant is better than none, so the first ready variant in the recognized codecs' order stands in for the preferred one, and the baseline stands
-  // in when none is ready.
-  return RECOGNIZED_CODECS.find((codec) => isPrerollReady(codec)) ?? CAPTURE_BASELINE_CODEC;
+  const sameCodec = findNearestReadyVariant(preferred, preferred.codec);
+
+  if(sameCodec) {
+
+    return sameCodec;
+  }
+
+  const otherCodecs = RECOGNIZED_CODECS.filter((codec) => codec !== preferred.codec);
+
+  for(const codec of otherCodecs) {
+
+    const atSurface: PrerollVariantKey = { codec, height: preferred.height, width: preferred.width };
+
+    if(isPrerollReady(atSurface)) {
+
+      return atSurface;
+    }
+  }
+
+  for(const codec of otherCodecs) {
+
+    const nearest = findNearestReadyVariant(preferred, codec);
+
+    if(nearest) {
+
+      return nearest;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns the ready variant of a codec whose surface is nearest the target's in pixel area, or null when the codec has no ready variant. A tie goes to the larger
+ * surface, so the answer never depends on the order the variants finished encoding.
+ * @param target - The variant whose surface the answer should be nearest.
+ * @param codec - The codec the answer must be encoded in.
+ * @returns The nearest ready variant of the codec, or null.
+ */
+function findNearestReadyVariant(target: PrerollVariantKey, codec: CaptureCodec): Nullable<PrerollVariantKey> {
+
+  const targetArea = pixelArea(target);
+  let nearest: Nullable<PrerollVariantKey> = null;
+  let nearestDistance = Infinity;
+
+  for(const { key } of prerollVariants.values()) {
+
+    if(key.codec !== codec) {
+
+      continue;
+    }
+
+    const distance = Math.abs(pixelArea(key) - targetArea);
+
+    if((distance < nearestDistance) || (nearest && (distance === nearestDistance) && (pixelArea(key) > pixelArea(nearest)))) {
+
+      nearest = key;
+      nearestDistance = distance;
+    }
+  }
+
+  return nearest;
+}
+
+/**
+ * Returns a surface's pixel area, the measure the chooser's nearness and the generation order's ascending tier compare.
+ * @param surface - The surface.
+ * @returns Its width times its height.
+ */
+function pixelArea(surface: Pick<PrerollVariantKey, "height" | "width">): number {
+
+  return surface.width * surface.height;
+}
+
+// Preroll Scheduler.
+
+/**
+ * One ask waiting for an encode slot: the variant to generate, the encoder to generate it with, and the settle of the promise every asker of the variant shares.
+ */
+interface PrerollAsk {
+
+  readonly encoder: PrerollEncoder;
+  readonly key: PrerollVariantKey;
+  readonly settle: (ready: boolean) => void;
+}
+
+// Every ask not yet settled, queued or encoding, keyed by prerollVariantId(), so a second ask for a variant joins the first one's promise rather than encoding again.
+const prerollAsksInFlight = new Map<string, Promise<boolean>>();
+
+// The asks waiting for an encode slot. Each drain ranks them before it starts any, so their arrival order carries no meaning.
+const queuedPrerollAsks: PrerollAsk[] = [];
+
+// How many encodes are running, across every ask.
+let runningPrerollEncodes = 0;
+
+/**
+ * Ensures a preroll variant is generated, resolving true once it is ready and false when no FFmpeg is available, its encode fails, or its output carries no media.
+ * An ask for a ready variant resolves true at once and an ask for a variant already queued or encoding joins that ask, so concurrent callers share one encode. Any
+ * other ask joins the queue, which starts it once a slot is free and no queued variant ranks above it. A failed ask stores nothing and leaves nothing behind, so a
+ * later ask for the same variant encodes again.
+ * @param key - The variant to generate.
+ * @param encoder - How the binary is resolved and the encode is run. Defaults to the memoized resolver and spawnAndCollect. An ask that joins another encodes with the
+ *   first asker's encoder.
+ * @returns Whether the variant is ready.
+ */
+export async function ensurePrerollVariant(key: PrerollVariantKey, encoder: PrerollEncoder = DEFAULT_PREROLL_ENCODER): Promise<boolean> {
+
+  if(isPrerollReady(key)) {
+
+    return true;
+  }
+
+  const id = prerollVariantId(key);
+  const inFlight = prerollAsksInFlight.get(id);
+
+  if(inFlight) {
+
+    return inFlight;
+  }
+
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+
+  prerollAsksInFlight.set(id, promise);
+  queuedPrerollAsks.push({ encoder, key, settle: resolve });
+  drainPrerollQueue();
+
+  return promise;
+}
+
+/**
+ * Starts queued asks, best-ranked first, while fewer than PREROLL_ENCODE_CONCURRENCY encodes run. It runs whenever an ask arrives and whenever an encode settles, so an
+ * ask that finds a free slot and an empty queue starts at once, and a slot that frees goes to the best-ranked waiting ask rather than the oldest. The ranking reads the
+ * preset at each drain, so it follows the preset in force when a slot frees rather than the one in force when an ask was queued.
+ */
+function drainPrerollQueue(): void {
+
+  const preset = presetPrerollKey(CAPTURE_BASELINE_CODEC);
+
+  queuedPrerollAsks.sort((a, b) => comparePrerollPriority(a.key, b.key, preset));
+
+  while(runningPrerollEncodes < PREROLL_ENCODE_CONCURRENCY) {
+
+    const ask = queuedPrerollAsks.shift();
+
+    if(!ask) {
+
+      return;
+    }
+
+    runningPrerollEncodes++;
+    void runPrerollAsk(ask);
+  }
+}
+
+/**
+ * Runs one dequeued ask's encode, then frees its slot and its in-flight entry, settles the promise every asker of the variant shares, and drains the queue so the
+ * freed slot goes to the best-ranked waiting ask. A failed encode leaves no in-flight entry behind, which is what lets a later ask for the variant encode again.
+ * @param ask - The ask to run.
+ */
+async function runPrerollAsk(ask: PrerollAsk): Promise<void> {
+
+  const ready = await generateVariant(ask.key, ask.encoder);
+
+  runningPrerollEncodes--;
+  prerollAsksInFlight.delete(prerollVariantId(ask.key));
+  ask.settle(ready);
+  drainPrerollQueue();
+}
+
+/**
+ * Orders variant keys for generation, negative when the first should start before the second. The preset's surface leads, then each of PREROLL_PRIORITY_SURFACES in turn,
+ * then every other surface by ascending area, the smaller surfaces being the faster encodes. Within one surface the baseline codec's variant precedes any other
+ * codec's, since the baseline is the codec every capture can fall back to.
+ * @param a - The first key.
+ * @param b - The second key.
+ * @param preset - The configured quality preset's surface.
+ * @returns A negative number, zero, or a positive number, as Array.prototype.sort reads it.
+ */
+function comparePrerollPriority(a: PrerollVariantKey, b: PrerollVariantKey, preset: Pick<PrerollVariantKey, "height" | "width">): number {
+
+  // The preset's surface is the first tier, each priority surface the next in turn, and every other surface shares the last.
+  const tier = (key: PrerollVariantKey): number => {
+
+    if((key.width === preset.width) && (key.height === preset.height)) {
+
+      return 0;
+    }
+
+    const index = PREROLL_PRIORITY_SURFACES.findIndex((surface) => (surface.width === key.width) && (surface.height === key.height));
+
+    return (index === -1) ? (PREROLL_PRIORITY_SURFACES.length + 1) : (index + 1);
+  };
+
+  // Within one surface the baseline ranks first, and any other codec follows in the recognized codecs' order.
+  const codecRank = (codec: CaptureCodec): number => (codec === CAPTURE_BASELINE_CODEC) ? -1 : RECOGNIZED_CODECS.indexOf(codec);
+
+  // The width tells apart distinct surfaces of equal area, so the baseline-first rule only ever compares codecs at one surface.
+  return (tier(a) - tier(b)) || (pixelArea(a) - pixelArea(b)) || (a.width - b.width) || (codecRank(a.codec) - codecRank(b.codec));
 }
 
 // Preroll Generation.
 
 /**
- * Generates preroll fMP4 variants at startup. Prefers the bundled ffmpeg-for-homebridge binary, whose encoder set is known to carry both libx264 and libx265, and
- * falls back to an ffmpeg on the system PATH when the bundled binary is missing or will not run - the postinstall download that fetches it can fail, and a working
- * system FFmpeg is a better answer than no preroll at all. The baseline codec's variant is always generated, and the effective capture codec's variant as well
- * when it is not the baseline (the user allows it AND the GPU supports its hardware encoding), so the preroll codec matches the capture codec at the
- * preroll-to-live boundary.
+ * Generates the preset's preroll variants at boot and waits for exactly those. The baseline codec's variant is always asked for, so a preroll stays available even
+ * when another codec's variant fails to encode, and the effective capture codec's as well when it is not the baseline (the user allows it AND the GPU supports its
+ * hardware encoding), so the preroll matches the capture codec at the preroll-to-live boundary. The boot's asks reach the scheduler together and encode side by side;
+ * a variant at any other surface is generated as its own caller asks, and boot never waits for it.
  *
- * Each variant spawns FFmpeg to create PREROLL_TOTAL_DURATION seconds of black frame + silence as fragmented MP4, then splits the output into an init segment
- * (ftyp + moov) and individual media segments (moof + mdat pairs) using the MP4 box parser. Each segment has naturally monotonic PTS because it comes from a
- * continuous FFmpeg encode. If no FFmpeg is available or a variant fails, the system degrades gracefully - the blocking stream setup path is used instead. That
- * per-variant degradation is also the safety net for a PATH build that turns out to be missing an encoder, which the bundled binary would have had. Each
- * variant's encode is bounded by the generation deadline, so a hung FFmpeg degrades startup to a preroll-free boot instead of blocking it.
- * @param encoder - How the binary is resolved and each encode is run. Defaults to the real resolver and spawnAndCollect.
+ * Prefers the bundled ffmpeg-for-homebridge binary, whose encoder set is known to carry libx264 and libx265, and falls back to an ffmpeg on the system PATH when
+ * the bundled binary is missing or will not run - the postinstall download that fetches it can fail, and a working system FFmpeg is a better answer than no preroll
+ * at all. If no FFmpeg is available or a variant fails, the system degrades gracefully - the blocking stream setup path is used instead. That per-variant degradation
+ * is also the safety net for a PATH build that turns out to be missing an encoder, which the bundled binary would have had.
+ * @param encoder - How the binary is resolved and each encode is run. Defaults to the memoized resolver and spawnAndCollect.
  */
-export async function generatePreroll(encoder: PrerollEncoder = { resolve: resolvePrerollFFmpegPath, run: spawnAndCollect }): Promise<void> {
+export async function generatePreroll(encoder: PrerollEncoder = DEFAULT_PREROLL_ENCODER): Promise<void> {
 
-  const ffmpegBin = await encoder.resolve();
-
-  if(!ffmpegBin) {
+  // A missing FFmpeg is reported once, here, rather than once for each variant the boot would have asked for.
+  if(!(await encoder.resolve())) {
 
     LOG.warn("No FFmpeg is available for preroll generation: neither the bundled binary nor an ffmpeg on the system PATH could be run. Preroll generation is " +
       "skipped, so startup playlists will have no segments.");
@@ -242,44 +496,39 @@ export async function generatePreroll(encoder: PrerollEncoder = { resolve: resol
     return;
   }
 
-  // Size the preroll from the configured preset, which is the same surface capture renders and encodes at. Matching it prevents a resolution mismatch at the
-  // preroll-to-live discontinuity boundary.
-  const viewport = getPresetViewport(CONFIG);
-  const size = formatResolution(viewport.width, viewport.height);
-
-  // Every variant encodes with the one binary resolved above.
-  const encode = async (args: string[]): Promise<Buffer> => encoder.run(ffmpegBin, args);
-
-  // The baseline's variant is always generated, so a preroll stays available even when the effective codec's variant fails to encode.
-  await generateVariant(encode, CAPTURE_BASELINE_CODEC, PREROLL_VIDEO_ARGUMENTS[CAPTURE_BASELINE_CODEC], size);
-
-  // The effective capture codec's variant is generated as well when it is not the baseline, so the preroll matches the capture codec at the preroll-to-live boundary.
+  const keys = [presetPrerollKey(CAPTURE_BASELINE_CODEC)];
   const effectiveCodec = getEffectiveCaptureCodec();
 
   if(effectiveCodec !== CAPTURE_BASELINE_CODEC) {
 
-    await generateVariant(encode, effectiveCodec, PREROLL_VIDEO_ARGUMENTS[effectiveCodec], size);
+    keys.push(presetPrerollKey(effectiveCodec));
   }
+
+  await Promise.all(keys.map(async (key) => ensurePrerollVariant(key, encoder)));
 }
 
 /**
- * Generates one capture codec's preroll variant and stores it in the variant cache. Constructs the FFmpeg argument list from shared parameters (input sources,
- * duration, GOP size, audio codec, fMP4 output flags) combined with the codec-specific video encoder arguments.
- * @param encode - Runs one encode of the given arguments with the resolved FFmpeg binary, resolving with its complete output.
- * @param codec - The codec label for this variant.
- * @param videoArgs - Codec-specific FFmpeg arguments for the video encoder (e.g., "-c:v libx264 -preset slow ...").
- * @param size - The output resolution as "WxH".
+ * Encodes one preroll variant and stores it in the variant cache, resolving true once it is stored and false when no FFmpeg is available, the encode fails, or its
+ * output carries no media segment. It never rejects, so the scheduler always gets its slot back. FFmpeg creates PREROLL_TOTAL_DURATION seconds of black frame +
+ * silence at the key's surface as fragmented MP4, from shared parameters (input sources, duration, GOP size, audio codec, fMP4 output flags) combined with the key's
+ * codec-specific video encoder arguments, and the output is split into an init segment (ftyp + moov) and individual media segments (moof + mdat pairs) using the MP4
+ * box parser. Each segment has naturally monotonic PTS because it comes from a continuous FFmpeg encode, and the encode is bounded by the generation deadline.
+ * @param key - The variant to encode.
+ * @param encoder - How the binary is resolved and the encode is run.
+ * @returns Whether the variant was stored.
  */
-async function generateVariant(encode: (args: string[]) => Promise<Buffer>, codec: CaptureCodec, videoArgs: readonly string[], size: string): Promise<void> {
+async function generateVariant(key: PrerollVariantKey, encoder: PrerollEncoder): Promise<boolean> {
+
+  const id = prerollVariantId(key);
 
   // A 60-frame GOP at the source's 30 fps puts a keyframe every 2 seconds, and with frag_keyframe that gives 2-second preroll segments, which match the default HLS
   // segment duration and the 2-second fallbacks used in this module.
   const args = [
     "-hide_banner", "-nostats", "-loglevel", "warning",
-    "-f", "lavfi", "-i", "color=black:size=" + size + ":rate=30:duration=" + String(PREROLL_TOTAL_DURATION),
+    "-f", "lavfi", "-i", "color=black:size=" + formatResolution(key.width, key.height) + ":rate=30:duration=" + String(PREROLL_TOTAL_DURATION),
     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
     "-t", String(PREROLL_TOTAL_DURATION),
-    ...videoArgs,
+    ...PREROLL_VIDEO_ARGUMENTS[key.codec],
     "-g", "60",
     "-c:a", "aac", "-b:a", "128000",
     "-f", "mp4",
@@ -290,24 +539,37 @@ async function generateVariant(encode: (args: string[]) => Promise<Buffer>, code
 
   try {
 
-    const output = await encode(args);
-    const variant = splitPrerollBuffers(output);
+    const ffmpegBin = await encoder.resolve();
 
-    if(variant && (variant.mediaSegments.length > 0)) {
+    if(!ffmpegBin) {
 
-      prerollVariants.set(codec, variant);
+      LOG.debug("streaming:preroll", "Preroll %s skipped: no FFmpeg is available.", id);
 
-      const totalSize = variant.mediaSegments.reduce((sum, seg) => sum + seg.length, 0);
-
-      LOG.debug("streaming:preroll", "Preroll %s ready: %d segments, init=%d bytes, media=%d bytes total.",
-        codec, variant.mediaSegments.length, variant.initSegment.length, totalSize);
-    } else {
-
-      LOG.warn("Preroll %s generation produced incomplete output.", codec);
+      return false;
     }
+
+    const variant = splitPrerollBuffers(await encoder.run(ffmpegBin, args));
+
+    if(!variant || (variant.mediaSegments.length === 0)) {
+
+      LOG.warn("Preroll %s generation produced incomplete output.", id);
+
+      return false;
+    }
+
+    prerollVariants.set(id, { ...variant, key });
+
+    const totalSize = variant.mediaSegments.reduce((sum, seg) => sum + seg.length, 0);
+
+    LOG.debug("streaming:preroll", "Preroll %s ready: %d segments, init=%d bytes, media=%d bytes total.",
+      id, variant.mediaSegments.length, variant.initSegment.length, totalSize);
+
+    return true;
   } catch(error) {
 
-    LOG.warn("Preroll %s generation failed: %s.", codec, error instanceof Error ? error.message : String(error));
+    LOG.warn("Preroll %s generation failed: %s.", id, error instanceof Error ? error.message : String(error));
+
+    return false;
   }
 }
 
@@ -387,8 +649,8 @@ export async function spawnAndCollect(ffmpegBin: string, args: string[], options
     }
 
     // A signal-killed process reports a null code, so name the signal rather than logging the uninformative "exited with code null". Preroll kills its own FFmpeg
-    // in exactly one case, the generation deadline handled above, so any signal reaching this line is an external interruption to a one-shot startup encode and
-    // stays a failure named by its signal rather than a graceful stop.
+    // in exactly one case, the generation deadline handled above, so any signal reaching this line is an external interruption to a variant's encode and stays a
+    // failure named by its signal rather than a graceful stop.
     signalExitFailure(new Error(signal ? ("FFmpeg killed by signal " + signal + ".") : ("FFmpeg exited with code " + String(code) + ".")));
   });
 
@@ -412,9 +674,9 @@ export async function spawnAndCollect(ffmpegBin: string, args: string[], options
  * segment's EXTINF duration.
  *
  * @param data - The complete fMP4 output from FFmpeg.
- * @returns The parsed variant, or null if the output was incomplete.
+ * @returns The parsed buffers and durations, or null if the output was incomplete.
  */
-function splitPrerollBuffers(data: Buffer): Nullable<PrerollVariant> {
+function splitPrerollBuffers(data: Buffer): Nullable<Omit<PrerollVariant, "key">> {
 
   const initBoxes: Buffer[] = [];
   const mediaSegments: Buffer[] = [];
@@ -571,15 +833,15 @@ export interface PrerollEntryOptions {
   // Base URL for constructing absolute preroll segment URIs (e.g., "http://192.168.1.100:5589").
   baseUrl: string;
 
-  // The preroll codec variant. Determines the URL path segment (e.g., "/preroll/h264/segment0.m4s").
-  codec: CaptureCodec;
-
   // Total number of preroll segments. Entries are produced for indices in [startIndex, prerollSegmentCount).
   prerollSegmentCount: number;
 
   // The zero-based preroll index to start from: the composite window's start minus the preroll's first index, so a resumed stream's window maps onto the preroll's
   // own segment numbering.
   startIndex: number;
+
+  // The preroll variant. Its id is the URL path under /preroll/ (e.g., "/preroll/h264/1280x720/segment0.m4s"), and its cached durations are the entries' durations.
+  variant: PrerollVariantKey;
 }
 
 /**
@@ -598,8 +860,8 @@ export function buildPrerollEntries(options: PrerollEntryOptions): PlaylistSegme
 
     entries.push({
 
-      duration: getPrerollSegmentDuration(options.codec, i),
-      url: options.baseUrl + "/preroll/" + options.codec + "/segment" + String(i) + PREROLL_SEGMENT_EXTENSION
+      duration: getPrerollSegmentDuration(options.variant, i),
+      url: options.baseUrl + "/preroll/" + prerollVariantId(options.variant) + "/segment" + String(i) + PREROLL_SEGMENT_EXTENSION
     });
   }
 
@@ -610,16 +872,16 @@ export function buildPrerollEntries(options: PrerollEntryOptions): PlaylistSegme
  * Builds the URI of a preroll variant's init segment. This is the one spelling of that path: the startup playlist's map entry, the composite playlists the capture
  * segmenter and the native proxy build while preroll entries are in their window, and the init route itself all take it from here.
  * @param baseUrl - The server's external URL (e.g., "http://192.168.1.100:5589"), or the empty string for the route's own path.
- * @param codec - The preroll codec variant, or the route's codec parameter.
+ * @param variant - The preroll variant, or the route's codec and surface parameters.
  * @returns The init segment's URI.
  */
-export function buildPrerollInitUri(baseUrl: string, codec: CaptureCodec | ":codec"): string {
+export function buildPrerollInitUri(baseUrl: string, variant: PrerollVariantKey | ":codec/:surface"): string {
 
-  return baseUrl + "/preroll/" + codec + "/init.mp4";
+  return baseUrl + "/preroll/" + ((typeof variant === "string") ? variant : prerollVariantId(variant)) + "/init.mp4";
 }
 
 /**
- * Computes how many segments should be revealed given elapsed wall-clock time and a codec's segment durations. This is the pure reveal math, isolated from the
+ * Computes how many segments should be revealed given elapsed wall-clock time and a variant's segment durations. This is the pure reveal math, isolated from the
  * prerollVariants cache and from the clock so it can be exercised directly with plain arguments - no seeded variant, no timer mocking required. The initial window
  * (initialWindow segments) is revealed immediately so the client has enough content to begin playback per the HLS 3-from-end rule. Additional segments are revealed
  * one at a time as wall-clock time passes - a segment beyond the initial window appears once elapsed time reaches the summed duration of the segments past the
@@ -669,27 +931,27 @@ export function computeReveal(totalSegments: number, durations: readonly number[
  */
 export interface ProgressiveRevealOptions {
 
-  // The preroll codec variant.
-  readonly codec: CaptureCodec;
-
   // The epoch millisecond instant of the poll the reveal is being computed for.
   readonly now: number;
 
   // The epoch millisecond instant the preroll began.
   readonly prerollStartTime: number;
+
+  // The preroll variant.
+  readonly variant: PrerollVariantKey;
 }
 
 /**
  * Computes how many preroll segments should be visible based on elapsed wall-clock time since the preroll started. Thin adapter over computeReveal: looks up the
- * codec's cached variant, converts the two instants into elapsed seconds, and delegates the reveal math.
+ * cached variant, converts the poll and start instants into elapsed seconds, and delegates the reveal math.
  *
  * @param options - See ProgressiveRevealOptions.
  * @returns The number of preroll segments to reveal.
  */
 export function computeProgressiveReveal(options: ProgressiveRevealOptions): number {
 
-  const { codec, now, prerollStartTime } = options;
-  const variant = prerollVariants.get(codec);
+  const { now, prerollStartTime } = options;
+  const variant = prerollVariants.get(prerollVariantId(options.variant));
 
   if(!variant) {
 
@@ -717,13 +979,13 @@ export interface PrerollPlaylistOptions extends ProgressiveRevealOptions {
 }
 
 /**
- * Generates a progressive HLS playlist referencing the global preroll segments for the specified codec. The playlist simulates a live stream by revealing segments
+ * Generates a progressive HLS playlist referencing the global preroll segments of the specified variant. The playlist simulates a live stream by revealing segments
  * based on elapsed wall-clock time since the preroll started. On each client poll, more segments become visible - the client sees new content appear and keeps playing
  * without stalling.
  *
- * The playlist uses absolute URLs because preroll segments are served at global routes (/preroll/:codec/*) while the playlist itself is served under /hls/:name/.
- * Without absolute URLs, the client would request /hls/:name/preroll/... which does not exist. The playlist omits #EXT-X-ENDLIST so it behaves as a live playlist -
- * the client polls for updates and receives the real content playlist when ready.
+ * The playlist uses absolute URLs because preroll segments are served at global routes (/preroll/:codec/:surface/*) while the playlist itself is served under
+ * /hls/:name/. Without absolute URLs, the client would request /hls/:name/preroll/... which does not exist. The playlist omits #EXT-X-ENDLIST so it behaves as a
+ * live playlist - the client polls for updates and receives the real content playlist when ready.
  *
  * PROGRAM-DATE-TIME is intentionally omitted from the preroll playlist. Preroll is synthetic placeholder content - assigning it wall-clock timestamps would be
  * misleading and would create a backward time jump at the preroll-to-live boundary (preroll PDT would overshoot real content PDT because the preroll covers 30
@@ -738,16 +1000,16 @@ export interface PrerollPlaylistOptions extends ProgressiveRevealOptions {
  */
 export function generatePrerollPlaylist(options: PrerollPlaylistOptions): string {
 
-  const { baseUrl, codec, resumePosition } = options;
+  const { baseUrl, resumePosition, variant } = options;
 
-  if(!isPrerollReady(codec)) {
+  if(!isPrerollReady(variant)) {
 
     return "";
   }
 
   // The wider object satisfies the narrower reveal options, so the two instants reach the reveal math under their own names.
   const revealCount = computeProgressiveReveal(options);
-  const entries = buildPrerollEntries({ baseUrl, codec, prerollSegmentCount: revealCount, startIndex: 0 });
+  const entries = buildPrerollEntries({ baseUrl, prerollSegmentCount: revealCount, startIndex: 0, variant });
 
   // A resumed stream's preroll opens a new timeline, its own init segment and its timestamps restarting, so its first entry carries the discontinuity marker and the
   // playlist reports the persisted count as its discontinuity sequence, a count of 0 included because the playlist then holds a marker. A fresh stream's playlist
@@ -762,9 +1024,9 @@ export function generatePrerollPlaylist(options: PrerollPlaylistOptions): string
   return buildPlaylist({
 
     discontinuitySequence: resumePosition?.discontinuityCount,
-    initialMapUri: buildPrerollInitUri(baseUrl, codec),
+    initialMapUri: buildPrerollInitUri(baseUrl, variant),
     mediaSequence: resumePosition?.segmentIndex ?? 0,
-    targetDuration: getPrerollMaxDuration(codec),
+    targetDuration: getPrerollMaxDuration(variant),
     version: 7
   }, entries);
 }
@@ -772,18 +1034,37 @@ export function generatePrerollPlaylist(options: PrerollPlaylistOptions): string
 // Route Setup.
 
 /**
- * Registers the preroll segment routes on the Express application. Routes are codec-prefixed (/preroll/:codec/init.mp4 and /preroll/:codec/segmentN.m4s) so each
- * variant is served at a distinct path. The cached preroll buffers are served with immutable cache headers since the content never changes after generation.
+ * Returns the cached variant a preroll route's parameters name. The codec must be a recognized capture codec and the surface must read as WIDTHxHEIGHT, so the cache
+ * is read only through prerollVariantId() of a typed key, and the variant map, which holds exactly the variants generated, decides which variants a route serves.
+ * Any other parameter finds no variant, as does a key the map never held, and the route answers 404.
+ * @param req - The route's request.
+ * @returns The variant the parameters name, or undefined.
+ */
+function findRouteVariant(req: Request): PrerollVariant | undefined {
+
+  const codec = RECOGNIZED_CODECS.find((recognized) => recognized === req.params["codec"]);
+  const surfaceParam = req.params["surface"];
+  const surface = (typeof surfaceParam === "string") ? /^(\d+)x(\d+)$/.exec(surfaceParam) : null;
+
+  if(!codec || !surface) {
+
+    return undefined;
+  }
+
+  return prerollVariants.get(prerollVariantId({ codec, height: Number(surface[2]), width: Number(surface[1]) }));
+}
+
+/**
+ * Registers the preroll segment routes on the Express application. Each variant is served under its own codec and surface (/preroll/:codec/:surface/init.mp4 and
+ * /preroll/:codec/:surface/segmentN.m4s), so each URL names exactly one variant. The cached preroll buffers are served with immutable cache headers since a
+ * variant's content never changes after generation.
  * @param app - The Express application.
  */
 export function setupPrerollRoutes(app: Express): void {
 
-  app.get(buildPrerollInitUri("", ":codec"), (req: Request, res: Response) => {
+  app.get(buildPrerollInitUri("", ":codec/:surface"), (req: Request, res: Response) => {
 
-    // The variant map holds exactly the variants generated, so it decides which codecs a route serves, and any other parameter finds no variant. The type test
-    // narrows the request parameter to the single string the map is keyed by.
-    const codec = req.params["codec"];
-    const variant = (typeof codec === "string") ? prerollVariants.get(codec) : undefined;
+    const variant = findRouteVariant(req);
 
     if(!variant) {
 
@@ -799,10 +1080,9 @@ export function setupPrerollRoutes(app: Express): void {
 
   // Parameterized route serves individual preroll segment buffers. Each segment contains a distinct moof+mdat pair with unique PTS values from the continuous FFmpeg
   // output. The init.mp4 exact route above takes priority over this catch-all for init segment requests.
-  app.get("/preroll/:codec/:segment", (req: Request, res: Response) => {
+  app.get("/preroll/:codec/:surface/:segment", (req: Request, res: Response) => {
 
-    const codec = req.params["codec"];
-    const variant = (typeof codec === "string") ? prerollVariants.get(codec) : undefined;
+    const variant = findRouteVariant(req);
 
     if(!variant) {
 

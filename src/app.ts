@@ -959,8 +959,9 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
     throw error;
   }
 
-  // Generate the preroll fMP4 segment for immediate HLS response during stream startup. This runs after browser launch because the preroll has to be encoded in the
-  // codec capture will actually produce, and that choice reads the GPU capabilities the launch-time capability probe caches.
+  // Generate the preset's preroll variants for an immediate HLS response during stream startup; any other surface encodes on demand through the scheduler. This runs
+  // after browser launch because the preroll has to be encoded in the codec capture will actually produce, and that choice reads the GPU capabilities the launch-time
+  // capability probe caches.
   await generatePreroll();
 
   // Settle the window against the visibility policy. Nothing is streaming yet, so this leaves it minimized: the desktop stays clear and the GPU stays idle until a

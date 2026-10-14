@@ -13,21 +13,7 @@ import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { CONFIG } from "../config/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
 import assert from "node:assert/strict";
-
-/* makeGpuCapabilities builds a GpuCapabilities literal with sensible defaults (no hardware encoding, software renderer). Tests override only the fields they
- * care about - a hardware-HEVC test passes { hevcHardwareEncoding: true } and the rest stay false.
- */
-function makeGpuCapabilities(overrides: Partial<GpuCapabilities> = {}): GpuCapabilities {
-
-  return {
-
-    av1HardwareEncoding: false,
-    h264HardwareEncoding: false,
-    hevcHardwareEncoding: false,
-    renderer: "test-renderer",
-    ...overrides
-  };
-}
+import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 
 describe("isCaptureCodecSupported before detection", () => {
 

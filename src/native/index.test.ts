@@ -125,6 +125,7 @@ function makeAttemptOptions(overrides: Partial<AttemptNativeStreamingOptions> = 
       feedAppliedPayloads.push(metadata);
     },
     page: makeFakePage(),
+    prerollVariant: null,
     probeIdentity: { key: channelName, stamp: buildProbeCacheStamp({ channelSelector: undefined, profile: undefined, url }) },
 
     // None of the orchestration tests reach the token-refresh reload strategy, so the capability declines: a stub resolving an interception would describe a

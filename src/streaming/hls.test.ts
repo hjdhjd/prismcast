@@ -508,6 +508,7 @@ describe("buildResumeContinuity", () => {
         onError: mock.fn(),
         onStop: mock.fn(),
         pendingDiscontinuity: true,
+        prerollVariant: null,
         segmentDuration: makeStreamSettings().segmentDuration,
         streamId: entry.id
       });

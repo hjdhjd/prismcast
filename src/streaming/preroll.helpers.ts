@@ -1,14 +1,19 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * preroll.helpers.ts: The synthetic preroll encoder the preroll suites share. It stands in for FFmpeg at generatePreroll's encoder port and answers each encode
- * with a small fragmented MP4 built here box by box - an init segment (ftyp and a moov declaring one video track) followed by one moof and mdat pair per
- * fragment - so a suite drives the real resolve, split and store path, and every populated read behind it, with no FFmpeg binary.
+ * preroll.helpers.ts: The preroll encoders the preroll suites share. Each stands in for FFmpeg at the scheduler's encoder port and answers an encode with a small
+ * fragmented MP4 built here box by box - an init segment (ftyp and a moov declaring one video track) followed by one moof and mdat pair per fragment - so a suite
+ * drives the real resolve, split and store path, and every populated read behind it, with no FFmpeg binary. The synthetic encoder answers each encode at once;
+ * the gated encoder holds each one until the row releases it, so a row can read what the scheduler starts, joins and queues while encodes are running.
  */
+import type { PrerollEncoder, PrerollVariantKey } from "./preroll.ts";
+import type { CaptureCodec } from "./codec.ts";
 import type { Nullable } from "../types/index.ts";
-import type { PrerollEncoder } from "./preroll.ts";
 
 // The path the synthetic encoder's resolver answers, standing in for a resolved FFmpeg binary that nothing ever executes.
 export const SYNTHETIC_FFMPEG_PATH = "/synthetic/ffmpeg";
+
+// The capture codec each video encoder argument encodes, so the gated encoder reads the codec an encode was asked for back from its arguments.
+const ENCODER_CODECS: Readonly<Record<string, CaptureCodec>> = { libx264: "h264", libx265: "hevc" };
 
 // The synthetic track's identity and timing. A sample lasts one thirtieth of a second at this timescale, so a fragment's duration is any multiple of that.
 const TRACK_ID = 1;
@@ -140,6 +145,129 @@ export function makeSyntheticPrerollEncoder({ binary = SYNTHETIC_FFMPEG_PATH, ou
 
       return output;
     },
+    runs
+  };
+}
+
+/**
+ * One encode the gated encoder was asked to run: the variant it encodes, read back from its arguments, and the release that settles it.
+ */
+export interface GatedPrerollRun {
+
+  // The variant the encode was asked for: the codec its video encoder argument names and the surface its lavfi size names.
+  readonly key: PrerollVariantKey;
+
+  // Settles the encode, resolving with the encoder's output or, given a failure, rejecting with it. Releasing a settled encode does nothing.
+  readonly release: (failure?: Error) => void;
+}
+
+/**
+ * The gated encoder: the port the scheduler takes, holding every encode until the row releases it, and the record of what it is holding.
+ */
+export interface GatedPrerollEncoder extends PrerollEncoder {
+
+  // How many encodes are running and not yet released.
+  readonly inFlight: number;
+
+  // The most encodes it has held at once.
+  readonly peakInFlight: number;
+
+  // Releases every held encode and lets every later one settle as soon as it starts, so a row ends holding no scheduler slot whatever its assertions did.
+  readonly releaseAll: () => void;
+
+  // Each encode in call order.
+  readonly runs: readonly GatedPrerollRun[];
+}
+
+/**
+ * Reads the variant an encode was asked for back from its arguments: the surface from the lavfi color source's size and the codec from the video encoder argument.
+ * @param args - The encode's FFmpeg arguments.
+ * @returns The variant's key.
+ */
+function readEncodeKey(args: readonly string[]): PrerollVariantKey {
+
+  const size = args.map((arg) => /^color=black:size=(\d+)x(\d+):/.exec(arg)).find((match) => match !== null);
+  const codec = ENCODER_CODECS[args[args.indexOf("-c:v") + 1] ?? ""];
+
+  if(!size || !codec) {
+
+    throw new Error("The encode's arguments name no lavfi size or no recognized video encoder.");
+  }
+
+  return { codec, height: Number(size[2]), width: Number(size[1]) };
+}
+
+/**
+ * Builds a gated encoder whose resolver answers SYNTHETIC_FFMPEG_PATH and whose every encode waits for the row to release it.
+ * @param output - The fragmented MP4 a released encode resolves with.
+ * @returns The encoder.
+ */
+export function makeGatedPrerollEncoder(output: Buffer): GatedPrerollEncoder {
+
+  const runs: GatedPrerollRun[] = [];
+  let inFlight = 0;
+  let open = false;
+  let peakInFlight = 0;
+
+  const run = async (_ffmpegBin: string, args: string[]): Promise<Buffer> => {
+
+    const key = readEncodeKey(args);
+    const { promise, reject, resolve } = Promise.withResolvers<Buffer>();
+    let settled = false;
+
+    const release = (failure?: Error): void => {
+
+      if(settled) {
+
+        return;
+      }
+
+      settled = true;
+      inFlight--;
+
+      if(failure) {
+
+        reject(failure);
+
+        return;
+      }
+
+      resolve(output);
+    };
+
+    inFlight++;
+    peakInFlight = Math.max(peakInFlight, inFlight);
+    runs.push({ key, release });
+
+    if(open) {
+
+      release();
+    }
+
+    return promise;
+  };
+
+  return {
+
+    get inFlight(): number {
+
+      return inFlight;
+    },
+    get peakInFlight(): number {
+
+      return peakInFlight;
+    },
+    releaseAll: (): void => {
+
+      open = true;
+
+      for(const held of runs) {
+
+        held.release();
+      }
+    },
+    resolve: async (): Promise<string | undefined> => SYNTHETIC_FFMPEG_PATH,
+    run,
     runs
   };
 }

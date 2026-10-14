@@ -145,6 +145,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/manifest.m3u8")
@@ -231,6 +232,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/manifest.m3u8")
@@ -308,6 +310,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/manifest.m3u8")
@@ -384,6 +387,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/manifest.m3u8")
@@ -465,6 +469,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => { errorFired = true; },
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/manifest.m3u8")
@@ -544,6 +549,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/manifest.m3u8")
@@ -620,6 +626,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/manifest.m3u8")
@@ -709,6 +716,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/manifest.m3u8")
@@ -800,6 +808,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/manifest.m3u8")
@@ -922,6 +931,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/video.m3u8")
@@ -1055,6 +1065,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (): void => undefined,
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/video.m3u8")
@@ -1131,6 +1142,7 @@ describe("native HLS proxy - upstream fetch and registry-write contract", () => 
       onError: (message: string): void => { errors.push(message); },
       prefetchedKey: null,
       prerollSegmentCount: 0,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: entry.streamIdStr,
       variantUrl: stub.urlFor("/video.m3u8")

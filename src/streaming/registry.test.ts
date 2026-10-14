@@ -341,10 +341,10 @@ describe("createHLSState", () => {
     assert.equal(state.initSegments.video.size, 0);
     assert.equal(state.playlist, "");
     assert.equal(state.prerollBaseUrl, null);
-    assert.equal(state.prerollCodec, null);
     assert.equal(state.prerollSegmentCount, 0);
     assert.equal(state.prerollStartTime, null);
     assert.equal(state.prerollTimer, null);
+    assert.equal(state.prerollVariant, null);
     assert.equal(state.resumePosition, null);
     assert.equal(state.segmentBytes, 0);
     assert.equal(state.segments.size, 0);

@@ -6,11 +6,11 @@ import { LOG, boundedWait, formatError, startTimer } from "../utils/index.ts";
 import type { MediaContainer, Nullable } from "../types/index.ts";
 import type { MediaFeed, PipelineShape, ProbeCacheIdentity } from "./probe.ts";
 import { clearProbeCache, probeManifest } from "./probe.ts";
-import type { CaptureCodec } from "../streaming/codec.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { NativeProxy } from "./proxy.ts";
 import type { Page } from "puppeteer-core";
+import type { PrerollVariantKey } from "../streaming/preroll.ts";
 import { createNativeProxy } from "./proxy.ts";
 import { fetchDecryptionKey } from "./decrypt.ts";
 import { parseTokenExpiry } from "./tokenExpiry.ts";
@@ -96,12 +96,13 @@ export interface AttemptNativeStreamingOptions {
   // The browser page (kept alive for token refresh).
   readonly page: Page;
 
-  // The preroll codec variant for composite playlist construction.
-  readonly prerollCodec?: Nullable<CaptureCodec>;
-
   // Number of preroll segments preceding real content. When non-zero, the proxy starts segment numbering after the preroll range to reserve the index space. The
   // composite playlist reads the base URL dynamically from the stream's HLS state.
   readonly prerollSegmentCount?: number;
+
+  // The key of the preroll variant the stream registered with, for composite playlist construction. A caller with no preroll passes null. The member is required
+  // rather than optional so a caller that drops the pass-through is a type error, never a proxy that silently builds no composite.
+  readonly prerollVariant: Nullable<PrerollVariantKey>;
 
   // The probe-cache identity this stream resolves under, built by the stream setup path and carried through the native chain unchanged. Every probe on this
   // stream - the tune-time one here and each token refresh after it - reads and writes the cache under this one identity.
@@ -284,8 +285,8 @@ export async function attemptNativeStreaming(options: AttemptNativeStreamingOpti
     keyUrl: mediaFeed.keyUrl,
     onError,
     prefetchedKey,
-    prerollCodec: options.prerollCodec,
     prerollSegmentCount: proxyPrerollSegmentCount,
+    prerollVariant: options.prerollVariant,
     streamId,
     streamIdStr,
     variantUrl: mediaFeed.bestVariantUrl

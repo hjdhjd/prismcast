@@ -17,10 +17,12 @@ import { afterEach, describe, test } from "node:test";
 import { getNamedInitSegment, getSegment } from "./../streaming/hlsSegments.ts";
 import { getStream, registerStream, unregisterStream } from "./../streaming/registry.ts";
 import type { NativeProxyOptions } from "./proxy.ts";
+import type { PrerollVariantKey } from "./../streaming/preroll.ts";
 import assert from "node:assert/strict";
 import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createNativeProxy } from "./proxy.ts";
 import { makeRegistryEntry } from "./../streaming/registry.helpers.ts";
+import { presetPrerollKey } from "./../streaming/preroll.ts";
 
 // Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
 closePuppeteerStreamWssOnIdle();
@@ -31,6 +33,10 @@ const AUDIO_VARIANT_URL = "https://cdn.test/audio.m3u8";
 
 // The relay's network window, mirrored from proxy.ts so a row can recognize a poll's bound in the clock's ledger among the cadences parked on the same clock.
 const SEGMENT_FETCH_TIMEOUT = 10000;
+
+// The preroll variant the composite rows register their streams with, whose codec and surface the preroll init URL names. Its surface is not the default preset's,
+// because a proxy that read the preset's key in place of the one it carries would otherwise build the same URL and pass.
+const PREROLL_VARIANT: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
 
 /* A recording fetch stub. Routes are matched by longest URL prefix so a test can register both a manifest and the segments beneath it; anything unmatched
  * answers 404 so an unintended request surfaces as a missing segment rather than a silent pass. Every request URL is appended to calls, which is what the
@@ -220,6 +226,7 @@ function makeHarness(overrides: Partial<NativeProxyOptions> = {}): Harness {
     keyUrl: null,
     onError: (): void => { /* Overridden by tests that observe escalation. */ },
     prefetchedKey: null,
+    prerollVariant: null,
     streamId: entry.id,
     streamIdStr: "map-test-stream",
     variantUrl: VARIANT_URL,
@@ -835,10 +842,12 @@ describe("fMP4 relay: composite playlists with preroll", () => {
      */
     const entry = makeRegistryEntry();
 
+    assert.notDeepEqual(PREROLL_VARIANT, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
+
     entry.hls.prerollBaseUrl = "http://host.test";
-    entry.hls.prerollCodec = "h264";
     entry.hls.prerollSegmentCount = 3;
     entry.hls.prerollStartTime = Date.now();
+    entry.hls.prerollVariant = PREROLL_VARIANT;
 
     registerStream(entry);
 
@@ -863,8 +872,8 @@ describe("fMP4 relay: composite playlists with preroll", () => {
       keyUrl: null,
       onError: (): void => { /* Unused. */ },
       prefetchedKey: null,
-      prerollCodec: "h264",
       prerollSegmentCount: 3,
+      prerollVariant: PREROLL_VARIANT,
       streamId: entry.id,
       streamIdStr: "composite-stream",
       variantUrl: VARIANT_URL
@@ -879,7 +888,8 @@ describe("fMP4 relay: composite playlists with preroll", () => {
 
     const playlist = getStream(entry.id)?.hls.playlist ?? "";
 
-    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/init\.mp4"/, "the window opens with the preroll init");
+    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/1920x1080\/init\.mp4"/, "the window opens with the preroll init");
+    assert.match(playlist, /^http:\/\/host\.test\/preroll\/h264\/1920x1080\/segment0\.m4s$/m, "and its preroll entries name the same variant");
     assert.match(playlist, /#EXT-X-MAP:URI="init-v0\.mp4"/, "the relay's init is redirected into the window");
     assert.equal(playlist.match(/#EXT-X-MAP/g)?.length, 2, "exactly one preroll reference and one redirect - no per-entry stamping");
 
@@ -901,10 +911,12 @@ describe("fMP4 relay: composite playlists with preroll", () => {
      */
     const entry = makeRegistryEntry();
 
+    assert.notDeepEqual(PREROLL_VARIANT, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
+
     entry.hls.prerollBaseUrl = "http://host.test";
-    entry.hls.prerollCodec = "h264";
     entry.hls.prerollSegmentCount = 3;
     entry.hls.prerollStartTime = Date.now();
+    entry.hls.prerollVariant = PREROLL_VARIANT;
 
     registerStream(entry);
 
@@ -934,8 +946,8 @@ describe("fMP4 relay: composite playlists with preroll", () => {
       keyUrl: null,
       onError: (): void => { /* Unused. */ },
       prefetchedKey: null,
-      prerollCodec: "h264",
       prerollSegmentCount: 3,
+      prerollVariant: PREROLL_VARIANT,
       streamId: entry.id,
       streamIdStr: "composite-ts-stream",
       variantUrl: VARIANT_URL
@@ -951,7 +963,8 @@ describe("fMP4 relay: composite playlists with preroll", () => {
     const playlist = getStream(entry.id)?.hls.playlist ?? "";
 
     assert.equal(playlist.match(/#EXT-X-MAP/g)?.length, 1, "only the preroll reference is emitted for a TS tail");
-    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/init\.mp4"/, "and it is the preroll init");
+    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/1920x1080\/init\.mp4"/, "and it is the preroll init");
+    assert.match(playlist, /^http:\/\/host\.test\/preroll\/h264\/1920x1080\/segment0\.m4s$/m, "and its preroll entries name the same variant");
     assert.ok(Array.from(getStream(entry.id)?.hls.segments.keys() ?? []).every((name) => name.endsWith(".ts")), "TS fragments keep the .ts extension");
 
     proxy.stop();
@@ -1071,6 +1084,7 @@ describe("fMP4 relay: pruning and lifecycle", () => {
       keyUrl: null,
       onError: (): void => { /* Unused. */ },
       prefetchedKey: null,
+      prerollVariant: null,
       streamId: entry.id,
       streamIdStr: "straggler-stream",
       variantUrl: VARIANT_URL

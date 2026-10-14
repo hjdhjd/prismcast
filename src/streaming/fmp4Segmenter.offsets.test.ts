@@ -9,12 +9,17 @@
  * The double-application rows build a deliberately trackless moov (zero trak children), so state.trackTimescales stays empty and the offset computation keeps the
  * per-track initialValue-minus-originalTfdt formula engaged - the expected tfdt values are derived from that formula. The shared-reference rows declare tracks
  * instead, to reach the shared reference position computeTimelinePosition converts the counters to: a row whose counters name the declared tracks, so every track
- * anchors to that one position, and a row whose counters name no declared track, so the conversion finds nothing and the reference stays unset. The box builders
- * are file-local copies per the convention that each mp4Parser/fmp4Segmenter test file defines its own minimal builders rather than sharing one.
+ * anchors to that one position, and a row whose counters name no declared track, so the conversion finds nothing and the reference stays unset. A preroll row
+ * declares them too, for a segmenter behind a readied preroll variant: the reference is that variant's total duration, so the first real tfdts land where the
+ * preroll ended. The box builders are file-local copies per the convention that each mp4Parser/fmp4Segmenter test file defines its own minimal builders rather
+ * than sharing one.
  */
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
+import { ensurePrerollVariant, getPrerollTotalDurationSec, presetPrerollKey } from "./preroll.ts";
+import { makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { registerStream, unregisterStream } from "./registry.ts";
 import { PassThrough } from "node:stream";
+import type { PrerollVariantKey } from "./preroll.ts";
 import assert from "node:assert/strict";
 import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
@@ -247,7 +252,8 @@ describe("fMP4 segmenter per-track offset application", () => {
     // rewrite that re-applied the full offset map would offset the video tfdt twice (3000 + 89000 + 89000 = 181000); the scoped rewrite offsets it once (92000).
     const onError = mock.fn();
     const onStop = mock.fn();
-    const segmenter = createFMP4Segmenter({ continuity: { initialTrackTimestamps }, onError, onStop, segmentDuration: makeStreamSettings().segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ continuity: { initialTrackTimestamps }, onError, onStop, prerollVariant: null,
+      segmentDuration: makeStreamSettings().segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -285,7 +291,8 @@ describe("fMP4 segmenter per-track offset application", () => {
     // so the rewrite covers both, and the assertion guards this common path against a regression.
     const onError = mock.fn();
     const onStop = mock.fn();
-    const segmenter = createFMP4Segmenter({ continuity: { initialTrackTimestamps }, onError, onStop, segmentDuration: makeStreamSettings().segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ continuity: { initialTrackTimestamps }, onError, onStop, prerollVariant: null,
+      segmentDuration: makeStreamSettings().segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -317,7 +324,8 @@ describe("fMP4 segmenter per-track offset application", () => {
     // alone applies each stored offset once. The second moof's tfdts are the original values plus one offset each (3000 + 89000 = 92000, 800 + 47500 = 48300).
     const onError = mock.fn();
     const onStop = mock.fn();
-    const segmenter = createFMP4Segmenter({ continuity: { initialTrackTimestamps }, onError, onStop, segmentDuration: makeStreamSettings().segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ continuity: { initialTrackTimestamps }, onError, onStop, prerollVariant: null,
+      segmentDuration: makeStreamSettings().segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -375,6 +383,7 @@ describe("fMP4 segmenter shared reference position", () => {
       continuity: { initialTrackTimestamps },
       onError,
       onStop: mock.fn(),
+      prerollVariant: null,
       segmentDuration: makeStreamSettings().segmentDuration,
       streamId
     });
@@ -417,5 +426,60 @@ describe("fMP4 segmenter shared reference position", () => {
 
     assert.equal(tfdts.get(1), 1000n, "the video tfdt passes through");
     assert.equal(tfdts.get(2), 500n, "the audio tfdt passes through");
+  });
+
+  test("anchors every track to the end of the preroll variant it carries, offsetting each by the variant's total in its timescale less its own tfdt", async () => {
+
+    /* The variant is readied on the synthetic encoder at a surface other than the preset's, from fragments whose durations the row declares, and the segmenter
+     * carries it behind the preroll's segments the way a fresh stream's capture segmenter does. Each track's offset is the variant's total duration in the track's
+     * timescale minus the track's first tfdt, so the first real segment's tfdts read the original plus that offset: real content continues from where the preroll
+     * ended rather than from zero.
+     */
+    const prerollVariant: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
+    const fragmentDurations = [ 2, 2, 1.5, 2 ];
+    const totalSec = 7.5;
+
+    assert.notDeepEqual(prerollVariant, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
+    assert.equal(await ensurePrerollVariant(prerollVariant, makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(fragmentDurations) })), true,
+      "precondition: the variant is ready");
+    assert.equal(getPrerollTotalDurationSec(prerollVariant), totalSec, "precondition: and its stored durations sum to the declared fragments' total");
+
+    const onError = mock.fn();
+    const prerollSegmentCount = fragmentDurations.length;
+    const segmenter = createFMP4Segmenter({
+
+      continuity: { startingSegmentIndex: prerollSegmentCount },
+      onError,
+      onStop: mock.fn(),
+      pendingDiscontinuity: true,
+      prerollBaseUrl: "http://127.0.0.1:1",
+      prerollSegmentCount,
+      prerollVariant,
+      segmentDuration: makeStreamSettings().segmentDuration,
+      streamId
+    });
+    const readable = new PassThrough();
+
+    segmenter.pipe(readable);
+
+    readable.write(makeFtyp());
+    readable.write(makeTrackMoov());
+    readable.write(makeMoof(videoTraf(1000), audioTraf(500)));
+    readable.write(makeMdat("va0"));
+    readable.write(makeMoof(videoTraf(5000)));
+
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const firstSegment = getSegment(streamId, "segment" + String(prerollSegmentCount) + ".m4s");
+
+    assert.ok(firstSegment, "the first real moof was cut as the segment after the preroll's indices");
+    assert.equal(onError.mock.calls.length, 0, "no malformed-moof errors");
+
+    const tfdts = readTrackTfdts(firstSegment);
+    const videoOffset = BigInt(Math.round(totalSec * VIDEO_TIMESCALE)) - 1000n;
+    const audioOffset = BigInt(Math.round(totalSec * AUDIO_TIMESCALE)) - 500n;
+
+    assert.equal(tfdts.get(1), 1000n + videoOffset, "the video tfdt is offset by the variant's total in the video timescale less its original tfdt");
+    assert.equal(tfdts.get(2), 500n + audioOffset, "the audio tfdt is offset by the variant's total in the audio timescale less its original tfdt");
   });
 });

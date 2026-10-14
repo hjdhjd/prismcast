@@ -8,13 +8,12 @@ import { buildPrerollEntries, buildPrerollInitUri, computePrerollWindow } from "
 import { decryptSegment, deriveIvFromSequence, fetchDecryptionKey, parseExplicitIv } from "./decrypt.ts";
 import { findNamedInitSegment, pruneNamedInitSegments, storeAudioSegment, storeNamedInitSegment, storeSegment, updateAudioPlaylist, updatePlaylist,
   updateVideoPlaylist } from "../streaming/hlsSegments.ts";
-import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureCodec } from "../streaming/codec.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { InitSegmentTrack } from "../streaming/registry.ts";
 import type { PipelineShape } from "./probe.ts";
 import type { PlaylistSegmentEntry } from "../streaming/playlistBuilder.ts";
+import type { PrerollVariantKey } from "../streaming/preroll.ts";
 import { buildPlaylist } from "../streaming/playlistBuilder.ts";
 import { getStream } from "../streaming/registry.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -141,12 +140,13 @@ export interface NativeProxyOptions {
   // Pre-fetched AES-128 decryption key from the coordinator. When provided, the proxy uses this key directly instead of fetching it on the first segment.
   prefetchedKey: Nullable<Buffer>;
 
-  // The preroll codec variant for composite playlist construction. Determines which preroll variant URLs and durations are used.
-  prerollCodec?: Nullable<CaptureCodec>;
-
   // Number of preroll segments preceding real content. When non-zero, the proxy starts segment numbering at this index to reserve the preroll index range. The
   // composite playlist behavior (including preroll entries) is determined dynamically by checking stream.hls.prerollStartTime at playlist generation time.
   prerollSegmentCount?: number;
+
+  // The key of the preroll variant for composite playlist construction, which determines the variant URLs and durations used. A caller with no preroll passes null.
+  // The member is required rather than optional so a caller that drops the pass-through is a type error, never a proxy that silently builds no composite.
+  prerollVariant: Nullable<PrerollVariantKey>;
 
   // Numeric stream ID for segment storage.
   streamId: number;
@@ -541,8 +541,8 @@ interface CompositePlaylistOptions {
 
   composite: CompositePlaylistState;
   prerollBaseUrl: string;
-  prerollCodec: CaptureCodec;
   prerollSegmentCount: number;
+  prerollVariant: PrerollVariantKey;
   segmentEntries: string[];
   segmentIndex: number;
   targetDuration: number;
@@ -1491,7 +1491,7 @@ async function processAudioStream(ctx: ProxyContext, audio: AudioTrackingState, 
  */
 function buildCompositePlaylist(options: CompositePlaylistOptions): string {
 
-  const { composite, prerollBaseUrl, prerollCodec, prerollSegmentCount, segmentEntries, segmentIndex, targetDuration, videoMetadata } = options;
+  const { composite, prerollBaseUrl, prerollSegmentCount, prerollVariant, segmentEntries, segmentIndex, targetDuration, videoMetadata } = options;
 
   // Compute the sliding window start index via the compositor. The three-way max prevents negative indices, enforces the sliding window rule, and caps preroll
   // entries at the preroll-in-window cap to force clients past preroll toward the live edge.
@@ -1513,7 +1513,7 @@ function buildCompositePlaylist(options: CompositePlaylistOptions): string {
 
   if(startIndex < prerollSegmentCount) {
 
-    prerollEntries = buildPrerollEntries({ baseUrl: prerollBaseUrl, codec: prerollCodec, prerollSegmentCount, startIndex });
+    prerollEntries = buildPrerollEntries({ baseUrl: prerollBaseUrl, prerollSegmentCount, startIndex, variant: prerollVariant });
   }
 
   // Build the relayed source's real entries (MPEG-TS or fMP4) from the video metadata maps via the shared helper.
@@ -1572,7 +1572,7 @@ function buildCompositePlaylist(options: CompositePlaylistOptions): string {
    * has fallen out of the window, the real content's own initialization becomes the window-level reference directly.
    */
   const realInitialMapUri = annotateMapTransitions(realEntries, videoMetadata);
-  let initialMapUri = (prerollEntries.length > 0) ? buildPrerollInitUri(prerollBaseUrl, prerollCodec) : undefined;
+  let initialMapUri = (prerollEntries.length > 0) ? buildPrerollInitUri(prerollBaseUrl, prerollVariant) : undefined;
 
   if(realInitialMapUri !== null) {
 
@@ -1606,9 +1606,8 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
   const { channelName, clock = systemClock, container, encryption, keyUrl, onError, streamId } = options;
   const hasAudio = options.audioVariantUrl !== null;
 
-  // The preroll codec is read only while a preroll is active, and every caller that activates one passes its codec, so the baseline stands in only for a proxy that
-  // never reads it.
-  const prerollCodec: CaptureCodec = options.prerollCodec ?? CAPTURE_BASELINE_CODEC;
+  // The key of the preroll variant the stream registered with, or null when no preroll is active. The composite playlist is built only when it is present.
+  const prerollVariant = options.prerollVariant;
 
   // Preroll segment index offset. When preroll is ready (prerollSegmentCount > 0), real segments start numbering after the preroll range (e.g., segmentN.ts where
   // N = prerollSegmentCount). This offset is unconditional - it reserves the index space for preroll regardless of whether the deferred preroll timer fires.
@@ -2147,7 +2146,7 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
     if(!hasAudio) {
 
-      if((prerollSegmentCount > 0) && (stream.hls.prerollStartTime !== null) && stream.hls.prerollBaseUrl) {
+      if((prerollSegmentCount > 0) && (stream.hls.prerollStartTime !== null) && stream.hls.prerollBaseUrl && prerollVariant) {
 
         // Composite playlist with fMP4 preroll entries and the relayed source's real entries (MPEG-TS or fMP4). The prerollStartTime check ensures we only
         // include preroll entries when the deferred timer has fired and the client is actually watching preroll. Without this check, fast native streams (where
@@ -2157,8 +2156,8 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
           composite,
           prerollBaseUrl: stream.hls.prerollBaseUrl,
-          prerollCodec,
           prerollSegmentCount,
+          prerollVariant,
           segmentEntries,
           segmentIndex: video.segmentIndex,
           targetDuration,

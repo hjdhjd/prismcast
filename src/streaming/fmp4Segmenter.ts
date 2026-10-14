@@ -6,13 +6,12 @@ import { LOG, toError } from "../utils/index.ts";
 import { buildPrerollEntries, buildPrerollInitUri, computePrerollWindow, getPrerollTotalDurationSec } from "./preroll.ts";
 import { computeTimelinePosition, createMP4BoxParser, detectMoofKeyframe, offsetMoofTimestamps, parseMoovCodecConfig, parseMoovTrackInfo } from "./mp4Parser.ts";
 import { getSegmentCount, storeInitSegment, storeSegment, updatePlaylist } from "./hlsSegments.ts";
-import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureCodec } from "./codec.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { MP4Box } from "./mp4Parser.ts";
 import type { Nullable } from "../types/index.ts";
 import type { PlaylistSegmentEntry } from "./playlistBuilder.ts";
+import type { PrerollVariantKey } from "./preroll.ts";
 import type { Readable } from "node:stream";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import { buildPlaylist } from "./playlistBuilder.ts";
@@ -118,14 +117,15 @@ export interface FMP4SegmenterOptions {
   // The base URL for constructing absolute preroll segment URIs in the composite playlist (e.g., "http://192.168.1.100:5589"). Null when no preroll is active.
   prerollBaseUrl?: Nullable<string>;
 
-  // The preroll codec variant for this segmenter's composite playlist. Determines which preroll variant is referenced in URLs and used for duration lookups. Null
-  // when no preroll is active.
-  prerollCodec?: Nullable<CaptureCodec>;
-
   // Number of preroll segments preceding this segmenter's content. When non-zero, generatePlaylist() includes preroll entries for indices below the continuity's
   // starting segment index that are still within the sliding window, creating a unified playlist that bridges the preroll-to-live transition with monotonic
   // MEDIA-SEQUENCE.
   prerollSegmentCount?: number;
+
+  // The key of the preroll variant this segmenter's composite playlist lists, which determines the variant referenced in URLs and used for duration lookups. A
+  // caller with no preroll passes null. The member is required rather than optional so a caller that drops the pass-through is a type error, never a segmenter
+  // that silently lists no preroll.
+  prerollVariant: Nullable<PrerollVariantKey>;
 
   // The duration, in seconds, the segmenter cuts at, declares as the playlist's target duration, and lists an earlier segment at when it holds no measured
   // duration for it. It comes from the stream's settings so every segmenter a stream builds agrees, because a playlist's target duration must not change within a
@@ -314,15 +314,16 @@ interface SegmenterState {
   prunedDiscontinuityCount: number;
 
   // The base URL for absolute preroll segment URIs in the composite playlist. Null when no preroll is active for this segmenter. Set at construction and never
-  // modified - the preroll content is generated once at startup and shared across all streams.
+  // modified - a stream keeps the preroll variant it registered with, and a variant's content never changes once generated.
   readonly prerollBaseUrl: Nullable<string>;
-
-  // The preroll codec variant for this segmenter's composite playlist. Used for duration lookups and URL path construction.
-  readonly prerollCodec: CaptureCodec;
 
   // Number of preroll segments preceding this segmenter's real content. When non-zero, generatePlaylist() includes preroll entries for the indices directly below the
   // starting segment index that are still within the sliding window. Set at construction and never modified.
   readonly prerollSegmentCount: number;
+
+  // The key of the preroll variant this segmenter's composite playlist lists, used for duration lookups and URL path construction. Null when no preroll is active for
+  // this segmenter; every read sits behind a check that a preroll is active, and narrows the key with a null check of its own.
+  readonly prerollVariant: Nullable<PrerollVariantKey>;
 
   // Actual media-time durations for each segment in seconds, computed from accumulated trun sample durations divided by the track timescale. Falls back to wall-clock
   // time when media-time data is unavailable (e.g., moov timescale parsing failed). Used by generatePlaylist() for accurate #EXTINF values. Pruned to keep only
@@ -565,7 +566,7 @@ export function computeDiscontinuitySequence(options: { discontinuityIndices: Se
  */
 export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4SegmenterResult {
 
-  const { clock = systemClock, continuity, onError, onStop, pendingDiscontinuity, prerollBaseUrl, prerollCodec, prerollSegmentCount, segmentDuration,
+  const { clock = systemClock, continuity, onError, onStop, pendingDiscontinuity, prerollBaseUrl, prerollSegmentCount, prerollVariant, segmentDuration,
     streamId } = options;
   const { initialTrackTimestamps, previousInitSegment, priorSegmentHistory, priorSessionStats, startingInitVersion, startingSegmentIndex } = continuity ?? {};
 
@@ -591,11 +592,8 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     normalizedReferencePositionSec: null,
     pendingDiscontinuity: pendingDiscontinuity ?? false,
     prerollBaseUrl: prerollBaseUrl ?? null,
-
-    // The codec is read only while a preroll is active, and every caller that activates one passes its codec, so the baseline stands in only for a segmenter that
-    // never reads it.
-    prerollCodec: prerollCodec ?? CAPTURE_BASELINE_CODEC,
     prerollSegmentCount: prerollSegmentCount ?? 0,
+    prerollVariant,
     prunedDiscontinuityCount: priorSegmentHistory?.prunedDiscontinuityCount ?? 0,
     segmentDurations: new Map(priorSegmentHistory?.segmentDurations),
     segmentFirstMoofChecked: false,
@@ -671,10 +669,10 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     // has fired and the client is watching preroll.
     let prerollEntries: PlaylistSegmentEntry[] = [];
 
-    if(prerollActive && state.prerollBaseUrl && (startIndex < state.startingSegmentIndex)) {
+    if(prerollActive && state.prerollBaseUrl && state.prerollVariant && (startIndex < state.startingSegmentIndex)) {
 
-      prerollEntries = buildPrerollEntries({ baseUrl: state.prerollBaseUrl, codec: state.prerollCodec, prerollSegmentCount: state.prerollSegmentCount,
-        startIndex: startIndex - prerollStartIndex });
+      prerollEntries = buildPrerollEntries({ baseUrl: state.prerollBaseUrl, prerollSegmentCount: state.prerollSegmentCount, startIndex: startIndex - prerollStartIndex,
+        variant: state.prerollVariant });
 
       // A preroll entry carries a marker by its index, as a real entry does, its index being the window start plus its position. The only marker a preroll range
       // holds sits at the preroll's first index, which is the window's first entry whenever the window lists it, under the preroll init the playlist's initial map
@@ -734,9 +732,10 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
       startIndex
     });
 
-    // Determine the initial MAP URI. When the window starts with preroll entries, use the preroll init segment. Otherwise, use the real init segment. The
-    // prerollBaseUrl is guaranteed non-null when prerollEntries is non-empty (guarded by the conditional above).
-    const initialMapUri = ((prerollEntries.length > 0) && state.prerollBaseUrl) ? buildPrerollInitUri(state.prerollBaseUrl, state.prerollCodec) : realInitMapUri;
+    // Determine the initial MAP URI. When the window starts with preroll entries, use the preroll init segment. Otherwise, use the real init segment. The base URL
+    // and the variant key are guaranteed non-null when prerollEntries is non-empty (guarded by the conditional above), and the checks here narrow them again.
+    const initialMapUri = ((prerollEntries.length > 0) && state.prerollBaseUrl && state.prerollVariant) ?
+      buildPrerollInitUri(state.prerollBaseUrl, state.prerollVariant) : realInitMapUri;
 
     const entries = [ ...prerollEntries, ...realEntries ];
 
@@ -1076,10 +1075,11 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           // content PTS continue from where the preroll ended, eliminating the PTS discontinuity at the preroll-to-live boundary. Without this, the remuxed capture
           // starts at PTS 0, causing CDVR's remuxer to detect a PTS reset and apply a sentinel pts_offset (1152921504606840.75) that breaks the Apple TV's timeline
           // display. With continuous PTS, the remuxer sees smooth progression and computes a normal offset. This overrides any resume-based reference because the
-          // new session's preroll PTS timeline takes precedence over the old session's timestamps.
-          if(state.prerollSegmentCount > 0) {
+          // new session's preroll PTS timeline takes precedence over the prior session's timestamps. The offset is the total of the variant the stream registered
+          // with, the one its preroll playlist served.
+          if((state.prerollSegmentCount > 0) && state.prerollVariant) {
 
-            state.normalizedReferencePositionSec = getPrerollTotalDurationSec(state.prerollCodec);
+            state.normalizedReferencePositionSec = getPrerollTotalDurationSec(state.prerollVariant);
           }
 
           // Suppress the discontinuity marker when codec parameters are unchanged (byte-identical init). This avoids an unnecessary decoder flush on the client.

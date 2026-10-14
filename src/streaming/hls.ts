@@ -12,10 +12,10 @@ import { StreamSetupError, createPageWithCapture, generateStreamId, reestablishC
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
   makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
+import { choosePrerollVariant, generatePrerollPlaylist, getPrerollSegmentCount, isPrerollReady, presetPrerollKey } from "./preroll.ts";
 import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
 import { emitCurrentSystemStatus, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
-import { generatePrerollPlaylist, getPrerollCodec, getPrerollSegmentCount, isPrerollReady } from "./preroll.ts";
 import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
@@ -24,9 +24,9 @@ import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, termina
 import { getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
 import { markChannelFailure, markChannelSuccess } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureCodec } from "./codec.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { Page } from "puppeteer-core";
+import type { PrerollVariantKey } from "./preroll.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { SegmenterContinuity } from "./fmp4Segmenter.ts";
 import type { TabReplacementResult } from "./recovery.ts";
@@ -330,11 +330,12 @@ export async function ensureChannelStream(channelName: string, req: Request, res
     return null;
   }
 
-  // When the preroll is available, register a pending stream immediately with a preroll playlist so the client gets a valid playlist on the first request. The full
-  // stream setup runs asynchronously. When the preroll is not available (FFmpeg missing or failed), fall back to blocking initialization.
-  const prerollCodec = getPrerollCodec();
+  // When a preroll variant is ready, register a pending stream immediately with a preroll playlist so the client gets a valid playlist on the first request. The
+  // stream prefers the preset's variant in the effective capture codec and takes the nearest ready variant when that one is not ready. The full stream setup runs
+  // asynchronously. When no variant is ready (FFmpeg missing or failed), fall back to blocking initialization.
+  const prerollVariant = choosePrerollVariant(presetPrerollKey(getEffectiveCaptureCodec()));
 
-  if(isPrerollReady(prerollCodec)) {
+  if(prerollVariant) {
 
     // Reserve a capacity slot before registering the pending entry. The pending entry occupies a registry slot the instant it is registered, so the capacity
     // decision must happen here - while the new stream is still excluded from the count - to avoid a later self-counting check rejecting it after the client has
@@ -350,7 +351,7 @@ export async function ensureChannelStream(channelName: string, req: Request, res
     }
 
     const clientAddress: Nullable<string> = req.ip ?? req.socket.remoteAddress ?? null;
-    const pending = registerPendingStream({ channel: validation.channel, channelName, clientAddress, codec: prerollCodec, req });
+    const pending = registerPendingStream({ channel: validation.channel, channelName, clientAddress, req, variant: prerollVariant });
 
     // Launch async setup. Errors are caught here to clean up the pending entry and prevent unhandled rejections.
     void completeStreamSetup({
@@ -692,10 +693,10 @@ async function sendPlaylistResponse(streamId: number, clientAddress: string, res
 
   if(stream && !stream.hls.hasRealPlaylist) {
 
-    if(stream.hls.prerollBaseUrl && stream.hls.prerollCodec && (stream.hls.prerollStartTime !== null)) {
+    if(stream.hls.prerollBaseUrl && stream.hls.prerollVariant && (stream.hls.prerollStartTime !== null)) {
 
-      playlist = generatePrerollPlaylist({ baseUrl: stream.hls.prerollBaseUrl, codec: stream.hls.prerollCodec, now,
-        prerollStartTime: stream.hls.prerollStartTime, resumePosition: stream.hls.resumePosition });
+      playlist = generatePrerollPlaylist({ baseUrl: stream.hls.prerollBaseUrl, now, prerollStartTime: stream.hls.prerollStartTime,
+        resumePosition: stream.hls.resumePosition, variant: stream.hls.prerollVariant });
     }
 
     LOG.debug("streaming:preroll", "Serving preroll playlist for stream %d.", streamId);
@@ -867,6 +868,7 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
     ...buildSegmenterTerminationHandlers(entry.id, entry.info.storeKey, { logSuffix: "after tab replacement", reasonSuffix: "after recovery" }),
     ...(continuity ? { continuity } : {}),
     pendingDiscontinuity: true,
+    prerollVariant: null,
     segmentDuration: entry.settings.segmentDuration,
     streamId: entry.id
   });
@@ -1132,11 +1134,11 @@ interface RegisterPendingStreamOptions {
   // Client IP address for Channels DVR API integration.
   readonly clientAddress: Nullable<string>;
 
-  // The preroll codec variant to use for this stream.
-  readonly codec: CaptureCodec;
-
   // Express request object for deriving the base URL.
   readonly req: Request;
+
+  // The key of the ready preroll variant this stream serves, as the registration's chooser picked it.
+  readonly variant: PrerollVariantKey;
 }
 
 /**
@@ -1144,12 +1146,12 @@ interface RegisterPendingStreamOptions {
  * header describes, used by the HLS playlist handler. The pending entry has a real stream ID but no playlist yet - the response is held until either the preroll
  * timer fires (after PREROLL_DELAY_MS) or real content arrives from the segmenter/native proxy. This ensures that fast-tuning streams (native, most capture
  * services) skip preroll entirely, while slow streams (Xfinity/Cox at 13-15s) get preroll content after the delay.
- * @param options - The channel, its key, the client's address, the request, and the preroll codec.
+ * @param options - The channel, its key, the client's address, the request, and the preroll variant.
  * @returns The registered pending entry, which carries the stream's ids and settings down to its setup.
  */
 function registerPendingStream(options: RegisterPendingStreamOptions): StreamRegistryEntry {
 
-  const { channel, channelName, clientAddress, codec, req } = options;
+  const { channel, channelName, clientAddress, req, variant } = options;
 
   // The registration instant, read once at this composition point and used for the resume-position read and the preroll timer's arming.
   const now = systemClock.now();
@@ -1173,15 +1175,15 @@ function registerPendingStream(options: RegisterPendingStreamOptions): StreamReg
   // entry whose TTL expires mid-tune cannot leave them disagreeing.
   hls.resumePosition = getResumePosition(channelName, now);
 
-  if(isPrerollReady(codec)) {
+  if(isPrerollReady(variant)) {
 
     // Set preroll metadata immediately at registration so the segmenter and native proxy can read it regardless of whether the deferred timer has fired. The segment
-    // count, codec, and base URL are structural properties of the preroll system - they determine segment index offsets, codec-aware URL paths, and composite playlist
-    // behavior. The timer controls only the client-facing timing (when the standalone preroll playlist begins serving). Decoupling these ensures correct behavior for
-    // fast-tune/slow-proxy scenarios (e.g., Fox native at 5s tune but 15s proxy first poll) where setup completes before the timer fires.
+    // count, the variant key, and the base URL are structural properties of the preroll system - they determine segment index offsets, the variant's URL paths, and
+    // composite playlist behavior. The timer controls only the client-facing timing (when the standalone preroll playlist begins serving). Decoupling these ensures
+    // correct behavior for fast-tune/slow-proxy scenarios (e.g., Fox native at 5s tune but 15s proxy first poll) where setup completes before the timer fires.
     hls.prerollBaseUrl = baseUrl;
-    hls.prerollCodec = codec;
-    hls.prerollSegmentCount = getPrerollSegmentCount(codec);
+    hls.prerollVariant = variant;
+    hls.prerollSegmentCount = getPrerollSegmentCount(variant);
 
     hls.prerollTimer = systemClock.schedule((): void => {
 
@@ -1190,7 +1192,7 @@ function registerPendingStream(options: RegisterPendingStreamOptions): StreamReg
       const firedAt = systemClock.now();
 
       hls.prerollStartTime = firedAt;
-      hls.playlist = generatePrerollPlaylist({ baseUrl, codec, now: firedAt, prerollStartTime: firedAt, resumePosition: hls.resumePosition });
+      hls.playlist = generatePrerollPlaylist({ baseUrl, now: firedAt, prerollStartTime: firedAt, resumePosition: hls.resumePosition, variant });
       hls.signalPlaylistReady();
     }, PREROLL_DELAY_MS);
   }
@@ -1424,8 +1426,8 @@ async function startNativeProxy(options: NativeProxyOptions): Promise<Nullable<N
       applyNativeQualityRefresh(refreshed, metadata);
     },
     page: setup.page,
-    prerollCodec: entry.hls.prerollCodec,
     prerollSegmentCount: nativePrerollSegmentCount,
+    prerollVariant: entry.hls.prerollVariant,
     probeIdentity: setup.probeIdentity,
     reestablishManifest,
     streamId: numericStreamId,
@@ -1460,7 +1462,7 @@ async function startNativeProxy(options: NativeProxyOptions): Promise<Nullable<N
   // Update the registry entry to reflect native mode. For streams with separate audio, clear preroll state - preroll is muxed video+audio and can't be
   // split into separate renditions. For muxed-audio streams, preserve preroll state so the proxy can build composite playlists with preroll entries.
   //
-  // The separate-audio path disarms the preroll timer alongside nulling the fields. The timer's callback closed over its own base-URL and codec copies at
+  // The separate-audio path disarms the preroll timer alongside nulling the fields. The timer's callback closed over its own base-URL and variant-key copies at
   // registration, so nulling the fields silences only sendPlaylistResponse's per-poll regeneration, not the one-shot overwrite the callback would still perform when
   // it fires. Disarming here completes the invalidation. One residual is inherent to preroll-for-hasAudio: if the native tune already exceeded PREROLL_DELAY_MS the
   // timer has already fired, so the nulled fields freeze the already-written preroll playlist until the proxy's first real content arrives - bounded, not a stall.
@@ -1470,8 +1472,8 @@ async function startNativeProxy(options: NativeProxyOptions): Promise<Nullable<N
 
     cancelPrerollTimer(currentStream.hls);
     currentStream.hls.prerollBaseUrl = null;
-    currentStream.hls.prerollCodec = null;
     currentStream.hls.prerollSegmentCount = 0;
+    currentStream.hls.prerollVariant = null;
   }
 
   // The mode flip is one whole-identity replacement written as a pure literal, so the capture pipeline this stream no longer has cannot survive the transition.
@@ -1626,9 +1628,9 @@ function createCaptureSegmenter(options: CaptureSegmenterOptions): boolean {
     ...((prerollSegmentCount > 0) ? {
 
       prerollBaseUrl: entry.hls.prerollBaseUrl,
-      prerollCodec: entry.hls.prerollCodec,
-      prerollSegmentCount
-    } : {}),
+      prerollSegmentCount,
+      prerollVariant: entry.hls.prerollVariant
+    } : { prerollVariant: null }),
 
     ...((resumeData || (prerollSegmentCount > 0)) ? { pendingDiscontinuity: true } : {}),
 

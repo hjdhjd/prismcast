@@ -10,21 +10,7 @@ import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import type { GpuCapabilities } from "./display.ts";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
-
-/* makeGpuCapabilities builds a GpuCapabilities literal with sensible defaults (no hardware encoding, recognizable renderer). Tests override only the fields they
- * care about. The factory matches the pattern used by codec.test.ts so the GPU shape stays consistent across the suite.
- */
-function makeGpuCapabilities(overrides: Partial<GpuCapabilities> = {}): GpuCapabilities {
-
-  return {
-
-    av1HardwareEncoding: false,
-    h264HardwareEncoding: false,
-    hevcHardwareEncoding: false,
-    renderer: "test-renderer",
-    ...overrides
-  };
-}
+import { makeGpuCapabilities } from "./display.helpers.ts";
 
 describe("setGpuCapabilities / getGpuCapabilities", () => {
 

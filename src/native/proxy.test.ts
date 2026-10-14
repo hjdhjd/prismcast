@@ -53,6 +53,7 @@ function makeProxyOptions(overrides: Partial<NativeProxyOptions> = {}): NativePr
       // Stub onError - tests that need to observe error escalation override this.
     },
     prefetchedKey: null,
+    prerollVariant: null,
     streamId: 1,
     streamIdStr: "test-stream",
     variantUrl: "https://cdn.test/variant.m3u8",

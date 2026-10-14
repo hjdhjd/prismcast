@@ -26,6 +26,7 @@ import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { makeExpressStub } from "../express.helpers.ts";
+import { makeGpuCapabilities } from "../../browser/display.helpers.ts";
 import os from "node:os";
 
 /* The Settings footer reads the resolved data directory via getDataDir(). In production this is set during startup; in tests we initialize it once
@@ -1031,14 +1032,14 @@ describe("the capture-codec checkbox items", () => {
 
   test("render HEVC unavailable with its reason when the GPU lacks HEVC hardware encoding", () => {
 
-    setGpuCapabilities({ av1HardwareEncoding: true, h264HardwareEncoding: true, hevcHardwareEncoding: false, renderer: "test-renderer" });
+    setGpuCapabilities(makeGpuCapabilities({ av1HardwareEncoding: true, h264HardwareEncoding: true }));
 
     assert.equal(captureCodecGrid(), CODEC_GRID_HEVC_UNAVAILABLE);
   });
 
   test("render HEVC available when the GPU reports HEVC hardware encoding", () => {
 
-    setGpuCapabilities({ av1HardwareEncoding: false, h264HardwareEncoding: false, hevcHardwareEncoding: true, renderer: "test-renderer" });
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
 
     assert.equal(captureCodecGrid(), CODEC_GRID_HEVC_AVAILABLE);
   });

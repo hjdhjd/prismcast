@@ -2,65 +2,71 @@
  *
  * preroll.test.ts: Unit tests for the preroll compositor and accessor functions in preroll.ts. The pure functions computePrerollWindow, buildPrerollEntries and
  * computeReveal earn full coverage here. The variant-cache readers - getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec,
- * getPrerollMaxDuration, getPrerollCodec, isPrerollReady, computeProgressiveReveal and generatePrerollPlaylist - are covered here on their no-variant branches,
- * because the variant cache lives for the process and this file needs it empty. Their populated-variant paths and generatePreroll itself run in the sibling
- * preroll.populated.test.ts, which readies a variant through generatePreroll's encoder port with the synthetic encoder in preroll.helpers.ts.
- * setupPrerollRoutes is also unit-tested here against an Express stub, covering route registration and the no-variant 404 branch. spawnAndCollect's deadline,
- * collection, exit-code, spawn-failure and external-signal semantics are exercised directly with Node child processes.
+ * getPrerollMaxDuration, choosePrerollVariant, isPrerollReady, computeProgressiveReveal and generatePrerollPlaylist - are covered here on their no-variant branches,
+ * because the variant cache lives for the process and this file needs it empty, which holds because no read generates. Their populated-variant paths,
+ * generatePreroll and the scheduler run in the sibling preroll.populated.test.ts, which readies variants through the encoder port with the encoders in
+ * preroll.helpers.ts. setupPrerollRoutes is also unit-tested here against an Express stub, covering route registration and the no-variant 404 branch.
+ * spawnAndCollect's deadline, collection, exit-code, spawn-failure and external-signal semantics are exercised directly with Node child processes.
  */
 import { LOG, isProcessRunning, pollUntil, waitWithTimeout } from "../utils/index.ts";
-import { buildPrerollEntries, computePrerollWindow, computeProgressiveReveal, computeReveal, generatePrerollPlaylist, getPrerollCodec, getPrerollMaxDuration,
+import { buildPrerollEntries, choosePrerollVariant, computePrerollWindow, computeProgressiveReveal, computeReveal, generatePrerollPlaylist, getPrerollMaxDuration,
   getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec, isPrerollReady, setupPrerollRoutes, spawnAndCollect } from "./preroll.ts";
 import { describe, test } from "node:test";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import type { Express } from "express";
 import type { Nullable } from "../types/index.ts";
+import type { PrerollVariantKey } from "./preroll.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 
 // The reference instant every row in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
 const BASE_TIME_MS = 1700000000000;
 
+// The variant keys the rows read the empty cache with: the baseline at the default preset's surface, and HEVC at another surface.
+const H264_KEY: PrerollVariantKey = { codec: "h264", height: 720, width: 1280 };
+const HEVC_KEY: PrerollVariantKey = { codec: "hevc", height: 1080, width: 1920 };
+
 // The generation deadline's own window, mirrored from preroll.ts so the deadline row advances exactly the bound the module arms by default.
 const PREROLL_GENERATION_TIMEOUT_MS = 60000;
 
 describe("isPrerollReady", () => {
 
-  test("returns false for a codec that has not been generated", () => {
+  test("returns false for a variant that has not been generated", () => {
 
-    // The preroll variant cache lives for the whole process, and nothing in this file fills it, so every codec reads as not generated here. Locks the negative branch.
-    assert.equal(isPrerollReady("h264"), false);
-    assert.equal(isPrerollReady("hevc"), false);
+    // The preroll variant cache lives for the whole process, and nothing in this file fills it, so every variant reads as not generated here. Locks the negative
+    // branch.
+    assert.equal(isPrerollReady(H264_KEY), false);
+    assert.equal(isPrerollReady(HEVC_KEY), false);
   });
 });
 
 describe("getPrerollSegmentCount", () => {
 
-  test("returns 0 for a codec without a generated variant", () => {
+  test("returns 0 for a variant that has not been generated", () => {
 
-    // Boundary: caller queries the count for an unprepared codec. The function uses ?? 0 to map an absent variant to a count of 0.
-    assert.equal(getPrerollSegmentCount("h264"), 0);
-    assert.equal(getPrerollSegmentCount("hevc"), 0);
+    // Boundary: caller queries the count for an unprepared variant. The function uses ?? 0 to map an absent variant to a count of 0.
+    assert.equal(getPrerollSegmentCount(H264_KEY), 0);
+    assert.equal(getPrerollSegmentCount(HEVC_KEY), 0);
   });
 });
 
 describe("getPrerollSegmentDuration", () => {
 
-  test("returns the documented fallback (2s) when the codec has no variant", () => {
+  test("returns the documented fallback (2s) when the variant has not been generated", () => {
 
     // Boundary: when no variant exists, the function falls back to 2 seconds rather than throwing or returning undefined. The 2-second fallback matches the
     // typical fMP4 segment duration so playlist math stays consistent.
-    assert.equal(getPrerollSegmentDuration("h264", 0), 2);
-    assert.equal(getPrerollSegmentDuration("h264", 100), 2);
+    assert.equal(getPrerollSegmentDuration(H264_KEY, 0), 2);
+    assert.equal(getPrerollSegmentDuration(H264_KEY, 100), 2);
   });
 });
 
 describe("getPrerollTotalDurationSec", () => {
 
-  test("returns 0 when no variant exists for the codec", () => {
+  test("returns 0 when the variant has not been generated", () => {
 
-    assert.equal(getPrerollTotalDurationSec("h264"), 0);
-    assert.equal(getPrerollTotalDurationSec("hevc"), 0);
+    assert.equal(getPrerollTotalDurationSec(H264_KEY), 0);
+    assert.equal(getPrerollTotalDurationSec(HEVC_KEY), 0);
   });
 });
 
@@ -69,18 +75,19 @@ describe("getPrerollMaxDuration", () => {
   test("returns the documented fallback (2) when no variant exists", () => {
 
     // Boundary: same fallback as getPrerollSegmentDuration. Locks the consistent 2-second-fallback contract that callers rely on for TARGETDURATION computation.
-    assert.equal(getPrerollMaxDuration("h264"), 2);
-    assert.equal(getPrerollMaxDuration("hevc"), 2);
+    assert.equal(getPrerollMaxDuration(H264_KEY), 2);
+    assert.equal(getPrerollMaxDuration(HEVC_KEY), 2);
   });
 });
 
-describe("getPrerollCodec", () => {
+describe("choosePrerollVariant", () => {
 
-  test("returns 'h264' as the default fallback when no variant has been generated", () => {
+  test("returns null when no variant has been generated, the answer that sends registration down the blocking path", () => {
 
-    // The function chains: the preferred codec (from getEffectiveCaptureCodec), then any ready variant, then the baseline. With no variant generated, the chain
-    // ends at the baseline.
-    assert.equal(getPrerollCodec(), "h264");
+    // The chooser chains: the preferred variant, then its codec's nearest ready variant, then another codec's. With no variant generated, every link finds nothing,
+    // and the chooser answers null rather than a variant it cannot serve.
+    assert.equal(choosePrerollVariant(H264_KEY), null);
+    assert.equal(choosePrerollVariant(HEVC_KEY), null);
   });
 });
 
@@ -197,9 +204,9 @@ describe("buildPrerollEntries", () => {
 
 
       baseUrl: "http://example.test:5589",
-      codec: "h264",
       prerollSegmentCount: 5,
-      startIndex: 5
+      startIndex: 5,
+      variant: H264_KEY
     });
 
     assert.deepEqual(entries, []);
@@ -212,29 +219,29 @@ describe("buildPrerollEntries", () => {
 
 
       baseUrl: "http://example.test:5589",
-      codec: "h264",
       prerollSegmentCount: 4,
-      startIndex: 1
+      startIndex: 1,
+      variant: H264_KEY
     });
 
     assert.equal(entries.length, 3, "entries from index 1, 2, 3");
-    assert.equal(entries[0]?.url, "http://example.test:5589/preroll/h264/segment1.m4s");
-    assert.equal(entries[1]?.url, "http://example.test:5589/preroll/h264/segment2.m4s");
-    assert.equal(entries[2]?.url, "http://example.test:5589/preroll/h264/segment3.m4s");
+    assert.equal(entries[0]?.url, "http://example.test:5589/preroll/h264/1280x720/segment1.m4s");
+    assert.equal(entries[1]?.url, "http://example.test:5589/preroll/h264/1280x720/segment2.m4s");
+    assert.equal(entries[2]?.url, "http://example.test:5589/preroll/h264/1280x720/segment3.m4s");
   });
 
-  test("uses the codec parameter in the URL path", () => {
+  test("uses the variant's codec and surface in the URL path", () => {
 
     const entries = buildPrerollEntries({
 
 
       baseUrl: "http://example.test:5589",
-      codec: "hevc",
       prerollSegmentCount: 1,
-      startIndex: 0
+      startIndex: 0,
+      variant: HEVC_KEY
     });
 
-    assert.equal(entries[0]?.url, "http://example.test:5589/preroll/hevc/segment0.m4s");
+    assert.equal(entries[0]?.url, "http://example.test:5589/preroll/hevc/1920x1080/segment0.m4s");
   });
 
   test("each entry carries the segment duration from the cache (or 2s fallback)", () => {
@@ -244,9 +251,9 @@ describe("buildPrerollEntries", () => {
 
 
       baseUrl: "http://example.test:5589",
-      codec: "h264",
       prerollSegmentCount: 3,
-      startIndex: 0
+      startIndex: 0,
+      variant: H264_KEY
     });
 
     for(const entry of entries) {
@@ -258,10 +265,10 @@ describe("buildPrerollEntries", () => {
 
 describe("computeProgressiveReveal", () => {
 
-  test("returns 0 when no variant has been generated for the codec", () => {
+  test("returns 0 when the variant has not been generated", () => {
 
     // Boundary: the function returns 0 if the variant lookup fails. The compositor's downstream code treats 0 as "no segments visible yet."
-    const reveal = computeProgressiveReveal({ codec: "h264", now: BASE_TIME_MS, prerollStartTime: BASE_TIME_MS });
+    const reveal = computeProgressiveReveal({ now: BASE_TIME_MS, prerollStartTime: BASE_TIME_MS, variant: H264_KEY });
 
     assert.equal(reveal, 0);
   });
@@ -269,7 +276,7 @@ describe("computeProgressiveReveal", () => {
   test("returns 0 immediately when no variant exists regardless of elapsed time", () => {
 
     // Same negative path, but with elapsed time advanced. The variant absence dominates.
-    const reveal = computeProgressiveReveal({ codec: "hevc", now: BASE_TIME_MS + 60000, prerollStartTime: BASE_TIME_MS });
+    const reveal = computeProgressiveReveal({ now: BASE_TIME_MS + 60000, prerollStartTime: BASE_TIME_MS, variant: HEVC_KEY });
 
     assert.equal(reveal, 0);
   });
@@ -341,7 +348,7 @@ describe("computeReveal", () => {
 
 describe("generatePrerollPlaylist", () => {
 
-  test("returns an empty string when no variant has been generated for the codec (early-return branch)", () => {
+  test("returns an empty string when the variant has not been generated (early-return branch)", () => {
 
     /* The composite preroll playlist is only meaningful when actual fMP4 segments have been encoded; with no variant in the cache, the function short-circuits
      * with the empty string and the caller (registerPendingStream) decides whether to fall back to a blocking real-stream wait. The other composition steps
@@ -349,8 +356,8 @@ describe("generatePrerollPlaylist", () => {
      * spawning FFmpeg, which belongs to integration coverage rather than this unit suite. The early-return path is the one observable surface the unit tier
      * can assert without that subprocess.
      */
-    const playlist = generatePrerollPlaylist({ baseUrl: "http://example.test:5589", codec: "h264", now: BASE_TIME_MS, prerollStartTime: BASE_TIME_MS,
-      resumePosition: null });
+    const playlist = generatePrerollPlaylist({ baseUrl: "http://example.test:5589", now: BASE_TIME_MS, prerollStartTime: BASE_TIME_MS, resumePosition: null,
+      variant: H264_KEY });
 
     assert.equal(playlist, "", "no variant -> empty playlist string");
   });
@@ -358,8 +365,8 @@ describe("generatePrerollPlaylist", () => {
   test("returns an empty string for the alternate codec when neither variant is generated", () => {
 
     // Companion to the previous test: the alternate codec takes the same early return when no variant has been generated.
-    const playlist = generatePrerollPlaylist({ baseUrl: "http://example.test:5589", codec: "hevc", now: BASE_TIME_MS, prerollStartTime: BASE_TIME_MS,
-      resumePosition: null });
+    const playlist = generatePrerollPlaylist({ baseUrl: "http://example.test:5589", now: BASE_TIME_MS, prerollStartTime: BASE_TIME_MS, resumePosition: null,
+      variant: HEVC_KEY });
 
     assert.equal(playlist, "", "hevc without a variant also returns the empty string");
   });
@@ -367,7 +374,7 @@ describe("generatePrerollPlaylist", () => {
 
 describe("setupPrerollRoutes", () => {
 
-  test("registers GET /preroll/:codec/init.mp4 and GET /preroll/:codec/:segment on the Express app", () => {
+  test("registers GET /preroll/:codec/:surface/init.mp4 and GET /preroll/:codec/:surface/:segment on the Express app", () => {
 
     /* The route registration is the structural contract: the preroll subsystem owns these two URL spaces and nothing else. A regression that renamed or moved
      * a route would surface here as a missing entry in the captured calls list. We assert both routes were registered as GETs at exactly the documented paths.
@@ -376,8 +383,8 @@ describe("setupPrerollRoutes", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const initRoute = stub.calls.find((c) => (c.path === "/preroll/:codec/init.mp4"));
-    const segmentRoute = stub.calls.find((c) => (c.path === "/preroll/:codec/:segment"));
+    const initRoute = stub.calls.find((c) => (c.path === "/preroll/:codec/:surface/init.mp4"));
+    const segmentRoute = stub.calls.find((c) => (c.path === "/preroll/:codec/:surface/:segment"));
 
     assert.ok(initRoute, "init.mp4 route registered");
     assert.equal(initRoute.method, "get", "init.mp4 served via GET");
@@ -387,18 +394,18 @@ describe("setupPrerollRoutes", () => {
 
   test("init.mp4 returns 404 'Preroll not available.' for an unknown codec param", () => {
 
-    /* The route answers from the variant map, which holds no variant for an unrecognized codec, so a parameter such as "av1" must produce 404 rather than
-     * crashing the lookup. Asserts that a parameter with no generated variant answers 404.
+    /* The route reads the variant map only through a key whose codec is recognized, so a parameter such as "av1" names no variant and must produce 404 rather
+     * than crashing the lookup. Asserts that a parameter with no generated variant answers 404.
      */
     const stub = makeExpressStub();
 
     setupPrerollRoutes(stub.app as Express);
 
-    const initRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/init.mp4"));
+    const initRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/init.mp4"));
 
     assert.ok(initRoute, "init.mp4 handler captured");
 
-    const { req, res, send, status } = makeReqRes({ params: { codec: "av1" } });
+    const { req, res, send, status } = makeReqRes({ params: { codec: "av1", surface: "1280x720" } });
 
     void initRoute.handler(req, res);
 
@@ -415,11 +422,11 @@ describe("setupPrerollRoutes", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const initRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/init.mp4"));
+    const initRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/init.mp4"));
 
     assert.ok(initRoute, "init.mp4 handler captured");
 
-    const { req, res, send, status } = makeReqRes({ params: { codec: "h264" } });
+    const { req, res, send, status } = makeReqRes({ params: { codec: "h264", surface: "1280x720" } });
 
     void initRoute.handler(req, res);
 
@@ -434,11 +441,11 @@ describe("setupPrerollRoutes", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const segmentRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:segment"));
+    const segmentRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/:segment"));
 
     assert.ok(segmentRoute, "segment handler captured");
 
-    const { req, res, send, status } = makeReqRes({ params: { codec: "vp9", segment: "segment0.m4s" } });
+    const { req, res, send, status } = makeReqRes({ params: { codec: "vp9", segment: "segment0.m4s", surface: "1280x720" } });
 
     void segmentRoute.handler(req, res);
 
@@ -453,11 +460,11 @@ describe("setupPrerollRoutes", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const segmentRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:segment"));
+    const segmentRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/:segment"));
 
     assert.ok(segmentRoute, "segment handler captured");
 
-    const { req, res, send, status } = makeReqRes({ params: { codec: "h264", segment: "segment0.m4s" } });
+    const { req, res, send, status } = makeReqRes({ params: { codec: "h264", segment: "segment0.m4s", surface: "1280x720" } });
 
     void segmentRoute.handler(req, res);
 

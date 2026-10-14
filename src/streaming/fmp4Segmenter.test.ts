@@ -16,15 +16,21 @@ import { getStream, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
 import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
+import type { PrerollVariantKey } from "./preroll.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildResumeContinuity } from "./hls.ts";
 import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import { presetPrerollKey } from "./preroll.ts";
 
 // Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
 closePuppeteerStreamWssOnIdle();
+
+// The preroll variant the resumed-preroll rows' segmenters list, whose codec and surface their preroll URLs name. Its surface is not the default preset's, because
+// a segmenter that read the preset's key in place of the one it carries would otherwise build the same URLs and pass.
+const PREROLL_VARIANT: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
 
 /* makeKeyframeStats builds a KeyframeStats literal with sensible zeros. Tests override only the fields they assert on.
  */
@@ -607,7 +613,7 @@ describe("createFMP4Segmenter", () => {
 
     const onError = mock.fn();
     const onStop = mock.fn();
-    const segmenter = createFMP4Segmenter({ onError, onStop, segmentDuration: makeStreamSettings().segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ onError, onStop, prerollVariant: null, segmentDuration: makeStreamSettings().segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -631,7 +637,7 @@ describe("createFMP4Segmenter", () => {
 
     const onError = mock.fn();
     const onStop = mock.fn();
-    const segmenter = createFMP4Segmenter({ onError, onStop, segmentDuration: makeStreamSettings().segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ onError, onStop, prerollVariant: null, segmentDuration: makeStreamSettings().segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -664,7 +670,7 @@ describe("createFMP4Segmenter", () => {
     const onError = mock.fn();
     const onStop = mock.fn();
     const { segmentDuration } = makeStreamSettings();
-    const segmenter = createFMP4Segmenter({ clock, onError, onStop, segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ clock, onError, onStop, prerollVariant: null, segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -701,7 +707,7 @@ describe("createFMP4Segmenter", () => {
 
     const onError = mock.fn();
     const onStop = mock.fn();
-    const segmenter = createFMP4Segmenter({ onError, onStop, segmentDuration: makeStreamSettings().segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ onError, onStop, prerollVariant: null, segmentDuration: makeStreamSettings().segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -728,7 +734,8 @@ describe("createFMP4Segmenter", () => {
 
     const onError = mock.fn();
     const onStop = mock.fn();
-    const segmenter = createFMP4Segmenter({ onError, onStop, pendingDiscontinuity: true, segmentDuration: makeStreamSettings().segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ onError, onStop, pendingDiscontinuity: true, prerollVariant: null, segmentDuration: makeStreamSettings().segmentDuration,
+      streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -762,6 +769,7 @@ describe("createFMP4Segmenter", () => {
       onError,
       onStop,
       pendingDiscontinuity: true,
+      prerollVariant: null,
       segmentDuration: makeStreamSettings().segmentDuration,
       streamId
     });
@@ -803,6 +811,7 @@ describe("createFMP4Segmenter", () => {
       onError,
       onStop,
       pendingDiscontinuity: true,
+      prerollVariant: null,
       segmentDuration: makeStreamSettings().segmentDuration,
       streamId
     });
@@ -826,7 +835,7 @@ describe("createFMP4Segmenter", () => {
 
     const onError = mock.fn();
     const onStop = mock.fn();
-    const segmenter = createFMP4Segmenter({ onError, onStop, segmentDuration: makeStreamSettings().segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ onError, onStop, prerollVariant: null, segmentDuration: makeStreamSettings().segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -854,7 +863,7 @@ describe("createFMP4Segmenter", () => {
 
     const onError = mock.fn();
     const onStop = mock.fn();
-    const segmenter = createFMP4Segmenter({ onError, onStop, segmentDuration: makeStreamSettings().segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ onError, onStop, prerollVariant: null, segmentDuration: makeStreamSettings().segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -891,7 +900,7 @@ describe("createFMP4Segmenter", () => {
     const onError = mock.fn();
     const onStop = mock.fn();
     const { segmentDuration } = makeStreamSettings();
-    const segmenter = createFMP4Segmenter({ clock, onError, onStop, segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ clock, onError, onStop, prerollVariant: null, segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -931,6 +940,7 @@ describe("createFMP4Segmenter", () => {
         tabReplacementCount: 1 } },
       onError,
       onStop,
+      prerollVariant: null,
       segmentDuration: makeStreamSettings().segmentDuration,
       streamId
     });
@@ -953,6 +963,7 @@ describe("createFMP4Segmenter", () => {
       continuity: { initialTrackTimestamps: new Map<number, bigint>([[ 1, 90000n ]]), startingInitVersion: 3, startingSegmentIndex: 42 },
       onError,
       onStop,
+      prerollVariant: null,
       segmentDuration: makeStreamSettings().segmentDuration,
       streamId
     });
@@ -973,6 +984,7 @@ describe("createFMP4Segmenter", () => {
       continuity: { startingInitVersion: 9, startingSegmentIndex: 17 },
       onError,
       onStop,
+      prerollVariant: null,
       segmentDuration: makeStreamSettings().segmentDuration,
       streamId
     });
@@ -1001,6 +1013,7 @@ describe("createFMP4Segmenter", () => {
         startingSegmentIndex: 30 },
       onError: mock.fn(),
       onStop: mock.fn(),
+      prerollVariant: null,
       segmentDuration,
       streamId
     });
@@ -1054,7 +1067,7 @@ describe("createFMP4Segmenter", () => {
 
     try {
 
-      const segmenter = createFMP4Segmenter({ clock, onError, onStop, segmentDuration, streamId });
+      const segmenter = createFMP4Segmenter({ clock, onError, onStop, prerollVariant: null, segmentDuration, streamId });
       const readable = new PassThrough();
 
       segmenter.pipe(readable);
@@ -1100,7 +1113,7 @@ describe("createFMP4Segmenter", () => {
 
     try {
 
-      const segmenter = createFMP4Segmenter({ continuity: { startingSegmentIndex: 3 }, onError, onStop, segmentDuration, streamId });
+      const segmenter = createFMP4Segmenter({ continuity: { startingSegmentIndex: 3 }, onError, onStop, prerollVariant: null, segmentDuration, streamId });
       const readable = new PassThrough();
 
       segmenter.pipe(readable);
@@ -1141,7 +1154,7 @@ describe("createFMP4Segmenter", () => {
     const { segmentDuration } = makeStreamSettings();
     const ftyp = makeFtyp();
     const moov = makeMoov();
-    const predecessor = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), segmentDuration, streamId });
+    const predecessor = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration, streamId });
     const before = new PassThrough();
 
     predecessor.pipe(before);
@@ -1171,7 +1184,8 @@ describe("createFMP4Segmenter", () => {
 
     predecessor.stop();
 
-    const successor = createFMP4Segmenter({ clock, continuity, onError: mock.fn(), onStop: mock.fn(), pendingDiscontinuity: true, segmentDuration, streamId });
+    const successor = createFMP4Segmenter({ clock, continuity, onError: mock.fn(), onStop: mock.fn(), pendingDiscontinuity: true, prerollVariant: null, segmentDuration,
+      streamId });
     const after = new PassThrough();
 
     successor.pipe(after);
@@ -1206,6 +1220,7 @@ describe("createFMP4Segmenter", () => {
         startingSegmentIndex: 7 },
       onError: mock.fn(),
       onStop: mock.fn(),
+      prerollVariant: null,
       segmentDuration: makeStreamSettings().segmentDuration,
       streamId
     });
@@ -1244,6 +1259,7 @@ describe("createFMP4Segmenter", () => {
       },
       onError: mock.fn(),
       onStop: mock.fn(),
+      prerollVariant: null,
       segmentDuration: makeStreamSettings().segmentDuration,
       streamId
     });
@@ -1281,7 +1297,7 @@ describe("createFMP4Segmenter", () => {
      */
     const clock = new TestClock(1700000000000);
     const { segmentDuration } = makeStreamSettings();
-    const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), segmentDuration, streamId });
+    const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration, streamId });
     const readable = new PassThrough();
 
     segmenter.pipe(readable);
@@ -1326,6 +1342,7 @@ describe("createFMP4Segmenter", () => {
     const stream = getStream(streamId);
 
     assert.ok(stream, "precondition: the stream is registered");
+    assert.notDeepEqual(PREROLL_VARIANT, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
     stream.hls.prerollStartTime = clock.now();
 
     const segmenter = createFMP4Segmenter({
@@ -1336,8 +1353,8 @@ describe("createFMP4Segmenter", () => {
       onStop: mock.fn(),
       pendingDiscontinuity: true,
       prerollBaseUrl: "http://127.0.0.1:1",
-      prerollCodec: "h264",
       prerollSegmentCount: 2,
+      prerollVariant: PREROLL_VARIANT,
       segmentDuration,
       streamId
     });
@@ -1355,8 +1372,9 @@ describe("createFMP4Segmenter", () => {
     const firstEntries = listedEntries(first);
 
     assert.equal(segmenter.getSegmentIndex(), 3, "precondition: the first real segment follows the preroll's indices");
-    assert.deepEqual(firstEntries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/segment0.m4s", "http://127.0.0.1:1/preroll/h264/segment1.m4s",
-      "segment2.m4s" ], "the window lists the preroll from its first index, then the real segment");
+    assert.deepEqual(firstEntries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/segment0.m4s",
+      "http://127.0.0.1:1/preroll/h264/1920x1080/segment1.m4s", "segment2.m4s" ], "the window lists the preroll from its first index, then the real segment");
+    assert.match(first, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/init\.mp4"$/m, "and maps the preroll's init at the carried variant");
     assert.deepEqual(firstEntries.map((entry) => entry.tags.includes("#EXT-X-DISCONTINUITY")), [ true, false, true ],
       "the preroll's first entry carries the resume's marker and the real segment the preroll-to-real one, two in all");
     assert.match(first, /^#EXT-X-DISCONTINUITY-SEQUENCE:3$/m, "the persisted count, with no marker off the front yet");
@@ -1390,6 +1408,7 @@ describe("createFMP4Segmenter", () => {
 
     assert.ok(stream, "precondition: the stream is registered");
     assert.equal(CONFIG.hls.maxSegments, 10, "precondition: the default window");
+    assert.notDeepEqual(PREROLL_VARIANT, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
     stream.hls.prerollStartTime = clock.now();
 
     const segmenter = createFMP4Segmenter({
@@ -1400,8 +1419,8 @@ describe("createFMP4Segmenter", () => {
       onStop: mock.fn(),
       pendingDiscontinuity: true,
       prerollBaseUrl: "http://127.0.0.1:1",
-      prerollCodec: "h264",
       prerollSegmentCount: 15,
+      prerollVariant: PREROLL_VARIANT,
       segmentDuration: makeStreamSettings().segmentDuration,
       streamId
     });
@@ -1421,8 +1440,11 @@ describe("createFMP4Segmenter", () => {
     assert.equal(segmenter.getSegmentIndex(), 516, "precondition: the first real segment follows the preroll's indices");
     assert.match(playlist, /^#EXT-X-MEDIA-SEQUENCE:512$/m, "the window starts at the preroll cap counted from the preroll's first index");
     assert.match(playlist, /^#EXT-X-DISCONTINUITY-SEQUENCE:4$/m, "the persisted count plus the resume's marker, which is off the front");
-    assert.deepEqual(entries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/segment12.m4s", "http://127.0.0.1:1/preroll/h264/segment13.m4s",
-      "http://127.0.0.1:1/preroll/h264/segment14.m4s", "segment515.m4s" ], "the preroll's last entries, then the first real segment, and nothing between");
+    assert.deepEqual(entries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/segment12.m4s",
+      "http://127.0.0.1:1/preroll/h264/1920x1080/segment13.m4s", "http://127.0.0.1:1/preroll/h264/1920x1080/segment14.m4s", "segment515.m4s" ],
+    "the preroll's last entries, then the first real segment, and nothing between");
+    assert.match(playlist, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/init\.mp4"$/m,
+      "the window maps the preroll's init at the carried variant");
     assert.equal(entries.at(-1)?.tags[0], "#EXT-X-DISCONTINUITY", "the real segment opens with the preroll-to-real marker");
   });
 });

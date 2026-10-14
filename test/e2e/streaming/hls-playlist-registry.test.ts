@@ -20,10 +20,11 @@
  *
  * Note on the resume test: the production code that reads the resume position into a stream entry lives inside registerPendingStream(), and its consumer is
  * the preroll playlist the route regenerates on every poll until real content arrives. Driving registerPendingStream() directly would require a full Express
- * Request and the deferred-timer machinery, which is browser/FFmpeg territory. Instead, the test readies a preroll variant through generatePreroll's encoder
- * port with the synthetic encoder, reads the position through the public getResumePosition() accessor the registration calls, and seeds an entry the way a
- * pending registration leaves it: no real playlist, the preroll fields, and that position. What the route then serves is generatePrerollPlaylist's own
- * output, so the assertions read the production consumer rather than a playlist the test built.
+ * Request and the deferred-timer machinery, which is browser/FFmpeg territory. Instead, the test readies, on the synthetic encoder port, the preset's preroll
+ * variant through the boot's generatePreroll and the variant the stream carries through the scheduler's ensurePrerollVariant, reads the position through the
+ * public getResumePosition() accessor the registration calls, and seeds an entry the way a pending registration leaves it: no real playlist, the preroll fields,
+ * and that position. What the route then serves is generatePrerollPlaylist's own output, so the assertions read the production consumer rather than a playlist
+ * the test built.
  */
 import type { Request, Response } from "express";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
@@ -31,7 +32,7 @@ import { cleanupIdleStreams, handleHLSSegment } from "../../../src/streaming/hls
 import { deleteResumeData, getResumePosition, loadResumeState, saveResumeState } from "../../../src/streaming/hlsResume.ts";
 import { describe, test } from "node:test";
 import { endLoginMode, setLoginDeps, startLoginMode } from "../../../src/browser/login.ts";
-import { generatePreroll, isPrerollReady } from "../../../src/streaming/preroll.ts";
+import { ensurePrerollVariant, generatePreroll, isPrerollReady, presetPrerollKey } from "../../../src/streaming/preroll.ts";
 import { getBrowserInstance, syncWindowVisibility } from "../../../src/browser/index.ts";
 import { getStream, registerStream } from "../../../src/streaming/registry.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "../../../src/streaming/preroll.helpers.ts";
@@ -39,6 +40,7 @@ import { setChannelStreamId, terminateStream } from "../../../src/streaming/life
 import { storeInitSegment, storeSegment, updateAudioPlaylist, updatePlaylist, updateVideoPlaylist } from "../../../src/streaming/hlsSegments.ts";
 import type { Browser } from "puppeteer-core";
 import { CONFIG } from "../../../src/config/index.ts";
+import type { PrerollVariantKey } from "../../../src/streaming/preroll.ts";
 import assert from "node:assert/strict";
 import { buildPlaylist } from "../../../src/streaming/playlistBuilder.ts";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
@@ -200,10 +202,18 @@ describe("HLS playlist served from registry-backed state", () => {
 
     const { urlFor } = await bootApp(ctx);
 
-    // A preroll variant readied in this process through the encoder port, so the route has a real variant to regenerate the playlist from.
-    await generatePreroll(makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4([ 2, 2, 2, 2, 2, 2 ]) }));
+    // Preroll variants readied in this process through the encoder port, so the route has a real variant to regenerate the playlist from: the boot's at the
+    // preset's surface, and a 1920x1080 one on the same encoder for the stream to carry. The carried surface is not the default preset's, so a route that
+    // regenerated the playlist from the preset's key in place of the carried one would serve other URLs.
+    const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4([ 2, 2, 2, 2, 2, 2 ]) });
+    const prerollVariant: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
 
-    assert.ok(isPrerollReady("h264"), "precondition: the synthetic encode readied the baseline variant");
+    await generatePreroll(encoder);
+    await ensurePrerollVariant(prerollVariant, encoder);
+
+    assert.ok(isPrerollReady(presetPrerollKey("h264")) && isPrerollReady(prerollVariant),
+      "precondition: the synthetic encodes readied the baseline variant at the preset's surface and at 1920x1080");
+    assert.notDeepEqual(prerollVariant, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
 
     // An arbitrary large, non-zero index, chosen so an off-by-one or a zeroed value surfaces here as a wrong sequence on the wire.
     const priorIndex = 1589811;
@@ -227,8 +237,8 @@ describe("HLS playlist served from registry-backed state", () => {
 
     entry.hls.playlist = "#EXTM3U\n";
     entry.hls.prerollBaseUrl = baseUrl;
-    entry.hls.prerollCodec = "h264";
     entry.hls.prerollStartTime = Date.now();
+    entry.hls.prerollVariant = prerollVariant;
     entry.hls.resumePosition = resumePosition;
 
     registerStream(entry);
@@ -248,7 +258,8 @@ describe("HLS playlist served from registry-backed state", () => {
       "the served playlist's DISCONTINUITY-SEQUENCE must equal the saved discontinuity count");
     assert.ok(firstEntryIndex > 0, "the served playlist lists preroll entries");
     assert.equal(lines[firstEntryIndex - 1], "#EXT-X-DISCONTINUITY", "the first preroll entry opens the resumed stream's new timeline with a discontinuity");
-    assert.equal(lines[firstEntryIndex + 1], baseUrl + "/preroll/h264/segment0.m4s", "and it is the first preroll segment");
+    assert.equal(lines[firstEntryIndex + 1], baseUrl + "/preroll/h264/1920x1080/segment0.m4s",
+      "and it is the first preroll segment, at the carried variant's codec and surface");
   });
 });
 
