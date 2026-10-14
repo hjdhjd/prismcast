@@ -3,8 +3,9 @@
  * streamSettings.census.test.ts: Holds every read of a next-stream setting to the per-stream snapshot. A setting whose class is next-stream promises that a
  * save reaches the streams that start afterward and never one already running, which is true only while every stream reads such a setting from the snapshot
  * its registry entry carries rather than from the running configuration. The rows below keep that true as the code grows: no production module outside the
- * configuration layer reads a next-stream leaf, the snapshot's builder reads exactly the next-stream set, and production calls the builder once, from the
- * function that registers a stream's entry, with the running configuration.
+ * configuration layer reads a next-stream leaf, the snapshot's builder reads exactly the next-stream set, and production calls the builder only in the roles that
+ * take a stream's settings - the function that registers a stream's entry and the boot's preroll generation, each copying the running configuration, and the
+ * preroll settings handler, copying the candidate configuration a save hands it.
  *
  * The census resolves reads with the TypeScript checker over the program the build itself compiles rather than matching text. A spelling census over
  * configuration chains needs escape heuristics and cannot see a read through a parameter typed as the configuration, an aliased group, a destructured binding,
@@ -67,13 +68,17 @@ interface LeafRead {
   readonly line: number;
 }
 
-// One call the collector found to the builder: whether its argument is the running configuration, the function enclosing it, and the source line.
+// One call the collector found to the builder: whether its argument is the running configuration, the function enclosing it, the source line, and the call itself.
 interface BuilderCall {
 
   readonly argumentIsConfig: boolean;
   readonly enclosing: ts.Node | undefined;
   readonly line: number;
+  readonly node: ts.CallExpression;
 }
+
+// The roles a production call to the builder may play.
+type BuilderRole = "boot" | "handler" | "registration";
 
 // What the collector found under a node.
 interface Collected {
@@ -83,14 +88,16 @@ interface Collected {
 }
 
 // What the census measures against: the checker, the build's root source files, the fixture, the leaf declarations keyed to their paths, and the builder,
-// running-configuration and registration symbols.
+// running-configuration, registration, boot-generation and settings-handler symbols.
 interface Census {
 
   readonly builder: ts.Symbol;
   readonly checker: ts.TypeChecker;
   readonly config: ts.Symbol;
   readonly fixture: ts.SourceFile;
+  readonly generatePreroll: ts.Symbol;
   readonly leaves: ReadonlyMap<ts.Declaration, string>;
+  readonly prerollSettingsHandler: ts.Symbol;
   readonly registerStream: ts.Symbol;
   readonly roots: readonly ts.SourceFile[];
 }
@@ -175,7 +182,9 @@ function buildCensus(): Census {
     checker,
     config: exported(path.join(ROOT, "src", "config", "index.ts"), "CONFIG"),
     fixture: sourceFile(FIXTURE_PATH),
+    generatePreroll: exported(path.join(ROOT, "src", "streaming", "preroll.ts"), "generatePreroll"),
     leaves,
+    prerollSettingsHandler: exported(path.join(ROOT, "src", "streaming", "preroll.ts"), "createPrerollSettingsHandler"),
     registerStream: exported(path.join(ROOT, "src", "streaming", "registry.ts"), "registerStream"),
     roots: parsed.fileNames.map(sourceFile)
   };
@@ -295,7 +304,7 @@ function collect(root: ts.Node): Collected {
         const [argument] = node.arguments;
         const argumentIsConfig = (argument !== undefined) && isSymbol(resolveSymbol(argument), census.config);
 
-        collected.calls.push({ argumentIsConfig, enclosing: enclosingFunction(node), line: lineOf(node) });
+        collected.calls.push({ argumentIsConfig, enclosing: enclosingFunction(node), line: lineOf(node), node });
       }
     }
 
@@ -305,6 +314,44 @@ function collect(root: ts.Node): Collected {
   visit(root);
 
   return collected;
+}
+
+/**
+ * Names the role a production call to the builder plays, or null when it plays none. Each role is matched by its shape: the registration's call sits in the
+ * function that registers a stream's entry and copies the running configuration; the boot's call is an argument of a call resolving to generatePreroll and copies
+ * the running configuration; and the handler's call sits in the function createPrerollSettingsHandler returns and copies that function's next parameter, the
+ * candidate configuration a save hands it.
+ * @param call - The builder call.
+ * @param registering - The functions that hold a call resolving to registerStream.
+ * @returns The role, or null.
+ */
+function roleOf(call: BuilderCall, registering: ReadonlySet<ts.Node | undefined>): BuilderRole | null {
+
+  const parent = call.node.parent;
+
+  if(call.argumentIsConfig && registering.has(call.enclosing)) {
+
+    return "registration";
+  }
+
+  if(call.argumentIsConfig && ts.isCallExpression(parent) && parent.arguments.some((argument) => argument === call.node) &&
+    isSymbol(resolveSymbol(parent.expression), census.generatePreroll)) {
+
+    return "boot";
+  }
+
+  // The handler is the function the factory returns: a function-like node whose own enclosing function is the factory's declaration, and whose second
+  // parameter, the candidate configuration, is what the call copies.
+  const handler = call.enclosing;
+  const [argument] = call.node.arguments;
+
+  if((handler !== undefined) && ts.isFunctionLike(handler) && (enclosingFunction(handler) === census.prerollSettingsHandler.declarations?.[0]) &&
+    (argument !== undefined) && (resolveSymbol(argument)?.declarations?.[0] === handler.parameters[1])) {
+
+    return "handler";
+  }
+
+  return null;
 }
 
 /**
@@ -352,10 +399,13 @@ describe("the next-stream read-site census", () => {
       "The builder reads a leaf outside the next-stream set, or misses one inside it.");
   });
 
-  test("production calls the builder once, with the running configuration, from the function that registers a stream's entry", () => {
+  test("production calls the builder only in its roles, each with the configuration its role copies, and plays every role", () => {
 
-    // The registering function is found by role, as the one function holding a call that resolves to registerStream, so a refactor of the registration moves
-    // the row's subject with it.
+    /* Each role is found by its shape rather than by a count of calls: the registering function as the one function holding a call that resolves to
+     * registerStream, the boot's call as an argument of generatePreroll, and the handler's call inside the function createPrerollSettingsHandler returns. A
+     * refactor of any of them moves the row's subject with it, and a call that plays no role - a second copy of the running configuration in a stream module,
+     * say - fails the row.
+     */
     const registering = new Set<ts.Node | undefined>();
     const calls: { call: BuilderCall; site: string }[] = [];
 
@@ -375,14 +425,12 @@ describe("the next-stream read-site census", () => {
       calls.push(...collect(sourceFile).calls.map((call) => ({ call, site: relative(sourceFile) + ":" + String(call.line) })));
     }
 
+    const roles = calls.map(({ call, site }) => ({ role: roleOf(call, registering), site }));
+
     assert.equal(registering.size, 1, "Exactly one production function registers a stream's entry.");
-    assert.equal(calls.length, 1, "Production calls the builder exactly once, and calls it at: " + calls.map(({ site }) => site).join(", ") + ".");
-
-    const [only] = calls;
-
-    assert.ok(only?.call.argumentIsConfig, "The builder's one call copies the running configuration.");
-    assert.ok((only.call.enclosing !== undefined) && registering.has(only.call.enclosing),
-      "The builder's one call sits in the function that registers a stream's entry.");
+    assert.deepEqual(roles.filter(({ role }) => role === null).map(({ site }) => site), [], "Every production call to the builder plays one of its roles.");
+    assert.deepEqual(roles.map(({ role }) => role).toSorted(), [ "boot", "handler", "registration" ],
+      "Each role is played by one call, at: " + roles.map(({ role, site }) => String(role) + " " + site).join(", ") + ".");
   });
 
   test("the collector resolves every read form and builder call in the fixture, and nothing else", () => {

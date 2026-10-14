@@ -34,7 +34,7 @@ import type { TabReplacementResult } from "./recovery.ts";
 import { attemptNativeStreaming } from "../native/index.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { createHash } from "node:crypto";
-import { getPresetViewport } from "../config/presets.ts";
+import { getPresetViewportFor } from "../config/presets.ts";
 import { getProviderBySlug } from "../browser/channelSelection.ts";
 import { registerClient } from "./clients.ts";
 import { resolveCaptureSurface } from "../config/captureSurface.ts";
@@ -1287,22 +1287,23 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
   const now = systemClock.now();
   const settings = snapshotStreamSettings(CONFIG);
 
-  /* The stream's capture surface is fitted beneath the preset to the size its channel has delivered, held to the auth domain the channel resolves to now. An
-   * ad-hoc stream has no channel to have learned a size for, so it captures at the preset.
+  /* The stream's capture surface is fitted beneath the preset its settings name to the size its channel has delivered, held to the auth domain the channel
+   * resolves to at registration, and its codec is decided from the allowlist its settings carry. The surface and the codec read the stream's own copy, so a save
+   * reaches the streams registered after it and never this one. An ad-hoc stream has no channel to have learned a size for, so it captures at the preset.
    */
   const surface = resolveCaptureSurface({
 
     captureAtPreset: settings.captureAtPreset,
     channelKey: channel ? channelName : null,
     domain: channel ? getAuthDomainForChannel(resolveServiceKey(channelName)) : null,
-    preset: getPresetViewport(CONFIG)
+    preset: getPresetViewportFor(settings.qualityPreset)
   });
 
   const entry: StreamRegistryEntry = {
 
     channelName: channel?.name ?? null,
     clientAddress: options.clientAddress ?? null,
-    codec: getEffectiveCaptureCodec(),
+    codec: getEffectiveCaptureCodec(settings.captureCodecs),
     hls,
     id: numericStreamId,
     identity: makePendingCaptureIdentity(),

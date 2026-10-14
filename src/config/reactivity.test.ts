@@ -4,7 +4,8 @@
  *
  *   1. computeConfigDiff produces one ConfigChange per leaf-value difference between two snapshots, in deterministic order.
  *
- *   2. registerConfigChangeHandler is single-shot per prefix (duplicate registration throws).
+ *   2. registerConfigChangeHandler is single-shot per prefix (duplicate registration throws), and hasConfigChangeHandler answers for exactly the prefixes
+ *      registered.
  *
  *   3. partitionConfigChanges splits a diff by the class an injected classifier gives each path, keeping the diff's order within each list, and its exhaustive
  *      switch refuses a class outside the union.
@@ -21,7 +22,8 @@
 import type { Config, ReactivityClass } from "../types/index.ts";
 import type { ConfigChange, ConfigChangeHandler, ConfigChangePartition, ReactivityClassifier } from "./reactivity.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { applyConfigChanges, computeConfigDiff, partitionConfigChanges, registerConfigChangeHandler, resetConfigChangeHandlers } from "./reactivity.ts";
+import { applyConfigChanges, computeConfigDiff, hasConfigChangeHandler, partitionConfigChanges, registerConfigChangeHandler,
+  resetConfigChangeHandlers } from "./reactivity.ts";
 import { DEFAULTS } from "./userConfig.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -132,6 +134,19 @@ describe("registerConfigChangeHandler", () => {
       registerConfigChangeHandler("server.", async () => []);
       registerConfigChangeHandler("server.advanced.", async () => []);
     });
+  });
+
+  test("hasConfigChangeHandler answers for exactly the registered prefixes", () => {
+
+    registerConfigChangeHandler("hdhr.", async () => []);
+
+    assert.equal(hasConfigChangeHandler("hdhr."), true, "a registered prefix answers true");
+    assert.equal(hasConfigChangeHandler("hdhr.port"), false, "a path the prefix would route answers false");
+    assert.equal(hasConfigChangeHandler("server."), false, "and so does a prefix never registered");
+
+    resetConfigChangeHandlers();
+
+    assert.equal(hasConfigChangeHandler("hdhr."), false, "a reset registry answers false");
   });
 });
 

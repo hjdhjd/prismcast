@@ -6,11 +6,25 @@
  * the gated encoder holds each one until the row releases it, so a row can read what the scheduler starts, joins and queues while encodes are running.
  */
 import type { PrerollEncoder, PrerollVariantKey } from "./preroll.ts";
+import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
 import type { Nullable } from "../types/index.ts";
+import { getPresetViewport } from "../config/presets.ts";
+import { prerollKeyFor } from "./preroll.ts";
 
 // The path the synthetic encoder's resolver answers, standing in for a resolved FFmpeg binary that nothing ever executes.
 export const SYNTHETIC_FFMPEG_PATH = "/synthetic/ffmpeg";
+
+/**
+ * Returns the key of a codec's variant at the running configuration's preset surface, the variant a boot over the running configuration generates. The suites
+ * that expect a preset-sized variant read the preset through this one helper rather than each spelling the read.
+ * @param codec - The capture codec.
+ * @returns The key of the codec's preset-sized variant.
+ */
+export function presetVariantKey(codec: CaptureCodec): PrerollVariantKey {
+
+  return prerollKeyFor(getPresetViewport(CONFIG), codec);
+}
 
 // The capture codec each video encoder argument encodes, so the gated encoder reads the codec an encode was asked for back from its arguments.
 const ENCODER_CODECS: Readonly<Record<string, CaptureCodec>> = { libx264: "h264", libx265: "hevc" };

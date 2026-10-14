@@ -174,7 +174,16 @@ function viewportOf(preset: QualityPreset): PixelSize {
  */
 export function getPresetViewport(config: Config): PixelSize {
 
-  const presetId = config.streaming.qualityPreset;
+  return getPresetViewportFor(config.streaming.qualityPreset);
+}
+
+/**
+ * Returns the viewport dimensions of a quality preset named by its id. A stream reads its preset through this, from the id its settings carry, so the ceiling of
+ * its capture surface is the preset it registered with rather than the running configuration's.
+ * @param presetId - The quality preset's id.
+ * @returns The preset's dimensions, or the default preset's dimensions when the id matches no preset.
+ */
+export function getPresetViewportFor(presetId: string): PixelSize {
 
   return viewportOf(VIDEO_QUALITY_PRESETS.find((p) => p.id === presetId) ?? DEFAULT_PRESET);
 }

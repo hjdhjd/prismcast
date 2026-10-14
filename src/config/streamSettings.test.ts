@@ -2,7 +2,8 @@
  *
  * streamSettings.test.ts: Tests for the per-stream settings snapshot. The contracts exercised:
  *
- *   1. The builder copies each next-stream leaf into the member named for it, so a configuration whose leaves all differ yields a snapshot of exactly those values.
+ *   1. The builder copies each next-stream leaf into the member named for it, so a configuration whose leaves all differ yields a snapshot of exactly those values,
+ *      and the capture codec allowlist arrives as a frozen copy rather than the configuration's own array.
  *
  *   2. The snapshot's members are the next-stream set the classification declares, one per path and named for the path's last segment, so a setting that gains
  *      or loses the class fails here until the snapshot follows it.
@@ -18,6 +19,7 @@ import { describe, test } from "node:test";
 import type { Config } from "../types/index.ts";
 import type { StreamSettings } from "./streamSettings.ts";
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { makeMemoryConfigStore } from "./index.helpers.ts";
 import { snapshotStreamSettings } from "./streamSettings.ts";
 
@@ -35,30 +37,79 @@ function memberOf(path: string): string {
   return path.split(".").at(-1) ?? path;
 }
 
+/**
+ * Returns a value of a next-stream leaf's own type apart from its default: a number shifted by the leaf's index, the other boolean, another of the values the
+ * setting's metadata declares valid for a string (a preset id from the table for the preset), and the reverse of a list.
+ * @param path - The configuration path.
+ * @param index - The leaf's index in the sorted set, which keeps numeric values apart from each other.
+ * @returns The value.
+ */
+function distinctValue(path: string, index: number): unknown {
+
+  const value = getNestedValue(DEFAULTS, path);
+
+  if(typeof value === "number") {
+
+    return (value * 3) + index + 1;
+  }
+
+  if(typeof value === "boolean") {
+
+    return !value;
+  }
+
+  if(Array.isArray(value)) {
+
+    return value.toReversed();
+  }
+
+  const other = getSettingByPath(path)?.validValues?.find((candidate) => candidate !== value);
+
+  assert.ok(other !== undefined, "precondition: " + path + " declares another valid value");
+
+  return other;
+}
+
 describe("snapshotStreamSettings", () => {
 
   test("copies each next-stream leaf of a configuration whose leaves differ from the defaults and from each other into the member named for it", () => {
 
-    // Each leaf takes a value apart from its default and from every other leaf's, so a builder that copied a default, a constant, or the wrong leaf reads another
-    // value than the one the row assigned.
+    // Each leaf takes a value of its own type apart from its default and from every other leaf's, so a builder that copied a default, a constant, or the wrong
+    // leaf reads another value than the one the row assigned.
     const config = structuredClone(DEFAULTS);
 
     for(const [ index, path ] of NEXT_STREAM_PATHS.entries()) {
 
-      setNestedValue(config as unknown as Record<string, unknown>, path, ((getNestedValue(DEFAULTS, path) as number) * 3) + index + 1);
+      setNestedValue(config as unknown as Record<string, unknown>, path, distinctValue(path, index));
     }
 
-    const assigned = NEXT_STREAM_PATHS.map((path) => getNestedValue(config, path));
+    const assigned = NEXT_STREAM_PATHS.map((path) => JSON.stringify(getNestedValue(config, path)));
 
     assert.equal(new Set(assigned).size, NEXT_STREAM_PATHS.length, "precondition: the assigned leaves differ from each other");
-    assert.ok(NEXT_STREAM_PATHS.every((path) => getNestedValue(config, path) !== getNestedValue(DEFAULTS, path)), "precondition: and from their defaults");
+    assert.ok(NEXT_STREAM_PATHS.every((path) => !isDeepStrictEqual(getNestedValue(config, path), getNestedValue(DEFAULTS, path))),
+      "precondition: and from their defaults");
 
     const snapshot = snapshotStreamSettings(config) as unknown as Record<string, unknown>;
 
     for(const path of NEXT_STREAM_PATHS) {
 
-      assert.equal(snapshot[memberOf(path)], getNestedValue(config, path), memberOf(path) + " is the value of " + path);
+      assert.deepEqual(snapshot[memberOf(path)], getNestedValue(config, path), memberOf(path) + " is the value of " + path);
     }
+  });
+
+  test("the snapshot's capture codec allowlist is a frozen copy, not the configuration's own array", () => {
+
+    // The snapshot's freeze is shallow, so an allowlist held by reference could still move under the stream through the configuration's own array.
+    const config = structuredClone(DEFAULTS);
+    const snapshot = snapshotStreamSettings(config);
+    const copied = [...snapshot.captureCodecs];
+
+    assert.notEqual(snapshot.captureCodecs, config.streaming.captureCodecs, "the member is not the configuration's array");
+    assert.ok(Object.isFrozen(snapshot.captureCodecs), "the member is frozen");
+
+    config.streaming.captureCodecs.push("moved");
+
+    assert.deepEqual(snapshot.captureCodecs, copied, "a write to the configuration's array leaves the snapshot's copy as it was");
   });
 
   test("the snapshot of the defaults has exactly one member per next-stream path, named for the path's last segment and holding its default", () => {
@@ -74,7 +125,7 @@ describe("snapshotStreamSettings", () => {
 
     for(const path of NEXT_STREAM_PATHS) {
 
-      assert.equal(snapshot[memberOf(path)], getNestedValue(DEFAULTS, path), memberOf(path) + " holds the default of " + path);
+      assert.deepEqual(snapshot[memberOf(path)], getNestedValue(DEFAULTS, path), memberOf(path) + " holds the default of " + path);
     }
   });
 

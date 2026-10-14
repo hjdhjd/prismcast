@@ -5,7 +5,7 @@
  * configured preset on every page, so there is no display, window, or cache state for these tests to arrange. We exercise the table, the id list, and every
  * branch of the viewport getter including its fallback.
  */
-import { VIDEO_QUALITY_PRESETS, getPresetViewport, getValidPresetIds } from "./presets.ts";
+import { VIDEO_QUALITY_PRESETS, getPresetViewport, getPresetViewportFor, getSmallestPresetViewport, getValidPresetIds } from "./presets.ts";
 import { describe, test } from "node:test";
 import type { Config } from "../types/index.ts";
 import assert from "node:assert/strict";
@@ -41,6 +41,31 @@ describe("getValidPresetIds", () => {
   test("returns the IDs of every declared preset", () => {
 
     assert.deepEqual(getValidPresetIds(), [ "480p", "720p", "720p-high", "1080p", "1080p-high", "4k" ]);
+  });
+});
+
+describe("getPresetViewportFor", () => {
+
+  test("answers each preset's own dimensions for its id", () => {
+
+    for(const preset of VIDEO_QUALITY_PRESETS) {
+
+      assert.deepEqual(getPresetViewportFor(preset.id), { height: preset.values["browser.viewport.height"], width: preset.values["browser.viewport.width"] },
+        preset.id + " answers its own dimensions");
+    }
+  });
+
+  test("answers the default preset's dimensions for an id that matches no preset", () => {
+
+    assert.deepEqual(getPresetViewportFor("not-a-real-preset"), { height: 720, width: 1280 });
+  });
+});
+
+describe("getSmallestPresetViewport", () => {
+
+  test("answers the dimensions of the preset with the smallest pixel area", () => {
+
+    assert.deepEqual(getSmallestPresetViewport(), { height: 480, width: 854 });
   });
 });
 

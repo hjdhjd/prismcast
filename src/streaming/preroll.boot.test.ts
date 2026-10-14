@@ -8,14 +8,15 @@
  */
 import type { CaptureCodec, PixelSize } from "../types/index.ts";
 import { describe, test } from "node:test";
-import { generatePreroll, isPrerollReady, presetPrerollKey } from "./preroll.ts";
+import { generatePreroll, isPrerollReady, prerollKeyFor } from "./preroll.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4 } from "./preroll.helpers.ts";
-import { CONFIG } from "../config/index.ts";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "../testing.helpers.ts";
 import { getEffectiveCaptureCodec } from "./codec.ts";
+import { getPresetViewportFor } from "../config/presets.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
+import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 
 // The fragment durations a released encode answers with.
 const FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2, 2, 2 ];
@@ -23,7 +24,8 @@ const FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2, 2, 2 ];
 /**
  * Boots at a preset with HEVC the effective capture codec and asserts the boot's encodes are the preset's baseline and HEVC variants, in flight together before
  * any release, that the boot still waits once the encode released first has settled alone, and that it resolves with each variant ready once the other is
- * released. The preset, the codec allowlist and the GPU capabilities are restored, and every encode is released, on the way out.
+ * released. The boot is handed settings naming the preset and an allowlist holding HEVC, the GPU capabilities are restored, and every encode is released, on the
+ * way out.
  * @param options - The boot to run.
  * @param options.firstReleased - The codec whose encode is released first.
  * @param options.preset - The quality preset the boot encodes at.
@@ -32,33 +34,27 @@ const FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2, 2, 2 ];
 async function assertBootAwaitsEachVariant(options: { firstReleased: CaptureCodec; preset: string; surface: PixelSize }): Promise<void> {
 
   const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-  const originalCodecs = CONFIG.streaming.captureCodecs;
   const originalGpu = getGpuCapabilities();
-  const originalPreset = CONFIG.streaming.qualityPreset;
+
+  // The boot reads the preset and the allowlist from the settings it is handed. Hardware HEVC encoding under an allowlist holding HEVC makes HEVC the effective
+  // codec, so the boot asks for the HEVC variant beside the baseline's.
+  const settings = makeStreamSettings({ captureCodecs: [ "h264", "hevc" ], qualityPreset: options.preset });
 
   try {
 
-    // Hardware HEVC encoding under an allowlist holding HEVC makes HEVC the effective codec, so the boot asks for the HEVC variant beside the baseline's.
-    CONFIG.streaming.qualityPreset = options.preset;
-
-    if(!CONFIG.streaming.captureCodecs.includes("hevc")) {
-
-      CONFIG.streaming.captureCodecs = [ ...CONFIG.streaming.captureCodecs, "hevc" ];
-    }
-
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
 
-    const baseline = presetPrerollKey("h264");
-    const effective = presetPrerollKey("hevc");
+    const baseline = prerollKeyFor(getPresetViewportFor(options.preset), "h264");
+    const effective = prerollKeyFor(getPresetViewportFor(options.preset), "hevc");
     const [ first, last ] = (options.firstReleased === "h264") ? [ baseline, effective ] : [ effective, baseline ];
 
-    assert.equal(getEffectiveCaptureCodec(), "hevc", "precondition: HEVC is the effective capture codec");
+    assert.equal(getEffectiveCaptureCodec(settings.captureCodecs), "hevc", "precondition: HEVC is the effective capture codec");
     assert.deepEqual(baseline, { codec: "h264", ...options.surface }, "precondition: the baseline variant is at the preset's surface");
     assert.ok(!isPrerollReady(baseline) && !isPrerollReady(effective), "precondition: neither of the boot's variants is ready");
 
     let resolved = false;
 
-    const boot = generatePreroll(encoder).then(() => {
+    const boot = generatePreroll(settings, encoder).then(() => {
 
       resolved = true;
     });
@@ -81,9 +77,6 @@ async function assertBootAwaitsEachVariant(options: { firstReleased: CaptureCode
     assert.ok(isPrerollReady(baseline) && isPrerollReady(effective), "the boot's variants are ready once it resolves");
     assert.equal(encoder.peakInFlight, 2, "and the most encodes held at once was the boot's own");
   } finally {
-
-    CONFIG.streaming.qualityPreset = originalPreset;
-    CONFIG.streaming.captureCodecs = originalCodecs;
 
     // The capabilities read null until detection runs and setGpuCapabilities takes no null, so only capabilities this process had detected are restored.
     if(originalGpu) {

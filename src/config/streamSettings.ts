@@ -24,11 +24,18 @@ export interface StreamSettings {
   // Whether the stream's captures stay at the quality preset's resolution rather than the size its channel delivers.
   readonly captureAtPreset: Config["streaming"]["captureAtPreset"];
 
+  // The capture codecs the stream's codec decision may choose from. A frozen copy of the allowlist rather than the configuration's own array, because the
+  // snapshot's freeze is shallow and its contract is a copy no holder can move.
+  readonly captureCodecs: readonly string[];
+
   // The frame rate the stream's capture bounds hold.
   readonly frameRate: Config["streaming"]["frameRate"];
 
   // The interval, in milliseconds, between the stream's health checks.
   readonly monitorInterval: Config["playback"]["monitorInterval"];
+
+  // The quality preset whose dimensions are the ceiling of the stream's capture surface.
+  readonly qualityPreset: Config["streaming"]["qualityPreset"];
 
   // The duration, in seconds, the stream's segmenters cut at and declare as the playlist's target duration.
   readonly segmentDuration: Config["hls"]["segmentDuration"];
@@ -38,10 +45,12 @@ export interface StreamSettings {
 }
 
 /**
- * Copies a stream's settings out of a configuration. Production takes the copy exactly once per stream, when the stream registers, from the running
- * configuration. The copy is frozen because every holder of a stream shares the one object, and a write through any of them would move the values under the
- * stream's playlist, encoder and monitor alike.
- * @param config - The configuration to copy from, the running configuration in production.
+ * Copies a stream's settings out of a configuration. Production takes the copy only in the roles the read-site census holds it to: the function that registers a
+ * stream's entry copies the running configuration once per stream; the boot's preroll generation copies the running configuration to learn the preset's
+ * variants; and the preroll settings handler copies the candidate configuration a save hands it, so the variants it asks for are the next stream's. The copy is
+ * frozen because every holder of a stream shares the one object, and a write through any of them would move the values under the stream's playlist, encoder and
+ * monitor alike.
+ * @param config - The configuration to copy from, the running configuration or a save's candidate in production.
  * @returns The stream's settings.
  */
 export function snapshotStreamSettings(config: Config): StreamSettings {
@@ -50,8 +59,10 @@ export function snapshotStreamSettings(config: Config): StreamSettings {
 
     audioBitsPerSecond: config.streaming.audioBitsPerSecond,
     captureAtPreset: config.streaming.captureAtPreset,
+    captureCodecs: Object.freeze([...config.streaming.captureCodecs]),
     frameRate: config.streaming.frameRate,
     monitorInterval: config.playback.monitorInterval,
+    qualityPreset: config.streaming.qualityPreset,
     segmentDuration: config.hls.segmentDuration,
     videoBitsPerSecond: config.streaming.videoBitsPerSecond
   });

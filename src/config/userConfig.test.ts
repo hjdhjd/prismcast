@@ -655,11 +655,12 @@ describe("reactivity classification", () => {
     // The listener binds once.
     [ "restart", [ "server.host", "server.port" ] ],
 
-    // Copied into each stream's settings when the stream registers.
-    [ "next-stream", [ "streaming.audioBitsPerSecond", "streaming.captureAtPreset", "streaming.frameRate", "streaming.videoBitsPerSecond" ] ],
+    // Copied into each stream's settings when the stream registers; the preroll scheduler encodes the preset's variants on a save.
+    [ "next-stream", [ "streaming.audioBitsPerSecond", "streaming.captureAtPreset", "streaming.captureCodecs", "streaming.frameRate", "streaming.qualityPreset",
+      "streaming.videoBitsPerSecond" ] ],
 
-    // The preroll is encoded once at boot from them.
-    [ "restart", [ "streaming.captureCodecs", "streaming.captureMode", "streaming.qualityPreset" ] ],
+    // Read at boot, where the capture pipeline is chosen.
+    [ "restart", ["streaming.captureMode"] ],
 
     // Read per admission or per use.
     [ "live", [ "streaming.maxConcurrentStreams", "streaming.maxNavigationRetries", "streaming.navigationTimeout", "streaming.videoTimeout" ] ]

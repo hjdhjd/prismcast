@@ -15,8 +15,8 @@
  * than sharing one.
  */
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { ensurePrerollVariant, getPrerollTotalDurationSec, presetPrerollKey } from "./preroll.ts";
-import { makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
+import { ensurePrerollVariant, getPrerollTotalDurationSec } from "./preroll.ts";
+import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "./preroll.helpers.ts";
 import { registerStream, unregisterStream } from "./registry.ts";
 import { PassThrough } from "node:stream";
 import type { PrerollVariantKey } from "./preroll.ts";
@@ -439,7 +439,7 @@ describe("fMP4 segmenter shared reference position", () => {
     const fragmentDurations = [ 2, 2, 1.5, 2 ];
     const totalSec = 7.5;
 
-    assert.notDeepEqual(prerollVariant, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
+    assert.notDeepEqual(prerollVariant, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
     assert.equal(await ensurePrerollVariant(prerollVariant, makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(fragmentDurations) })), true,
       "precondition: the variant is ready");
     assert.equal(getPrerollTotalDurationSec(prerollVariant), totalSec, "precondition: and its stored durations sum to the declared fragments' total");

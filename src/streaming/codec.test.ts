@@ -1,18 +1,18 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * codec.test.ts: Unit tests for the capture codec module in codec.ts. getEffectiveCaptureCodec reads the user's allowlist on CONFIG.streaming.captureCodecs and
- * the GPU capabilities cached in browser/display.ts; isCaptureCodecSupported and the acceleration answer read the GPU capabilities alone, and the MIME type reads
- * neither, each answering for the codec it is handed. Tests save and restore the global state around each case so they're independent of one another and of
- * any other test files that touch CONFIG. The capabilities read
+ * codec.test.ts: Unit tests for the capture codec module in codec.ts. getEffectiveCaptureCodec decides from the allowlist it is handed and the GPU capabilities
+ * cached in browser/display.ts; isCaptureCodecSupported and the acceleration answer read the GPU capabilities alone, and the MIME type reads neither, each
+ * answering for the codec it is handed. Tests save and restore the global state around each case so they're independent of one another and of any other test
+ * files that touch it. The capabilities read
  * null until detection first runs and setGpuCapabilities cannot set them back, so the rows for that state run first in the file, ahead of every capability
  * write, in the fresh process node:test gives each file.
  */
-import type { CaptureCodec, Nullable } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getCaptureMimeType, getEffectiveCaptureCodec, isCaptureCodecSupported, isCaptureHardwareAccelerated } from "./codec.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { CONFIG } from "../config/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
+import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 
@@ -70,18 +70,14 @@ describe("isCaptureCodecSupported", () => {
 
 describe("getEffectiveCaptureCodec", () => {
 
-  let originalCodecs: string[];
   let originalGpu: Nullable<GpuCapabilities>;
 
   beforeEach(() => {
 
-    originalCodecs = CONFIG.streaming.captureCodecs;
     originalGpu = getGpuCapabilities();
   });
 
   afterEach(() => {
-
-    CONFIG.streaming.captureCodecs = originalCodecs;
 
     if(originalGpu) {
 
@@ -89,27 +85,20 @@ describe("getEffectiveCaptureCodec", () => {
     }
   });
 
-  function setAllowlist(codecs: CaptureCodec[]): void {
-
-    CONFIG.streaming.captureCodecs = codecs;
-  }
-
   test("returns h264 when no GPU capabilities have been detected (initial state)", () => {
 
     // Baseline fallback: makeGpuCapabilities() returns a fully-detected GpuCapabilities object with every hardware encoding flag false, so the H.264 baseline
     // applies. setGpuCapabilities() requires a GpuCapabilities argument, so this exercises the no-hardware-support case rather than a pre-detection null state.
     setGpuCapabilities(makeGpuCapabilities());
-    setAllowlist([ "h264", "hevc" ]);
 
-    assert.equal(getEffectiveCaptureCodec(), "h264", "no hardware -> h264 baseline");
+    assert.equal(getEffectiveCaptureCodec([ "h264", "hevc" ]), "h264", "no hardware -> h264 baseline");
   });
 
   test("returns hevc when both the allowlist and GPU permit it", () => {
 
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
-    setAllowlist([ "h264", "hevc" ]);
 
-    assert.equal(getEffectiveCaptureCodec(), "hevc", "allowlist + GPU -> hevc wins over h264");
+    assert.equal(getEffectiveCaptureCodec([ "h264", "hevc" ]), "hevc", "allowlist + GPU -> hevc wins over h264");
   });
 
   test("returns h264 when GPU supports hevc but the allowlist excludes it", () => {
@@ -117,18 +106,16 @@ describe("getEffectiveCaptureCodec", () => {
     // Negative test: GPU capability alone does not promote a codec - the user's allowlist is the gating layer. This is the contract that lets users force h264
     // for compatibility with downstream consumers that don't speak HEVC.
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
-    setAllowlist(["h264"]);
 
-    assert.equal(getEffectiveCaptureCodec(), "h264", "allowlist excludes hevc -> h264 even though GPU could do hevc");
+    assert.equal(getEffectiveCaptureCodec(["h264"]), "h264", "allowlist excludes hevc -> h264 even though GPU could do hevc");
   });
 
   test("returns h264 when allowlist permits hevc but GPU does not support it", () => {
 
     // Inverse of the above: allowlist alone is not sufficient. Without GPU support the codec falls back to the baseline.
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: false }));
-    setAllowlist([ "h264", "hevc" ]);
 
-    assert.equal(getEffectiveCaptureCodec(), "h264", "GPU lacks hevc -> h264 even though allowlist permits hevc");
+    assert.equal(getEffectiveCaptureCodec([ "h264", "hevc" ]), "h264", "GPU lacks hevc -> h264 even though allowlist permits hevc");
   });
 
   test("returns h264 when the allowlist is empty (no codec was configured)", () => {
@@ -136,37 +123,44 @@ describe("getEffectiveCaptureCodec", () => {
     // Boundary: an empty allowlist falls through every priority entry and lands on the h264 baseline. The function does not throw on empty input - h264 is the
     // safe default.
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
-    setAllowlist([]);
 
-    assert.equal(getEffectiveCaptureCodec(), "h264", "empty allowlist -> h264 fallback");
+    assert.equal(getEffectiveCaptureCodec([]), "h264", "empty allowlist -> h264 fallback");
+  });
+
+  test("decides from the allowlist it is handed, whatever the running configuration holds", () => {
+
+    // A stream decides its codec from its own copy of the allowlist, so a save of the running configuration reaches only the streams registered after it.
+    const originalCodecs = CONFIG.streaming.captureCodecs;
+
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+    CONFIG.streaming.captureCodecs = ["h264"];
+
+    try {
+
+      assert.equal(getEffectiveCaptureCodec([ "h264", "hevc" ]), "hevc", "the handed allowlist holds hevc while the running one does not");
+    } finally {
+
+      CONFIG.streaming.captureCodecs = originalCodecs;
+    }
   });
 });
 
 describe("getCaptureMimeType", () => {
 
-  let originalCodecs: string[];
   let originalGpu: Nullable<GpuCapabilities>;
 
   beforeEach(() => {
 
-    originalCodecs = CONFIG.streaming.captureCodecs;
     originalGpu = getGpuCapabilities();
   });
 
   afterEach(() => {
-
-    CONFIG.streaming.captureCodecs = originalCodecs;
 
     if(originalGpu) {
 
       setGpuCapabilities(originalGpu);
     }
   });
-
-  function setAllowlist(codecs: CaptureCodec[]): void {
-
-    CONFIG.streaming.captureCodecs = codecs;
-  }
 
   test("returns the h264 Matroska MIME type for h264", () => {
 
@@ -183,9 +177,8 @@ describe("getCaptureMimeType", () => {
     // The effective decision here is the baseline, because the allowlist excludes hevc, so a MIME type read off the decision would answer h264 whatever codec it
     // was handed.
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
-    setAllowlist(["h264"]);
 
-    assert.equal(getEffectiveCaptureCodec(), "h264", "precondition: the effective decision is the baseline");
+    assert.equal(getEffectiveCaptureCodec(["h264"]), "h264", "precondition: the effective decision is the baseline");
     assert.equal(getCaptureMimeType("hevc"), "video/x-matroska;codecs=hvc1.1.6.L93.B0,opus", "hevc is answered as hevc");
   });
 
@@ -193,13 +186,13 @@ describe("getCaptureMimeType", () => {
 
     // Roundtrip: same allowlist, two GPU configurations -> two different MIME types, so a stream's codec decision and its MIME type compose as they do at
     // registration and establishment.
-    setAllowlist([ "h264", "hevc" ]);
+    const allowlist = [ "h264", "hevc" ];
 
     setGpuCapabilities(makeGpuCapabilities());
-    const mimeWithoutHevc = getCaptureMimeType(getEffectiveCaptureCodec());
+    const mimeWithoutHevc = getCaptureMimeType(getEffectiveCaptureCodec(allowlist));
 
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
-    const mimeWithHevc = getCaptureMimeType(getEffectiveCaptureCodec());
+    const mimeWithHevc = getCaptureMimeType(getEffectiveCaptureCodec(allowlist));
 
     assert.equal(mimeWithoutHevc, "video/x-matroska;codecs=h264,opus", "without GPU hevc -> h264 MIME");
     assert.equal(mimeWithHevc, "video/x-matroska;codecs=hvc1.1.6.L93.B0,opus", "with GPU hevc -> hevc MIME");
@@ -209,29 +202,20 @@ describe("getCaptureMimeType", () => {
 
 describe("isCaptureHardwareAccelerated", () => {
 
-  let originalCodecs: string[];
   let originalGpu: Nullable<GpuCapabilities>;
 
   beforeEach(() => {
 
-    originalCodecs = CONFIG.streaming.captureCodecs;
     originalGpu = getGpuCapabilities();
   });
 
   afterEach(() => {
-
-    CONFIG.streaming.captureCodecs = originalCodecs;
 
     if(originalGpu) {
 
       setGpuCapabilities(originalGpu);
     }
   });
-
-  function setAllowlist(codecs: CaptureCodec[]): void {
-
-    CONFIG.streaming.captureCodecs = codecs;
-  }
 
   test("returns true for h264 when the GPU advertises h264 hardware encoding", () => {
 
@@ -252,9 +236,8 @@ describe("isCaptureHardwareAccelerated", () => {
     // The hevc branch in getEffectiveCaptureCodec only fires when hevcHardwareEncoding is true, so a stream decided on hevc is accelerated. The function
     // explicitly verifies the capability rather than implicitly trusting the selection logic.
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
-    setAllowlist([ "h264", "hevc" ]);
 
-    assert.equal(isCaptureHardwareAccelerated(getEffectiveCaptureCodec()), true, "hevc selection implies hardware acceleration");
+    assert.equal(isCaptureHardwareAccelerated(getEffectiveCaptureCodec([ "h264", "hevc" ])), true, "hevc selection implies hardware acceleration");
   });
 
   test("answers for the codec it is handed, not the effective decision", () => {
@@ -262,16 +245,15 @@ describe("isCaptureHardwareAccelerated", () => {
     // The GPU encodes HEVC in hardware and H.264 only in software, and the allowlist holds the decision at the baseline, so an answer read off the decision would
     // be false whatever codec it was handed.
     setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: false, hevcHardwareEncoding: true }));
-    setAllowlist(["h264"]);
 
-    assert.equal(getEffectiveCaptureCodec(), "h264", "precondition: the effective decision is the baseline");
+    assert.equal(getEffectiveCaptureCodec(["h264"]), "h264", "precondition: the effective decision is the baseline");
     assert.equal(isCaptureHardwareAccelerated("hevc"), true, "hevc is answered from its own flag");
     assert.equal(isCaptureHardwareAccelerated("h264"), false, "and h264 from its own");
   });
 
   test("returns false when no GPU capabilities have been detected", () => {
 
-    // Boundary: GPU capabilities are detected, but every hardware encoding flag is false, so isCaptureHardwareAccelerated() reports false. setGpuCapabilities()
+    // Boundary: GPU capabilities are detected, but every hardware encoding flag is false, so isCaptureHardwareAccelerated reports false. setGpuCapabilities()
     // requires a GpuCapabilities argument, so this exercises the no-hardware-support case rather than a pre-detection null state.
     setGpuCapabilities(makeGpuCapabilities());
 

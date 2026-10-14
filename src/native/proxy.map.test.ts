@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { createNativeProxy } from "./proxy.ts";
 import { makeRegistryEntry } from "./../streaming/registry.helpers.ts";
-import { presetPrerollKey } from "./../streaming/preroll.ts";
+import { presetVariantKey } from "./../streaming/preroll.helpers.ts";
 
 // Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
 closePuppeteerStreamWssOnIdle();
@@ -842,7 +842,7 @@ describe("fMP4 relay: composite playlists with preroll", () => {
      */
     const entry = makeRegistryEntry();
 
-    assert.notDeepEqual(PREROLL_VARIANT, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
+    assert.notDeepEqual(PREROLL_VARIANT, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
 
     entry.hls.prerollBaseUrl = "http://host.test";
     entry.hls.prerollSegmentCount = 3;
@@ -911,7 +911,7 @@ describe("fMP4 relay: composite playlists with preroll", () => {
      */
     const entry = makeRegistryEntry();
 
-    assert.notDeepEqual(PREROLL_VARIANT, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
+    assert.notDeepEqual(PREROLL_VARIANT, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
 
     entry.hls.prerollBaseUrl = "http://host.test";
     entry.hls.prerollSegmentCount = 3;

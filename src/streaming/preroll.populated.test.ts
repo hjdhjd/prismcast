@@ -1,10 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * preroll.populated.test.ts: Unit tests for preroll generation, the variant scheduler, the variant chooser, and the populated-variant paths in preroll.ts.
- * generatePreroll and ensurePrerollVariant take their encoder as a port, so each row hands them an encoder from preroll.helpers.ts and drives the real resolve,
- * split and store path with no FFmpeg binary. The synthetic encoder answers each encode at once: the boot's no-binary skip, the failed and incomplete encodes that
- * degrade to no variant, and a complete encode whose variant every populated reader, the progressive playlist and the routes then answer from. The gated encoder
- * holds each encode until the row releases it, which is what lets a row read the scheduler's sharing of one encode, its concurrency cap and its priority order.
+ * preroll.populated.test.ts: Unit tests for preroll generation, the variant scheduler, the variant chooser, the preroll settings handler and its registration,
+ * and the populated-variant paths in preroll.ts. generatePreroll and ensurePrerollVariant take their encoder as a port, so each row hands them an encoder from
+ * preroll.helpers.ts and drives the real resolve, split and store path with no FFmpeg binary. The synthetic encoder answers each encode at once: the boot's
+ * no-binary skip, the failed and incomplete encodes that degrade to no variant, and a complete encode whose variant every populated reader, the progressive
+ * playlist and the routes then answer from. The gated encoder holds each encode until the row releases it, which is what lets a row read the scheduler's sharing
+ * of one encode, its concurrency cap, its priority order, and the asks the settings handler makes.
  *
  * The variant cache and the scheduler's state live for the process and have no reset, so the rows run in order: every degradation of the boot's variant first,
  * while the cache is still empty, then the complete boot encode, then the rows that generate other variants. Each of those uses surfaces no other row uses and
@@ -14,10 +15,11 @@
  * preroll.boot.test.ts, whose own process starts with neither variant ready.
  */
 import { LOG, formatResolution } from "../utils/index.ts";
-import { SYNTHETIC_FFMPEG_PATH, makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder, syntheticInitSegment } from "./preroll.helpers.ts";
-import { buildPrerollEntries, buildPrerollInitUri, choosePrerollVariant, computeProgressiveReveal, ensurePrerollVariant, generatePreroll, generatePrerollPlaylist,
-  getPrerollMaxDuration, getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant, isPrerollReady, presetPrerollKey,
-  setupPrerollRoutes } from "./preroll.ts";
+import { SYNTHETIC_FFMPEG_PATH, makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey,
+  syntheticInitSegment } from "./preroll.helpers.ts";
+import { buildPrerollEntries, buildPrerollInitUri, choosePrerollVariant, computeProgressiveReveal, createPrerollSettingsHandler, ensurePrerollVariant,
+  generatePreroll, generatePrerollPlaylist, getPrerollMaxDuration, getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec,
+  hasAnyPrerollVariant, isPrerollReady, prerollKeyFor, setupPrerollRoutes } from "./preroll.ts";
 import { describe, test } from "node:test";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import { CONFIG } from "../config/index.ts";
@@ -25,7 +27,12 @@ import type { Express } from "express";
 import type { PrerollVariantKey } from "./preroll.ts";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "../testing.helpers.ts";
+import { getEffectiveCaptureCodec } from "./codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
+import { hasConfigChangeHandler } from "../config/reactivity.ts";
+import { makeGpuCapabilities } from "../browser/display.helpers.ts";
+import { setGpuCapabilities } from "../browser/display.ts";
+import { snapshotStreamSettings } from "../config/streamSettings.ts";
 
 // The reference instant the playlist rows count from, so the reveal reads as an offset from the preroll's start.
 const BASE_TIME_MS = 1700000000000;
@@ -82,12 +89,12 @@ describe("generatePreroll and the populated variant", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const encoder = makeSyntheticPrerollEncoder({ binary: null, output: makeSyntheticFmp4(FRAGMENT_DURATIONS) });
 
-    await generatePreroll(encoder);
+    await generatePreroll(snapshotStreamSettings(CONFIG), encoder);
 
     assert.equal(encoder.runs.length, 0, "no encode ran without a binary");
     assert.equal(warn.mock.callCount(), 1, "one warning reports the skip");
     assert.match(String(warn.mock.calls[0]?.arguments[0]), /^No FFmpeg is available for preroll generation/, "and it is the no-binary warning");
-    assert.equal(isPrerollReady(presetPrerollKey("h264")), false, "and no variant was stored");
+    assert.equal(isPrerollReady(presetVariantKey("h264")), false, "and no variant was stored");
   });
 
   test("degrades to no variant with a warning naming the variant when the encode fails", async (t) => {
@@ -95,13 +102,13 @@ describe("generatePreroll and the populated variant", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const encoder = makeSyntheticPrerollEncoder({ output: new Error("The encoder crashed.") });
 
-    await generatePreroll(encoder);
+    await generatePreroll(snapshotStreamSettings(CONFIG), encoder);
 
     assert.equal(encoder.runs.length, 1, "the baseline variant's encode ran once");
     assert.equal(warn.mock.callCount(), 1, "one warning reports the failure");
     assert.deepEqual(warn.mock.calls[0]?.arguments, [ "Preroll %s generation failed: %s.", "h264/" + presetSurface(), "The encoder crashed." ],
       "naming the variant and the cause");
-    assert.equal(isPrerollReady(presetPrerollKey("h264")), false, "and no variant was stored");
+    assert.equal(isPrerollReady(presetVariantKey("h264")), false, "and no variant was stored");
   });
 
   test("degrades to no variant with a warning naming the variant when the encode yields no media segments", async (t) => {
@@ -109,20 +116,20 @@ describe("generatePreroll and the populated variant", () => {
     // The init segment alone is the output an encode killed before its first fragment leaves behind.
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
-    await generatePreroll(makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4([]) }));
+    await generatePreroll(snapshotStreamSettings(CONFIG), makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4([]) }));
 
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Preroll %s generation produced incomplete output.", "h264/" + presetSurface() ]],
       "one warning reports the incomplete output for the variant");
-    assert.equal(isPrerollReady(presetPrerollKey("h264")), false, "and no variant was stored");
+    assert.equal(isPrerollReady(presetVariantKey("h264")), false, "and no variant was stored");
   });
 
   test("a complete encode is split and stored, and every populated reader answers from it", async () => {
 
     const output = makeSyntheticFmp4(FRAGMENT_DURATIONS);
     const encoder = makeSyntheticPrerollEncoder({ output });
-    const key = presetPrerollKey("h264");
+    const key = presetVariantKey("h264");
 
-    await generatePreroll(encoder);
+    await generatePreroll(snapshotStreamSettings(CONFIG), encoder);
 
     // One encode, because the effective codec is the baseline where no browser has reported hardware encoding, run with the resolved binary at the preset's size.
     const [run] = encoder.runs;
@@ -145,7 +152,7 @@ describe("generatePreroll and the populated variant", () => {
       "and the next segment once the elapsed time covers it");
 
     // The boot asks for the variants it waits on, so asking again once they are ready encodes nothing.
-    await generatePreroll(encoder);
+    await generatePreroll(snapshotStreamSettings(CONFIG), encoder);
 
     assert.equal(encoder.runs.length, 1, "a second boot finds the variant ready and encodes nothing");
   });
@@ -156,7 +163,7 @@ describe("generatePreroll and the populated variant", () => {
      * entry carries. The complete-encode row left the baseline's preset-sized variant as the only one ready, the narrowest set a registration can be admitted
      * on, and every preferred key read here - each codec, at surfaces below, at and above the preset - finds that variant rather than null.
      */
-    const ready = presetPrerollKey("h264");
+    const ready = presetVariantKey("h264");
     const preferred: PrerollVariantKey[] = [ { codec: "h264", height: 480, width: 854 }, { codec: "h264", height: 2160, width: 3840 }, { ...ready, codec: "hevc" },
       { codec: "hevc", height: 576, width: 1024 }, { codec: "hevc", height: 1440, width: 2560 } ];
 
@@ -167,7 +174,7 @@ describe("generatePreroll and the populated variant", () => {
 
   test("the progressive playlist and the routes serve the stored variant", () => {
 
-    const key = presetPrerollKey("h264");
+    const key = presetVariantKey("h264");
     const playlist = generatePrerollPlaylist({ baseUrl: BASE_URL, now: BASE_TIME_MS, prerollStartTime: BASE_TIME_MS, resumePosition: null, variant: key });
     const lines = playlist.split("\n");
     const segmentUrls = lines.filter((line) => line.startsWith(BASE_URL + "/preroll/"));
@@ -219,7 +226,7 @@ describe("the variant scheduler and the chooser", () => {
     /* The boot row left the baseline's preset-sized variant ready. This row readies the baseline at 2560x1440 beside it, so the baseline holds a surface below
      * and a surface above the targets read here, and readies no HEVC variant until its last step, so the cross-codec answers are read while HEVC has nothing.
      */
-    const preset = presetPrerollKey("h264");
+    const preset = presetVariantKey("h264");
     const quadHd: PrerollVariantKey = { codec: "h264", height: 1440, width: 2560 };
     const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(FRAGMENT_DURATIONS) });
 
@@ -327,7 +334,7 @@ describe("the variant scheduler and the chooser", () => {
       // A 480p preset puts the preset's surface where only its own tier ranks it first: below 1280x720 in area, and outside the priority surfaces.
       CONFIG.streaming.qualityPreset = "480p";
 
-      const preset = presetPrerollKey("h264");
+      const preset = presetVariantKey("h264");
 
       assert.deepEqual(preset, { codec: "h264", height: 480, width: 854 }, "precondition: the preset's surface is 854x480");
 
@@ -373,6 +380,148 @@ describe("the variant scheduler and the chooser", () => {
       CONFIG.streaming.qualityPreset = originalPreset;
       encoder.releaseAll();
     }
+  });
+
+  test("a drain ranks a queued ask at the running preset ahead of one at another surface after the preset changes", async () => {
+
+    /* The asks queue under the default preset, where ascending area would start the 160x90 one first. The preset then moves to 4K, and the drain a freed slot
+     * runs reads the preset in force at that instant, so the ask at 3840x2160 starts first. A drain that kept the preset in force when the asks were queued would
+     * start the smaller one.
+     */
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const originalPreset = CONFIG.streaming.qualityPreset;
+    const atNewPreset: PrerollVariantKey = { codec: "hevc", height: 2160, width: 3840 };
+    const small: PrerollVariantKey = { codec: "h264", height: 90, width: 160 };
+
+    try {
+
+      const fillers = slotFillers(103);
+      const held = fillers.map(async (key) => ensurePrerollVariant(key, encoder));
+
+      await flushMicrotasks();
+
+      const asks = [ ensurePrerollVariant(small, encoder), ensurePrerollVariant(atNewPreset, encoder) ];
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, fillers.length, "precondition: the asks are queued behind the held slots");
+
+      CONFIG.streaming.qualityPreset = "4k";
+      encoder.runs[0]?.release();
+      await flushMicrotasks();
+
+      assert.deepEqual(encoder.runs.at(-1)?.key, atNewPreset, "the freed slot goes to the ask at the preset in force when it freed");
+
+      encoder.releaseAll();
+
+      assert.deepEqual(await Promise.all([ ...held, ...asks ]), Array.from({ length: fillers.length + asks.length }, () => true), "and every ask resolved ready");
+    } finally {
+
+      CONFIG.streaming.qualityPreset = originalPreset;
+      encoder.releaseAll();
+    }
+  });
+
+  test("the settings handler asks for nothing when a save touches neither the preset nor the codec allowlist", async () => {
+
+    /* The candidate names the 4K preset, whose baseline variant no earlier row readied, so a handler that asked for the candidate's variants on any save would run
+     * an encode the gated encoder records. The row runs ahead of the row that saves the preset, which readies that variant.
+     */
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const handler = createPrerollSettingsHandler(encoder);
+    const next = { ...CONFIG, streaming: { ...CONFIG.streaming, frameRate: 30, qualityPreset: "4k" } };
+
+    try {
+
+      assert.equal(isPrerollReady(prerollKeyFor({ height: 2160, width: 3840 }, "h264")), false, "precondition: the candidate preset's baseline variant is not ready");
+
+      const rejections = await handler([{ current: 30, path: "streaming.frameRate", previous: CONFIG.streaming.frameRate }], next);
+
+      await flushMicrotasks();
+
+      assert.deepEqual(rejections, [], "the handler refuses nothing");
+      assert.equal(encoder.runs.length, 0, "and asks the scheduler for nothing, whatever the candidate's preset says");
+    } finally {
+
+      encoder.releaseAll();
+    }
+  });
+
+  test("the settings handler asks the scheduler for the saved preset's variants and nothing else", async () => {
+
+    /* A save that changes the preset hands the handler its candidate configuration, and the handler asks for that preset's variants in the candidate's allowlist,
+     * read through the gated encoder's asked keys. The 4K baseline variant is one no earlier row readied, so the ask runs an encode the encoder records. The
+     * handler refuses nothing and does not wait on the encode.
+     */
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const handler = createPrerollSettingsHandler(encoder);
+    const next = { ...CONFIG, streaming: { ...CONFIG.streaming, captureCodecs: ["h264"], qualityPreset: "4k" } };
+    const expected = prerollKeyFor({ height: 2160, width: 3840 }, "h264");
+
+    try {
+
+      assert.equal(isPrerollReady(expected), false, "precondition: the saved preset's baseline variant is not ready");
+
+      const rejections = await handler([{ current: "4k", path: "streaming.qualityPreset", previous: CONFIG.streaming.qualityPreset }], next);
+
+      await flushMicrotasks();
+
+      assert.deepEqual(rejections, [], "the handler refuses nothing");
+      assert.deepEqual(encoder.runs.map((run) => run.key), [expected], "the handler asked for the saved preset's variant in the saved allowlist alone");
+      assert.equal(encoder.inFlight, 1, "and answered without waiting on its encode");
+    } finally {
+
+      encoder.releaseAll();
+    }
+  });
+
+  test("the settings handler asks for the saved allowlist's codec at the candidate's preset when a save changes the allowlist alone", async () => {
+
+    /* The running configuration holds the 1080p preset and the baseline codec alone, and the save adds HEVC, which encodes in hardware for this row, so the
+     * candidate's effective codec is HEVC. The ranking row readied the 1080p baseline variant and no row readies the 1080p HEVC one, so the one encode the gated
+     * encoder records is the ask for the allowlist's codec. The capabilities are set back to a GPU with no hardware encoding afterward, which answers every codec
+     * question as capabilities not yet detected do.
+     */
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const handler = createPrerollSettingsHandler(encoder);
+    const originalCodecs = CONFIG.streaming.captureCodecs;
+    const originalPreset = CONFIG.streaming.qualityPreset;
+    const baseline = prerollKeyFor({ height: 1080, width: 1920 }, "h264");
+    const expected = prerollKeyFor({ height: 1080, width: 1920 }, "hevc");
+
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+
+    try {
+
+      CONFIG.streaming.captureCodecs = ["h264"];
+      CONFIG.streaming.qualityPreset = "1080p";
+
+      const next = { ...CONFIG, streaming: { ...CONFIG.streaming, captureCodecs: [ "h264", "hevc" ] } };
+
+      assert.equal(getEffectiveCaptureCodec(next.streaming.captureCodecs), "hevc", "precondition: the saved allowlist's effective codec is HEVC");
+      assert.equal(isPrerollReady(baseline), true, "precondition: the candidate preset's baseline variant is ready");
+      assert.equal(isPrerollReady(expected), false, "precondition: and its HEVC variant is not");
+
+      const rejections = await handler([{ current: next.streaming.captureCodecs, path: "streaming.captureCodecs", previous: CONFIG.streaming.captureCodecs }],
+        next);
+
+      await flushMicrotasks();
+
+      assert.deepEqual(rejections, [], "the handler refuses nothing");
+      assert.deepEqual(encoder.runs.map((run) => run.key), [expected], "the handler asked for the allowlist's codec at the candidate's preset");
+    } finally {
+
+      CONFIG.streaming.captureCodecs = originalCodecs;
+      CONFIG.streaming.qualityPreset = originalPreset;
+      setGpuCapabilities(makeGpuCapabilities());
+      encoder.releaseAll();
+    }
+  });
+
+  test("the module registers the settings handler under the streaming. prefix when it loads", () => {
+
+    // No other module registers the prefix, and a second registration would throw at load, so a handler under it is this module's own.
+    assert.equal(hasConfigChangeHandler("streaming."), true);
   });
 
   test("the chooser breaks an equal-distance tie toward the larger surface, whichever was stored first", async () => {

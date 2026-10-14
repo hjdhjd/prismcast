@@ -23,7 +23,7 @@ import { buildResumeContinuity } from "./hls.ts";
 import { closePuppeteerStreamWssOnIdle } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { presetPrerollKey } from "./preroll.ts";
+import { presetVariantKey } from "./preroll.helpers.ts";
 
 // Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
 closePuppeteerStreamWssOnIdle();
@@ -1342,7 +1342,7 @@ describe("createFMP4Segmenter", () => {
     const stream = getStream(streamId);
 
     assert.ok(stream, "precondition: the stream is registered");
-    assert.notDeepEqual(PREROLL_VARIANT, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
+    assert.notDeepEqual(PREROLL_VARIANT, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
     stream.hls.prerollStartTime = clock.now();
 
     const segmenter = createFMP4Segmenter({
@@ -1408,7 +1408,7 @@ describe("createFMP4Segmenter", () => {
 
     assert.ok(stream, "precondition: the stream is registered");
     assert.equal(CONFIG.hls.maxSegments, 10, "precondition: the default window");
-    assert.notDeepEqual(PREROLL_VARIANT, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
+    assert.notDeepEqual(PREROLL_VARIANT, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
     stream.hls.prerollStartTime = clock.now();
 
     const segmenter = createFMP4Segmenter({

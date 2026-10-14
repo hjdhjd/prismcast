@@ -24,7 +24,7 @@ describe("makeStreamSettings", () => {
 
       const member = path.split(".").at(-1) ?? path;
 
-      assert.equal(settings[member], getNestedValue(DEFAULTS, path), member + " holds the default of " + path);
+      assert.deepEqual(settings[member], getNestedValue(DEFAULTS, path), member + " holds the default of " + path);
     }
   });
 

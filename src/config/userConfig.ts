@@ -622,7 +622,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
       label: "Capture Codecs",
       listItemsKey: "captureCodecs",
       path: "streaming.captureCodecs",
-      reactivity: "restart",
+      reactivity: "next-stream",
       type: "checkboxList"
     },
     {
@@ -632,7 +632,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
       envVar: "QUALITY_PRESET",
       label: "Quality Preset",
       path: "streaming.qualityPreset",
-      reactivity: "restart",
+      reactivity: "next-stream",
       type: "string",
       validValues: getValidPresetIds()
     },

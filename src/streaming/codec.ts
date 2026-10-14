@@ -3,7 +3,6 @@
  * codec.ts: Capture codec selection for PrismCast.
  */
 import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
-import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "../types/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
 import { getGpuCapabilities } from "../browser/display.ts";
@@ -11,13 +10,15 @@ import { getGpuCapabilities } from "../browser/display.ts";
 // Re-export the CaptureCodec type so streaming and native modules can take the codec type from the module that decides it.
 export type { CaptureCodec } from "../types/index.ts";
 
-/* This module is the single source of truth for capture codec behavior. The capture's codec decision, getEffectiveCaptureCodec(), combines the user's codec
- * allowlist (CONFIG.streaming.captureCodecs), the GPU's hardware encoding capabilities, and the priority order (prefer higher-quality codecs when available).
- * Whether this GPU can capture a given codec is isCaptureCodecSupported()'s answer. The effective-codec walk and the settings form's codec items read this answer,
- * and the acceleration answer reads the given codec's flag in CAPTURE_CODEC_CAPABILITIES. A stream takes the decision once, when it registers, and carries it;
- * the MIME type and the acceleration answer take that carried codec as their input. Every component that needs the decision or the per-codec answer - stream
- * registration, preroll generation, status display, the settings form - asks this module rather than reading the GPU capabilities itself. Codec identity
- * (RECOGNIZED_CODECS, CaptureCodec and CAPTURE_BASELINE_CODEC) lives in types/streaming.ts; this module provides the runtime logic.
+/* This module is the single source of truth for capture codec behavior. The capture's codec decision, getEffectiveCaptureCodec, is a function of its inputs:
+ * the codec allowlist it is handed, a stream's own copy in production, against the GPU's hardware encoding capabilities and the priority order (prefer
+ * higher-quality codecs when available). The module reads no configuration, so a stream's decision follows the allowlist the stream registered with and a save
+ * reaches only the streams registered after it. Whether this GPU can capture a given codec is isCaptureCodecSupported()'s answer. The effective-codec walk and
+ * the settings form's codec items read this answer, and the acceleration answer reads the given codec's flag in CAPTURE_CODEC_CAPABILITIES. A stream takes the
+ * decision once, when it registers, and carries it; the MIME type and the acceleration answer take that carried codec as their input. Every component that needs
+ * the decision or the per-codec answer - stream registration, preroll generation, status display, the settings form - asks this module rather than reading the GPU
+ * capabilities itself. Codec identity (RECOGNIZED_CODECS, CaptureCodec and CAPTURE_BASELINE_CODEC) lives in types/streaming.ts; this module provides the runtime
+ * logic.
  */
 
 // Matroska MIME types keyed by capture codec. Matroska is used over WebM because it supports a broader range of codecs (including HEVC and AV1), allowing codec
@@ -47,11 +48,10 @@ const CODEC_PRIORITY: readonly Exclude<CaptureCodec, typeof CAPTURE_BASELINE_COD
  *
  * This is the single source of truth for the capture's codec decision, and isCaptureCodecSupported() is the one answer to whether this GPU can capture a codec. A
  * caller that needs the decision or the per-codec answer asks this module rather than reading the GPU capabilities itself.
+ * @param allowedCodecs - The codecs the user allows, a stream's own copy of the allowlist in production.
  * @returns The codec to use for capture.
  */
-export function getEffectiveCaptureCodec(): CaptureCodec {
-
-  const allowedCodecs = CONFIG.streaming.captureCodecs;
+export function getEffectiveCaptureCodec(allowedCodecs: readonly string[]): CaptureCodec {
 
   for(const codec of CODEC_PRIORITY) {
 

@@ -39,6 +39,7 @@ import morgan from "morgan";
 import { registerConfigChangeHandler } from "./config/reactivity.ts";
 import { runConsistencyProbeAtStartup } from "./config/consistencyProbe.ts";
 import { setupRoutes } from "./routes/index.ts";
+import { snapshotStreamSettings } from "./config/streamSettings.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { terminateStream } from "./streaming/lifecycle.ts";
 import { validateProfiles } from "./config/profiles.ts";
@@ -962,7 +963,7 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // Generate the preset's preroll variants for an immediate HLS response during stream startup; any other surface encodes on demand through the scheduler. This runs
   // after browser launch because the preroll has to be encoded in the codec capture will actually produce, and that choice reads the GPU capabilities the launch-time
   // capability probe caches.
-  await generatePreroll();
+  await generatePreroll(snapshotStreamSettings(CONFIG));
 
   // Settle the window against the visibility policy. Nothing is streaming yet, so this leaves it minimized: the desktop stays clear and the GPU stays idle until a
   // capture stream needs the window on screen. We defer the sync until after the browser capability probe and the launch-gate capture probe complete, because the

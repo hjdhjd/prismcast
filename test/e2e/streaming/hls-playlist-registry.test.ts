@@ -32,10 +32,10 @@ import { cleanupIdleStreams, handleHLSSegment } from "../../../src/streaming/hls
 import { deleteResumeData, getResumePosition, loadResumeState, saveResumeState } from "../../../src/streaming/hlsResume.ts";
 import { describe, test } from "node:test";
 import { endLoginMode, setLoginDeps, startLoginMode } from "../../../src/browser/login.ts";
-import { ensurePrerollVariant, generatePreroll, isPrerollReady, presetPrerollKey } from "../../../src/streaming/preroll.ts";
+import { ensurePrerollVariant, generatePreroll, isPrerollReady } from "../../../src/streaming/preroll.ts";
 import { getBrowserInstance, syncWindowVisibility } from "../../../src/browser/index.ts";
 import { getStream, registerStream } from "../../../src/streaming/registry.ts";
-import { makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "../../../src/streaming/preroll.helpers.ts";
+import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "../../../src/streaming/preroll.helpers.ts";
 import { setChannelStreamId, terminateStream } from "../../../src/streaming/lifecycle.ts";
 import { storeInitSegment, storeSegment, updateAudioPlaylist, updatePlaylist, updateVideoPlaylist } from "../../../src/streaming/hlsSegments.ts";
 import type { Browser } from "puppeteer-core";
@@ -44,6 +44,7 @@ import type { PrerollVariantKey } from "../../../src/streaming/preroll.ts";
 import assert from "node:assert/strict";
 import { buildPlaylist } from "../../../src/streaming/playlistBuilder.ts";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
+import { snapshotStreamSettings } from "../../../src/config/streamSettings.ts";
 
 describe("HLS playlist served from registry-backed state", () => {
 
@@ -208,12 +209,12 @@ describe("HLS playlist served from registry-backed state", () => {
     const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4([ 2, 2, 2, 2, 2, 2 ]) });
     const prerollVariant: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
 
-    await generatePreroll(encoder);
+    await generatePreroll(snapshotStreamSettings(CONFIG), encoder);
     await ensurePrerollVariant(prerollVariant, encoder);
 
-    assert.ok(isPrerollReady(presetPrerollKey("h264")) && isPrerollReady(prerollVariant),
+    assert.ok(isPrerollReady(presetVariantKey("h264")) && isPrerollReady(prerollVariant),
       "precondition: the synthetic encodes readied the baseline variant at the preset's surface and at 1920x1080");
-    assert.notDeepEqual(prerollVariant, presetPrerollKey("h264"), "precondition: the carried variant is not the preset's");
+    assert.notDeepEqual(prerollVariant, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
 
     // An arbitrary large, non-zero index, chosen so an off-by-one or a zeroed value surfaces here as a wrong sequence on the wire.
     const priorIndex = 1589811;

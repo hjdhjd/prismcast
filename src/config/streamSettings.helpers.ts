@@ -24,8 +24,10 @@ export const STREAM_SETTINGS_KEYS = declareKeysOf<StreamSettings>()([
 
   "audioBitsPerSecond",
   "captureAtPreset",
+  "captureCodecs",
   "frameRate",
   "monitorInterval",
+  "qualityPreset",
   "segmentDuration",
   "videoBitsPerSecond"
 ] as const);

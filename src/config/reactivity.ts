@@ -147,6 +147,17 @@ export function registerConfigChangeHandler(prefix: string, handler: ConfigChang
 }
 
 /**
+ * Answers whether a handler is registered for exactly the given prefix, the registration a subsystem makes at module load. A prefix that would only route to a
+ * shorter registered one through longest-prefix matching answers false.
+ * @param prefix - Path prefix (e.g., "hdhr.") or full leaf path (e.g., "logging.maxSize").
+ * @returns True when a handler is registered for the prefix.
+ */
+export function hasConfigChangeHandler(prefix: string): boolean {
+
+  return handlers.has(prefix);
+}
+
+/**
  * Clears the config-change handler registry. Primarily a testing hook - tests register handlers per case, run the dispatch, and reset between cases to keep
  * isolation strong. Production code never calls this; handlers are registered once at module load by each subsystem and remain for the process lifetime.
  */
