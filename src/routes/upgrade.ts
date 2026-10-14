@@ -6,12 +6,12 @@ import type { Express, Request, Response } from "express";
 import { LOG, fetchLatestVersion, getPackageVersion, isRunningAsService, isVersionLessThan, normalizeVersion } from "../utils/index.ts";
 import { sendErrorResponse, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { InstallInfo } from "../upgrade/detection.ts";
+import type { ResponseExitDeps } from "./responseExit.ts";
 import type { UpgradeStep } from "../upgrade/lifecycle.ts";
-import { closeBrowser } from "../browser/index.ts";
 import { createDefaultLifecycleContext } from "../upgrade/lifecycle.context.ts";
 import { detectInstallMethod } from "../upgrade/detection.ts";
 import { performUpgrade } from "../upgrade/lifecycle.ts";
-import { systemClock } from "homebridge-plugin-utils";
+import { scheduleExitAfterResponse } from "./responseExit.ts";
 
 /* These endpoints provide upgrade information and execution for the web UI. GET /upgrade/info returns the current install method and version status; POST /upgrade
  * dispatches the upgrade to the platform-aware upgrade lifecycle and answers with what happened.
@@ -20,10 +20,6 @@ import { systemClock } from "homebridge-plugin-utils";
  * package manager in this process and waits; Windows spawns a detached helper and hands the job to it, because npm cannot rename an install directory that a
  * running node.exe still holds open. Reusing the port is what keeps that platform knowledge in one place rather than duplicated between the CLI and here.
  */
-
-// How long the response is given to reach the client before the process exits. An immediate exit could truncate the response and leave the caller with no
-// confirmation of what happened.
-const RESPONSE_FLUSH_DELAY_MS = 500;
 
 // The deadline on an upgrade command the web UI runs in this process. It bounds a slow package install so a stalled download is killed and surfaced as a failed
 // upgrade rather than holding the request open with no end in sight. The CLI runs unbounded instead, because a user is watching the terminal and can interrupt.
@@ -54,19 +50,17 @@ export interface UpgradeDeps {
 }
 
 /**
- * Schedules the post-upgrade shutdown. The delay gives the HTTP response time to reach the client before the process goes away; the browser is closed on the way
- * out so Chrome does not outlive us. We exit either way, regardless of whether closeBrowser() succeeds, because something downstream is waiting on this exit in
- * both cases that reach here - a service manager to restart us, or the Windows helper to take the file locks. The exit code distinguishes a clean shutdown (0)
- * from an unclean one (1) for anyone reading service logs.
+ * Schedules the post-upgrade shutdown through the one exit sequence a restart or an upgrade response schedules, which waits for the response to reach the client
+ * and closes the browser before the process goes. Every outcome that reaches here has something waiting on this exit - a service manager to restart PrismCast on
+ * the new version, or the Windows helper to take the file locks - which is why that sequence exits whether or not the browser closes cleanly.
+ *
+ * Exported for unit-test coverage of the message it composes, which production reaches only through the shutdown defaultUpgradeDeps wires after an upgrade.
+ * @param deps - The exit sequence's ports, optional and there so a suite can read the message composed here; production never passes them, so the sequence's
+ * own defaults apply.
  */
-function scheduleShutdownAfterUpgrade(): void {
+export function scheduleShutdownAfterUpgrade(deps?: ResponseExitDeps): void {
 
-  systemClock.schedule(() => {
-
-    LOG.info("Exiting to complete the upgrade.");
-
-    void closeBrowser().then(() => { process.exit(0); }).catch(() => { process.exit(1); });
-  }, RESPONSE_FLUSH_DELAY_MS);
+  scheduleExitAfterResponse({ message: "Exiting to complete the upgrade." }, deps);
 }
 
 const defaultUpgradeDeps: UpgradeDeps = {

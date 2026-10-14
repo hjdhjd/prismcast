@@ -1,19 +1,24 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * save.test.ts: Unit tests for the settings-surface save module. scheduleServerRestart branches on PRISMCAST_SERVICE and the active stream count and may schedule
- * the delayed exit; scheduleRestartExit arms that exit's one sequence on a timer; and describeConfigurationOutcome lets a scheduled restart's message stand
- * alone, reports a refusal with its first reason, and otherwise composes the saved sentence with one sentence for the settings applied live and one for the
- * settings that apply to new streams. Every row that reaches the exit replaces setTimeout with a double that never runs the scheduled callback, so no close and
- * no exit happen. applyConfigurationChange (the save, status emission and restart-scheduling entry point) is covered through the settings and debug route rows and the
- * e2e settings reactivity suite.
+ * the delayed exit; scheduleRestartExit arms that exit's one sequence on a timer with the message it composes from the reason; and describeConfigurationOutcome
+ * lets a scheduled restart's message stand alone, reports a refusal with its first reason, and otherwise composes the saved sentence with one sentence for the
+ * settings applied live and one for the settings that apply to new streams. No row that reaches the exit runs a real close or a real exit: a row replaces
+ * setTimeout with a double that never runs the scheduled callback, or hands the sequence the recording rig from routes/responseExit.helpers.ts.
+ * applyConfigurationChange (the save, status emission and restart-scheduling entry point) is covered through the settings and debug route rows and the e2e
+ * settings reactivity suite.
  */
 import type { ApplyConfigurationResult, RestartResult } from "./save.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { describeConfigurationOutcome, scheduleRestartExit, scheduleServerRestart } from "./save.ts";
 import { registerStream, unregisterStream } from "../../streaming/registry.ts";
 import type { ConfigChange } from "../../config/reactivity.ts";
+import { LOG } from "../../utils/index.ts";
+import { RESPONSE_FLUSH_DELAY_MS } from "../responseExit.ts";
 import assert from "node:assert/strict";
+import { makeExitRig } from "../responseExit.helpers.ts";
 import { makeRegistryEntry } from "../../streaming/registry.helpers.ts";
+import { settle } from "homebridge-plugin-utils/testing";
 
 describe("scheduleServerRestart", () => {
 
@@ -305,5 +310,19 @@ describe("scheduleRestartExit", () => {
 
       setTimeoutSpy.mock.restore();
     }
+  });
+
+  test("logs the restart message composed from its reason and exits with code 0 on the injected ports", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const rig = makeExitRig({ closeFails: false });
+
+    scheduleRestartExit("for unit test", rig.deps);
+    rig.clock.advance(RESPONSE_FLUSH_DELAY_MS);
+    await settle();
+
+    assert.deepEqual(info.mock.calls.map((call) => call.arguments[0]), ["Exiting for service manager restart for unit test."],
+      "one INFO line, the restart message composed from the reason");
+    assert.equal(rig.calls.at(-1), "exit 0", "the sequence ends in an exit with code 0");
   });
 });

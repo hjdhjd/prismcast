@@ -4,21 +4,19 @@
  */
 import { LOG, isRunningAsService } from "../../utils/index.ts";
 import { NEXT_STREAM_SCOPE, REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
-import { closeBrowser, emitCurrentSystemStatus } from "../../browser/index.ts";
 import type { ApplyResult } from "../../config/reactivity.ts";
 import type { Nullable } from "../../types/index.ts";
+import type { ResponseExitDeps } from "../responseExit.ts";
 import type { UserConfig } from "../../config/userConfig.ts";
+import { emitCurrentSystemStatus } from "../../browser/index.ts";
 import { getStreamCount } from "../../streaming/registry.ts";
 import { saveConfiguration } from "../../config/index.ts";
-import { systemClock } from "homebridge-plugin-utils";
+import { scheduleExitAfterResponse } from "../responseExit.ts";
 
-/* This module holds the save every writer of the settings surface takes, the restart scheduling that save may trigger, and the one exit sequence a scheduled or
- * forced restart runs. Its only value import under routes/config/ is the vocabulary leaf, and nothing else it reaches is a route module, so no
- * module-initialization cycle can pass through it, and every consumer imports it directly rather than through a barrel.
+/* This module holds the save every writer of the settings surface takes and the restart scheduling that save may trigger, and it hands a scheduled or forced
+ * restart's exit to the one exit sequence in routes/responseExit.ts. Its value imports under routes/ are the vocabulary leaf and that exit module, and nothing
+ * else it reaches is a route module, so no module-initialization cycle can pass through it, and every consumer imports it directly rather than through a barrel.
  */
-
-// How long a restart waits before the process exits, so the response that announced the restart reaches the client first.
-const RESTART_EXIT_DELAY_MS = 500;
 
 /**
  * Result of scheduling a server restart.
@@ -53,19 +51,16 @@ export interface ApplyConfigurationResult {
 }
 
 /**
- * Schedules the process exit that carries out a server restart, for the service manager to start PrismCast again. The browser closes before the exit so the
- * restart leaves no orphan Chrome process behind, and the exit waits out a short delay so the response announcing the restart reaches the client before the
- * process goes. Every restart the settings surface triggers, whether a save scheduled it or the settings page forced it, runs this one sequence.
+ * Schedules the process exit that carries out a server restart, for the service manager to start PrismCast again. It composes the restart's log message and
+ * hands the exit to the one sequence a restart or an upgrade response schedules, which waits for the response to reach the client and closes the browser before
+ * the process goes. Every restart the settings surface triggers, whether a save scheduled it or the settings page forced it, takes this path.
  * @param reason - A description of why the server is restarting, used in the log message.
+ * @param deps - The exit sequence's ports, optional and there so a suite can read the message composed here; production never passes them, so the sequence's
+ * own defaults apply.
  */
-export function scheduleRestartExit(reason: string): void {
+export function scheduleRestartExit(reason: string, deps?: ResponseExitDeps): void {
 
-  systemClock.schedule(() => {
-
-    LOG.info("Exiting for service manager restart %s.", reason);
-
-    void closeBrowser().then(() => { process.exit(0); }).catch(() => { process.exit(1); });
-  }, RESTART_EXIT_DELAY_MS);
+  scheduleExitAfterResponse({ message: "Exiting for service manager restart " + reason + "." }, deps);
 }
 
 /**

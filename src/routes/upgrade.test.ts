@@ -8,17 +8,23 @@
  * The whole POST decision tree lives on the second server, which runs on an injected UpgradeDeps: the non-upgradeable guard, the dispatch of the detected
  * InstallInfo, both UpgradeStep kinds, and the failed-command path, each with its own shutdown expectation. Injecting the boundary is what makes those branches
  * testable at all - running them for real would invoke a package manager and exit the process. Actually installing anything remains e2e territory.
+ *
+ * The shutdown the real dependencies wire, scheduleShutdownAfterUpgrade, runs on the recording rig from responseExit.helpers.ts, so its row reads the message the
+ * upgrade logs and the exit code the sequence ends with on a virtual clock, and no real browser close or process exit runs.
  */
 import type { AddressInfo, Server } from "node:net";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
+import { scheduleShutdownAfterUpgrade, setupUpgradeEndpoint } from "./upgrade.ts";
 import type { InstallInfo } from "../upgrade/detection.ts";
 import { LOG } from "../utils/index.ts";
+import { RESPONSE_FLUSH_DELAY_MS } from "./responseExit.ts";
 import type { UpgradeDeps } from "./upgrade.ts";
 import type { UpgradeStep } from "../upgrade/lifecycle.ts";
 import assert from "node:assert/strict";
 import express from "express";
 import { firstOf } from "../testing.helpers.ts";
-import { setupUpgradeEndpoint } from "./upgrade.ts";
+import { makeExitRig } from "./responseExit.helpers.ts";
+import { settle } from "homebridge-plugin-utils/testing";
 
 interface UpgradeInfoResponse {
 
@@ -402,5 +408,21 @@ describe("setupUpgradeEndpoint - POST /upgrade against injected deps", () => {
     assert.equal(body.success, false);
     assert.match(body.error ?? "", /the upgrade command reported a failure/);
     assert.equal(mockUpgrade.shutdowns, 0, "a failed upgrade never takes the running version down");
+  });
+});
+
+describe("scheduleShutdownAfterUpgrade", () => {
+
+  test("logs the upgrade message and exits with code 0 on the injected ports", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const rig = makeExitRig({ closeFails: false });
+
+    scheduleShutdownAfterUpgrade(rig.deps);
+    rig.clock.advance(RESPONSE_FLUSH_DELAY_MS);
+    await settle();
+
+    assert.deepEqual(info.mock.calls.map((call) => call.arguments[0]), ["Exiting to complete the upgrade."], "one INFO line, the upgrade message");
+    assert.equal(rig.calls.at(-1), "exit 0", "the sequence ends in an exit with code 0");
   });
 });
