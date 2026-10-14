@@ -205,8 +205,8 @@ const adoptDeliveredSizeEntry = (value: unknown): Nullable<DeliveredSizeEntry> =
 
 // In-memory state.
 
-/* The maps below and the two bindings under them are the whole store. loadHealthState is what establishes it: the maps are hydrated there, and the clock and
- * the registry are set there too, so one call decides where every stamp, every expiry test, and the flush debounce take their time from.
+/* The maps below are the store, and loadHealthState is what establishes it: the maps are hydrated there, and the clock and the registry under them are set
+ * there too, so one call decides where every stamp, every expiry test, and the flush debounce take their time from.
  */
 const channelHealth = new Map<string, ChannelHealthEntry>();
 
@@ -227,6 +227,20 @@ let healthTimers = new TimerRegistry();
  * them...writeHealthState consults this so a shutdown signal arriving before the load completes cannot overwrite a populated health.json with the empty maps.
  */
 let healthStateLoaded = false;
+
+/* The change version and the persisted version, which let the shutdown flush skip a write when nothing changed since the last write landed. The change version
+ * counts the changes the maps have taken: every arm of the debounce bumps it, every mark and delivered-size record arms one, and the load bumps it too, because
+ * the load re-derives the file in memory. The read-path deletions and the prune arm nothing, so they reach disk with the next write. The persisted version is
+ * the change version the last landed write read as it copied the maps, and null until a write has landed, so a flush before any write reaches the load gate
+ * rather than skipping on a comparison. A failed write never advances it, so the versions stay apart and the shutdown flush retries the write.
+ */
+let healthVersion = 0;
+let persistedVersion: Nullable<number> = null;
+
+/* The latest write, debounced or immediate, settled to whether it wrote. Every write replaces it, and the store's serialization queue runs writes in the order
+ * they were made, so awaiting the latest write awaits every earlier one. It never rejects, because each write path logs its own failure and settles to false.
+ */
+let pendingWrite: Promise<boolean> = Promise.resolve(false);
 
 /* Drops every expired entry from the channel health and domain auth maps so they stay bounded for the life of the process. Without this they would only ever
  * grow - read paths only delete the single stale key they touch, never the untouched remainder, so a channel tuned once and never revisited would linger forever. We run
@@ -427,8 +441,11 @@ export async function loadHealthState(definedChannelKeys: Nullable<ReadonlySet<s
     }
   }
 
-  // The maps hold what health.json describes from here on, so the write chokepoint may persist them.
+  /* The maps hold what health.json describes from here on, so the write chokepoint may persist them. They hold it in the form the load derives, with expired,
+   * malformed and removed-channel entries dropped and any migration applied, so the load counts as a change and the first flush after it writes that form.
+   */
   healthStateLoaded = true;
+  healthVersion++;
 
   const channelCount = channelHealth.size;
   const domainCount = domainAuth.size;
@@ -442,10 +459,11 @@ export async function loadHealthState(definedChannelKeys: Nullable<ReadonlySet<s
 /**
  * Writes the current in-memory health maps to health.json via the transactional file store. Health writes always emit the full state - there is no per-key delta
  * semantic. Shared by the debounced flushHealthState (on the timer) and the immediate flushHealthStateNow (on shutdown), so both go through one write definition.
- * The write is gated on the initial load, so neither path can persist the empty startup state over a populated file.
- * @returns A promise that resolves when the store has committed the write.
+ * The write is gated on the initial load, so neither path can persist the empty startup state over a populated file. A landed write records the change version
+ * its mutate callback read as the persisted version, which is what the shutdown flush compares to tell whether anything changed since.
+ * @returns A promise that resolves to true once the store has committed the write, and to false when the load gate skipped it.
  */
-async function writeHealthState(): Promise<void> {
+async function writeHealthState(): Promise<boolean> {
 
   /* Until the initial load has run, the in-memory maps are empty rather than authoritative, and serializing them would replace a populated health.json with
    * nothing. A shutdown signal arriving between the signal handlers being installed and the load completing takes exactly that path. The skip is silent because
@@ -454,56 +472,82 @@ async function writeHealthState(): Promise<void> {
    */
   if(!healthStateLoaded) {
 
-    return;
+    return false;
   }
 
   // Shed expired entries before serializing so the on-disk record never carries stale state and the in-memory maps stay bounded across the process lifetime. This is
   // the periodic chokepoint - every mark* mutation schedules a flush through here, so pruning at this point keeps both memory and disk free of expired entries.
   pruneExpiredEntries();
 
+  /* The callback reads the change version in the same synchronous stretch that copies the maps, so the version this write records is exactly the state it
+   * wrote. A change made after the copy bumps the change version past it, which leaves the shutdown flush that change to write.
+   */
+  let writtenVersion = healthVersion;
+
   await healthStore.mutate((state) => {
 
+    writtenVersion = healthVersion;
     state.channels = Object.fromEntries(channelHealth);
     state.deliveredSizes = Object.fromEntries(deliveredSizes);
     state.domains = Object.fromEntries(domainAuth);
   });
+
+  persistedVersion = writtenVersion;
+
+  return true;
 }
 
 /**
- * Writes the current in-memory health state to health.json via the transactional file store. Debounced - multiple calls within FLUSH_DELAY are coalesced into a
- * single write. The store's serialization queue handles the case where a flush fires while a prior mutation is still in flight, so no in-module write-in-progress
- * tracking is needed. The registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first.
+ * Arms the debounced write of the in-memory health state to health.json. Debounced - multiple calls within FLUSH_DELAY are coalesced into a single write, and the
+ * registry's replace-on-register rule under one key is the debounce itself: a second arm inside the window retires the first. Every mark and delivered-size
+ * record arms through here, so the arm is where the change version is bumped; the read-path deletions and the prune arm nothing and reach disk with the next
+ * write. The write the timer starts becomes the module's pending write, which the shutdown flush awaits, and the store's serialization queue runs it behind any
+ * write still in flight.
  */
 function flushHealthState(): void {
 
+  healthVersion++;
+
   healthTimers.setTimeout(FLUSH_TIMER_KEY, () => {
 
-    void writeHealthState().catch((error: unknown) => {
+    pendingWrite = writeHealthState().catch((error: unknown): boolean => {
 
       LOG.warn("Failed to write health state: %s.", (error instanceof Error) ? error.message : String(error));
+
+      return false;
     });
   }, FLUSH_DELAY);
 }
 
 /**
- * Flushes the health state to disk immediately, cancelling any pending debounced write and awaiting the on-disk write. Called during graceful shutdown so the final
- * health update is durably written even when the process exits inside the FLUSH_DELAY debounce window. Writing unconditionally (rather than only when a debounce is
- * pending) also drains any in-flight mutation behind the store's serialization queue, guaranteeing the on-disk record matches the final in-memory state.
- * @returns A promise that resolves when the final health-state write has committed.
+ * Flushes the health state to disk on shutdown, cancelling any pending debounced write, and answers whether it wrote. It awaits the module's pending write first,
+ * so a debounced write already under way lands before the comparison, and then writes only when the change version is newer than the version the last landed
+ * write recorded. An exit that follows a debounced write by moments rewrites nothing, while a change made inside the FLUSH_DELAY window, or one a failed write
+ * left unpersisted, is written before the process exits.
+ * @returns A promise that resolves to true when this flush wrote the state, and to false when nothing changed since the last landed write, when the load gate
+ * skipped the write, or when the write failed.
  */
-export async function flushHealthStateNow(): Promise<void> {
+export async function flushHealthStateNow(): Promise<boolean> {
 
   healthTimers.clear(FLUSH_TIMER_KEY);
 
-  // Best-effort write: a store failure during shutdown is logged but must not propagate, or it would abort the rest of the shutdown teardown (the caller awaits this
-  // without its own guard). This mirrors the debounced path's .catch above - both write paths log and continue on error rather than throwing.
-  try {
+  await pendingWrite;
 
-    await writeHealthState();
-  } catch(error) {
+  if(persistedVersion === healthVersion) {
+
+    return false;
+  }
+
+  // Best-effort write: a store failure during shutdown is logged and settles to false rather than rejecting, so the exit carries on, and so does the next flush,
+  // which awaits this write as the pending one. This mirrors the debounced path's catch above - each write path logs and continues on error rather than throwing.
+  pendingWrite = writeHealthState().catch((error: unknown): boolean => {
 
     LOG.warn("Failed to write health state during shutdown: %s.", (error instanceof Error) ? error.message : String(error));
-  }
+
+    return false;
+  });
+
+  return pendingWrite;
 }
 
 // Write chokepoints. Every domain auth transition flows through one of two private mutators below (verified, removal) or the inline needs-sign-in write in

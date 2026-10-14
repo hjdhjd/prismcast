@@ -157,7 +157,14 @@ function makeSequenceRig({ held = {}, overrides = {}, streams = [], throwing }: 
 
         record("exit");
       },
-      flushHealthStateNow: asyncPort("flushHealthStateNow"),
+
+      // The health flush answers whether it wrote, which the sequence does not read, so the stand-in records and holds as every async port does and answers true.
+      flushHealthStateNow: async (): Promise<boolean> => {
+
+        await asyncPort("flushHealthStateNow")();
+
+        return true;
+      },
       getAllStreams: (): StreamRegistryEntry[] => {
 
         record("getAllStreams");

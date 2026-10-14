@@ -57,8 +57,9 @@ describe("health state persistence load gate", () => {
       initializeDataDir(dir);
 
       /* The window here is narrower than the one above: the signal arrives after loadHealthState has started but before its read comes back. We reproduce it by
-       * starting the load and deliberately not awaiting it, then flushing. flushHealthStateNow consults the gate synchronously, before it yields, while the load
-       * arms the gate only once its read has resolved - so the flush finds an unarmed gate and skips, with no timing assumption to go wrong. Byte-comparing the
+       * starting the load and deliberately not awaiting it, then flushing. Before it consults the gate, flushHealthStateNow awaits only the module's pending
+       * write, which no write in this process has left unsettled, so it reaches the gate within microtasks, while the load arms the gate only once its read has
+       * resolved through file I/O - so the flush finds an unarmed gate and skips, with no timing assumption to go wrong. Byte-comparing the
        * file is again the strongest read: an implementation that armed the gate before reading would let this flush serialize the empty startup maps, and any
        * write at all differs from the hand-written fixture. Awaiting the load and reading a seeded entry back covers the other direction, so byte-stability
        * bought by breaking the load itself would fail here too.

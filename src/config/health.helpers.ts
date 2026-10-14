@@ -10,8 +10,8 @@
  * row arms can survive it.
  *
  * The temporary directory exists because the debounce writes health.json when it fires; a store pointed at a missing data directory would fail that write
- * rather than exercise it. Disposal flushes before it removes the directory, so the write behind the store's serialization queue has landed before the
- * directory it targets disappears.
+ * rather than exercise it. Disposal flushes before it removes the directory, and the flush awaits the module's own pending write before it writes anything left
+ * unpersisted, so every write the row made has landed before the directory it targets disappears.
  */
 import { flushHealthStateNow, loadHealthState } from "./health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -24,7 +24,7 @@ import path from "node:path";
 /**
  * Puts the health store on the supplied clock, backed by a fresh temporary data directory, and answers the disposal that tears both down.
  * @param clock - The clock the store's stamps, expiry tests, and flush debounce run on for the lifetime of this establishment.
- * @returns A dispose function that clears any pending debounce, drains the store's write queue, and removes the temporary directory.
+ * @returns A dispose function that clears any pending debounce, drains the module's own pending write, and removes the temporary directory.
  */
 export async function useHealthStoreOnClock(clock: Clock): Promise<() => Promise<void>> {
 

@@ -169,8 +169,8 @@ export interface ExitSequenceDeps {
   // Ends the process.
   readonly exit: () => void;
 
-  // Writes any pending health state to disk.
-  readonly flushHealthStateNow: () => Promise<void>;
+  // Writes any pending health state to disk, answering whether it wrote, which the sequence does not read.
+  readonly flushHealthStateNow: () => Promise<boolean>;
 
   // Reads every registered stream.
   readonly getAllStreams: () => StreamRegistryEntry[];
@@ -300,7 +300,7 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
    * here, so its own bound decides when it ends. A synchronous step runs through the guard, which catches and logs a throw and awaits nothing, so the stream
    * read, the resume save and every termination run in one synchronous stretch, with no turn between them in which a stream could register or change.
    */
-  const runStep = async ({ bounded, name, step }: { bounded: boolean; name: string; step: () => Promise<void> }): Promise<void> => {
+  const runStep = async ({ bounded, name, step }: { bounded: boolean; name: string; step: () => Promise<unknown> }): Promise<void> => {
 
     try {
 

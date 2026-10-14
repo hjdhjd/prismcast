@@ -778,7 +778,7 @@ describe("the flush debounce", () => {
 
     assert.equal(clock.pending, 0, "the armed flush fired rather than lingering");
 
-    // The fired debounce enqueued its write on the store's serialization queue, so an immediate flush lands behind it and resolves once it has committed.
+    // The fired debounce made the module's pending write, so the immediate flush awaits it and resolves once it has committed.
     await flushHealthStateNow();
 
     const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown> };
@@ -832,10 +832,6 @@ describe("delivered-size records", () => {
   // A week and a day, past the tune status TTL.
   const PAST_TTL_MS = 8 * 24 * 60 * 60 * 1000;
 
-  // How many reads the poll for a debounced write makes before it answers that nothing landed. The bound is wide headroom over the reads a landing write takes,
-  // and a debounce that writes nothing still fails its row in milliseconds rather than at the suite's timeout.
-  const WRITE_POLL_READS = 200;
-
   let clock: TestClock;
   let dispose: () => Promise<void>;
 
@@ -851,6 +847,18 @@ describe("delivered-size records", () => {
   });
 
   /**
+   * Reads the delivered-size entry health.json holds for a channel, as the file stands, with no flush of its own.
+   * @param channelKey - The channel whose written entry to read.
+   * @returns The written entry, or undefined when the file holds none for the channel.
+   */
+  async function writtenEntry(channelKey: string): Promise<unknown> {
+
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { deliveredSizes?: Record<string, unknown> };
+
+    return written.deliveredSizes?.[channelKey];
+  }
+
+  /**
    * Lands every record made so far with an immediate flush and returns the delivered-size entry health.json holds for a channel.
    * @param channelKey - The channel whose persisted entry to read.
    * @returns The persisted entry, or undefined when the file holds none for the channel.
@@ -859,34 +867,7 @@ describe("delivered-size records", () => {
 
     await flushHealthStateNow();
 
-    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { deliveredSizes?: Record<string, unknown> };
-
-    return written.deliveredSizes?.[channelKey];
-  }
-
-  /**
-   * Reads health.json for a channel's delivered-size entry without flushing, polling until a read finds it or the bound is spent, so a row can prove the
-   * debounced write lands on its own. The module exposes no completion for that write, and the write is file I/O that only the event loop completes, so each
-   * turn of the poll is a read of the file rather than a bare microtask: the read's own await is what yields to the loop the write runs on. No timer is armed.
-   * @param channelKey - The channel whose persisted entry to read.
-   * @returns The persisted entry once a read finds it, or undefined when no read within the bound does.
-   */
-  async function polledEntry(channelKey: string): Promise<unknown> {
-
-    for(let read = 0; read < WRITE_POLL_READS; read++) {
-
-      // Sequential by definition: each read is one turn of the poll, and reading concurrently would collapse the turns the write needs into one.
-      // eslint-disable-next-line no-await-in-loop
-      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { deliveredSizes?: Record<string, unknown> };
-      const entry = written.deliveredSizes?.[channelKey];
-
-      if(entry !== undefined) {
-
-        return entry;
-      }
-    }
-
-    return undefined;
+    return writtenEntry(channelKey);
   }
 
   /**
@@ -917,7 +898,7 @@ describe("delivered-size records", () => {
     assert.deepEqual(getLearnedSize("history", "history.com"), SIZE_720, "and the learned size leaves out the dropped record");
   });
 
-  test("a record arms the debounced flush, and the write it arms carries the record to health.json", async () => {
+  test("a record arms the debounced flush, and the flush that follows writes nothing because the debounced write carried the record", async () => {
 
     // The file is read before the record so a write an earlier step left behind cannot stand in for the one this record arms.
     assert.equal(await persistedEntry("armed"), undefined, "precondition: health.json holds no entry for the channel");
@@ -931,8 +912,24 @@ describe("delivered-size records", () => {
 
     assert.equal(clock.pending, 0, "the armed flush fired rather than lingering");
 
-    // The read takes no immediate flush, so the record reaches the file only through the write the fired debounce made, and one that writes nothing fails here.
-    assert.deepEqual(await polledEntry("armed"), { domain: "armed.com", sizes: [SIZE_720] }, "the debounced write carries the record");
+    /* The flush awaits the write the fired debounce made and finds no change newer than it, so it writes nothing, and the record reaches the file only through
+     * the debounced write. A debounce that wrote nothing would leave the record unpersisted, and the flush would then write it and answer true.
+     */
+    assert.equal(await flushHealthStateNow(), false, "the flush wrote nothing, because the debounced write had carried the record");
+    assert.deepEqual(await writtenEntry("armed"), { domain: "armed.com", sizes: [SIZE_720] }, "the debounced write carries the record");
+  });
+
+  test("a flush before the debounce fires writes the record itself and leaves nothing armed", async () => {
+
+    // The first flush writes the state the load derived, so the record below is the only change the second flush can find.
+    assert.equal(await flushHealthStateNow(), true, "precondition: the first flush writes the state the load derived");
+
+    recordDeliveredSize("early", "early.com", SIZE_720);
+
+    assert.equal(clock.pending, 1, "the record armed the debounce, which has not fired");
+    assert.equal(await flushHealthStateNow(), true, "the flush wrote the record the debounce had not yet written");
+    assert.equal(clock.pending, 0, "the flush retired the armed debounce");
+    assert.deepEqual(await writtenEntry("early"), { domain: "early.com", sizes: [SIZE_720] }, "the flush carried the record to health.json");
   });
 
   test("the learned size is the largest record by pixel area, neither the newest, the widest nor the tallest", () => {
