@@ -15,6 +15,7 @@ import type { StreamRegistryEntry } from "./registry.ts";
 import { clearClients } from "./clients.ts";
 import { clearPretuneSafetyTimer } from "./pretuneTimers.ts";
 import { clearShowName } from "./showInfo.ts";
+import { drainPrerollEncodes } from "./preroll.ts";
 import { emitStreamRemoved } from "./statusEmitter.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -233,6 +234,10 @@ export function terminateStream(streamId: number, channelName: string, reason: s
   // arrived, so an ordinary stream end pays nothing beyond those reads. Fire-and-forget, because a termination has no use for the fresh browser the relaunch
   // produces and nothing here waits on one.
   void restartBrowserIfImpairedAndIdle();
+
+  // With the entry gone, the preroll scheduler's settle gate may have opened, so a preroll encode it held back for this stream starts at once rather than at its
+  // timer.
+  drainPrerollEncodes();
 
   clearClients(streamId);
   clearPretuneSafetyTimer(streamId);

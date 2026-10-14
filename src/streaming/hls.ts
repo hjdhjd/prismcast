@@ -12,7 +12,7 @@ import { StreamSetupError, createPageWithCapture, generateStreamId, reestablishC
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
   makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
-import { choosePrerollVariant, generatePrerollPlaylist, getPrerollSegmentCount, hasAnyPrerollVariant, prerollKeyFor } from "./preroll.ts";
+import { choosePrerollVariant, drainPrerollEncodes, generatePrerollPlaylist, getPrerollSegmentCount, hasAnyPrerollVariant, prerollKeyFor } from "./preroll.ts";
 import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
 import { deleteResumeData, getResumePosition, logStreamResume, peekResumeData } from "./hlsResume.ts";
 import { emitCurrentSystemStatus, isLoginModeActive, unregisterManagedPage } from "../browser/index.ts";
@@ -1528,6 +1528,9 @@ async function startNativeProxy(options: NativeProxyOptions): Promise<Nullable<N
     nativeResolution: nativeResult.resolution,
     reestablishManifest
   };
+
+  // The stream is native from here, and the preroll scheduler's settle gate waits only on capture streams, so an encode it held back for this one may start at once.
+  drainPrerollEncodes();
 
   // Start the native proxy. Init readiness is conditional on the container. An MPEG-TS source carries its own PAT/PMT codec configuration in every segment and
   // has no separate init to wait for, so readiness is signaled here and MPEG-TS clients are released immediately rather than blocking on waitForInitSegment()

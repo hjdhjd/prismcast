@@ -47,7 +47,8 @@ export interface StreamSettings {
 /**
  * Copies a stream's settings out of a configuration. Production takes the copy only in the roles the read-site census holds it to: the function that registers a
  * stream's entry copies the running configuration once per stream; the boot's preroll generation copies the running configuration to learn the preset's
- * variants; and the preroll settings handler copies the candidate configuration a save hands it, so the variants it asks for are the next stream's. The copy is
+ * variants; the learned-size preroll ask copies the running configuration by default, so each learned channel's fitted variant is the one its next stream will
+ * want; and the preroll settings handler copies the candidate configuration a save hands it, so the variants it asks for are the next stream's. The copy is
  * frozen because every holder of a stream shares the one object, and a write through any of them would move the values under the stream's playlist, encoder and
  * monitor alike.
  * @param config - The configuration to copy from, the running configuration or a save's candidate in production.

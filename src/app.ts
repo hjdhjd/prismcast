@@ -12,6 +12,7 @@ import { LOG, assertNever, boundedWait, claim, createMorganStream, formatError, 
 import { closeBrowser, ensureDataDirectory, getCurrentBrowser, isGracefulShutdown, killStaleChrome, setGracefulShutdown, setLoginModeEndObserver,
   startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, syncWindowVisibility } from "./browser/index.ts";
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
+import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/preroll.ts";
 import { flushHealthStateNow, loadHealthState } from "./config/health.ts";
 import { getAllStreams, isCaptureIdentity } from "./streaming/registry.ts";
 import { getDebugEnv, getLogFilePath, getServerPidFilePath } from "./config/paths.ts";
@@ -31,7 +32,6 @@ import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
 import { cleanupIdleStreams } from "./streaming/hls.ts";
 import compression from "compression";
 import express from "express";
-import { generatePreroll } from "./streaming/preroll.ts";
 import { initializeUserProfiles } from "./config/userProfiles.ts";
 import { installHealthBridge } from "./routes/config/channels/healthBridge.ts";
 import { loadProviderLineups } from "./config/providerLineups.ts";
@@ -675,15 +675,17 @@ function startBackgroundServices(): void {
 }
 
 /* BootServicesDeps is the boot's tail as steps: arming the background services, building the Express application, binding its listener, attaching the CDP
- * upgrade handler, starting HDHomeRun emulation, and the shutdown read that decides whether the boot goes on. It is injected as a default parameter, so a test
- * substitutes recording stubs at this boundary with no loader mock, while production runs defaultBootServicesDeps, built from the real functions. The CDP attach
- * is a step of its own so a test records its place in the order without reaching the CDP module's process-wide upgrade server. The members carry explicit
- * function types, so the exported interface states each step's contract without naming a private function's type.
+ * upgrade handler, asking for the learned channels' fitted preroll variants, starting HDHomeRun emulation, and the shutdown read that decides whether the boot
+ * goes on. It is injected as a default parameter, so a test substitutes recording stubs at this boundary with no loader mock, while production runs
+ * defaultBootServicesDeps, built from the real functions. The CDP attach is a step of its own so a test records its place in the order without reaching the CDP
+ * module's process-wide upgrade server. The members carry explicit function types, so the exported interface states each step's contract without naming a
+ * private function's type.
  */
 export interface BootServicesDeps {
 
   readonly attachCdpUpgradeHandler: (server: Server) => void;
   readonly buildApp: () => Express;
+  readonly ensureLearnedPrerollVariants: () => Promise<void>;
   readonly isGracefulShutdown: () => boolean;
   readonly listenMainServer: (app: Express) => Promise<Server>;
   readonly startBackgroundServices: () => void;
@@ -694,6 +696,7 @@ export const defaultBootServicesDeps: BootServicesDeps = {
 
   attachCdpUpgradeHandler,
   buildApp,
+  ensureLearnedPrerollVariants,
   isGracefulShutdown,
   listenMainServer,
   startBackgroundServices,
@@ -716,9 +719,10 @@ export const defaultBootServicesDeps: BootServicesDeps = {
  * returns at once when shutdown has begun, so a boot whose preroll finishes inside that wait reaches the first check, which stops it before the stack is armed, and a
  * boot whose preroll outlasts the wait is ended by the exit. The build is synchronous and a bind on an address crosses no event-loop turn, so between arming the stack
  * and starting HDHomeRun the one await a signal can land in is a hostname host's lookup during the bind: shutdown reads the listener only after its own awaits, so the
- * bind completes and shutdown closes the listener, and the check after the bind stops the boot before HDHomeRun starts. A signal during the HDHomeRun start lets
- * shutdown's stop run before the start finishes binding, and the sockets it binds last until the exit. A signal after the boot finished meets no check and shutdown
- * tears everything down; a repeated signal is absorbed by the handler's own guard; and a process restart discards the state, so the next boot starts with it unset.
+ * bind completes and shutdown closes the listener, and the check after the bind stops the boot before the learned-size preroll ask and HDHomeRun's start. A
+ * signal during the HDHomeRun start lets shutdown's stop run before the start finishes binding, and the sockets it binds last until the exit. A signal after the
+ * boot finished meets no check and shutdown tears everything down; a repeated signal is absorbed by the handler's own guard; and a process restart discards the
+ * state, so the next boot starts with it unset.
  * @param deps - The boot's steps, whose shutdown reader the check calls.
  * @returns True when shutdown has begun, so the caller arms nothing further.
  */
@@ -736,11 +740,12 @@ function shutdownBegan(deps: BootServicesDeps): boolean {
 
 /**
  * Arms what the server runs for the life of the process, in order: the background services, the Express application and its listener, the CDP upgrade handler,
- * and HDHomeRun emulation. The signal handlers are installed well before the boot reaches this point, so a signal can run shutdown against a background stack, a
- * listener and an HDHomeRun surface that do not exist yet, and a boot that armed them afterwards would leave them running in a process that is shutting down. The
- * boot therefore reads the shutdown state before it arms the stack, and again after the bind, the await a later arming step follows, and arms nothing once
- * shutdown has begun. The check after the bind decides only where that await yields to the event loop - a hostname host's lookup - and elsewhere the first check
- * decides. The limit is an await already in flight when the signal lands: it completes, and the process exit at the end of shutdown ends whatever it started.
+ * the ask for the learned channels' fitted preroll variants, and HDHomeRun emulation. The signal handlers are installed well before the boot reaches this point,
+ * so a signal can run shutdown against a background stack, a listener and an HDHomeRun surface that do not exist yet, and a boot that armed them afterwards would
+ * leave them running in a process that is shutting down. The boot therefore reads the shutdown state before it arms the stack, and again after the bind, the await
+ * a later arming step follows, and arms nothing once shutdown has begun. The check after the bind decides only where that await yields to the event loop - a
+ * hostname host's lookup - and elsewhere the first check decides. The limit is an await already in flight when the signal lands: it completes, and the process
+ * exit at the end of shutdown ends whatever it started.
  * @param deps - The boot's steps: the real ones in production, and recording stubs in a test.
  * @returns A promise that resolves once the boot's tail completes or stops for a shutdown, and rejects when the build or the bind fails.
  */
@@ -778,6 +783,12 @@ export async function startBootServices(deps: BootServicesDeps = defaultBootServ
     return;
   }
 
+  /* Ask for every learned channel's fitted preroll variants once the server is up. The asks encode in the background through the preroll scheduler, which holds
+   * each encode until the capture streams have settled, so the boot never waits on them and restart time never grows with the set of learned channels. The ask
+   * follows the shutdown check above, so a boot that shutdown has overtaken queues no encode into a process about to exit.
+   */
+  void deps.ensureLearnedPrerollVariants();
+
   // Start HDHomeRun emulation server if enabled. This runs independently of the main server and handles EADDRINUSE gracefully without affecting PrismCast's
   // primary functionality.
   await deps.startHdhrServer();
@@ -785,7 +796,8 @@ export async function startBootServices(deps: BootServicesDeps = defaultBootServ
 
 /**
  * Initializes the server and starts it: we validate configuration, clean up stale Chrome processes and warm up the browser instance, then hand the rest of the
- * boot to startBootServices, which arms the background services, builds the Express application and binds its listener, and starts HDHomeRun emulation.
+ * boot to startBootServices, which arms the background services, builds the Express application and binds its listener, asks for the learned channels' fitted
+ * preroll variants, and starts HDHomeRun emulation.
  * @param parsedArgs - Parsed command-line arguments containing flags and override values.
  */
 export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
@@ -971,7 +983,8 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // launch left it.
   await syncWindowVisibility();
 
-  // The boot's tail arms what runs for the life of the process: the background services, the HTTP server and HDHomeRun emulation.
+  // The boot's tail arms what runs for the life of the process - the background services, the HTTP server and HDHomeRun emulation - and asks for the learned
+  // channels' fitted preroll variants.
   await startBootServices();
 }
 

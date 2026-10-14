@@ -14,8 +14,8 @@
  * preroll ended. The box builders are file-local copies per the convention that each mp4Parser/fmp4Segmenter test file defines its own minimal builders rather
  * than sharing one.
  */
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { ensurePrerollVariant, getPrerollTotalDurationSec } from "./preroll.ts";
+import { afterEach, before, beforeEach, describe, mock, test } from "node:test";
+import { ensurePrerollVariant, getPrerollTotalDurationSec, isPrerollReady } from "./preroll.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "./preroll.helpers.ts";
 import { registerStream, unregisterStream } from "./registry.ts";
 import { PassThrough } from "node:stream";
@@ -357,7 +357,19 @@ describe("fMP4 segmenter per-track offset application", () => {
 
 describe("fMP4 segmenter shared reference position", () => {
 
+  // The variant the preroll row carries, at a surface other than the preset's, and the fragment durations it is readied from.
+  const PREROLL_VARIANT: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
+  const PREROLL_FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2 ];
+
   let streamId: number;
+
+  // The variant is readied before any row registers its stream, because the preroll scheduler holds every encode while a capture stream younger than its settle
+  // period is registered, and each row's stream is registered fresh.
+  before(async () => {
+
+    assert.equal(await ensurePrerollVariant(PREROLL_VARIANT, makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(PREROLL_FRAGMENT_DURATIONS) })), true,
+      "the preroll row's variant is ready");
+  });
 
   beforeEach(() => {
 
@@ -430,18 +442,17 @@ describe("fMP4 segmenter shared reference position", () => {
 
   test("anchors every track to the end of the preroll variant it carries, offsetting each by the variant's total in its timescale less its own tfdt", async () => {
 
-    /* The variant is readied on the synthetic encoder at a surface other than the preset's, from fragments whose durations the row declares, and the segmenter
+    /* The variant is readied on the synthetic encoder at a surface other than the preset's, from fragments whose durations the describe declares, and the segmenter
      * carries it behind the preroll's segments the way a fresh stream's capture segmenter does. Each track's offset is the variant's total duration in the track's
      * timescale minus the track's first tfdt, so the first real segment's tfdts read the original plus that offset: real content continues from where the preroll
      * ended rather than from zero.
      */
-    const prerollVariant: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
-    const fragmentDurations = [ 2, 2, 1.5, 2 ];
+    const prerollVariant = PREROLL_VARIANT;
+    const fragmentDurations = PREROLL_FRAGMENT_DURATIONS;
     const totalSec = 7.5;
 
     assert.notDeepEqual(prerollVariant, presetVariantKey("h264"), "precondition: the carried variant is not the preset's");
-    assert.equal(await ensurePrerollVariant(prerollVariant, makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(fragmentDurations) })), true,
-      "precondition: the variant is ready");
+    assert.equal(isPrerollReady(prerollVariant), true, "precondition: the variant is ready");
     assert.equal(getPrerollTotalDurationSec(prerollVariant), totalSec, "precondition: and its stored durations sum to the declared fragments' total");
 
     const onError = mock.fn();

@@ -40,6 +40,7 @@ import { HTTP_LOG_LEVELS } from "./types/index.ts";
 import assert from "node:assert/strict";
 import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
 import { createServer } from "node:http";
+import { ensureLearnedPrerollVariants } from "./streaming/preroll.ts";
 import express from "express";
 import { initDebugFilter } from "./utils/debugFilter.ts";
 import { join } from "node:path";
@@ -168,12 +169,14 @@ describe("startBootServices", () => {
   /**
    * Builds a row's recording steps over the browser module's own shutdown reader. The step a row names sets the graceful-shutdown state, or fails, before it
    * returns, which is how a signal or a failure lands during that step. Only the bind can meet a signal, because the build is synchronous.
-   * @param options - Which step sets the shutdown state, and which step fails.
+   * @param options - Which step sets the shutdown state, which step fails, and whether the learned-size ask ever settles.
+   * @param options.holdLearned - Whether the learned-size ask's promise never settles, as an ask whose encodes are still waiting on the scheduler does.
    * @param options.rejectAt - The step that fails with the boot's failure in place of returning.
    * @param options.shutdownAt - The step that sets the graceful-shutdown state before it returns.
    * @returns The row's boot.
    */
-  function recordBoot({ rejectAt, shutdownAt }: { rejectAt?: "build" | "listen"; shutdownAt?: "listen" } = {}): RecordedBoot {
+  function recordBoot({ holdLearned = false, rejectAt, shutdownAt }: { holdLearned?: boolean; rejectAt?: "build" | "listen"; shutdownAt?: "listen" } = {}):
+  RecordedBoot {
 
     const app = express();
     const failure = new Error("The startup step failed.");
@@ -205,6 +208,15 @@ describe("startBootServices", () => {
         settleStep("build");
 
         return app;
+      },
+      ensureLearnedPrerollVariants: async (): Promise<void> => {
+
+        steps.push({ name: "learned", received: null });
+
+        if(holdLearned) {
+
+          await Promise.withResolvers<null>().promise;
+        }
       },
       isGracefulShutdown,
       listenMainServer: async (built: Express): Promise<Server> => {
@@ -245,7 +257,7 @@ describe("startBootServices", () => {
 
     await startBootServices(boot.deps);
 
-    assert.deepEqual(stepNames(boot), [ "background", "build", "listen", "attach", "hdhr" ], "every step ran once, in order");
+    assert.deepEqual(stepNames(boot), [ "background", "build", "listen", "attach", "learned", "hdhr" ], "every step ran once, in order");
     assert.equal(boot.steps.find((step) => step.name === "listen")?.received, boot.app, "the listen received the app the build returned");
     assert.equal(boot.steps.find((step) => step.name === "attach")?.received, boot.httpServer, "the attach received the server the listen returned");
     assert.equal(skipLines(info.mock.calls), 0, "the skip line never logged");
@@ -264,14 +276,14 @@ describe("startBootServices", () => {
     assert.equal(skipLines(info.mock.calls), 1, "the skip line logged once");
   });
 
-  test("a shutdown that begins during the bind stops the boot before HDHomeRun starts", async (t) => {
+  test("a shutdown that begins during the bind stops the boot before the learned-size preroll ask and HDHomeRun's start", async (t) => {
 
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const boot = recordBoot({ shutdownAt: "listen" });
 
     await startBootServices(boot.deps);
 
-    assert.deepEqual(stepNames(boot), [ "background", "build", "listen", "attach" ], "every step but HDHomeRun ran");
+    assert.deepEqual(stepNames(boot), [ "background", "build", "listen", "attach" ], "every step but the learned-size ask and HDHomeRun ran");
     assert.equal(skipLines(info.mock.calls), 1, "the skip line logged once");
   });
 
@@ -283,7 +295,7 @@ describe("startBootServices", () => {
 
     await assert.rejects(startBootServices(boot.deps), (error: unknown): boolean => error === boot.failure, "the boot's tail rejected with the build's error");
 
-    assert.deepEqual(stepNames(boot), [ "background", "build" ], "neither the listen, the attach nor HDHomeRun ran");
+    assert.deepEqual(stepNames(boot), [ "background", "build" ], "neither the listen, the attach, the learned-size ask nor HDHomeRun ran");
   });
 
   test("a bind that rejects rejects the boot's tail with its error, and nothing after the bind runs", async (t) => {
@@ -294,13 +306,26 @@ describe("startBootServices", () => {
 
     await assert.rejects(startBootServices(boot.deps), (error: unknown): boolean => error === boot.failure, "the boot's tail rejected with the bind's error");
 
-    assert.deepEqual(stepNames(boot), [ "background", "build", "listen" ], "neither the attach nor HDHomeRun ran");
+    assert.deepEqual(stepNames(boot), [ "background", "build", "listen" ], "neither the attach, the learned-size ask nor HDHomeRun ran");
   });
 
-  test("the default steps' shutdown reader, CDP attach and HDHomeRun start are the functions their own modules export", () => {
+  test("the boot's tail does not wait on the learned-size preroll ask, so HDHomeRun starts while the ask's encodes are still pending", async (t) => {
+
+    // The ask's promise never settles, so a boot that awaited it would never reach HDHomeRun and the row would time out rather than pass.
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const boot = recordBoot({ holdLearned: true });
+
+    await startBootServices(boot.deps);
+
+    assert.deepEqual(stepNames(boot), [ "background", "build", "listen", "attach", "learned", "hdhr" ], "every step ran, HDHomeRun after the pending ask");
+    assert.equal(skipLines(info.mock.calls), 0, "the skip line never logged");
+  });
+
+  test("the default steps' shutdown reader, CDP attach, learned-size ask and HDHomeRun start are the functions their own modules export", () => {
 
     assert.equal(defaultBootServicesDeps.isGracefulShutdown, isGracefulShutdown, "the shutdown check reads the browser module's own state");
     assert.equal(defaultBootServicesDeps.attachCdpUpgradeHandler, attachCdpUpgradeHandler, "the attach is the CDP module's own");
+    assert.equal(defaultBootServicesDeps.ensureLearnedPrerollVariants, ensureLearnedPrerollVariants, "the learned-size ask is the preroll module's own");
     assert.equal(defaultBootServicesDeps.startHdhrServer, startHdhrServer, "the HDHomeRun start is the HDHomeRun module's own");
   });
 

@@ -1,11 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * preroll.populated.test.ts: Unit tests for preroll generation, the variant scheduler, the variant chooser, the preroll settings handler and its registration,
- * and the populated-variant paths in preroll.ts. generatePreroll and ensurePrerollVariant take their encoder as a port, so each row hands them an encoder from
- * preroll.helpers.ts and drives the real resolve, split and store path with no FFmpeg binary. The synthetic encoder answers each encode at once: the boot's
- * no-binary skip, the failed and incomplete encodes that degrade to no variant, and a complete encode whose variant every populated reader, the progressive
- * playlist and the routes then answer from. The gated encoder holds each encode until the row releases it, which is what lets a row read the scheduler's sharing
- * of one encode, its concurrency cap, its priority order, and the asks the settings handler makes.
+ * preroll.populated.test.ts: Unit tests for preroll generation, the variant scheduler and its settle gate, the variant chooser, the learned-size asks, the
+ * preroll settings handler and its registration, and the populated-variant paths in preroll.ts. generatePreroll, ensurePrerollVariant and
+ * ensureLearnedPrerollVariants take their encoder as a port, so each row hands them an encoder from preroll.helpers.ts and drives the real resolve, split and
+ * store path with no FFmpeg binary. The synthetic encoder answers each encode at once: the boot's no-binary skip, the failed and incomplete encodes that degrade
+ * to no variant, and a complete encode whose variant every populated reader, the progressive playlist and the routes then answer from. The gated encoder holds
+ * each encode until the row releases it, which is what lets a row read the scheduler's sharing of one encode, its concurrency cap, its priority order, its settle
+ * gate, and the asks the settings handler makes. The settle-gate rows put the scheduler on a test clock and register capture streams whose start instants and
+ * statuses they set, so the settle period and the settle timer run on that clock's advance.
  *
  * The variant cache and the scheduler's state live for the process and have no reset, so the rows run in order: every degradation of the boot's variant first,
  * while the cache is still empty, then the complete boot encode, then the rows that generate other variants. Each of those uses surfaces no other row uses and
@@ -14,25 +16,43 @@
  * preroll.test.ts, which needs the cache empty for the whole file, and the boot's side-by-side encode of the preset's baseline and HEVC variants stays in
  * preroll.boot.test.ts, whose own process starts with neither variant ready.
  */
+import type { GatedPrerollEncoder, GatedPrerollRun } from "./preroll.helpers.ts";
 import { LOG, formatResolution } from "../utils/index.ts";
-import { SYNTHETIC_FFMPEG_PATH, makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey,
-  syntheticInitSegment } from "./preroll.helpers.ts";
-import { buildPrerollEntries, buildPrerollInitUri, choosePrerollVariant, computeProgressiveReveal, createPrerollSettingsHandler, ensurePrerollVariant,
-  generatePreroll, generatePrerollPlaylist, getPrerollMaxDuration, getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec,
-  hasAnyPrerollVariant, isPrerollReady, prerollKeyFor, setupPrerollRoutes } from "./preroll.ts";
+import { SYNTHETIC_FFMPEG_PATH, makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey, syntheticInitSegment,
+  usePrerollSchedulerOnClock } from "./preroll.helpers.ts";
+import { buildPrerollEntries, buildPrerollInitUri, choosePrerollVariant, computeProgressiveReveal, createPrerollSettingsHandler, drainPrerollEncodes,
+  ensureLearnedPrerollVariants, ensurePrerollVariant, generatePreroll, generatePrerollPlaylist, getPrerollMaxDuration, getPrerollSegmentCount,
+  getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant, isPrerollReady, prerollKeyFor, prerollKeysForSurface,
+  setupPrerollRoutes } from "./preroll.ts";
+import { closePuppeteerStreamWssOnIdle, flushMicrotasks } from "../testing.helpers.ts";
+import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, emitStreamRemoved, getStreamStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
+import { listDeliveredSizeChannels, recordDeliveredSize } from "../config/health.ts";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
+import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
+import { registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
+import type { Config } from "../types/index.ts";
 import type { Express } from "express";
 import type { PrerollVariantKey } from "./preroll.ts";
+import type { StreamHealthStatus } from "./statusEmitter.ts";
+import type { StreamRegistryEntry } from "./registry.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { flushMicrotasks } from "../testing.helpers.ts";
 import { getEffectiveCaptureCodec } from "./codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { hasConfigChangeHandler } from "../config/reactivity.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
+import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import { resolveChannelAuthDomain } from "../config/services.ts";
 import { setGpuCapabilities } from "../browser/display.ts";
+import { setGracefulShutdown } from "../browser/index.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
+import { terminateStream } from "./lifecycle.ts";
+import { useHealthStoreOnClock } from "../config/health.helpers.ts";
+
+// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
+closePuppeteerStreamWssOnIdle();
 
 // The reference instant the playlist rows count from, so the reveal reads as an offset from the preroll's start.
 const BASE_TIME_MS = 1700000000000;
@@ -45,6 +65,9 @@ const FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2, 2, 2 ];
 
 // The scheduler's encode cap, mirrored from preroll.ts so the scheduler rows fill exactly the slots the module allows.
 const PREROLL_ENCODE_CONCURRENCY = 2;
+
+// The scheduler's settle period, mirrored from preroll.ts so the settle-gate rows advance their clock to exactly the instant a capture stream settles.
+const PREROLL_SETTLE_MS = 120000;
 
 /**
  * Returns the configured preset's surface spelled "WxH" through formatResolution, so a row reads the variant's id and URLs against the surface the boot encodes at
@@ -70,6 +93,108 @@ function fragmentBytes(output: Buffer, index: number): Buffer {
   const fragmentLength = (output.length - initLength) / FRAGMENT_DURATIONS.length;
 
   return output.subarray(initLength + (index * fragmentLength), initLength + ((index + 1) * fragmentLength));
+}
+
+/**
+ * Returns the keys of the encodes a gated encoder has started, in the order they started.
+ * @param encoder - The gated encoder.
+ * @returns The started encodes' keys.
+ */
+function startedKeys(encoder: GatedPrerollEncoder): PrerollVariantKey[] {
+
+  return encoder.runs.map((run: GatedPrerollRun): PrerollVariantKey => run.key);
+}
+
+/**
+ * Returns the baseline key a settle-gate row asks for, at a surface no other row uses: a width of 360 and the row's own height.
+ * @param height - The height that keeps this row's key apart from every other row's.
+ * @returns The key.
+ */
+function gateKey(height: number): PrerollVariantKey {
+
+  return { codec: "h264", height, width: 360 };
+}
+
+/**
+ * Registers a capture stream for a settle-gate row: a registry entry carrying the pending capture identity a stream is born with and the given start instant,
+ * and, when a health is given, the status the monitor would have emitted for it.
+ * @param options - When the stream started, and the health its status reads.
+ * @param options.health - The health the stream's status reads, or none for a stream whose setup has not completed and so has no status.
+ * @param options.startTime - The stream's start instant on the row's clock.
+ * @returns The registered entry.
+ */
+function registerCapture({ health, startTime }: { health?: StreamHealthStatus; startTime: number }): StreamRegistryEntry {
+
+  const entry = makeRegistryEntry({ startTime });
+
+  registerStream(entry);
+
+  if(health) {
+
+    setHealth({ entry, health });
+  }
+
+  return entry;
+}
+
+/**
+ * Sets the health a stream's status reads, adding the status the setup's completion adds when the stream has none yet.
+ * @param options - The stream and the health its status reads.
+ * @param options.entry - The stream's registry entry.
+ * @param options.health - The health the status reads.
+ */
+function setHealth({ entry, health }: { entry: StreamRegistryEntry; health: StreamHealthStatus }): void {
+
+  if(!getStreamStatus(entry.id)) {
+
+    emitStreamAdded(createInitialStreamStatus({ channelName: null, numericStreamId: entry.id, serviceName: "Settle Test", startTime: entry.startTime,
+      url: entry.url }));
+  }
+
+  const status = getStreamStatus(entry.id);
+
+  assert.ok(status, "precondition: the stream has a status to change");
+  emitStreamHealthChanged({ ...status, health });
+}
+
+/**
+ * Removes a stream a row registered from the registry and the status map, as termination does, without the drain termination runs.
+ * @param entry - The stream's registry entry.
+ */
+function removeStream(entry: StreamRegistryEntry): void {
+
+  unregisterStream(entry.id);
+  emitStreamRemoved(entry.id);
+}
+
+/**
+ * Establishes the health store on a test clock for a row that records learned sizes, and answers the disposal that also clears them. The store's records live for
+ * the process, and the settings handler asks for every learned channel's fitted variant, so a record a row left behind would add an ask to every later handler
+ * row. The disposal reloads the store from a fresh, empty data directory before tearing it down, which clears the records.
+ * @returns The disposal.
+ */
+async function useLearnedSizeStore(): Promise<() => Promise<void>> {
+
+  const dispose = await useHealthStoreOnClock(new TestClock(BASE_TIME_MS));
+
+  return async (): Promise<void> => {
+
+    await dispose();
+
+    const disposeEmpty = await useHealthStoreOnClock(new TestClock(BASE_TIME_MS));
+
+    await disposeEmpty();
+  };
+}
+
+/**
+ * Returns a candidate configuration for a settings-handler row: the running configuration with the given streaming members in place of its own.
+ * @param streaming - The streaming members the save changes.
+ * @returns The candidate.
+ */
+function candidateWith(streaming: Partial<Config["streaming"]>): Config {
+
+  return { ...CONFIG, streaming: { ...CONFIG.streaming, ...streaming } };
 }
 
 /**
@@ -422,7 +547,99 @@ describe("the variant scheduler and the chooser", () => {
     }
   });
 
-  test("the settings handler asks for nothing when a save touches neither the preset nor the codec allowlist", async () => {
+  test("a preset save asks for a learned channel's fitted variant beside the candidate preset's, the fit capped by the candidate's preset", async (t) => {
+
+    /* nbc has learned 1500x844, which the running configuration's 720p-class preset caps to the preset itself, so only the candidate's 4K preset makes it a fitted
+     * surface. The candidate preset's baseline variant is one no earlier row readied, so each ask runs an encode the gated encoder records. The row fails the 4K
+     * encode rather than completing it, so the variant stays unready for the rows after it that read the 4K preset's variant as not yet encoded.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const disposeHealth = await useLearnedSizeStore();
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const handler = createPrerollSettingsHandler(encoder);
+    const next = candidateWith({ captureAtPreset: false, captureCodecs: ["h264"], qualityPreset: "4k" });
+    const fitted = prerollKeyFor({ height: 844, width: 1500 }, "h264");
+    const preset = prerollKeyFor({ height: 2160, width: 3840 }, "h264");
+
+    try {
+
+      recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), { height: 844, width: 1500 });
+
+      assert.ok((getPresetViewport(CONFIG).width < 1500) && (getPresetViewport(CONFIG).height < 844), "precondition: the running preset caps 1500x844 to itself");
+      assert.equal(isPrerollReady(preset), false, "precondition: the candidate preset's baseline variant is not ready");
+
+      const rejections = await handler([{ current: "4k", path: "streaming.qualityPreset", previous: CONFIG.streaming.qualityPreset }], next);
+
+      await flushMicrotasks();
+
+      assert.deepEqual(rejections, [], "the handler refuses nothing");
+      assert.deepEqual(startedKeys(encoder).toSorted((a, b) => a.width - b.width), [ fitted, preset ],
+        "the save asked for the learned channel's variant at its fit beneath the candidate's preset, beside that preset's own");
+
+      encoder.runs.find((run) => run.key.width === preset.width)?.release(new Error("The row fails this encode."));
+      encoder.releaseAll();
+      await flushMicrotasks();
+
+      assert.equal(isPrerollReady(fitted), true, "the fitted variant completed");
+      assert.equal(isPrerollReady(preset), false, "and the failed 4K encode stored nothing");
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments[1]), ["h264/3840x2160"], "the one warning is the failed 4K encode's");
+    } finally {
+
+      encoder.releaseAll();
+      await disposeHealth();
+    }
+  });
+
+  test("a preset save beside a settled capture starts the candidate preset's variant first, and a learned channel's fitted variant waits behind it", async (t) => {
+
+    /* A settled capture stream holds the scheduler to one encode at a time, so the order the save's asks reach the scheduler decides which encode takes the slot.
+     * cbs has learned 1700x956, which only the candidate's 4K preset leaves fitted. The 4K baseline variant is one no earlier row readied, and the row fails that
+     * encode, as the row before it does, so the rows after it still find the 4K variant unready.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const disposeHealth = await useLearnedSizeStore();
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const handler = createPrerollSettingsHandler(encoder);
+    const next = candidateWith({ captureAtPreset: false, captureCodecs: ["h264"], qualityPreset: "4k" });
+    const fitted = prerollKeyFor({ height: 956, width: 1700 }, "h264");
+    const preset = prerollKeyFor({ height: 2160, width: 3840 }, "h264");
+    const entry = registerCapture({ health: "healthy", startTime: clock.now() - PREROLL_SETTLE_MS });
+
+    try {
+
+      recordDeliveredSize("cbs", resolveChannelAuthDomain("cbs"), { height: 956, width: 1700 });
+
+      assert.equal(isPrerollReady(preset), false, "precondition: the candidate preset's baseline variant is not ready");
+      assert.equal(isPrerollReady(fitted), false, "precondition: and neither is the learned channel's fitted variant");
+
+      await handler([{ current: "4k", path: "streaming.qualityPreset", previous: CONFIG.streaming.qualityPreset }], next);
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [preset], "the candidate preset's variant takes the one slot, and the fitted variant waits behind it");
+
+      encoder.runs[0]?.release(new Error("The row fails this encode."));
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [ preset, fitted ], "the freed slot goes to the fitted variant");
+
+      encoder.releaseAll();
+      await flushMicrotasks();
+
+      assert.equal(isPrerollReady(fitted), true, "the fitted variant completed");
+      assert.equal(isPrerollReady(preset), false, "and the failed 4K encode stored nothing");
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments[1]), ["h264/3840x2160"], "the one warning is the failed 4K encode's");
+    } finally {
+
+      encoder.releaseAll();
+      removeStream(entry);
+      restore();
+      await disposeHealth();
+    }
+  });
+
+  test("the settings handler asks for nothing when a save touches none of the preset, the codec allowlist or the capture-at-preset setting", async () => {
 
     /* The candidate names the 4K preset, whose baseline variant no earlier row readied, so a handler that asked for the candidate's variants on any save would run
      * an encode the gated encoder records. The row runs ahead of the row that saves the preset, which readies that variant.
@@ -649,4 +866,539 @@ describe("the variant scheduler and the chooser", () => {
       assert.equal(missing.send.mock.calls[0]?.arguments[0], "Preroll not available.", "with the no-variant body");
     }
   });
+});
+
+describe("the settle gate", () => {
+
+  test("an ask waits while a capture stream is younger than the settle period, and starts the instant it settles once its status reads healthy", async () => {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const entry = registerCapture({ startTime: clock.now() });
+
+    try {
+
+      const asked = ensurePrerollVariant(gateKey(201), encoder);
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "the ask waits behind a capture stream that has just registered");
+
+      clock.advance(PREROLL_SETTLE_MS / 2);
+      setHealth({ entry, health: "healthy" });
+      clock.advance((PREROLL_SETTLE_MS / 2) - 1);
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "and still waits a millisecond short of the settle period, with its status healthy");
+
+      clock.advance(1);
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [gateKey(201)], "the settle timer starts it the instant the stream settles");
+
+      encoder.releaseAll();
+
+      assert.equal(await asked, true, "and the ask resolves ready");
+    } finally {
+
+      encoder.releaseAll();
+      removeStream(entry);
+      restore();
+    }
+  });
+
+  test("a capture stream past the settle period with no status holds an ask, and the settle timer looks again one settle period on", async () => {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const entry = registerCapture({ startTime: clock.now() - PREROLL_SETTLE_MS });
+
+    try {
+
+      const asked = ensurePrerollVariant(gateKey(202), encoder);
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "a stream with no status has not settled, whatever its age");
+
+      setHealth({ entry, health: "healthy" });
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "a status arriving is no event the scheduler hears, so the ask waits for the timer");
+
+      clock.advance(PREROLL_SETTLE_MS - 1);
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "and the timer does not look again before one settle period has passed");
+
+      clock.advance(1);
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [gateKey(202)], "the timer one settle period after the deferral finds the stream settled and starts the ask");
+
+      encoder.releaseAll();
+
+      assert.equal(await asked, true, "and the ask resolves ready");
+    } finally {
+
+      encoder.releaseAll();
+      removeStream(entry);
+      restore();
+    }
+  });
+
+  test("a capture stream past the settle period whose status is not healthy holds an ask, and the timer looks again each settle period until it is", async () => {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const entry = registerCapture({ health: "recovering", startTime: clock.now() - PREROLL_SETTLE_MS });
+
+    try {
+
+      const asked = ensurePrerollVariant(gateKey(203), encoder);
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "a recovering stream has not settled");
+
+      clock.advance(PREROLL_SETTLE_MS);
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "the timer finds it still recovering, so the ask still waits");
+
+      setHealth({ entry, health: "healthy" });
+      clock.advance(PREROLL_SETTLE_MS - 1);
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "the re-armed timer does not look again before one settle period has passed");
+
+      clock.advance(1);
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [gateKey(203)], "the re-armed timer finds it healthy and starts the ask");
+
+      encoder.releaseAll();
+
+      assert.equal(await asked, true, "and the ask resolves ready");
+    } finally {
+
+      encoder.releaseAll();
+      removeStream(entry);
+      restore();
+    }
+  });
+
+  test("a native stream never holds the scheduler back, so asks start at once and at the full cap beside one that has just registered", async () => {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const entry = makeRegistryEntry({ identity: makeNativeIdentity(), startTime: clock.now() });
+
+    registerStream(entry);
+
+    try {
+
+      const asks = [ ensurePrerollVariant(gateKey(204), encoder), ensurePrerollVariant(gateKey(205), encoder) ];
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.inFlight, PREROLL_ENCODE_CONCURRENCY, "every ask started at once, the native stream young and with no status");
+
+      encoder.releaseAll();
+
+      assert.deepEqual(await Promise.all(asks), [ true, true ], "and every ask resolves ready");
+    } finally {
+
+      encoder.releaseAll();
+      removeStream(entry);
+      restore();
+    }
+  });
+
+  test("capture streams settling at different instants hold an ask until the last one settles, the timer re-armed after each earlier one", async () => {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const first = registerCapture({ health: "healthy", startTime: clock.now() });
+    const stagger = PREROLL_SETTLE_MS / 4;
+
+    clock.advance(stagger);
+
+    const second = registerCapture({ health: "healthy", startTime: clock.now() });
+
+    try {
+
+      const asked = ensurePrerollVariant(gateKey(206), encoder);
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "the ask waits behind the young streams");
+
+      clock.advance(PREROLL_SETTLE_MS - stagger);
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "the first stream's settle instant finds the second still young, so the ask waits");
+
+      clock.advance(stagger - 1);
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "and still waits a millisecond short of the second stream's settle instant");
+
+      clock.advance(1);
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [gateKey(206)], "the timer re-armed for the second stream's settle instant starts the ask");
+
+      encoder.releaseAll();
+
+      assert.equal(await asked, true, "and the ask resolves ready");
+    } finally {
+
+      encoder.releaseAll();
+      removeStream(first);
+      removeStream(second);
+      restore();
+    }
+  });
+
+  test("asks run one at a time beside a settled capture stream, and at the full cap with no stream registered", async () => {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const beside = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const alone = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const entry = registerCapture({ health: "healthy", startTime: clock.now() - PREROLL_SETTLE_MS });
+
+    try {
+
+      const besideAsks = [ ensurePrerollVariant(gateKey(207), beside), ensurePrerollVariant(gateKey(208), beside) ];
+
+      await flushMicrotasks();
+
+      assert.equal(beside.inFlight, 1, "one encode runs beside the settled stream");
+
+      beside.runs[0]?.release();
+      await flushMicrotasks();
+
+      assert.equal(beside.runs.length, 2, "the freed slot starts the queued ask");
+
+      beside.releaseAll();
+
+      assert.deepEqual(await Promise.all(besideAsks), [ true, true ], "every ask resolves ready");
+      assert.equal(beside.peakInFlight, 1, "and never two at once beside the stream");
+
+      removeStream(entry);
+
+      const aloneAsks = [ ensurePrerollVariant(gateKey(209), alone), ensurePrerollVariant(gateKey(210), alone) ];
+
+      await flushMicrotasks();
+
+      assert.equal(alone.inFlight, PREROLL_ENCODE_CONCURRENCY, "with no stream registered, the asks start at once");
+
+      alone.releaseAll();
+
+      assert.deepEqual(await Promise.all(aloneAsks), [ true, true ], "and every ask resolves ready");
+    } finally {
+
+      beside.releaseAll();
+      alone.releaseAll();
+      removeStream(entry);
+      restore();
+    }
+  });
+
+  test("a capture stream registering mid-encode cancels nothing: the running encode's variant is stored while an ask queued after it stays held", async () => {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    let entry: StreamRegistryEntry | undefined;
+
+    try {
+
+      const running = ensurePrerollVariant(gateKey(214), encoder);
+
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [gateKey(214)], "precondition: with no stream registered the encode starts at once");
+
+      entry = registerCapture({ startTime: clock.now() });
+
+      const held = ensurePrerollVariant(gateKey(215), encoder);
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 1, "the ask made beside the young stream is held");
+
+      encoder.runs[0]?.release();
+
+      assert.equal(await running, true, "the running encode completes");
+      assert.equal(isPrerollReady(gateKey(214)), true, "and its variant is stored and ready");
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 1, "while the queued ask stays held behind the young stream");
+
+      removeStream(entry);
+      drainPrerollEncodes();
+      encoder.releaseAll();
+
+      assert.equal(await held, true, "and the held ask resolves ready once the stream has gone");
+    } finally {
+
+      encoder.releaseAll();
+
+      if(entry) {
+
+        removeStream(entry);
+      }
+
+      restore();
+    }
+  });
+
+  test("drainPrerollEncodes starts an ask the gate held once the capture stream holding it has left the registry", async () => {
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const entry = registerCapture({ startTime: clock.now() });
+
+    try {
+
+      const asked = ensurePrerollVariant(gateKey(211), encoder);
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "precondition: the ask waits behind the young stream");
+
+      removeStream(entry);
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "the stream's removal alone reaches no drain, so the ask still waits");
+
+      drainPrerollEncodes();
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [gateKey(211)], "the drain finds no capture stream and starts the ask");
+
+      encoder.releaseAll();
+
+      assert.equal(await asked, true, "and the ask resolves ready");
+    } finally {
+
+      encoder.releaseAll();
+      removeStream(entry);
+      restore();
+    }
+  });
+
+  test("terminating the young capture stream that held an ask starts it, so the termination path reaches the drain", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* The termination summary is not what this row reads. */ });
+
+    const clock = new TestClock(BASE_TIME_MS);
+    const restore = usePrerollSchedulerOnClock(clock);
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    const entry = registerCapture({ health: "healthy", startTime: clock.now() });
+
+    try {
+
+      const asked = ensurePrerollVariant(gateKey(213), encoder);
+
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "precondition: the ask waits behind the young stream");
+
+      terminateStream(entry.id, entry.info.storeKey, "settle gate test");
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [gateKey(213)], "the termination left no capture stream and started the ask at once");
+
+      encoder.releaseAll();
+
+      assert.equal(await asked, true, "and the ask resolves ready");
+    } finally {
+
+      encoder.releaseAll();
+      removeStream(entry);
+      restore();
+    }
+  });
+
+  test("once graceful shutdown has begun the drain starts nothing, and the ask starts when the drain runs after shutdown is cleared", async () => {
+
+    const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+    let asked: Promise<boolean> | undefined;
+
+    setGracefulShutdown(true);
+
+    try {
+
+      asked = ensurePrerollVariant(gateKey(212), encoder);
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "an ask made after shutdown began starts nothing, with no stream registered");
+
+      drainPrerollEncodes();
+      await flushMicrotasks();
+
+      assert.equal(encoder.runs.length, 0, "and neither does a drain");
+    } finally {
+
+      setGracefulShutdown(false);
+    }
+
+    try {
+
+      drainPrerollEncodes();
+      await flushMicrotasks();
+
+      assert.deepEqual(startedKeys(encoder), [gateKey(212)], "the drain after shutdown is cleared starts the queued ask, so the shutdown is what held it");
+
+      encoder.releaseAll();
+
+      assert.equal(await asked, true, "and the ask resolves ready");
+    } finally {
+
+      encoder.releaseAll();
+    }
+  });
+});
+
+describe("the learned-size asks", () => {
+
+  // The fitted surface the learned channels share in the row "ensureLearnedPrerollVariants asks once for a fitted surface channels share", beneath the 720p preset
+  // and above the smallest preset. No other row readies a variant at this size, so that row reads the fitted variant unready at its start.
+  const SHARED_FIT = { height: 562, width: 1000 };
+
+  test("prerollKeysForSurface names the baseline's key, and the effective codec's after it when the settings' allowlist makes it another", () => {
+
+    const surface = { height: 562, width: 1000 };
+
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+
+    try {
+
+      assert.deepEqual(prerollKeysForSurface({ settings: makeStreamSettings({ captureCodecs: [ "h264", "hevc" ] }), surface }),
+        [ prerollKeyFor(surface, "h264"), prerollKeyFor(surface, "hevc") ], "an allowlist whose effective codec is HEVC names the baseline's key and then HEVC's");
+      assert.deepEqual(prerollKeysForSurface({ settings: makeStreamSettings({ captureCodecs: ["h264"] }), surface }), [prerollKeyFor(surface, "h264")],
+        "an allowlist of the baseline alone names the baseline's key alone");
+    } finally {
+
+      setGpuCapabilities(makeGpuCapabilities());
+    }
+  });
+
+  test("ensureLearnedPrerollVariants asks once for a fitted surface channels share, and for nothing where a channel's surface is the preset's or forced",
+    async () => {
+
+      /* The exclusions are read under the 480p preset with HEVC effective, whose HEVC variant no row readies: every learned size fills that preset, the smallest,
+       * so each surface is the preset's, and under the capture-at-preset setting each is forced, and an ask made for any such surface would run that variant's
+       * encode, which the gated encoder records. The fitted ask is read under the 720p preset with the baseline alone.
+       */
+      const disposeHealth = await useLearnedSizeStore();
+      const excluded = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const smallest = makeStreamSettings({ captureCodecs: [ "h264", "hevc" ], qualityPreset: "480p" });
+
+      try {
+
+        recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), SHARED_FIT);
+        recordDeliveredSize("cbs", resolveChannelAuthDomain("cbs"), SHARED_FIT);
+        recordDeliveredSize("abc", resolveChannelAuthDomain("abc"), { height: 720, width: 1280 });
+
+        assert.deepEqual(listDeliveredSizeChannels().toSorted(), [ "abc", "cbs", "nbc" ], "precondition: the recorded channels hold records");
+
+        setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+
+        try {
+
+          assert.equal(isPrerollReady(prerollKeyFor({ height: 480, width: 854 }, "hevc")), false, "precondition: the 480p preset's HEVC variant is not ready");
+
+          // Each call is read before it is awaited, so an ask it wrongly made fails the assertion rather than holding the row on the gated encoder.
+          const presetAsks = ensureLearnedPrerollVariants({ encoder: excluded, settings: smallest });
+
+          await flushMicrotasks();
+
+          assert.equal(excluded.runs.length, 0, "every learned size fills the smallest preset, so no surface is fitted and nothing is asked");
+
+          const forcedAsks = ensureLearnedPrerollVariants({ encoder: excluded, settings: makeStreamSettings({ ...smallest, captureAtPreset: true }) });
+
+          await flushMicrotasks();
+
+          assert.equal(excluded.runs.length, 0, "under the capture-at-preset setting every learned channel is forced, so nothing is asked");
+
+          await Promise.all([ presetAsks, forcedAsks ]);
+        } finally {
+
+          setGpuCapabilities(makeGpuCapabilities());
+        }
+
+        assert.equal(isPrerollReady(prerollKeyFor(SHARED_FIT, "h264")), false, "precondition: the shared fit's variant is not ready");
+
+        const asked = ensureLearnedPrerollVariants({ encoder, settings: makeStreamSettings({ captureCodecs: ["h264"], qualityPreset: "720p" }) });
+
+        await flushMicrotasks();
+
+        assert.deepEqual(startedKeys(encoder), [prerollKeyFor(SHARED_FIT, "h264")],
+          "the fit the channels share is asked for once, and the channel whose learned size fills the preset asks for nothing");
+
+        encoder.releaseAll();
+        await asked;
+
+        assert.equal(isPrerollReady(prerollKeyFor(SHARED_FIT, "h264")), true, "and the call resolves once the fitted variant is ready");
+      } finally {
+
+        excluded.releaseAll();
+        encoder.releaseAll();
+        await disposeHealth();
+      }
+    });
+
+  test("a save of the capture-at-preset setting alone asks for each learned channel's fitted variant when it turns the setting off, and none when it turns it on",
+    async () => {
+
+      const disposeHealth = await useLearnedSizeStore();
+      const onEncoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const offEncoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+      const fit = { height: 620, width: 1100 };
+
+      try {
+
+        recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), fit);
+
+        assert.ok(isPrerollReady(presetVariantKey("h264")), "precondition: the running preset's baseline variant is ready, so the preset ask runs no encode");
+        assert.equal(isPrerollReady(prerollKeyFor(fit, "h264")), false, "precondition: the learned fit's variant is not ready");
+
+        const on = candidateWith({ captureAtPreset: true, captureCodecs: ["h264"] });
+
+        await createPrerollSettingsHandler(onEncoder)([{ current: true, path: "streaming.captureAtPreset", previous: false }], on);
+        await flushMicrotasks();
+
+        assert.equal(onEncoder.runs.length, 0, "turning the setting on forces every learned channel, so no fitted variant is asked for");
+
+        const off = candidateWith({ captureAtPreset: false, captureCodecs: ["h264"] });
+
+        await createPrerollSettingsHandler(offEncoder)([{ current: false, path: "streaming.captureAtPreset", previous: true }], off);
+        await flushMicrotasks();
+
+        assert.deepEqual(startedKeys(offEncoder), [prerollKeyFor(fit, "h264")], "turning it off asks for the learned channel's fitted variant");
+
+        offEncoder.releaseAll();
+        await flushMicrotasks();
+
+        assert.equal(isPrerollReady(prerollKeyFor(fit, "h264")), true, "which completes");
+      } finally {
+
+        onEncoder.releaseAll();
+        offEncoder.releaseAll();
+        await disposeHealth();
+      }
+    });
 });

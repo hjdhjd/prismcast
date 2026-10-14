@@ -7,17 +7,24 @@ import type { ChangeRejection, ConfigChange, ConfigChangeHandler } from "../conf
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, formatResolution, resolvePrerollFFmpegPath, timeoutSignal } from "../utils/index.ts";
+import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { createMP4BoxParser, offsetMoofTimestamps, parseMoovTrackInfo } from "./mp4Parser.ts";
+import { getAllStreams, isCaptureIdentity } from "./registry.ts";
 import { getPresetViewport, getPresetViewportFor } from "../config/presets.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { PlaylistSegmentEntry } from "./playlistBuilder.ts";
 import type { ResumePosition } from "./hlsResume.ts";
+import type { StreamRegistryEntry } from "./registry.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import { buildPlaylist } from "./playlistBuilder.ts";
 import { getEffectiveCaptureCodec } from "./codec.ts";
+import { getStreamStatus } from "./statusEmitter.ts";
+import { isGracefulShutdown } from "../browser/index.ts";
+import { listDeliveredSizeChannels } from "../config/health.ts";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
+import { resolveChannelCaptureSurface } from "../config/captureSurface.ts";
 import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { spawn } from "node:child_process";
 import { buffer as streamToBuffer } from "node:stream/consumers";
@@ -32,12 +39,16 @@ import { buffer as streamToBuffer } from "node:stream/consumers";
  * prerollVariantId() is the key's one spelling: the variant cache's key and, under /preroll/, the variant's URL path, so each URL names exactly one variant and a
  * client's day-long cache of one surface's init segment is never reused for another.
  *
- * Every variant is generated through one scheduler, ensurePrerollVariant(). An ask for a variant already queued or encoding joins that encode, at most
- * PREROLL_ENCODE_CONCURRENCY encodes run at once across every ask, and queued variants start in priority order, the preset's surface first. Boot asks for the
- * preset's variants alone - the baseline codec's, and the effective capture codec's as well when it is not the baseline (the user allows it AND the GPU supports its
- * hardware encoding) - and waits for exactly those, so restart time never grows with the set of variants. A save that changes the preset or the codec allowlist
- * asks for the new preset's variants the same way, through the settings handler this module registers, without waiting on them. A stream whose exact variant is
- * not ready takes the nearest ready one through choosePrerollVariant(). Reads never generate: the accessors, the chooser and the routes start no encode.
+ * Every variant is generated through one scheduler, ensurePrerollVariant(). An ask for a variant already queued or encoding joins that encode, and queued variants
+ * start in priority order, the preset's surface first. An encode starts only once every capture stream has settled - been live for PREROLL_SETTLE_MS and reported
+ * healthy - because a tune is a capture's heavy phase; beside settled captures encodes start one at a time, and with no capture stream registered
+ * PREROLL_ENCODE_CONCURRENCY encodes run at once. Before the server comes up, boot asks for the preset's variants - the baseline codec's, and the effective capture
+ * codec's as well when it is not the baseline (the user allows it AND the GPU supports its hardware encoding) - and waits for exactly those, so restart time never
+ * grows with the set of variants. Once the server is up, boot asks for the fitted variants of every channel with a learned size through
+ * ensureLearnedPrerollVariants(), without waiting on them, so a channel whose capture is fitted beneath the preset finds its own variant on its next tune. A save
+ * that changes the preset, the codec allowlist or the capture-at-preset setting asks for the candidate's preset variants and every learned channel's fitted
+ * variants the same way, through the settings handler this module registers. A stream whose exact variant is not ready takes the nearest ready one through
+ * choosePrerollVariant(). Reads never generate: the accessors, the chooser and the routes start no encode.
  *
  * Preroll encodes with the bundled ffmpeg-for-homebridge binary when it is usable, because its encoder set is known to include libx265, and with an ffmpeg from
  * the system PATH otherwise. It never uses the Channels DVR FFmpeg, whose minimal encoder set may lack HEVC support.
@@ -64,9 +75,19 @@ const PREROLL_INITIAL_WINDOW = 4;
 // server continues preroll-free.
 const PREROLL_GENERATION_TIMEOUT_MS = 60000;
 
-// The most preroll encodes that run at once, across every ask. Each FFmpeg encode is itself multithreaded and the machine may be running live captures, so a small cap
-// keeps a burst of new variants from starving capture of CPU, while still admitting the boot's baseline and effective-codec variants together.
+// The most preroll encodes that run at once while no capture stream is registered, across every ask. Each FFmpeg encode is itself multithreaded, so a small cap
+// keeps a burst of new variants from saturating the machine while still admitting the boot's baseline and effective-codec variants together. While any capture
+// stream is registered the scheduler starts one encode at a time instead, and only once every capture has settled, so a settled capture shares the machine with a
+// single new encode.
 const PREROLL_ENCODE_CONCURRENCY = 2;
+
+// How long a capture stream has been live before the scheduler counts it settled. A tune and the minutes after it are a capture's heavy phase - the page loads,
+// the player buffers and adapts, the encoder ramps - and an FFmpeg encode competing with that phase for CPU is what turns a slow tune into a failed one, so an
+// encode waits until every capture stream has been live this long and reports healthy, and a settled recording then shares the machine with one encode at a time.
+const PREROLL_SETTLE_MS = 120000;
+
+// The key the scheduler's one settle timer is armed under, so a later deferral replaces the armed timer rather than adding a second.
+const PREROLL_SETTLE_TIMER = "settle";
 
 // The surfaces whose variants are generated directly after the preset's, in this order, ahead of every other surface by ascending area. They are the standard HD
 // sizes, the ones a stream fitted to its source is likeliest to ask for, so ranking them early shortens the wait for the most fitted tunes.
@@ -162,6 +183,29 @@ export function prerollVariantId(key: PrerollVariantKey): string {
 export function prerollKeyFor(surface: PixelSize, codec: CaptureCodec): PrerollVariantKey {
 
   return { codec, height: surface.height, width: surface.width };
+}
+
+/**
+ * Returns the keys of the variants a surface wants under a stream's settings: the baseline codec's variant, so a preroll stays available even when another codec's
+ * variant fails to encode, and the effective capture codec's as well when it is not the baseline (the settings' allowlist allows it AND the GPU supports its
+ * hardware encoding), so the preroll matches the capture codec at the preroll-to-live boundary. The preset's variants and each fitted surface's are spelled here
+ * alone, so every ask names the same set for a surface.
+ * @param options - The settings whose allowlist names the codecs, and the surface the variants are encoded at.
+ * @param options.settings - The stream settings whose capture codec allowlist decides the effective codec.
+ * @param options.surface - The surface the variants are encoded at.
+ * @returns The baseline codec's key, followed by the effective codec's when it differs.
+ */
+export function prerollKeysForSurface({ settings, surface }: { settings: StreamSettings; surface: PixelSize }): PrerollVariantKey[] {
+
+  const keys = [prerollKeyFor(surface, CAPTURE_BASELINE_CODEC)];
+  const effectiveCodec = getEffectiveCaptureCodec(settings.captureCodecs);
+
+  if(effectiveCodec !== CAPTURE_BASELINE_CODEC) {
+
+    keys.push(prerollKeyFor(surface, effectiveCodec));
+  }
+
+  return keys;
 }
 
 // Public Accessors.
@@ -373,6 +417,25 @@ const queuedPrerollAsks: PrerollAsk[] = [];
 // How many encodes are running, across every ask.
 let runningPrerollEncodes = 0;
 
+// The clock the settle gate reads and its timer arms on. usePrerollSchedulerClock sets it, so a test puts the scheduler's gate on its own clock.
+let prerollClock: Clock = systemClock;
+
+// The registry the settle timer lives on, built over the scheduler's clock and rebuilt with it.
+let prerollTimers = new TimerRegistry({ clock: prerollClock });
+
+/**
+ * Puts the scheduler's settle gate on a clock: the gate reads the clock's time against each capture stream's start, and the settle timer arms on it. The timer
+ * registry is disposed and rebuilt over the clock, so a deferral armed on the outgoing clock never fires once the gate reads another. Production never calls
+ * this, so the scheduler runs on the system clock, the clock every stream's start instant is read from.
+ * @param clock - The clock the gate reads and the settle timer arms on.
+ */
+export function usePrerollSchedulerClock(clock: Clock): void {
+
+  prerollTimers.dispose();
+  prerollClock = clock;
+  prerollTimers = new TimerRegistry({ clock });
+}
+
 /**
  * Ensures a preroll variant is generated, resolving true once it is ready and false when no FFmpeg is available, its encode fails, or its output carries no media.
  * An ask for a ready variant resolves true at once and an ask for a variant already queued or encoding joins that ask, so concurrent callers share one encode. Any
@@ -408,22 +471,57 @@ export async function ensurePrerollVariant(key: PrerollVariantKey, encoder: Prer
 }
 
 /**
- * Starts queued asks, best-ranked first, while fewer than PREROLL_ENCODE_CONCURRENCY encodes run. It runs whenever an ask arrives and whenever an encode settles, so an
- * ask that finds a free slot and an empty queue starts at once, and a slot that frees goes to the best-ranked waiting ask rather than the oldest. The ranking reads the
- * preset at each drain, so it follows the preset in force when a slot frees rather than the one in force when an ask was queued.
+ * Starts queued asks, best-ranked first, once every capture stream has settled: one encode at a time while any capture stream is registered, and up to
+ * PREROLL_ENCODE_CONCURRENCY with none. A capture stream has settled once it has been live for PREROLL_SETTLE_MS and its status reads healthy; one with no status
+ * yet, a pending entry whose setup has not completed, has not. While any has not, the drain starts nothing and arms the one settle timer to look again: at the
+ * earliest instant a capture stream younger than the settle period reaches it, or one settle period on when every capture stream is past that age and one is not
+ * healthy, so a stream's recovery is noticed without the scheduler watching its status. A native stream is not a capture and never holds the scheduler back.
  *
- * That read is the one deliberate read of the running configuration a stream module keeps. The scheduler ranks the queue by the preset a stream registering at that
- * instant would get, which is the running configuration's, and the scheduler is no stream, so the next-stream promise - a save never reaches a running stream - is not
- * what the read touches. A configuration handler runs before its save commits, so a drain inside the preroll settings handler's own call ranks by the preset still in
- * force; that is harmless, because the asks it queues are ranked again at the drain each freed slot runs.
+ * The drain runs whenever an ask arrives, an encode settles, the settle timer fires, or drainPrerollEncodes() reports a capture stream leaving the registry or
+ * turning native, so a deferred ask starts the moment the gate opens and a slot that frees goes to the best-ranked waiting ask rather than the oldest. A running
+ * encode is never cancelled: a capture stream registering mid-encode holds back only the asks still queued. Nothing starts once graceful shutdown has begun, since
+ * the process is about to exit and an encode would only carry its FFmpeg child into the exit. The ranking reads the preset at each drain, so it follows the preset in
+ * force when a slot frees rather than the one in force when an ask was queued.
+ *
+ * That read is the one deliberate read of the running configuration a stream module keeps outside the snapshot's builder. The scheduler ranks the queue by the
+ * preset a stream registering at that instant would get, which is the running configuration's, and the scheduler is no stream, so the next-stream promise - a save
+ * never reaches a running stream - is not what the read touches. A configuration handler runs before its save commits, so a drain inside the preroll settings
+ * handler's own call ranks by the preset still in force; that is harmless, because the asks it queues are ranked again at the drain each freed slot runs.
  */
 function drainPrerollQueue(): void {
 
+  if(isGracefulShutdown()) {
+
+    return;
+  }
+
+  // With nothing queued there is nothing to start, and no reason to look again.
+  if(queuedPrerollAsks.length === 0) {
+
+    prerollTimers.clear(PREROLL_SETTLE_TIMER);
+
+    return;
+  }
+
+  const now = prerollClock.now();
+  const captures = getAllStreams().filter((entry) => isCaptureIdentity(entry));
+  const recheckAt = nextSettleCheck({ captures, now });
+
+  if(recheckAt !== null) {
+
+    prerollTimers.setTimeout(PREROLL_SETTLE_TIMER, (): void => { drainPrerollQueue(); }, recheckAt - now);
+
+    return;
+  }
+
+  prerollTimers.clear(PREROLL_SETTLE_TIMER);
+
+  const limit = (captures.length > 0) ? 1 : PREROLL_ENCODE_CONCURRENCY;
   const preset = prerollKeyFor(getPresetViewport(CONFIG), CAPTURE_BASELINE_CODEC);
 
   queuedPrerollAsks.sort((a, b) => comparePrerollPriority(a.key, b.key, preset));
 
-  while(runningPrerollEncodes < PREROLL_ENCODE_CONCURRENCY) {
+  while(runningPrerollEncodes < limit) {
 
     const ask = queuedPrerollAsks.shift();
 
@@ -435,6 +533,55 @@ function drainPrerollQueue(): void {
     runningPrerollEncodes++;
     void runPrerollAsk(ask);
   }
+}
+
+/**
+ * Returns the instant the settle gate should look again, or null when every capture stream has settled. A capture stream younger than PREROLL_SETTLE_MS is
+ * unsettled until it reaches that age, so the earliest such instant is when the gate can next open. When every capture stream is past that age, one whose status
+ * is missing or not healthy holds the gate until its health changes, which no event reports to the scheduler, so the gate looks again one settle period on.
+ * @param options - The capture streams the gate reads and the instant it reads them at.
+ * @param options.captures - The capture streams in the registry.
+ * @param options.now - The scheduler clock's time.
+ * @returns The instant to look again, or null when the gate is open.
+ */
+function nextSettleCheck({ captures, now }: { captures: readonly StreamRegistryEntry[]; now: number }): Nullable<number> {
+
+  let earliestSettle: Nullable<number> = null;
+  let unhealthy = false;
+
+  for(const entry of captures) {
+
+    const settlesAt = entry.startTime + PREROLL_SETTLE_MS;
+
+    if(now < settlesAt) {
+
+      earliestSettle = Math.min(earliestSettle ?? settlesAt, settlesAt);
+
+      continue;
+    }
+
+    if(getStreamStatus(entry.id)?.health !== "healthy") {
+
+      unhealthy = true;
+    }
+  }
+
+  if(earliestSettle !== null) {
+
+    return earliestSettle;
+  }
+
+  return unhealthy ? (now + PREROLL_SETTLE_MS) : null;
+}
+
+/**
+ * Runs the scheduler's drain for an event outside it that can open the settle gate: a capture stream leaving the registry, or turning native. Each can leave
+ * every remaining capture stream settled, or none registered at all, so an ask the gate deferred starts at that moment rather than when the settle timer next
+ * fires. Safe to call at any time: with nothing queued it starts nothing.
+ */
+export function drainPrerollEncodes(): void {
+
+  drainPrerollQueue();
 }
 
 /**
@@ -487,10 +634,10 @@ function comparePrerollPriority(a: PrerollVariantKey, b: PrerollVariantKey, pres
 
 /**
  * Generates the preset's preroll variants and waits for exactly those, the preset and the allowlist read from the settings it is handed: the running
- * configuration's at boot, and a save's candidate when the preroll settings handler asks. The baseline codec's variant is always asked for, so a preroll stays
- * available even when another codec's variant fails to encode, and the effective capture codec's as well when it is not the baseline (the user allows it AND the GPU
- * supports its hardware encoding), so the preroll matches the capture codec at the preroll-to-live boundary. The asks reach the scheduler together and encode side by
- * side; a variant at any other surface is generated as its own caller asks, and boot never waits for it.
+ * configuration's at boot, and a save's candidate when the preroll settings handler asks. The keys are prerollKeysForSurface()'s at the preset's surface: the
+ * baseline codec's variant, so a preroll stays available even when another codec's variant fails to encode, and the effective capture codec's as well when it is
+ * not the baseline, so the preroll matches the capture codec at the preroll-to-live boundary. The asks reach the scheduler together and encode side by side when no
+ * capture stream is registered, as at boot; a variant at a fitted surface is asked for through ensureLearnedPrerollVariants(), and boot never waits for it.
  *
  * Prefers the bundled ffmpeg-for-homebridge binary, whose encoder set is known to carry libx264 and libx265, and falls back to an ffmpeg on the system PATH when
  * the bundled binary is missing or will not run - the postinstall download that fetches it can fail, and a working system FFmpeg is a better answer than no preroll
@@ -510,26 +657,66 @@ export async function generatePreroll(settings: StreamSettings, encoder: Preroll
     return;
   }
 
-  const preset = getPresetViewportFor(settings.qualityPreset);
-  const keys = [prerollKeyFor(preset, CAPTURE_BASELINE_CODEC)];
-  const effectiveCodec = getEffectiveCaptureCodec(settings.captureCodecs);
-
-  if(effectiveCodec !== CAPTURE_BASELINE_CODEC) {
-
-    keys.push(prerollKeyFor(preset, effectiveCodec));
-  }
+  const keys = prerollKeysForSurface({ settings, surface: getPresetViewportFor(settings.qualityPreset) });
 
   await Promise.all(keys.map(async (key) => ensurePrerollVariant(key, encoder)));
 }
 
-// The settings whose save changes the variants a new stream prefers: the preset names their surface and the allowlist their codec.
-const PREROLL_SETTING_PATHS: readonly string[] = [ "streaming.captureCodecs", "streaming.qualityPreset" ];
+/**
+ * Asks the scheduler for the fitted variants of every channel with a learned size, so a channel whose capture is fitted beneath the preset finds its own variant
+ * ready on its next tune rather than the nearest one and a resolution step at the preroll-to-live boundary. Each channel's surface is the capture-surface
+ * decision over the settings it is handed, through resolveChannelCaptureSurface(), the same composition a stream's registration takes, so the variant asked for
+ * is the one that channel's next stream will want. A channel whose surface is the preset's, because its learned size fills the preset or the capture-at-preset
+ * setting forces it, needs no variant of its own, so only a fitted surface is asked for. Surfaces shared by several channels are asked for once, and every ask is
+ * awaited together, which resolves once each has encoded or failed; callers that do not want to wait void the call. The encoder's binary is resolved before any
+ * ask, as generatePreroll() resolves it, so when the settings handler calls generatePreroll() and then this, the candidate preset's asks reach the scheduler first
+ * and its preset-first ranking decides who takes a free slot; with no FFmpeg available nothing is asked, the boot's preset generation having already reported it.
+ * @param options - Which channels, which settings and which encoder the asks use.
+ * @param options.channelKeys - The canonical keys of the channels whose fitted variants to ask for. Defaults to every channel holding delivered-size records.
+ * @param options.encoder - How the binary is resolved and each encode is run. Defaults to the memoized resolver and spawnAndCollect.
+ * @param options.settings - The settings whose preset, capture-at-preset setting and allowlist decide each surface and its codecs. Defaults to a copy of the
+ *   running configuration's, the settings the next stream would register with.
+ */
+export async function ensureLearnedPrerollVariants({ channelKeys = listDeliveredSizeChannels(), encoder = DEFAULT_PREROLL_ENCODER,
+  settings = snapshotStreamSettings(CONFIG) }: { channelKeys?: Iterable<string>; encoder?: PrerollEncoder; settings?: StreamSettings } = {}): Promise<void> {
+
+  if(!(await encoder.resolve())) {
+
+    return;
+  }
+
+  const keys = new Map<string, PrerollVariantKey>();
+
+  for(const channelKey of channelKeys) {
+
+    const surface = resolveChannelCaptureSurface({ channelKey, settings });
+
+    if(surface.reason !== "fitted") {
+
+      continue;
+    }
+
+    for(const key of prerollKeysForSurface({ settings, surface })) {
+
+      keys.set(prerollVariantId(key), key);
+    }
+  }
+
+  await Promise.all(Array.from(keys.values()).map(async (key) => ensurePrerollVariant(key, encoder)));
+}
+
+/* The settings whose save changes the variants a new stream prefers: the preset names their surface and the ceiling of every fitted one, the allowlist their codec,
+ * and the capture-at-preset setting switches every learned channel between its fitted surface and the forced preset, so turning it off makes each learned
+ * channel's fitted variant wanted again.
+ */
+const PREROLL_SETTING_PATHS: readonly string[] = [ "streaming.captureAtPreset", "streaming.captureCodecs", "streaming.qualityPreset" ];
 
 /**
- * Builds the configuration handler that asks the scheduler for the new preset's variants when a save changes the quality preset or the capture codec allowlist,
- * so the streams that register after the save find their preset-sized variants ready or encoding. The ask is not awaited, so the save answers without waiting on
- * an encode, and its keys come from generatePreroll() over the candidate's settings, so the preset key set is spelled in one place. A save that touches neither
- * setting returns at once. Nothing here can fail, so the handler refuses nothing.
+ * Builds the configuration handler that asks the scheduler for the variants the streams registering after a save will want, when the save changes the quality
+ * preset, the capture codec allowlist or the capture-at-preset setting: the candidate preset's variants through generatePreroll() and every learned channel's
+ * fitted variants through ensureLearnedPrerollVariants(), so those streams find their variants ready or encoding. The candidate's settings are copied once and
+ * handed to each ask, so the preset and the fitted surfaces are read from one snapshot of the save. Neither ask is awaited, so the save answers without waiting
+ * on an encode. A save that touches none of those settings returns at once. Nothing here can fail, so the handler refuses nothing.
  *
  * The module builds the registered handler over the production encoder, and a test builds one over an encoder of its own.
  * @param encoder - How the binary is resolved and each encode is run. Defaults to the memoized resolver and spawnAndCollect.
@@ -541,7 +728,10 @@ export function createPrerollSettingsHandler(encoder: PrerollEncoder = DEFAULT_P
 
     if(changes.some((change) => PREROLL_SETTING_PATHS.includes(change.path))) {
 
-      void generatePreroll(snapshotStreamSettings(next), encoder);
+      const candidate = snapshotStreamSettings(next);
+
+      void generatePreroll(candidate, encoder);
+      void ensureLearnedPrerollVariants({ encoder, settings: candidate });
     }
 
     return [];
@@ -1161,6 +1351,6 @@ export function setupPrerollRoutes(app: Express): void {
 }
 
 // Module-load side effect: register the handler once per process, as every config-change handler registers, so it is in place before the first save can reach
-// the reconcile. The group prefix routes every streaming setting's save here, as the channelsDvr. and hdhr. registrations do, and the handler acts on the preset
-// and the allowlist alone.
+// the reconcile. The group prefix routes every streaming setting's save here, as the channelsDvr. and hdhr. registrations do, and the handler acts on the preset,
+// the allowlist and the capture-at-preset setting alone.
 registerConfigChangeHandler("streaming.", createPrerollSettingsHandler());

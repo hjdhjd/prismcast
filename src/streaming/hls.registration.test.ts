@@ -218,7 +218,9 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
 
     /* 960x540 fits to itself beneath the preset, and no variant at it is ready, so the stream serves the nearest ready baseline variant, the delivered size's.
      * Whether the registration asked for the exact variant is read through the gated encoder: an ask for a variant already queued or encoding joins that ask, so
-     * the gated encoder runs the exact variant's encode itself only when no earlier ask for it is in flight.
+     * the gated encoder runs the exact variant's encode itself only when no earlier ask for it is in flight. The row asks once the registration is unwound,
+     * because the scheduler holds every encode while a capture stream younger than its settle period is registered; an ask the registration had made would
+     * still be in flight then, waiting on the scheduler, so the row's own ask would join it and the gated encoder would run nothing.
      */
     const learned: PixelSize = { height: 540, width: 960 };
     const exact = prerollKeyFor(learned, "h264");
@@ -232,6 +234,12 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
 
       assert.deepEqual(entry.surface, { ...learned, reason: "fitted" }, "precondition: the entry carries the fitted 960x540 surface");
       assert.deepEqual(entry.hls.prerollVariant, prerollKeyFor(DELIVERED, "h264"), "the stream serves the nearest ready variant of its codec");
+    } finally {
+
+      unwind(entry);
+    }
+
+    try {
 
       const asked = ensurePrerollVariant(exact, encoder);
 
@@ -245,7 +253,6 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     } finally {
 
       encoder.releaseAll();
-      unwind(entry);
     }
   });
 

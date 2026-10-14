@@ -7,16 +7,19 @@
  * opposite orders, so a boot that waited on only its first variant or only its last resolves while the other encode is still held.
  */
 import type { CaptureCodec, PixelSize } from "../types/index.ts";
+import { closePuppeteerStreamWssOnIdle, flushMicrotasks } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import { generatePreroll, isPrerollReady, prerollKeyFor } from "./preroll.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4 } from "./preroll.helpers.ts";
 import assert from "node:assert/strict";
-import { flushMicrotasks } from "../testing.helpers.ts";
 import { getEffectiveCaptureCodec } from "./codec.ts";
 import { getPresetViewportFor } from "../config/presets.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+
+// Schedule background-server cleanup on a 0ms unref'd timer that fires when the suite resolves so the runner can exit cleanly.
+closePuppeteerStreamWssOnIdle();
 
 // The fragment durations a released encode answers with.
 const FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2, 2, 2 ];
