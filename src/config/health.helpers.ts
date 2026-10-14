@@ -32,7 +32,7 @@ export async function useHealthStoreOnClock(clock: Clock): Promise<() => Promise
 
   initializeDataDir(dir);
 
-  await loadHealthState(clock);
+  await loadHealthState(null, clock);
 
   return async (): Promise<void> => {
 

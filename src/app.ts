@@ -15,6 +15,7 @@ import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.t
 import { flushHealthStateNow, loadHealthState } from "./config/health.ts";
 import { getAllStreams, isCaptureIdentity } from "./streaming/registry.ts";
 import { getDebugEnv, getLogFilePath, getServerPidFilePath } from "./config/paths.ts";
+import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChannels.ts";
 import { initializeFileLogger, setMaxLogSize, shutdownFileLogger } from "./utils/fileLogger.ts";
 import { loadResumeState, saveResumeState } from "./streaming/hlsResume.ts";
 import { revalidateDomainAuth, stopPrecaching } from "./browser/precaching.ts";
@@ -31,7 +32,6 @@ import { cleanupIdleStreams } from "./streaming/hls.ts";
 import compression from "compression";
 import express from "express";
 import { generatePreroll } from "./streaming/preroll.ts";
-import { initializeUserChannels } from "./config/userChannels.ts";
 import { initializeUserProfiles } from "./config/userProfiles.ts";
 import { installHealthBridge } from "./routes/config/channels/healthBridge.ts";
 import { loadProviderLineups } from "./config/providerLineups.ts";
@@ -920,8 +920,9 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // Load user channels from channels.json in the data directory if it exists.
   await initializeUserChannels();
 
-  // Load persisted health state (channel health + domain auth) from health.json.
-  await loadHealthState();
+  // Load persisted health state (channel health, domain auth, and delivered sizes) from health.json. The channel set loaded above is what the load sweeps the
+  // delivered sizes against, so a channel deleted since the last run takes its records with it.
+  await loadHealthState(getDefinedChannelKeys());
 
   // Load the provider channel lineups persisted by earlier sessions from provider-lineups.json. They are verify-on-use hints: they load before the browser does,
   // so a boot whose own precache walk comes back empty can still tune a channel directly instead of failing at a guide page it cannot read.

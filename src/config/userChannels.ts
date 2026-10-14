@@ -1828,6 +1828,16 @@ export function getChannelListing(): ChannelListingEntry[] {
 }
 
 /**
+ * Returns the canonical key of every channel getChannelListing() lists, disabled channels included and service variants excluded. This is the set the boot's
+ * delivered-size sweep keeps: a disabled channel is still defined and may be enabled again, so its learned sizes survive, while a deleted channel's go with it.
+ * @returns The defined channel keys.
+ */
+export function getDefinedChannelKeys(): ReadonlySet<string> {
+
+  return new Set(getChannelListing().map((entry) => entry.key));
+}
+
+/**
  * Predicate for "visible" channels - entries that are both enabled and available under the current service filter. This is the single source of truth for what
  * "visible" means across bulk operations, the playlist, and the merged channel map. Every site that filters the listing by visibility routes through this
  * predicate so the definition lives in exactly one place.

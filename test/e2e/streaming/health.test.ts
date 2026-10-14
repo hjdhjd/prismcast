@@ -104,7 +104,7 @@ describe("channel health state", () => {
     await waitForHealthFlush();
 
     // Simulated restart: reload from disk. loadHealthState reads the persisted file and rehydrates the in-memory maps.
-    await loadHealthState();
+    await loadHealthState(null);
 
     const health = getChannelHealth("abc", "abc.com");
 

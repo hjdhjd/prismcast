@@ -31,6 +31,7 @@
  * reset module state - the deferred path resolvers built into the file-store framework pick up the new directory automatically.
  */
 import { getDataDir, initializeDataDir } from "../../src/config/paths.ts";
+import { getDefinedChannelKeys, initializeUserChannels } from "../../src/config/userChannels.ts";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import type { Express } from "express";
@@ -39,7 +40,6 @@ import { delay } from "../../src/utils/delay.ts";
 import { ensureAllMigrated } from "../../src/config/persistence.ts";
 import express from "express";
 import { formatError } from "../../src/utils/errors.ts";
-import { initializeUserChannels } from "../../src/config/userChannels.ts";
 import { initializeUserProfiles } from "../../src/config/userProfiles.ts";
 import { loadHealthState } from "../../src/config/health.ts";
 import { loadProviderLineups } from "../../src/config/providerLineups.ts";
@@ -247,7 +247,7 @@ export async function initializePersistence(ctx: IntegrationContext): Promise<vo
 
   await initializeUserProfiles();
   await initializeUserChannels();
-  await loadHealthState();
+  await loadHealthState(getDefinedChannelKeys());
   await loadProviderLineups();
 }
 

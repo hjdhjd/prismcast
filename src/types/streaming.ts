@@ -31,6 +31,15 @@ export const CAPTURE_BASELINE_CODEC = "h264" satisfies CaptureCodec;
  */
 export const CAPTURE_SOURCE_UNAVAILABLE_MESSAGE = "Could not start video source";
 
+/**
+ * A width and height in pixels: the size a source delivers, a quality preset's dimensions, or the surface a capture renders at.
+ */
+export interface PixelSize {
+
+  readonly height: number;
+  readonly width: number;
+}
+
 /* These types represent the state of HTML5 video elements as reported by the browser. The playback health monitor periodically evaluates video state to detect
  * problems and trigger recovery. Understanding these values is essential for diagnosing playback issues.
  */

@@ -8,7 +8,7 @@
 import type { Channel, StoredChannelMap } from "../../../../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, parseM3U, sanitizeString, stringifySorted } from "../../../../utils/index.ts";
-import { getChannelListing, getUserChannels, mutateChannels, resolveStoredChannel, validateChannelName, validateChannelUrl,
+import { getDefinedChannelKeys, getUserChannels, mutateChannels, resolveStoredChannel, validateChannelName, validateChannelUrl,
   validateImportedChannels } from "../../../../config/userChannels.ts";
 import { sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
@@ -62,7 +62,7 @@ export function registerImportExportRoutes(app: Express): void {
 
     // Capture the keys that have a row before the replacement. A channel the imported file drops is by construction absent from the post-import listing, so the
     // union below is what lets the patch builder resolve it to a remove action...a key it cannot find in the current listing is a row that has to go.
-    const previousKeys = getChannelListing().map((entry) => entry.key);
+    const previousKeys = getDefinedChannelKeys();
 
     // Replace the channels map outright. Reassigning preserves the surrounding metadata fields (migrationsApplied, schemaVersion, serviceSelections,
     // tagRegistry); the framework's post-mutate normalize step requires data.channels to remain defined.
@@ -74,7 +74,7 @@ export function registerImportExportRoutes(app: Express): void {
     const channelCount = Object.keys(validationResult.channels).length;
 
     // A bulk JSON import replaces every user channel, so the patch covers both key sets: the rows that stood before the replacement and the listing after it.
-    const allKeys = Array.from(new Set(previousKeys).union(new Set(getChannelListing().map((entry) => entry.key))));
+    const allKeys = Array.from(previousKeys.union(getDefinedChannelKeys()));
 
     const message = "Imported " + String(channelCount) + " channel" + (channelCount === 1 ? "" : "s") + " successfully.";
 

@@ -1,17 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * health.ts: Channel health and domain authentication state persistence for PrismCast.
+ * health.ts: Channel health, domain authentication, and delivered-size state persistence for PrismCast.
  */
+import { LOG, isPlainObject } from "../utils/index.ts";
+import type { Nullable, PixelSize } from "../types/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
-import { LOG } from "../utils/index.ts";
 import type { Migration } from "./persistence.ts";
-import type { Nullable } from "../types/index.ts";
 import { createFileStore } from "./persistence.ts";
 import { getHealthFilePath } from "./paths.ts";
 
-/* This module tracks two kinds of observed state:
+/* This module tracks these kinds of observed state, each with a lifetime rule of its own:
  *
  * 1. Channel health - did the last tune attempt for a specific channel succeed or fail? Each channel's health is independent. Switching a channel's domain resets its
  *    health indicator because the stored domain no longer matches.
@@ -31,9 +31,19 @@ import { getHealthFilePath } from "./paths.ts";
  *    Downgrade note: an older binary performing a forward-compatible read of a v2 health file treats every domain entry (including needs-sign-in) as a truthy verified
  *    value and renders it green. The state is advisory and self-heals on the next mark or load, so this is accepted rather than defended against.
  *
- * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. Expired entries are filtered
- * out at load time, and the live maps are kept bounded for the life of the process by pruning expired entries at the write chokepoint (writeHealthState) and on
- * snapshot (getHealthSnapshot); the read paths additionally drop the single stale key they touch.
+ * 3. Delivered sizes - the width and height each of a channel's recent healthy streams delivered, learned on one domain. The largest record is the channel's
+ *    learned size, which the capture-surface resolver fits the capture to. A delivered size is an observation about the source rather than a tune verdict, so the
+ *    records live in a map of their own: a mark replaces a channel's tune status whole and the TTL expires it, and the records outlive the mark and the TTL
+ *    alike. No TTL applies, because the size a site delivers does not age the way a sign-in does. Boundedness comes from the keys instead: the load drops the
+ *    records of a channel the defined channel keys lack, a stream on a different domain replaces the records it finds, and each entry holds at most
+ *    DELIVERED_SIZE_HISTORY records. No health event is emitted for them, because the channel table shows nothing of them.
+ *
+ *    Downgrade note: an older binary writing a v3 health file emits only the maps it knows, so the delivered-size records are dropped and the next healthy
+ *    streams learn them again.
+ *
+ * State is persisted to health.json in the data directory with a 2-second debounce to avoid excessive writes during rapid tune attempts. Expired channel health and
+ * domain auth entries are filtered out at load time, and those maps are kept bounded for the life of the process by pruning expired entries at the write
+ * chokepoint (writeHealthState) and on snapshot (getHealthSnapshot); the read paths additionally drop the single stale key they touch.
  */
 
 // Types.
@@ -70,9 +80,21 @@ interface ChannelHealthEntry {
   timestamp: number;
 }
 
+interface DeliveredSizeEntry {
+
+  // The domain the sizes were learned on. A channel whose domain moves is a different source, so its records are replaced rather than carried across.
+  domain: string;
+
+  // One record per recent healthy stream, oldest first.
+  sizes: PixelSize[];
+}
+
 interface HealthState {
 
   channels: Record<string, ChannelHealthEntry>;
+
+  // The delivered-size records, keyed by canonical channel key. They carry no timestamp, so no TTL reaches them.
+  deliveredSizes: Record<string, DeliveredSizeEntry>;
 
   // Domain auth entries carry a status and a timestamp. The unknown state is the absence of an entry.
   domains: Record<string, DomainAuthEntry>;
@@ -122,6 +144,11 @@ const FLUSH_DELAY = 2000;
 // The registry key the flush debounce is armed under. One key means a second arm inside the window replaces the first rather than adding to it.
 const FLUSH_TIMER_KEY = "flush";
 
+/* How many recent healthy streams a channel keeps a delivered-size record for. The learned size is the largest of the kept records, so one degraded night cannot
+ * lower it, and a site that moves to a lower tier lowers it once that many consecutive streams have delivered the smaller size.
+ */
+const DELIVERED_SIZE_HISTORY = 3;
+
 // Returns true if the given timestamp is older than HEALTH_TTL. The instant is the caller's, read once per operation, so a prune or a load compares every entry
 // against one reading rather than against a clock that moves underneath the loop.
 const isHealthExpired = (timestamp: number, now: number): boolean => (now - timestamp) >= HEALTH_TTL;
@@ -140,6 +167,42 @@ const isDomainAuthExpired = (entry: DomainAuthEntry, now: number): boolean => (e
  */
 const adoptDomainAuthValue = (value: number | DomainAuthEntry): DomainAuthEntry => (typeof value === "number") ? { status: "verified", timestamp: value } : value;
 
+// Returns true when a value is a whole number of pixels above zero, the only dimension a delivered size can have.
+const isPixelDimension = (value: unknown): value is number => Number.isInteger(value) && ((value as number) > 0);
+
+/* Returns true when a value is a delivered size the store keeps. The record verbs and the load share this one test, so a record the verbs accept is a record the
+ * next load keeps, and a size the load would drop - a zero read before the video has a frame, say - is never recorded in the first place.
+ */
+const isDeliveredSize = (value: unknown): value is PixelSize => isPlainObject(value) && isPixelDimension(value["height"]) && isPixelDimension(value["width"]);
+
+// Copies exactly the width and height of a size, so a wider object a caller hands in - a capture surface carrying its reason - never reaches health.json.
+const copySize = ({ height, width }: PixelSize): PixelSize => ({ height, width });
+
+// The number of pixels a size covers, the measure every comparison between delivered sizes reads.
+const pixelArea = (size: PixelSize): number => size.width * size.height;
+
+/* Adopts a persisted delivered-size entry at the load boundary, returning it in exactly the shape the store writes, or null when it is malformed: a domain that is
+ * not a string, or sizes that are not one to DELIVERED_SIZE_HISTORY delivered sizes. health.json is hand-editable, so the load keeps an entry it can trust and
+ * drops one it cannot whole, the way it adopts domain values rather than passing them through.
+ */
+const adoptDeliveredSizeEntry = (value: unknown): Nullable<DeliveredSizeEntry> => {
+
+  if(!isPlainObject(value)) {
+
+    return null;
+  }
+
+  const domain = value["domain"];
+  const sizes = value["sizes"];
+
+  if((typeof domain !== "string") || !Array.isArray(sizes) || (sizes.length === 0) || (sizes.length > DELIVERED_SIZE_HISTORY) || !sizes.every(isDeliveredSize)) {
+
+    return null;
+  }
+
+  return { domain, sizes: sizes.map(copySize) };
+};
+
 // In-memory state.
 
 /* The maps below and the two bindings under them are the whole store. loadHealthState is what establishes it: the maps are hydrated there, and the clock and
@@ -150,6 +213,9 @@ const channelHealth = new Map<string, ChannelHealthEntry>();
 // Domain authentication state. The unknown state is the absence of an entry; verified and needs-sign-in are entry-valued per DomainAuthEntry.
 const domainAuth = new Map<string, DomainAuthEntry>();
 
+// The delivered-size records, keyed by canonical channel key. A record made on another domain replaces the entry, and a read on another domain deletes it.
+const deliveredSizes = new Map<string, DeliveredSizeEntry>();
+
 // The clock every stamp and every expiry test in this module reads. loadHealthState sets it, so a test's load puts the whole store on its own clock.
 let healthClock: Clock = systemClock;
 
@@ -157,15 +223,16 @@ let healthClock: Clock = systemClock;
 // which is what a mark made before the load needs; loadHealthState replaces it with one built on the caller's clock.
 let healthTimers = new TimerRegistry();
 
-/* Whether the initial load has hydrated the maps above. Both maps start empty, so they describe real state only once loadHealthState has read health.json into
+/* Whether the initial load has hydrated the maps above. Every map starts empty, so they describe real state only once loadHealthState has read health.json into
  * them...writeHealthState consults this so a shutdown signal arriving before the load completes cannot overwrite a populated health.json with the empty maps.
  */
 let healthStateLoaded = false;
 
-/* Drops every expired entry from the in-memory maps so the maps stay bounded for the life of the process. Without this the maps would only ever grow - read paths
- * only delete the single stale key they touch, never the untouched remainder, so a channel tuned once and never revisited would linger forever. We run this at the
- * single write chokepoint (writeHealthState) so the on-disk record never carries stale entries, and again from getHealthSnapshot so a long-lived process that stops
- * mutating still sheds its expired state.
+/* Drops every expired entry from the channel health and domain auth maps so they stay bounded for the life of the process. Without this they would only ever
+ * grow - read paths only delete the single stale key they touch, never the untouched remainder, so a channel tuned once and never revisited would linger forever. We run
+ * this at the single write chokepoint (writeHealthState) so the on-disk record never carries stale entries, and again from getHealthSnapshot so a long-lived
+ * process that stops mutating still sheds its expired state. The delivered-size map carries no timestamp and is bounded by its keys instead, so the prune leaves
+ * it alone.
  */
 const pruneExpiredEntries = (): void => {
 
@@ -195,8 +262,9 @@ const pruneExpiredEntries = (): void => {
  * Version history:
  *   1 - Original. Domain auth entries are bare Unix millisecond timestamps; the presence of a non-expired value means verified.
  *   2 - Status-bearing domain auth. Each domain value becomes { status, timestamp } so a domain can carry the needs-sign-in state alongside verified.
+ *   3 - Delivered-size records. A top-level deliveredSizes map holds the sizes each channel's recent healthy streams delivered, beside channels and domains.
  */
-const CURRENT_HEALTH_SCHEMA_VERSION = 2;
+const CURRENT_HEALTH_SCHEMA_VERSION = 3;
 
 /* Declarative schema migrations. The file store framework runs these in order from the file's stored schemaVersion up to CURRENT_HEALTH_SCHEMA_VERSION, stamping the
  * new version and recording the description in migrationsApplied after each application. Apply functions mutate the data in place.
@@ -218,11 +286,23 @@ const healthMigrations: Record<number, Migration<HealthState>> = {
       }
     },
     description: "Convert bare-number domain auth timestamps to status-bearing entries"
+  },
+
+  3: {
+
+    apply: (data: HealthState): void => {
+
+      /* Cast to the pre-migration shape: a v2 file predates the map. The parser defaults it too, so over a parsed file this step's lasting effect is the version
+       * stamp and the audit-trail entry, and the assignment states the shape the step adds beside the step that adds it.
+       */
+      (data as Partial<HealthState>).deliveredSizes ??= {};
+    },
+    description: "Add the delivered-size records map"
   }
 };
 
-/* Transactional store for health.json. The parser tolerates the absence of either top-level data field so older files (and partial writes from prior versions
- * predating both keys) load cleanly. Legacy bare-number domain values pass through the parser unmodified - the framework runs migrations after parse, so the v1 to v2
+/* Transactional store for health.json. The parser tolerates the absence of any top-level data field so older files (and partial writes from prior versions
+ * predating those keys) load cleanly. Legacy bare-number domain values pass through the parser unmodified - the framework runs migrations after parse, so the v1 to v2
  * migration is what transforms them. The beforeWrite hook emits framework metadata alongside the data; data fields are emitted unconditionally since the runtime
  * always populates them on every flush.
  */
@@ -230,7 +310,7 @@ const healthStore = createFileStore<HealthState>({
 
   beforeWrite: (data: HealthState): unknown => {
 
-    const output: Record<string, unknown> = { channels: data.channels, domains: data.domains, schemaVersion: data.schemaVersion };
+    const output: Record<string, unknown> = { channels: data.channels, deliveredSizes: data.deliveredSizes, domains: data.domains, schemaVersion: data.schemaVersion };
 
     if(data.migrationsApplied.length > 0) {
 
@@ -240,7 +320,7 @@ const healthStore = createFileStore<HealthState>({
     return output;
   },
   currentSchemaVersion: CURRENT_HEALTH_SCHEMA_VERSION,
-  defaultValue: (): HealthState => ({ channels: {}, domains: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION }),
+  defaultValue: (): HealthState => ({ channels: {}, deliveredSizes: {}, domains: {}, migrationsApplied: [], schemaVersion: CURRENT_HEALTH_SCHEMA_VERSION }),
   getSchemaVersion: (data: HealthState): number => data.schemaVersion,
   label: "health state",
   migrations: healthMigrations,
@@ -273,6 +353,7 @@ const healthStore = createFileStore<HealthState>({
     return {
 
       channels: parsed.channels ?? {},
+      deliveredSizes: parsed.deliveredSizes ?? {},
       domains: (parsed.domains ?? {}) as Record<string, DomainAuthEntry>,
       migrationsApplied,
       schemaVersion
@@ -287,11 +368,14 @@ const healthStore = createFileStore<HealthState>({
 });
 
 /**
- * Loads the health state from health.json into memory. Expired entries are pruned during loading. Called once at startup from app.ts. Loading is also what arms
- * persistence - writeHealthState serializes the in-memory maps only once this function has hydrated them from disk.
+ * Loads the health state from health.json into memory. Expired entries are pruned during loading, and so are the delivered-size records of every channel the
+ * defined channel keys lack. Called once at startup from app.ts. Loading is also what arms persistence - writeHealthState serializes the in-memory maps only once
+ * this function has hydrated them from disk.
+ * @param definedChannelKeys - A caller passes the canonical key of every defined channel, disabled channels included, to evict the delivered-size records of
+ *   removed channels at load, and an explicit null to keep every entry. The parameter takes no default, so a caller that omits the sweep is a type error.
  * @param clock - The clock every stamp and expiry test reads and the flush debounce arms on; defaults to the system clock.
  */
-export async function loadHealthState(clock: Clock = systemClock): Promise<void> {
+export async function loadHealthState(definedChannelKeys: Nullable<ReadonlySet<string>>, clock: Clock = systemClock): Promise<void> {
 
   /* A load is the store's one establishment, so it retires whatever debounce the previous registry held and puts the store on the caller's clock. A flush armed
    * before the load would otherwise fire afterwards and rewrite the state the load just read.
@@ -304,6 +388,7 @@ export async function loadHealthState(clock: Clock = systemClock): Promise<void>
   const now = clock.now();
 
   channelHealth.clear();
+  deliveredSizes.clear();
   domainAuth.clear();
 
   for(const [ key, entry ] of Object.entries(result.data.channels)) {
@@ -316,13 +401,29 @@ export async function loadHealthState(clock: Clock = systemClock): Promise<void>
 
   for(const [ key, value ] of Object.entries(result.data.domains)) {
 
-    // Adopt each value at the load boundary. Post-migration data is already entry-shaped; the conversion covers bare numbers written by an older binary into a
-    // v2-stamped file, which the migration runner never revisits.
+    // Adopt each value at the load boundary. Post-migration data is already entry-shaped; the conversion covers bare numbers an older binary writes into a file
+    // already stamped past the domain auth migration, which the migration runner never applies to that file again.
     const entry = adoptDomainAuthValue(value);
 
     if(!isDomainAuthExpired(entry, now)) {
 
       domainAuth.set(key, entry);
+    }
+  }
+
+  for(const [ key, value ] of Object.entries(result.data.deliveredSizes)) {
+
+    // A channel the defined keys lack takes its records with it, which is the eviction its deletion earns.
+    if((definedChannelKeys !== null) && !definedChannelKeys.has(key)) {
+
+      continue;
+    }
+
+    const entry = adoptDeliveredSizeEntry(value);
+
+    if(entry) {
+
+      deliveredSizes.set(key, entry);
     }
   }
 
@@ -363,6 +464,7 @@ async function writeHealthState(): Promise<void> {
   await healthStore.mutate((state) => {
 
     state.channels = Object.fromEntries(channelHealth);
+    state.deliveredSizes = Object.fromEntries(deliveredSizes);
     state.domains = Object.fromEntries(domainAuth);
   });
 }
@@ -576,6 +678,103 @@ export function getDomainAuthState(domain: string): Nullable<DomainAuthEntry> {
   }
 
   return { status: entry.status, timestamp: entry.timestamp };
+}
+
+/**
+ * Opens a delivered-size record for a new healthy stream on a channel: the size is appended to the channel's records, the oldest record beyond
+ * DELIVERED_SIZE_HISTORY is dropped, and a flush is armed. Records learned on another domain are replaced rather than appended to, because a channel whose domain
+ * moved is a different source. A size that is not a positive whole number of pixels in each dimension records nothing, so the verb accepts only what the next load
+ * keeps. Emits no health event and leaves the channel's tune status untouched.
+ * @param channelKey - The canonical channel key.
+ * @param domain - The auth domain the stream was delivered from.
+ * @param size - The size the stream delivered.
+ */
+export function recordDeliveredSize(channelKey: string, domain: string, size: PixelSize): void {
+
+  if(!isDeliveredSize(size)) {
+
+    return;
+  }
+
+  const entry = deliveredSizes.get(channelKey);
+  const kept = (entry?.domain === domain) ? entry.sizes : [];
+
+  deliveredSizes.set(channelKey, { domain, sizes: [ ...kept, copySize(size) ].slice(-DELIVERED_SIZE_HISTORY) });
+
+  flushHealthState();
+}
+
+/**
+ * Raises the newest delivered-size record of a channel to the larger of itself and the size by pixel area, so a stream whose source steps up after its first
+ * frames is remembered at its best. A raise never lowers a record. With no record on the domain - no entry, or one learned on another domain - the size opens a
+ * record as recordDeliveredSize does. A flush is armed only when the record changes, so a raise at a size the record already covers re-arms nothing and cannot hold
+ * back the debounced write the marks around it armed. Emits no health event and leaves the channel's tune status untouched.
+ * @param channelKey - The canonical channel key.
+ * @param domain - The auth domain the stream is delivered from.
+ * @param size - The size the stream delivers.
+ */
+export function raiseDeliveredSize(channelKey: string, domain: string, size: PixelSize): void {
+
+  const entry = deliveredSizes.get(channelKey);
+  const newest = (entry?.domain === domain) ? entry.sizes.at(-1) : undefined;
+
+  // With no record open on this domain there is nothing to raise, so the size opens one.
+  if(!entry || !newest) {
+
+    recordDeliveredSize(channelKey, domain, size);
+
+    return;
+  }
+
+  if(!isDeliveredSize(size) || (pixelArea(size) <= pixelArea(newest))) {
+
+    return;
+  }
+
+  deliveredSizes.set(channelKey, { domain, sizes: [ ...entry.sizes.slice(0, -1), copySize(size) ] });
+
+  flushHealthState();
+}
+
+/**
+ * Returns a channel's learned size: the largest of its delivered-size records by pixel area, across streams rather than the newest, so one degraded stream cannot
+ * shrink the capture the channel's better streams earned. Records learned on another domain describe another source, so the read deletes them and returns null,
+ * dropping the stale entry at the first read rather than at the next record; the deletion reaches disk with the next write rather than arming one. Emits no
+ * health event.
+ * @param channelKey - The canonical channel key.
+ * @param domain - The auth domain the channel currently resolves to.
+ * @returns The learned size, or null when the channel has no records on this domain.
+ */
+export function getLearnedSize(channelKey: string, domain: string): Nullable<PixelSize> {
+
+  const entry = deliveredSizes.get(channelKey);
+
+  if(!entry) {
+
+    return null;
+  }
+
+  if(entry.domain !== domain) {
+
+    deliveredSizes.delete(channelKey);
+
+    return null;
+  }
+
+  // Every entry holds at least one record: the load drops an empty one, and the verbs above only append or replace. Ties go to the newer record.
+  return copySize(entry.sizes.reduce((largest, size) => (pixelArea(size) >= pixelArea(largest)) ? size : largest));
+}
+
+/**
+ * Returns the key of every channel holding delivered-size records. Every such channel may capture at a fitted surface, which wants a preroll variant at that
+ * surface, so a caller asking for the fitted variants ahead of the streams that will serve them walks this list. The list carries no domains: a caller reads a
+ * channel's learned size through getLearnedSize under the domain the channel resolves to at that read, which drops records learned on another domain. Emits no health
+ * event.
+ * @returns The channel keys, in the order their entries were first recorded.
+ */
+export function listDeliveredSizeChannels(): readonly string[] {
+
+  return Array.from(deliveredSizes.keys());
 }
 
 /**

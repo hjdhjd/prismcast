@@ -221,7 +221,7 @@ describe("withSignInGuidance", () => {
     /* Reload health state from the fresh (empty) data dir so domain auth residue from other test files cannot leak into the guidance decision. The load takes a
      * clock, which is what stamps the marks below at a fixed instant and puts their debounced flush on virtual time rather than a two-second platform timer.
      */
-    await loadHealthState(new TestClock(1700000000000));
+    await loadHealthState(null, new TestClock(1700000000000));
   });
 
   afterEach(async () => {

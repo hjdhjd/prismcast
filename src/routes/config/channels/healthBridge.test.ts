@@ -29,7 +29,7 @@ describe("resolveAffectedKeys", () => {
 
     // Clear the module-scope channelHealth and domainAuth maps by re-loading from the fresh (empty) data dir. Without this, in-memory state from prior tests
     // bleeds into the snapshot patch and the affected-keys resolution.
-    await loadHealthState(new TestClock());
+    await loadHealthState(null, new TestClock());
   });
 
   afterEach(async () => {
@@ -81,7 +81,7 @@ describe("installHealthBridge", () => {
 
     // Clear the module-scope channelHealth and domainAuth maps by re-loading from the fresh (empty) data dir. Without this, in-memory state from prior tests
     // bleeds into the snapshot patch and the affected-keys resolution.
-    await loadHealthState(new TestClock());
+    await loadHealthState(null, new TestClock());
   });
 
   afterEach(async () => {
@@ -195,7 +195,7 @@ describe("buildSnapshotChannelPatch", () => {
 
     // Clear the module-scope channelHealth and domainAuth maps by re-loading from the fresh (empty) data dir. Without this, in-memory state from prior tests
     // bleeds into the snapshot patch and the affected-keys resolution.
-    await loadHealthState(new TestClock());
+    await loadHealthState(null, new TestClock());
   });
 
   afterEach(async () => {
@@ -236,7 +236,7 @@ describe("domain fan-out across rows the listing hides", () => {
 
     // Clear the module-scope channelHealth and domainAuth maps by re-loading from the fresh (empty) data dir. Without this, in-memory state from prior tests
     // bleeds into the snapshot patch and the affected-keys resolution.
-    await loadHealthState(new TestClock());
+    await loadHealthState(null, new TestClock());
   });
 
   afterEach(async () => {

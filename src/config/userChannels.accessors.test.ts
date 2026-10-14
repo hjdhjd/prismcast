@@ -14,13 +14,15 @@
  *
  * The tests below cover tier 1 exhaustively. A third group - the thin state and delegation wrappers hasChannelsParseError, getChannelsParseErrorMessage, and
  * getUserChannelsFilePath - is contract-tested directly here: their shape (boolean, string-or-undefined, and throw-or-resolve) holds regardless of bring-up state,
- * so we assert the contract without standing up the bootstrap. The remaining tier-2 accessors are documented at each function's describe block as a deliberate
- * transitive-coverage decision.
+ * so we assert the contract without standing up the bootstrap. getDefinedChannelKeys is tested directly on its predefined half, which getChannelListing()
+ * enumerates from the catalog without bring-up; its user-channel half reaches the integration tier through the harness boot that hands the set to the health
+ * load. The remaining tier-2 accessors are documented at each function's describe block as a deliberate transitive-coverage decision.
  */
 import type { ChannelListingEntry, ResolvedChannel } from "../types/index.ts";
 import { describe, test } from "node:test";
-import { getChannelsParseErrorMessage, getEastCanonicalKey, getEffectiveHdhrEnabled, getUserChannelsFilePath, hasChannelsParseError, isPredefinedChannel,
-  isVisibleChannel, tagsMatch } from "./userChannels.ts";
+import { getChannelListing, getChannelsParseErrorMessage, getDefinedChannelKeys, getEastCanonicalKey, getEffectiveHdhrEnabled, getUserChannelsFilePath,
+  hasChannelsParseError, isPredefinedChannel, isVisibleChannel, tagsMatch } from "./userChannels.ts";
+import { CONFIG } from "./index.ts";
 import assert from "node:assert/strict";
 import { makeChannel } from "./userChannels.helpers.ts";
 
@@ -225,6 +227,35 @@ describe("isVisibleChannel", () => {
   test("returns false when both are false", () => {
 
     assert.equal(isVisibleChannel(makeEntry({ availableByService: false, enabled: false })), false);
+  });
+});
+
+describe("getDefinedChannelKeys", () => {
+
+  /* The set the boot's delivered-size sweep keeps: the canonical key of every channel the listing holds. A disabled channel is still defined, so it stays in the
+   * set. Which keys the listing holds is getChannelListing()'s own contract - it leaves service variants out once bring-up has built the service groups, which
+   * this suite does not - so the row holds the set to the listing rather than to the catalog.
+   */
+
+  test("names every listed channel's key, a disabled predefined channel included", () => {
+
+    const savedDisabled = [...CONFIG.channels.disabledPredefined];
+
+    try {
+
+      CONFIG.channels.disabledPredefined = ["abc"];
+
+      const keys = getDefinedChannelKeys();
+      const listing = getChannelListing();
+
+      assert.equal(listing.find((entry) => entry.key === "abc")?.enabled, false, "precondition: the listing holds abc as a disabled channel");
+      assert.ok(keys.has("abc"), "the disabled predefined channel is defined");
+      assert.equal(keys.has("nonexistent-channel-key"), false, "a key no channel holds is not");
+      assert.deepEqual(Array.from(keys), listing.map((entry) => entry.key), "the set holds exactly the listing's keys, in the listing's order");
+    } finally {
+
+      CONFIG.channels.disabledPredefined = savedDisabled;
+    }
   });
 });
 

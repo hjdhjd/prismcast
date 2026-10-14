@@ -205,7 +205,7 @@ describe("login icon tri-state rendering", () => {
      */
     clock = new TestClock(1700000000000);
 
-    await loadHealthState(clock);
+    await loadHealthState(null, clock);
   });
 
   afterEach(async () => {
@@ -267,7 +267,7 @@ describe("login icon tri-state rendering", () => {
     markDomainAuthRequired("abc.com");
     assert.match(renderAbcRow(), /btn-icon-login health-failed/, "precondition: flagged renders red");
 
-    await loadHealthState(clock);
+    await loadHealthState(null, clock);
 
     assert.match(renderAbcRow(), /class="btn-icon btn-icon-login"/, "reloaded state renders neutral again");
   });

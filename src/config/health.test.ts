@@ -1,18 +1,22 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * health.test.ts: Unit tests for the channel health and domain auth tracking module. The module owns two pieces of in-memory state (channelHealth and
- * domainAuth maps) backed by debounced writes to health.json. Tests focus on the read/write contract of the public API - including the tri-state domain auth
- * transitions (verified / needsLogin / unknown) and the status-aware TTL exemption; persistence is exercised indirectly via the file store framework's own
- * tests in persistence.test.ts, and the v1-to-v2 schema migration is exercised at the integration tier (test/e2e/persistence/health-state-persistence.test.ts).
+ * health.test.ts: Unit tests for the channel health, domain auth and delivered-size tracking module. The module owns in-memory maps (channel health, domain
+ * auth, and delivered sizes) backed by debounced writes to health.json. Tests focus on the read/write contract of the public API - including the tri-state domain
+ * auth transitions (verified / needsLogin / unknown), the status-aware TTL exemption, and the delivered-size records' own lifetime rule. The delivered-size rows
+ * read and write health.json directly, the file store framework's own behavior is exercised in persistence.test.ts, and the schema migrations are exercised at
+ * the integration tier (test/e2e/persistence/health-state-persistence.test.ts).
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { clearDomainAuthRequirement, flushHealthStateNow, getChannelHealth, getDomainAuthState, getHealthSnapshot, loadHealthState, markChannelFailure,
-  markChannelSuccess, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "./health.ts";
+import { clearDomainAuthRequirement, flushHealthStateNow, getChannelHealth, getDomainAuthState, getHealthSnapshot, getLearnedSize, listDeliveredSizeChannels,
+  loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired, raiseDeliveredSize, recordDeliveredSize,
+  subscribeToHealth } from "./health.ts";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
+import { getDefinedChannelKeys, isPredefinedChannelDisabled } from "./userChannels.ts";
 import { getHealthFilePath, initializeDataDir } from "./paths.ts";
+import { readFile, writeFile } from "node:fs/promises";
+import { CONFIG } from "./index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { useHealthStoreOnClock } from "./health.helpers.ts";
 
 // The reference instant every clock in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
@@ -626,7 +630,7 @@ describe("expired-entry pruning (memory hygiene)", () => {
       initializeDataDir(dir);
 
       // Reload clears the module-level maps from any residue left by prior tests so this assertion observes only the keys we mark below.
-      await loadHealthState(clock);
+      await loadHealthState(null, clock);
 
       const channelKey = "prune-single-channel-" + String(Math.random());
       const freshChannel = "prune-single-fresh-" + String(Math.random());
@@ -656,7 +660,7 @@ describe("expired-entry pruning (memory hygiene)", () => {
 
       initializeDataDir(dir);
 
-      await loadHealthState(clock);
+      await loadHealthState(null, clock);
 
       const domainKey = "prune-single-domain-" + String(Math.random());
       const freshDomain = "prune-single-fresh-domain-" + String(Math.random());
@@ -689,7 +693,7 @@ describe("expired-entry pruning (memory hygiene)", () => {
 
       initializeDataDir(dir);
 
-      await loadHealthState(clock);
+      await loadHealthState(null, clock);
 
       const flaggedDomain = "flush-exempt-needs-login-" + String(Math.random());
       const verifiedDomain = "flush-exempt-verified-" + String(Math.random());
@@ -718,7 +722,7 @@ describe("expired-entry pruning (memory hygiene)", () => {
       initializeDataDir(dir);
 
       // Reload clears the module-level maps from any residue left by prior tests so this assertion sees only the keys we mark below.
-      await loadHealthState(clock);
+      await loadHealthState(null, clock);
 
       const expiredChannel = "flush-expired-channel-" + String(Math.random());
       const freshChannel = "flush-fresh-channel-" + String(Math.random());
@@ -794,7 +798,7 @@ describe("the flush debounce", () => {
 
     assert.equal(clock.pending, 1, "the mark armed a flush on the establishment's clock");
 
-    await loadHealthState(successor);
+    await loadHealthState(null, successor);
 
     assert.equal(clock.pending, 0, "the load retired the arm the previous registry held");
     assert.equal(successor.pending, 0, "the load arms nothing of its own");
@@ -814,5 +818,430 @@ describe("the flush debounce", () => {
     const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown> };
 
     assert.ok(written.channels["flush-now"], "the immediate flush carried the mark");
+  });
+});
+
+describe("delivered-size records", () => {
+
+  // The sizes the rows record, named for the height each carries. Their pixel areas order them as their heights do.
+  const SIZE_1080 = { height: 1080, width: 1920 };
+  const SIZE_720 = { height: 720, width: 1280 };
+  const SIZE_540 = { height: 540, width: 960 };
+  const SIZE_480 = { height: 480, width: 854 };
+
+  // A week and a day, past the tune status TTL.
+  const PAST_TTL_MS = 8 * 24 * 60 * 60 * 1000;
+
+  // How many reads the poll for a debounced write makes before it answers that nothing landed. The bound is wide headroom over the reads a landing write takes,
+  // and a debounce that writes nothing still fails its row in milliseconds rather than at the suite's timeout.
+  const WRITE_POLL_READS = 200;
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  /**
+   * Lands every record made so far with an immediate flush and returns the delivered-size entry health.json holds for a channel.
+   * @param channelKey - The channel whose persisted entry to read.
+   * @returns The persisted entry, or undefined when the file holds none for the channel.
+   */
+  async function persistedEntry(channelKey: string): Promise<unknown> {
+
+    await flushHealthStateNow();
+
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { deliveredSizes?: Record<string, unknown> };
+
+    return written.deliveredSizes?.[channelKey];
+  }
+
+  /**
+   * Reads health.json for a channel's delivered-size entry without flushing, polling until a read finds it or the bound is spent, so a row can prove the
+   * debounced write lands on its own. The module exposes no completion for that write, and the write is file I/O that only the event loop completes, so each
+   * turn of the poll is a read of the file rather than a bare microtask: the read's own await is what yields to the loop the write runs on. No timer is armed.
+   * @param channelKey - The channel whose persisted entry to read.
+   * @returns The persisted entry once a read finds it, or undefined when no read within the bound does.
+   */
+  async function polledEntry(channelKey: string): Promise<unknown> {
+
+    for(let read = 0; read < WRITE_POLL_READS; read++) {
+
+      // Sequential by definition: each read is one turn of the poll, and reading concurrently would collapse the turns the write needs into one.
+      // eslint-disable-next-line no-await-in-loop
+      const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { deliveredSizes?: Record<string, unknown> };
+      const entry = written.deliveredSizes?.[channelKey];
+
+      if(entry !== undefined) {
+
+        return entry;
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Writes a current-version health.json carrying the given delivered-size map and nothing else, for the load rows to read.
+   * @param deliveredSizes - The map to write, as a hand-edited file might hold it.
+   */
+  async function writeDeliveredSizes(deliveredSizes: Record<string, unknown>): Promise<void> {
+
+    await writeFile(getHealthFilePath(), JSON.stringify({ channels: {}, deliveredSizes, domains: {}, schemaVersion: 3 }), "utf8");
+  }
+
+  test("records survive a flush and a reload in order, and the fourth record drops the oldest", async () => {
+
+    // The round trip runs through the write chokepoint's assignment and the parser's default, so a map any step of it omits reads back empty here.
+    recordDeliveredSize("history", "history.com", SIZE_1080);
+    recordDeliveredSize("history", "history.com", SIZE_720);
+    recordDeliveredSize("history", "history.com", SIZE_540);
+
+    assert.deepEqual(await persistedEntry("history"), { domain: "history.com", sizes: [ SIZE_1080, SIZE_720, SIZE_540 ] }, "the records persist, oldest first");
+
+    await loadHealthState(null, clock);
+
+    assert.deepEqual(getLearnedSize("history", "history.com"), SIZE_1080, "the reload reads the persisted records back");
+
+    recordDeliveredSize("history", "history.com", SIZE_480);
+
+    assert.deepEqual(await persistedEntry("history"), { domain: "history.com", sizes: [ SIZE_720, SIZE_540, SIZE_480 ] }, "the fourth record drops the oldest");
+    assert.deepEqual(getLearnedSize("history", "history.com"), SIZE_720, "and the learned size leaves out the dropped record");
+  });
+
+  test("a record arms the debounced flush, and the write it arms carries the record to health.json", async () => {
+
+    // The file is read before the record so a write an earlier step left behind cannot stand in for the one this record arms.
+    assert.equal(await persistedEntry("armed"), undefined, "precondition: health.json holds no entry for the channel");
+    assert.equal(clock.pending, 0, "precondition: the immediate flush left nothing armed");
+
+    recordDeliveredSize("armed", "armed.com", SIZE_720);
+
+    assert.equal(clock.pending, 1, "the record armed the flush");
+
+    clock.advance(FLUSH_DELAY_MS);
+
+    assert.equal(clock.pending, 0, "the armed flush fired rather than lingering");
+
+    // The read takes no immediate flush, so the record reaches the file only through the write the fired debounce made, and one that writes nothing fails here.
+    assert.deepEqual(await polledEntry("armed"), { domain: "armed.com", sizes: [SIZE_720] }, "the debounced write carries the record");
+  });
+
+  test("the learned size is the largest record by pixel area, neither the newest, the widest nor the tallest", () => {
+
+    // The widest record and the tallest each lose to the one covering the most pixels, and that one is neither the first nor the last recorded.
+    const widest = { height: 500, width: 2000 };
+    const largest = { height: 1000, width: 1200 };
+    const tallest = { height: 1500, width: 600 };
+
+    recordDeliveredSize("area", "area.com", widest);
+    recordDeliveredSize("area", "area.com", largest);
+    recordDeliveredSize("area", "area.com", tallest);
+
+    assert.deepEqual(getLearnedSize("area", "area.com"), largest);
+  });
+
+  test("a raise lifts the newest record in place and never lowers it", async () => {
+
+    recordDeliveredSize("raise", "raise.com", SIZE_480);
+    recordDeliveredSize("raise", "raise.com", SIZE_720);
+    raiseDeliveredSize("raise", "raise.com", SIZE_540);
+
+    assert.deepEqual(await persistedEntry("raise"), { domain: "raise.com", sizes: [ SIZE_480, SIZE_720 ] }, "a smaller size leaves the newest record as it was");
+
+    raiseDeliveredSize("raise", "raise.com", SIZE_1080);
+
+    assert.deepEqual(await persistedEntry("raise"), { domain: "raise.com", sizes: [ SIZE_480, SIZE_1080 ] }, "a larger size replaces the newest record in place");
+  });
+
+  test("a raise compares against the newest record, not the largest", async () => {
+
+    // The raise is smaller than the older record and larger than the newest, so a comparison against the largest would refuse it.
+    recordDeliveredSize("newest", "newest.com", SIZE_1080);
+    recordDeliveredSize("newest", "newest.com", SIZE_480);
+    raiseDeliveredSize("newest", "newest.com", SIZE_720);
+
+    assert.deepEqual(await persistedEntry("newest"), { domain: "newest.com", sizes: [ SIZE_1080, SIZE_720 ] });
+  });
+
+  test("a raise compares pixel area, not width", async () => {
+
+    // The raise is narrower than the record but covers more pixels, 1555200 against 1536000, so a width comparison would refuse it.
+    const wide = { height: 800, width: 1920 };
+    const tall = { height: 1080, width: 1440 };
+
+    recordDeliveredSize("area-raise", "area-raise.com", wide);
+    raiseDeliveredSize("area-raise", "area-raise.com", tall);
+
+    assert.deepEqual(await persistedEntry("area-raise"), { domain: "area-raise.com", sizes: [tall] });
+  });
+
+  test("a raise compares pixel area, not height", async () => {
+
+    // The raise is shorter than the record but covers more pixels, 2048000 against 1555200, so a height comparison would refuse it.
+    const tall = { height: 1080, width: 1440 };
+    const wide = { height: 800, width: 2560 };
+
+    recordDeliveredSize("height-raise", "height-raise.com", tall);
+    raiseDeliveredSize("height-raise", "height-raise.com", wide);
+
+    assert.deepEqual(await persistedEntry("height-raise"), { domain: "height-raise.com", sizes: [wide] });
+  });
+
+  test("a raise arms the flush only when it changes a record", async () => {
+
+    // A raise that changes nothing re-arming the debounce would hold back the write the marks around it armed, so only a raise that lifts a record arms one.
+    recordDeliveredSize("arm", "arm.com", SIZE_720);
+    await flushHealthStateNow();
+
+    assert.equal(clock.pending, 0, "precondition: the immediate flush retired the record's arm");
+
+    raiseDeliveredSize("arm", "arm.com", SIZE_720);
+    raiseDeliveredSize("arm", "arm.com", SIZE_540);
+
+    assert.equal(clock.pending, 0, "a raise at a size the record already covers arms nothing");
+
+    raiseDeliveredSize("arm", "arm.com", SIZE_1080);
+
+    assert.equal(clock.pending, 1, "a raise that lifts the record arms the flush");
+  });
+
+  test("a raise on an open record refuses a size the next load would drop, leaving the record and the debounce as they were", async () => {
+
+    // The fractional size covers more pixels than the record, so the size check is the only test that refuses it.
+    recordDeliveredSize("refused-raise", "refused-raise.com", SIZE_480);
+    await flushHealthStateNow();
+
+    assert.equal(clock.pending, 0, "precondition: the immediate flush retired the record's arm");
+
+    raiseDeliveredSize("refused-raise", "refused-raise.com", { height: 720.5, width: 1280 });
+
+    assert.equal(clock.pending, 0, "the refused raise arms nothing");
+    assert.deepEqual(await persistedEntry("refused-raise"), { domain: "refused-raise.com", sizes: [SIZE_480] }, "the record is as it was");
+  });
+
+  test("a raise with no record on its domain opens one, replacing records learned on another domain", async () => {
+
+    raiseDeliveredSize("fresh", "fresh.com", SIZE_540);
+
+    assert.deepEqual(getLearnedSize("fresh", "fresh.com"), SIZE_540, "a raise with no entry records the size");
+
+    recordDeliveredSize("moved", "before.com", SIZE_1080);
+    recordDeliveredSize("moved", "before.com", SIZE_720);
+    raiseDeliveredSize("moved", "after.com", SIZE_480);
+
+    assert.deepEqual(await persistedEntry("moved"), { domain: "after.com", sizes: [SIZE_480] }, "a raise on a new domain opens a fresh entry");
+  });
+
+  test("a record on another domain replaces the entry rather than appending to it", async () => {
+
+    recordDeliveredSize("switch", "before.com", SIZE_1080);
+    recordDeliveredSize("switch", "after.com", SIZE_480);
+
+    assert.deepEqual(await persistedEntry("switch"), { domain: "after.com", sizes: [SIZE_480] });
+  });
+
+  test("a read with no entry answers null, and a read on another domain deletes the entry", async () => {
+
+    assert.equal(getLearnedSize("absent", "absent.com"), null, "no entry answers null");
+
+    recordDeliveredSize("stale", "before.com", SIZE_1080);
+
+    assert.equal(getLearnedSize("stale", "after.com"), null, "a read on another domain answers null");
+    assert.equal(getLearnedSize("stale", "before.com"), null, "and deleted the entry, so a read on the original domain answers null too");
+    assert.equal(await persistedEntry("stale"), undefined, "the deletion reaches disk with the next write");
+  });
+
+  test("the channel list names every channel holding records, and a record, a raise, a domain change and a read on another domain move it", () => {
+
+    assert.deepEqual(listDeliveredSizeChannels(), [], "a fresh store lists no channel");
+
+    recordDeliveredSize("first", "first.com", SIZE_720);
+    raiseDeliveredSize("second", "second.com", SIZE_1080);
+    recordDeliveredSize("first", "first.com", SIZE_1080);
+
+    assert.deepEqual(listDeliveredSizeChannels(), [ "first", "second" ], "a record and a raise each list their channel once, however many records it holds");
+
+    recordDeliveredSize("second", "moved.com", SIZE_480);
+
+    assert.deepEqual(listDeliveredSizeChannels(), [ "first", "second" ], "a record on another domain keeps the channel listed under its new records");
+    assert.equal(getLearnedSize("first", "other.com"), null, "precondition: a read on another domain answers null");
+    assert.deepEqual(listDeliveredSizeChannels(), ["second"], "and drops the channel whose records it deleted");
+
+    recordDeliveredSize("refused", "refused.com", { height: 0, width: 1280 });
+
+    assert.deepEqual(listDeliveredSizeChannels(), ["second"], "a size the store refuses lists no channel");
+  });
+
+  test("no record, raise or read touches the channel's tune status or emits a health event", () => {
+
+    const events: unknown[] = [];
+
+    markChannelSuccess("observed", "observed.com");
+
+    const unsubscribe = subscribeToHealth((event) => {
+
+      events.push(event);
+    });
+
+    try {
+
+      recordDeliveredSize("observed", "observed.com", SIZE_720);
+      raiseDeliveredSize("observed", "observed.com", SIZE_1080);
+      getLearnedSize("observed", "observed.com");
+      recordDeliveredSize("observed", "elsewhere.com", SIZE_480);
+      getLearnedSize("observed", "observed.com");
+    } finally {
+
+      unsubscribe();
+    }
+
+    assert.equal(events.length, 0, "the delivered-size verbs wake no health subscriber");
+    assert.deepEqual(getChannelHealth("observed", "observed.com"), { status: "success", timestamp: BASE_TIME_MS }, "the tune status is as the mark left it");
+  });
+
+  test("records outlive the TTL and the prune that sheds an expired tune status", async () => {
+
+    markChannelSuccess("aged", "aged.com", false);
+    recordDeliveredSize("aged", "aged.com", SIZE_720);
+
+    clock.advance(PAST_TTL_MS);
+
+    // A fresh mark arms a write, and the immediate flush runs the write chokepoint's prune; the snapshot runs it again on the read side.
+    markChannelSuccess("fresh-mark", "fresh-mark.com", false);
+
+    const persisted = await persistedEntry("aged");
+
+    getHealthSnapshot();
+
+    assert.equal(getChannelHealth("aged", "aged.com"), null, "precondition: the channel's tune status expired");
+    assert.deepEqual(persisted, { domain: "aged.com", sizes: [SIZE_720] }, "the records persist through the write chokepoint's prune");
+    assert.deepEqual(getLearnedSize("aged", "aged.com"), SIZE_720, "and the learned size survives each prune");
+  });
+
+  test("a load given the defined channel keys drops the records of every key the set lacks, and a load with none keeps them all", async () => {
+
+    await writeDeliveredSizes({
+
+      defined: { domain: "defined.com", sizes: [SIZE_720] },
+      deleted: { domain: "deleted.com", sizes: [SIZE_1080] }
+    });
+
+    await loadHealthState(new Set(["defined"]), clock);
+
+    assert.deepEqual(getLearnedSize("defined", "defined.com"), SIZE_720, "a defined channel keeps its records");
+    assert.equal(getLearnedSize("deleted", "deleted.com"), null, "a channel the set lacks loses them");
+
+    await loadHealthState(null, clock);
+
+    assert.deepEqual(getLearnedSize("deleted", "deleted.com"), SIZE_1080, "a load with no set drops nothing");
+  });
+
+  test("a load given the boot's defined channel keys keeps the records of a disabled predefined channel", async () => {
+
+    /* A disabled channel is still defined and may be enabled again, so its learned sizes are worth keeping. The key set is the one the boot hands the load, read
+     * through getDefinedChannelKeys while the channel is disabled, so a set that left disabled channels out would drop the channel's records here. The key no
+     * channel defines shows the load swept against that set.
+     */
+    const savedDisabled = [...CONFIG.channels.disabledPredefined];
+
+    try {
+
+      CONFIG.channels.disabledPredefined = ["nbc"];
+
+      const definedKeys = getDefinedChannelKeys();
+
+      assert.ok(isPredefinedChannelDisabled("nbc"), "precondition: nbc is a disabled predefined channel");
+      assert.ok(definedKeys.has("nbc"), "the defined channel keys name the disabled channel");
+
+      await writeDeliveredSizes({
+
+        "nbc": { domain: "nbc.com", sizes: [SIZE_720] },
+        "removed-channel": { domain: "removed.test", sizes: [SIZE_1080] }
+      });
+      await loadHealthState(definedKeys, clock);
+
+      assert.deepEqual(getLearnedSize("nbc", "nbc.com"), SIZE_720, "and its records survive the load's sweep");
+      assert.equal(getLearnedSize("removed-channel", "removed.test"), null, "while the records of a key no channel defines are dropped");
+    } finally {
+
+      CONFIG.channels.disabledPredefined = savedDisabled;
+    }
+  });
+
+  test("a load clears the records held in memory before it reads health.json", async () => {
+
+    // The record is never flushed, so the file the load reads lacks it, and the control entry shows the load read that file.
+    recordDeliveredSize("unflushed", "unflushed.com", SIZE_720);
+
+    await writeDeliveredSizes({ control: { domain: "control.com", sizes: [SIZE_480] } });
+    await loadHealthState(null, clock);
+
+    assert.equal(getLearnedSize("unflushed", "unflushed.com"), null, "the record the file lacks is gone after the load");
+    assert.deepEqual(getLearnedSize("control", "control.com"), SIZE_480, "and the entry the file holds loaded");
+  });
+
+  test("a load drops a malformed entry whole and keeps a well-formed one in exactly the shape the store writes", async () => {
+
+    /* The entry whose domain is not a string is seeded with the rest, but no read here can show its drop: a learned-size read on any domain string deletes an
+     * entry whose domain is a number, kept or not. The row that reads the written file is that entry's guard.
+     */
+    await writeDeliveredSizes({
+
+      bareString: "1280x720",
+      emptySizes: { domain: "bad.com", sizes: [] },
+      fractional: { domain: "bad.com", sizes: [{ height: 720.5, width: 1280 }] },
+      numericDomain: { domain: 7, sizes: [SIZE_720] },
+      oneBadRecord: { domain: "bad.com", sizes: [ SIZE_720, { height: -720, width: 1280 } ] },
+      sizesNotArray: { domain: "bad.com", sizes: SIZE_720 },
+      tooMany: { domain: "bad.com", sizes: [ SIZE_480, SIZE_540, SIZE_720, SIZE_1080 ] },
+      wellFormed: { domain: "good.com", note: "kept out", sizes: [{ ...SIZE_720, reason: "kept out" }] },
+      zeroWidth: { domain: "bad.com", sizes: [{ height: 720, width: 0 }] }
+    });
+
+    await loadHealthState(null, clock);
+
+    for(const key of [ "bareString", "emptySizes", "fractional", "oneBadRecord", "sizesNotArray", "tooMany", "zeroWidth" ]) {
+
+      assert.equal(getLearnedSize(key, "bad.com"), null, key + " is dropped at load");
+    }
+
+    assert.deepEqual(getLearnedSize("wellFormed", "good.com"), SIZE_720, "the well-formed entry loads");
+    assert.deepEqual(await persistedEntry("wellFormed"), { domain: "good.com", sizes: [SIZE_720] }, "carrying nothing beyond the shape the store writes");
+  });
+
+  test("a load drops an entry whose domain is not a string, so the write that follows carries only the well-formed entry", async () => {
+
+    await writeDeliveredSizes({ numericDomain: { domain: 7, sizes: [SIZE_720] }, wellFormed: { domain: "good.com", sizes: [SIZE_720] } });
+    await loadHealthState(null, clock);
+    await flushHealthStateNow();
+
+    const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { deliveredSizes: Record<string, unknown> };
+
+    // The file is read rather than the store, because a learned-size read on any domain string deletes an entry whose domain is a number, kept or not.
+    assert.deepEqual(Object.keys(written.deliveredSizes), ["wellFormed"]);
+  });
+
+  test("a size the next load would drop is never recorded, and a wider object is recorded as its width and height", async () => {
+
+    recordDeliveredSize("refused", "refused.com", { height: 0, width: 0 });
+    raiseDeliveredSize("refused", "refused.com", { height: 719.5, width: 1280 });
+
+    assert.equal(getLearnedSize("refused", "refused.com"), null, "neither verb records a size the load would drop");
+    assert.equal(clock.pending, 0, "and neither arms a flush");
+
+    const surface = { ...SIZE_720, reason: "fitted" };
+
+    recordDeliveredSize("surface", "surface.com", surface);
+
+    assert.deepEqual(await persistedEntry("surface"), { domain: "surface.com", sizes: [SIZE_720] }, "only the width and height reach health.json");
   });
 });

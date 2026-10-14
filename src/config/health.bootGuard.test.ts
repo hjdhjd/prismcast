@@ -25,8 +25,8 @@ describe("health state persistence load gate", () => {
 
       initializeDataDir(dir);
 
-      /* Seed a populated file in the current shape with fresh timestamps so the TTL filter has nothing to say about it, then flush WITHOUT ever loading. The
-       * fixture has to carry real entries: an implementation that skipped only empty writes would pass an empty-fixture variant just as well, so the populated
+      /* Seed a populated version-2 file, one the load migrates, with fresh timestamps so the TTL filter has nothing to say about it, then flush WITHOUT ever loading.
+       * The fixture has to carry real entries: an implementation that skipped only empty writes would pass an empty-fixture variant just as well, so the populated
        * content is what tells the designs apart. Byte-comparing the file across the flush is the strongest reading available - the gate skips the write
        * outright, so any write at all shows up here, even one that re-serialized equivalent content in the store's own key order.
        */
@@ -73,7 +73,7 @@ describe("health state persistence load gate", () => {
 
       await writeFile(getHealthFilePath(), seeded, "utf8");
 
-      const loadPromise = loadHealthState();
+      const loadPromise = loadHealthState(null);
 
       await flushHealthStateNow();
       await loadPromise;
@@ -94,7 +94,7 @@ describe("health state persistence load gate", () => {
 
       // An empty directory loads as defaults, and completing that load is what arms persistence. The mark below must then reach disk exactly as it does on a
       // normal boot, which is the other half of the assertion above: the gate has to open, not merely close.
-      await loadHealthState();
+      await loadHealthState(null);
 
       const channelKey = "boot-guard-armed-" + String(Math.random());
 
@@ -129,7 +129,7 @@ describe("health state persistence load gate", () => {
 
       await writeFile(getHealthFilePath(), seeded, "utf8");
 
-      await loadHealthState();
+      await loadHealthState(null);
       await flushHealthStateNow();
 
       const written = JSON.parse(await readFile(getHealthFilePath(), "utf8")) as { channels: Record<string, unknown>; domains: Record<string, unknown> };
