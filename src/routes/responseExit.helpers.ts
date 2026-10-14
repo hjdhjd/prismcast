@@ -61,7 +61,10 @@ export function makeExitRig({ close, closeFails }: { close?: Promise<void>; clos
       exit: (code: number): void => {
 
         calls.push("exit " + String(code));
-      }
+      },
+
+      // A fresh latch per rig is what keeps rows apart: a row that runs its exit arms its own latch, never the next row's or production's.
+      latch: { armed: false }
     }
   };
 }

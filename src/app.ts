@@ -29,6 +29,7 @@ import type { ParsedArgs } from "./index.ts";
 import type { ResumeStreamData } from "./streaming/hlsResume.ts";
 import type { StreamOptions } from "morgan";
 import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
+import { beginExit } from "./routes/responseExit.ts";
 import { cleanupIdleStreams } from "./streaming/hls.ts";
 import compression from "compression";
 import express from "express";
@@ -158,17 +159,14 @@ export async function closeMainServer(clock: Clock = systemClock): Promise<void>
  */
 function setupGracefulShutdown(): void {
 
-  let shutdownInProgress = false;
-
   async function shutdown(): Promise<void> {
 
-    // Prevent multiple shutdown attempts if multiple signals are received.
-    if(shutdownInProgress) {
+    // A second signal, or a signal that lands while a scheduled restart or upgrade exit already owns the browser's close, meets an exit already begun and returns.
+    // The scheduled exit's callback reads the same latch, so a restart or upgrade exit that comes due during this drain returns in turn.
+    if(!beginExit()) {
 
       return;
     }
-
-    shutdownInProgress = true;
 
     LOG.info("Shutting down.");
 
@@ -721,7 +719,7 @@ export const defaultBootServicesDeps: BootServicesDeps = {
  * and starting HDHomeRun the one await a signal can land in is a hostname host's lookup during the bind: shutdown reads the listener only after its own awaits, so the
  * bind completes and shutdown closes the listener, and the check after the bind stops the boot before the learned-size preroll ask and HDHomeRun's start. A
  * signal during the HDHomeRun start lets shutdown's stop run before the start finishes binding, and the sockets it binds last until the exit. A signal after the
- * boot finished meets no check and shutdown tears everything down; a repeated signal is absorbed by the handler's own guard; and a process restart discards the
+ * boot finished meets no check and shutdown tears everything down; a repeated signal is absorbed by the exit latch the handler reads; and a process restart discards the
  * state, so the next boot starts with it unset.
  * @param deps - The boot's steps, whose shutdown reader the check calls.
  * @returns True when shutdown has begun, so the caller arms nothing further.
