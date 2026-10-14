@@ -45,8 +45,9 @@ export interface UpgradeDeps {
   readonly performUpgrade: (info: InstallInfo) => Promise<UpgradeStep>;
 
   // Shuts PrismCast down once the response has had time to flush. The Windows handoff helper is waiting on this exit to release the file locks npm must rename
-  // through, and the POSIX service path uses it to hand the restart to the service manager.
-  readonly scheduleShutdown: () => void;
+  // through, and the POSIX service path uses it to hand the restart to the service manager. The optional ports exist for a test to hand the exit sequence a
+  // recording rig, and the handlers pass none.
+  readonly scheduleShutdown: (deps?: ResponseExitDeps) => void;
 }
 
 /**
@@ -55,7 +56,7 @@ export interface UpgradeDeps {
  * the new version, or the Windows helper to take the file locks - which is why that sequence exits whether or not the browser closes cleanly.
  *
  * Exported for unit-test coverage of the message it composes, which production reaches only through the shutdown defaultUpgradeDeps wires after an upgrade.
- * @param deps - The exit sequence's ports, optional and there so a suite can read the message composed here; production never passes them, so the sequence's
+ * @param deps - The exit sequence's ports, optional and there so a test can read the message composed here; production never passes them, so the sequence's
  * own defaults apply.
  */
 export function scheduleShutdownAfterUpgrade(deps?: ResponseExitDeps): void {
@@ -63,7 +64,8 @@ export function scheduleShutdownAfterUpgrade(deps?: ResponseExitDeps): void {
   scheduleExitAfterResponse({ message: "Exiting to complete the upgrade." }, deps);
 }
 
-const defaultUpgradeDeps: UpgradeDeps = {
+// The production collaborators, exported so a test reads their wiring by identity, as app.ts exports its boot dependencies.
+export const defaultUpgradeDeps: UpgradeDeps = {
 
   detect: detectInstallMethod,
   isRunningAsService,

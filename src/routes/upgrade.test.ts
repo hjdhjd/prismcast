@@ -10,13 +10,14 @@
  * testable at all - running them for real would invoke a package manager and exit the process. Actually installing anything remains e2e territory.
  *
  * The shutdown the real dependencies wire, scheduleShutdownAfterUpgrade, runs on the recording rig from responseExit.helpers.ts, so its row reads the message the
- * upgrade logs and the exit code the sequence ends with on a virtual clock, and no real browser close or process exit runs.
+ * upgrade logs and the exit code the sequence ends with on a virtual clock, and no real browser close or process exit runs. The wiring itself is read by
+ * identity against the exported defaultUpgradeDeps, which no injected row can see.
  */
 import type { AddressInfo, Server } from "node:net";
+import { LOG, isRunningAsService } from "../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
-import { scheduleShutdownAfterUpgrade, setupUpgradeEndpoint } from "./upgrade.ts";
+import { defaultUpgradeDeps, scheduleShutdownAfterUpgrade, setupUpgradeEndpoint } from "./upgrade.ts";
 import type { InstallInfo } from "../upgrade/detection.ts";
-import { LOG } from "../utils/index.ts";
 import { RESPONSE_FLUSH_DELAY_MS } from "./responseExit.ts";
 import type { UpgradeDeps } from "./upgrade.ts";
 import type { UpgradeStep } from "../upgrade/lifecycle.ts";
@@ -424,5 +425,11 @@ describe("scheduleShutdownAfterUpgrade", () => {
 
     assert.deepEqual(info.mock.calls.map((call) => call.arguments[0]), ["Exiting to complete the upgrade."], "one INFO line, the upgrade message");
     assert.equal(rig.calls.at(-1), "exit 0", "the sequence ends in an exit with code 0");
+  });
+
+  test("the default dependencies wire the shutdown and the service probe to their own modules' functions", () => {
+
+    assert.equal(defaultUpgradeDeps.scheduleShutdown, scheduleShutdownAfterUpgrade, "the default dependencies' shutdown is the upgrade's own exit");
+    assert.equal(defaultUpgradeDeps.isRunningAsService, isRunningAsService, "the default dependencies' service probe is the utilities' own");
   });
 });

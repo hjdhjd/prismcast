@@ -2,14 +2,16 @@
  *
  * responseExit.ts: The process exit a restart or an upgrade response schedules, and the exit latch it shares with the signal-driven shutdown, for PrismCast.
  */
+import { beginExit, defaultExitSequenceDeps } from "../exitSequence.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import type { ExitLatch } from "../exitSequence.ts";
 import { LOG } from "../utils/index.ts";
 import { closeBrowser } from "../browser/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* This module holds the one exit sequence a route schedules once it has answered a request that ends the process: the settings surface's restart and the
- * upgrade route each call it rather than scheduling their own, so the flush delay, the browser close and the exit codes are stated once. It also holds the
- * process's one exit latch, which the scheduled callback and the signal-driven shutdown in app.ts each read through beginExit(), so whichever exit begins first owns
+ * upgrade route each call it rather than scheduling their own, so the flush delay, the browser close and the exit codes are stated once. Its scheduled callback
+ * reads the process's one exit latch, which lives in exitSequence.ts beside the signal-driven shutdown, through beginExit(), so whichever exit begins first owns
  * the browser's close and every later one returns. Nothing it value-imports reaches a route module or app.ts, so no module-initialization cycle can pass through
  * it, and every consumer imports it directly rather than through a barrel.
  */
@@ -17,41 +19,6 @@ import { systemClock } from "homebridge-plugin-utils";
 // How long the exit waits once scheduled, so the response that announced it reaches the client first. An immediate exit could truncate that response and leave
 // the caller with no confirmation of what happened.
 export const RESPONSE_FLUSH_DELAY_MS = 500;
-
-/**
- * ExitLatch records that an exit which closes the browser has begun. Whichever exit begins first arms it through beginExit(): a scheduled callback arms the latch its
- * ports carry, and the signal-driven shutdown arms the module's own, the one the default ports carry. Nothing clears it, because the process it guards ends with the
- * exit the first one runs, a failed close included...a service manager's restart or an upgrade's relaunch is a new process with a latch of its own, and nothing
- * inside this one, a browser relaunch or a reconnect among them, can cancel an exit already under way.
- */
-export interface ExitLatch {
-
-  // Whether an exit that closes the browser has begun.
-  armed: boolean;
-}
-
-// The process's one exit latch, which lives as long as the process does. Every exit that closes the browser reads it through beginExit(), the scheduled exit on the
-// default ports and the signal-driven shutdown in app.ts alike, so whichever begins first owns the close.
-const processExitLatch: ExitLatch = { armed: false };
-
-/**
- * Begins an exit that closes the browser, unless one has already begun. This is the latch's one mutation: the first caller arms the latch and owns the exit, and a
- * later caller, a scheduled callback and the signal-driven shutdown alike, is refused and returns without closing the browser or exiting, because the exit already
- * under way ends the process.
- * @param latch - The latch to read and arm; defaults to the process's one latch, which the default ports and the shutdown share, and a test hands a fresh one.
- * @returns True when this call armed the latch and owns the exit, and false when an exit had already begun.
- */
-export function beginExit(latch: ExitLatch = processExitLatch): boolean {
-
-  if(latch.armed) {
-
-    return false;
-  }
-
-  latch.armed = true;
-
-  return true;
-}
 
 /**
  * ResponseExitDeps is the boundary the exit sequence acts through: the clock the flush delay runs on, the browser close, the process exit, and the latch that lets
@@ -84,7 +51,7 @@ const defaultResponseExitDeps: ResponseExitDeps = {
   },
 
   // The process's one latch, so an exit a route schedules on the default ports and the signal-driven shutdown each find the exit the other began.
-  latch: processExitLatch
+  latch: defaultExitSequenceDeps.latch
 };
 
 /**

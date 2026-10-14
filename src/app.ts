@@ -7,69 +7,40 @@ import type { ChangeRejection, ConfigChange } from "./config/reactivity.ts";
 import type { Config, LoggingConfig, Nullable } from "./types/index.ts";
 import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
-import { LOG, assertNever, boundedWait, claim, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, handleRequestError,
-  isDebugLogging, release, resolveFFmpegPath, setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
-import { closeBrowser, ensureDataDirectory, getCurrentBrowser, isGracefulShutdown, killStaleChrome, setBrowserReadyObserver, setGracefulShutdown, setLoginModeEndObserver,
-  startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, syncWindowVisibility } from "./browser/index.ts";
+import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, handleRequestError, isDebugLogging,
+  resolveFFmpegPath, setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
+import { ensureDataDirectory, getCurrentBrowser, isGracefulShutdown, killStaleChrome, setBrowserReadyObserver, setLoginModeEndObserver, startBrowserRestartChecking,
+  startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, syncWindowVisibility } from "./browser/index.ts";
 import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/preroll.ts";
-import { flushHealthStateNow, loadHealthState } from "./config/health.ts";
-import { getAllStreams, isCaptureIdentity } from "./streaming/registry.ts";
-import { getDebugEnv, getLogFilePath, getServerPidFilePath } from "./config/paths.ts";
+import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
 import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChannels.ts";
-import { initializeFileLogger, setMaxLogSize, shutdownFileLogger } from "./utils/fileLogger.ts";
-import { loadResumeState, saveResumeState } from "./streaming/hlsResume.ts";
-import { revalidateDomainAuth, startPrecaching, stopPrecaching } from "./browser/precaching.ts";
-import { startHdhrServer, stopHdhrServer } from "./hdhr/index.ts";
+import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
+import { revalidateDomainAuth, startPrecaching } from "./browser/precaching.ts";
+import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
 import { startPretunePolling, stopPretunePolling } from "./streaming/pretune.ts";
 import { startShowInfoPolling, stopShowInfoPolling } from "./streaming/showInfo.ts";
 import type { CliOverrides } from "./config/index.ts";
-import type { Clock } from "homebridge-plugin-utils";
 import type { ParsedArgs } from "./index.ts";
-import type { ResumeStreamData } from "./streaming/hlsResume.ts";
 import type { StreamOptions } from "morgan";
 import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
-import { beginExit } from "./routes/responseExit.ts";
+import { claimInstanceSlot } from "./instanceSlot.ts";
 import { cleanupIdleStreams } from "./streaming/hls.ts";
 import compression from "compression";
 import express from "express";
 import { initializeUserProfiles } from "./config/userProfiles.ts";
 import { installHealthBridge } from "./routes/config/channels/healthBridge.ts";
+import { loadHealthState } from "./config/health.ts";
 import { loadProviderLineups } from "./config/providerLineups.ts";
+import { loadResumeState } from "./streaming/hlsResume.ts";
 import morgan from "morgan";
 import { registerConfigChangeHandler } from "./config/reactivity.ts";
 import { runConsistencyProbeAtStartup } from "./config/consistencyProbe.ts";
 import { setupRoutes } from "./routes/index.ts";
 import { snapshotStreamSettings } from "./config/streamSettings.ts";
+import { startHdhrServer } from "./hdhr/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
-import { terminateStream } from "./streaming/lifecycle.ts";
 import { validateProfiles } from "./config/profiles.ts";
-
-/* The logging mode is set at startup based on the --console CLI flag. When console logging is enabled, the standard console output methods are wrapped to
- * prepend a formatTimestamp() prefix so console output matches the file logger's timestamp format. When file logging is used (the default), output goes to the
- * configured log file (default: prismcast.log in the data directory).
- */
-
-// Track whether console logging is enabled, set during startServer().
-let usingConsoleLogging = false;
-
-/* The HTTP server instance is stored globally so it can be closed during graceful shutdown.
- */
-
-let server: Nullable<Server> = null;
-
-// How long shutdown waits for the HTTP server to finish closing. The bound keeps a socket the close cannot reach from holding the process open through its own
-// shutdown, exactly as the file logger's drain bound does for a wedged filesystem operation.
-const SERVER_CLOSE_BOUND_MS = 5000;
-
-/* The background-service teardown stack. Each long-lived background service (stale-page sweep, browser-restart watchdog, idle cleanup, show-info/pretune polling,
- * update check) registers its stop here at the moment it starts in startBackgroundServices(); graceful shutdown disposes the stack wholesale, so a future service cannot
- * be started without also being torn down. An AsyncDisposableStack is used (rather than the synchronous DisposableStack) so the teardown awaits each registered stop -
- * today's registered stops are all synchronous, but a future service whose stop must complete (e.g. flushing to disk) would be silently fire-and-forgotten by a
- * sync stack.
- */
-
-let backgroundServices: Nullable<AsyncDisposableStack> = null;
 
 // The repeating callback timer the idle stream cleanup runs on, armed through the port and disposed through its handle.
 let idleCleanupInterval: Nullable<Disposable> = null;
@@ -104,155 +75,28 @@ function stopIdleCleanup(): void {
 }
 
 /**
- * Closes the main HTTP server, graceful shutdown's step for the listener the boot's tail bound. Connections are destroyed first because the status and log SSE
- * streams (routes/streams.ts and routes/logs.ts) hold their sockets open with a heartbeat, and the close waits on every one of them; the CDP proxy's WebSocket
- * clients have already closed themselves with 1001 in response to the browser disconnect shutdown awaits before this step. An in-flight request ends with the
- * process, because the exit follows immediately. The server reference is taken and cleared before the close, so a close that runs again finds no server.
- * @param clock - The clock the close bound runs on, the system clock in production and a test clock in a row that crosses the bound.
- * @returns A promise that resolves once the server closes or its bound lapses, and at once when no server is bound.
- */
-export async function closeMainServer(clock: Clock = systemClock): Promise<void> {
-
-  const current = server;
-
-  server = null;
-
-  if(!current) {
-
-    return;
-  }
-
-  // The outer catch keeps a close that throws from rejecting, because shutdown runs unawaited from its signal handler and a rejection here would skip the exit
-  // the shutdown ends with.
-  try {
-
-    const { promise: closed, resolve } = Promise.withResolvers<boolean>();
-
-    current.close((error?: Error): void => {
-
-      if(error) {
-
-        LOG.error("The HTTP server reported an error while closing during shutdown: %s.", formatError(error));
-      } else {
-
-        LOG.info("HTTP server closed successfully.");
-      }
-
-      resolve(true);
-    });
-
-    current.closeAllConnections();
-
-    if((await boundedWait(closed, SERVER_CLOSE_BOUND_MS, { clock })) === null) {
-
-      LOG.warn("The HTTP server did not close within %dms, so the shutdown continues.", SERVER_CLOSE_BOUND_MS);
-    }
-  } catch(error) {
-
-    LOG.error("The HTTP server could not be closed during shutdown: %s.", formatError(error));
-  }
-}
-
-/**
- * Sets up signal handlers for graceful shutdown. When SIGHUP, SIGINT or SIGTERM is received, we close all active streams, the browser and the HTTP server before
- * exiting, so every resource is released cleanly.
+ * Sets up signal handlers for graceful shutdown. When SIGHUP, SIGINT or SIGTERM is received, the process runs the exit sequence, which closes all active streams,
+ * the browser and the HTTP server before exiting, so every resource is released cleanly.
  */
 function setupGracefulShutdown(): void {
 
-  async function shutdown(): Promise<void> {
-
-    // A second signal, or a signal that lands while a scheduled restart or upgrade exit already owns the browser's close, meets an exit already begun and returns.
-    // The scheduled exit's callback reads the same latch, so a restart or upgrade exit that comes due during this drain returns in turn.
-    if(!beginExit()) {
-
-      return;
-    }
-
-    LOG.info("Shutting down.");
-
-    // Set the graceful shutdown flag early so that page close errors are suppressed during stream termination.
-    setGracefulShutdown(true);
-
-    // Tear down the background services. HDHR is torn down first and awaited so its HTTP and UDP sockets fully release before the rest of shutdown proceeds. The
-    // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache scheduler, whose cycles browser launches
-    // and saves request rather than the boot starting them, is cancelled separately - its graceful-shutdown guard has already neutralized it via
-    // setGracefulShutdown above, and this clears its pending timers.
-    await stopHdhrServer();
-    await backgroundServices?.disposeAsync();
-    stopPrecaching();
-
-    // Terminate all streams. terminateStream() runs every per-stream cleanup except the page close, which it skips during graceful shutdown because
-    // closeBrowser() below closes every page.
-    const streams = getAllStreams();
-
-    // Collect resume state from active streams before termination destroys the segmenters. Each entry captures sequence numbers and timestamps so the next startup
-    // can seed from them, preventing HLS sequence resets that confuse Channels DVR. The segment index is decremented by one so the resumed playlist still includes
-    // the last completed segment. Channels DVR's HLS fetcher will have already cached that segment, so its recorder consumes the cached data instead of dropping it
-    // via drop_until_next_sequence when the playlist range would otherwise jump past it.
-    const resumeEntries: ResumeStreamData[] = [];
-
-    for(const stream of streams) {
-
-      const segmenter = isCaptureIdentity(stream) ? stream.identity.captureSession?.segmenter : undefined;
-
-      if(stream.info.storeKey && segmenter) {
-
-        resumeEntries.push({
-
-          channelName: stream.info.storeKey,
-          discontinuityCount: segmenter.getDiscontinuityCount(),
-          initSegment: segmenter.getInitSegment(),
-          initVersion: segmenter.getInitVersion(),
-          segmentIndex: Math.max(0, segmenter.getSegmentIndex() - 1),
-          trackTimestamps: segmenter.getTrackTimestamps()
-        });
-      }
-    }
-
-    saveResumeState(resumeEntries, systemClock.now());
-
-    for(const stream of streams) {
-
-      terminateStream(stream.id, stream.info.storeKey, "server shutdown");
-    }
-
-    // Flush any pending debounced health-state write so the final channel/domain health is durably persisted even when shutdown lands inside the FLUSH_DELAY window.
-    await flushHealthStateNow();
-
-    // Close the browser.
-    await closeBrowser();
-
-    // Release the server instance slot so the next startup does not see a stale identity file.
-    releaseInstanceSlot();
-
-    // Close the HTTP server, awaited so its own line lands while the file logger is still open, which the step after it ends.
-    await closeMainServer();
-
-    // Shut down file logger if in use. Awaited because shutdown drains the outstanding write chain before its final synchronous flush, and the process exit below
-    // would otherwise cut that drain short.
-    if(!usingConsoleLogging) {
-
-      await shutdownFileLogger();
-    }
-
-    process.exit(0);
-  }
+  const exitOnSignal = async (): Promise<void> => runExitSequence({ message: "Shutting down." });
 
   // A hangup asks the process to end as surely as an interrupt or a termination does, when the terminal or the session that started PrismCast goes away, and its
   // default action would end the process without this teardown or the exit handler, so it runs the same shutdown.
   process.on("SIGHUP", (): void => {
 
-    void shutdown();
+    void exitOnSignal();
   });
 
   process.on("SIGINT", (): void => {
 
-    void shutdown();
+    void exitOnSignal();
   });
 
   process.on("SIGTERM", (): void => {
 
-    void shutdown();
+    void exitOnSignal();
   });
 }
 
@@ -519,57 +363,6 @@ function buildApp(): Express {
   return app;
 }
 
-/* PrismCast instance guard. Only one server instance should run at a time - a second instance would launch a competing Chrome process, bind to the same port,
- * and corrupt shared state. The guard delegates to the runtime-identity primitive in utils/runtimeIdentity.ts, which composes PID liveness, the current boot
- * session ID and the writer's command-line fingerprint to classify the on-disk identity file. Stale records from reboots, container restarts, crashes, and
- * ungraceful shutdowns are recovered transparently: the next claim() overwrites them. A held-live record (same boot, alive PID, and that PID not proven by its
- * command-line fingerprint to be another program) is the only state that rejects a startup.
- *
- * Ownership is verified structurally inside release(): the function reads the on-disk record and only removes the file when its PID matches this process's
- * PID. The file content is itself the source of truth, so a rejected duplicate startup's exit handler cannot accidentally delete the legitimate holder's file.
- */
-
-/**
- * Claims the server instance slot for this process. On success, the identity file at getServerPidFilePath() now holds our PID and boot session ID; subsequent
- * starts of PrismCast will recover the file as stale on the next reboot/crash. On failure, a live instance already holds the slot - we surface a precise
- * diagnostic (PID + version + start time of the holder) and exit.
- */
-function claimInstanceSlot(): void {
-
-  const result = claim(getServerPidFilePath(), { version: getPackageVersion() });
-
-  if(result.ok) {
-
-    return;
-  }
-
-  const conflict = result.conflict;
-
-  // eslint-disable-next-line no-console
-  console.error("Error: another PrismCast instance is already running (PID " + String(conflict.pid) + ", version " + conflict.version + ", started " +
-    conflict.startedAt + "). Stop it before starting a new one.");
-
-  process.exit(1);
-}
-
-/**
- * Releases the server instance slot if this process owns it. Called during graceful shutdown and from the process exit handler. The ownership check is
- * structural (release() reads the on-disk record and refuses to remove a file belonging to a different PID), so a rejected-duplicate startup whose exit
- * handler runs this function will correctly leave the legitimate holder's file in place. Tolerates an unresolved data directory: a startup that fails before
- * initializeDataDir() runs still reaches the exit handler, and a slot we never claimed has nothing to release.
- */
-export function releaseInstanceSlot(): void {
-
-  try {
-
-    release(getServerPidFilePath());
-  } catch {
-
-    // The data directory may not have been initialized when this runs (early-startup failure paths). Without a resolvable path there is no slot to release; the
-    // legitimate holder's file, if any, is in the configured data directory which we cannot address - so we never could have touched it. Silent no-op is safe.
-  }
-}
-
 /**
  * Starts the main HTTP server and resolves only once the bind has actually succeeded. Express's app.listen callback fires even when the bind fails (it resolves
  * with a non-listening server on EADDRINUSE / EADDRNOTAVAIL), so it cannot be trusted to signal success; we detect the outcome through the explicit "listening"
@@ -642,16 +435,18 @@ registerConfigChangeHandler("logging.maxSize", applyLogSizeChanges);
 // The boot's tail.
 
 /**
- * Starts the background services, each on the teardown stack graceful shutdown disposes. The boot's tail calls it through its injected steps, so a test records
+ * Starts the background services, each on the teardown stack the exit sequence disposes. The boot's tail calls it through its injected steps, so a test records
  * its place in the boot's order without starting a real service.
  */
 function startBackgroundServices(): void {
 
-  // Start the background services and register each one's stop on an AsyncDisposableStack the moment it starts, so graceful shutdown can dispose them all wholesale
-  // and a future service cannot be started without also being torn down. These are order-independent background loops/timers, so LIFO disposal order is immaterial.
-  // HDHR is intentionally not a member (it is torn down first in shutdown so its sockets release before the rest), and the precache scheduler stays off the stack
-  // as well: browser launches and saves request its cycles, and shutdown stops it separately.
-  backgroundServices = new AsyncDisposableStack();
+  // Start the background services and register each one's stop on an AsyncDisposableStack the moment it starts, so the exit sequence can dispose them all
+  // wholesale and a future service cannot be started without also being torn down. These are order-independent background loops/timers, so LIFO disposal order is
+  // immaterial. HDHR is intentionally not a member (the exit sequence tears it down first so its sockets release before the rest), and the precache scheduler stays
+  // off the stack as well: browser launches and saves request its cycles, and the exit sequence stops it separately.
+  const backgroundServices = new AsyncDisposableStack();
+
+  setBackgroundServices(backgroundServices);
 
   startStalePageCleanup();
   backgroundServices.defer(stopStalePageCleanup);
@@ -702,9 +497,9 @@ export const defaultBootServicesDeps: BootServicesDeps = {
 };
 
 /**
- * Reports whether shutdown has begun, logging the skip line when it has. It reads the graceful-shutdown state the browser module holds, which the signal handler
- * sets before its first await and nothing in production clears, and keeps no flag of its own. Each caller returns when it answers true, so the line logs at most
- * once per boot.
+ * Reports whether shutdown has begun, logging the skip line when it has. It reads the graceful-shutdown state the browser module holds, which the exit sequence
+ * sets as its first act after its log line, before its first await, and nothing in production clears, and keeps no flag of its own. Each caller returns when it
+ * answers true, so the line logs at most once per boot.
  *
  * Shutdown never waits on the boot, so the boot reaches a check only while shutdown is still awaiting its own steps, and where the signal lands decides what the boot has
  * armed. A signal before setupGracefulShutdown(), the data directory creation included, meets no handler of ours, and the platform's default
@@ -719,7 +514,7 @@ export const defaultBootServicesDeps: BootServicesDeps = {
  * and starting HDHomeRun the one await a signal can land in is a hostname host's lookup during the bind: shutdown reads the listener only after its own awaits, so the
  * bind completes and shutdown closes the listener, and the check after the bind stops the boot before the learned-size preroll ask and HDHomeRun's start. A
  * signal during the HDHomeRun start lets shutdown's stop run before the start finishes binding, and the sockets it binds last until the exit. A signal after the
- * boot finished meets no check and shutdown tears everything down; a repeated signal is absorbed by the exit latch the handler reads; and a process restart discards the
+ * boot finished meets no check and shutdown tears everything down; a repeated signal is absorbed by the exit latch the sequence reads; and a process restart discards the
  * state, so the next boot starts with it unset.
  * @param deps - The boot's steps, whose shutdown reader the check calls.
  * @returns True when shutdown has begun, so the caller arms nothing further.
@@ -762,12 +557,15 @@ export async function startBootServices(deps: BootServicesDeps = defaultBootServ
     const app = deps.buildApp();
 
     // Bind the main HTTP server, detecting bind success or failure through explicit events rather than the unreliable listen callback. A bind failure throws out
-    // of here so the catch below surfaces it and the process exits cleanly rather than lingering with no HTTP surface.
-    server = await deps.listenMainServer(app);
+    // of here so the catch below surfaces it and the process exits cleanly rather than lingering with no HTTP surface. The bound server goes to the exit
+    // sequence, whose close step closes it.
+    const mainServer = await deps.listenMainServer(app);
+
+    setMainServer(mainServer);
 
     // Attach the CDP proxy upgrade handler once the underlying http.Server exists. The handler is gated on the `cdp` debug category at request time, so it sits
     // dormant until the user enables CDP via /debug. We attach unconditionally so the toggle takes effect without requiring a restart.
-    deps.attachCdpUpgradeHandler(server);
+    deps.attachCdpUpgradeHandler(mainServer);
   } catch(error) {
 
     // Covers both a buildApp failure and a listenMainServer bind failure; the latter already logged the precise, operator-actionable line before rejecting.
@@ -801,7 +599,6 @@ export async function startBootServices(deps: BootServicesDeps = defaultBootServ
 export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
 
   // Set logging mode early before any log calls.
-  usingConsoleLogging = parsedArgs.consoleLogging;
   setConsoleLogging(parsedArgs.consoleLogging);
 
   // Apply timestamps to console output only when using console logging. Wraps the standard console output methods so each call prepends a timestamp matching the

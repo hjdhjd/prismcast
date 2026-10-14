@@ -4,12 +4,9 @@
  * the Chrome browser, the file logger, the signal handlers, the polling intervals - so the lifecycle is the first surface, driven only where a unit row can
  * reach it. startServer itself cannot be invoked safely from a unit test (it spawns Chrome, binds the port, registers signal handlers, and calls process.exit
  * on failure), and no automated suite exercises it, because it needs a live Chrome; the signal handlers are registered by a private function inside it, so no
- * row reaches them. releaseInstanceSlot is exercised on its ownership path, the critical-correctness case: a process that does NOT own the identity file must
- * leave it alone. The ownership check is structural (release() reads the file record and refuses to remove a file whose PID does not match this process), and
- * that guarantee holds no matter how the module graph was loaded. startBootServices, the boot's tail, is driven through its injected steps, so each of its
- * shutdown checks is observed at its own boundary with recording stubs standing in for the services, the listener and HDHomeRun, and closeMainServer,
- * shutdown's step for the listener, is driven after such a boot, so the server the boot binds is the one shutdown closes, with its bound crossed on a test
- * clock. handleStartupFailure, the entry point's catch, is driven through its injected shutdown reader and exit.
+ * row reaches them. startBootServices, the boot's tail, is driven through its injected steps, so each of its shutdown checks is observed at its own boundary
+ * with recording stubs standing in for the services, the listener and HDHomeRun, and the exit sequence's close step is driven after such a boot, so the server
+ * the boot binds is the one the exit closes. handleStartupFailure, the entry point's catch, is driven through its injected shutdown reader and exit.
  *
  * The HTTP request-logging rules are the second surface tested here. The skip predicates, the per-level decision and the elapsed-time renderer are pure of the
  * Express plumbing - they take a plain record or a request object and return a decision - so every level's rule set is exercised without booting the server.
@@ -19,16 +16,14 @@
  * trim it starts and the save it never holds up are each observed on disk.
  */
 import type { IncomingMessage, Server } from "node:http";
-import { LOG, serializeRecord } from "./utils/index.ts";
 import type { PathLike, Stats } from "node:fs";
 import { TestClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { applyLogSizeChanges, closeMainServer, createRequestLogger, defaultBootServicesDeps, defaultStartupFailureDeps, elapsedMillis, handleStartupFailure,
-  releaseInstanceSlot, skipInErrorsMode, skipInFilteredMode, skipRequestLog, stampRequestStart, startBootServices } from "./app.ts";
-import { existsSync, promises, statSync, writeFileSync } from "node:fs";
-import { getServerPidFilePath, initializeDataDir } from "./config/paths.ts";
+import { applyLogSizeChanges, createRequestLogger, defaultBootServicesDeps, defaultStartupFailureDeps, elapsedMillis, handleStartupFailure, skipInErrorsMode,
+  skipInFilteredMode, skipRequestLog, stampRequestStart, startBootServices } from "./app.ts";
 import { initializeFileLogger, shutdownFileLogger } from "./utils/fileLogger.ts";
 import { isGracefulShutdown, setGracefulShutdown } from "./browser/index.ts";
+import { promises, statSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import type { BootServicesDeps } from "./app.ts";
 import { CONFIG } from "./config/index.ts";
@@ -36,8 +31,10 @@ import type { Config } from "./types/index.ts";
 import type { ConfigChange } from "./config/reactivity.ts";
 import type { Express } from "express";
 import { HTTP_LOG_LEVELS } from "./types/index.ts";
+import { LOG } from "./utils/index.ts";
 import assert from "node:assert/strict";
 import { attachCdpUpgradeHandler } from "./routes/cdp.ts";
+import { closeMainServer } from "./exitSequence.ts";
 import { createServer } from "node:http";
 import { ensureLearnedPrerollVariants } from "./streaming/preroll.ts";
 import express from "express";
@@ -46,99 +43,6 @@ import { initDebugFilter } from "./utils/debugFilter.ts";
 import { join } from "node:path";
 import { startHdhrServer } from "./hdhr/index.ts";
 import { withTempDir } from "./testing.helpers.ts";
-
-/* The hooks clear the PRISMCAST_DATA_DIR env var before each test and restore the surrounding value after it, so the suite leaves the variable exactly as it
- * found it. The data directory config/paths.ts resolves is module-level and deliberately persists across rows: the row after the ownership row relies on the
- * resolution that row left behind. Only the ownership row scopes its own data directory, via withTempDir + initializeDataDir.
- */
-const ORIGINAL_ENV = process.env["PRISMCAST_DATA_DIR"];
-
-beforeEach(() => {
-
-  delete process.env["PRISMCAST_DATA_DIR"];
-});
-
-afterEach(() => {
-
-  if(ORIGINAL_ENV === undefined) {
-
-    delete process.env["PRISMCAST_DATA_DIR"];
-  } else {
-
-    process.env["PRISMCAST_DATA_DIR"] = ORIGINAL_ENV;
-  }
-});
-
-describe("releaseInstanceSlot", () => {
-
-  test("is exported as a callable function", () => {
-
-    assert.equal(typeof releaseInstanceSlot, "function", "releaseInstanceSlot should be exported");
-  });
-
-  test("does not throw when there is no identity file on disk", () => {
-
-    // This is the first call to releaseInstanceSlot() in the process, before initializeDataDir() has ever run, so getServerPidFilePath() throws while
-    // resolving the data directory. releaseInstanceSlot()'s own try/catch in app.ts, not release()'s internal file-state handling, swallows that throw and
-    // lets the exit handler return cleanly.
-    assert.doesNotThrow(() => {
-
-      releaseInstanceSlot();
-    }, "releaseInstanceSlot should be a safe no-op when no identity file exists");
-  });
-
-  test("is a no-op on repeated calls", () => {
-
-    // Repeated invocation is the realistic scenario: the process exit handler may run after a graceful shutdown that already called releaseInstanceSlot, and
-    // the function must not throw or otherwise misbehave on the second pass.
-    assert.doesNotThrow(() => {
-
-      releaseInstanceSlot();
-      releaseInstanceSlot();
-      releaseInstanceSlot();
-    }, "three back-to-back calls should all be silent no-ops");
-  });
-
-  test("does NOT delete a pre-existing identity file owned by another live process (rejected-duplicate safety)", async () => {
-
-    // Sentinel test: the ownership check exists specifically so that a duplicate-instance rejection cannot delete the running instance's identity file via its
-    // exit handler. We write a well-formed record at the server identity path that does not identify this process - simulating the legitimate holder's
-    // record - then call releaseInstanceSlot from this process. release() classifies the record as not ours (its boot session or PID does not match) and
-    // leaves the file untouched.
-    await withTempDir(async (dir) => {
-
-      initializeDataDir(dir);
-
-      const pidPath = getServerPidFilePath();
-      const otherPid = process.pid === 99999 ? 99998 : 99999;
-
-      // The fixed bootId "any-boot" never equals this process's real boot session id, so release() classifies the record as not ours - a boot-session or PID
-      // mismatch - and leaves the file untouched regardless of which branch of the state machine the record lands in. The fixed sentinel PID (99999, or
-      // 99998 when this process happens to be 99999) keeps the record unambiguously not-this-process on the PID axis as well.
-      writeFileSync(pidPath, serializeRecord({ bootId: "any-boot", commandHash: null, pid: otherPid, startedAt: "2026-05-17T00:00:00Z", version: "1.10.3" }), "utf-8");
-
-      assert.equal(existsSync(pidPath), true, "sentinel record exists before the call");
-
-      releaseInstanceSlot();
-
-      assert.equal(existsSync(pidPath), true, "sentinel record must still exist after releaseInstanceSlot (ownership check held)");
-
-      return Promise.resolve();
-    });
-  });
-
-  test("does NOT throw when invoked before initializeDataDir has been called for this test", () => {
-
-    // By this point in the file, the prior test's initializeDataDir() call already set config/paths.ts's resolved data directory; withTempDir removed that
-    // temp directory afterward but left the module-level resolution in place, so the path this test resolves to no longer exists on disk. release() reads
-    // that missing file and inspect() treats the resulting ENOENT as kind: "free", short-circuiting before the unlink path the same way a genuinely
-    // unconfigured data directory would.
-    assert.doesNotThrow(() => {
-
-      releaseInstanceSlot();
-    }, "the call must not depend on initializeDataDir being called first");
-  });
-});
 
 /* startServer is not run here. It launches Chrome via puppeteer-core, binds the configured port, registers process-level signal handlers, spawns ffmpeg
  * children, and may call process.exit on failure - any of which is incompatible with a unit-test context - and no automated suite exercises it, because it
@@ -326,7 +230,7 @@ describe("startBootServices", () => {
     assert.equal(defaultBootServicesDeps.startHdhrServer, startHdhrServer, "the HDHomeRun start is the HDHomeRun module's own");
   });
 
-  test("the server the boot's tail binds is the one shutdown's close step closes", async (t) => {
+  test("the server the boot's tail binds is the one the exit sequence's close step closes", async (t) => {
 
     t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
@@ -344,137 +248,7 @@ describe("startBootServices", () => {
     await startBootServices(boot.deps);
     await closeMainServer();
 
-    assert.equal(close.mock.callCount(), 1, "shutdown's close step closed the server the listen step returned");
-  });
-
-  /* The close step's own branches. Each row boots through the recording steps, so the module holds the listen step's server, which never listens, and mocks
-   * that server's close with the outcome the row reads: a reported error, a close that never reports, a close that throws. The close step clears the server
-   * before it closes it, so every row leaves no server behind for the next one.
-   */
-
-  test("shutdown's close step logs the error a close reports, and resolves", async (t) => {
-
-    t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-
-    const error = t.mock.method(LOG, "error", () => { /* Captured via the mock. */ });
-    const boot = recordBoot();
-
-    t.mock.method(boot.httpServer, "close", (callback?: (failure?: Error) => void): Server => {
-
-      callback?.(new Error("The close failed."));
-
-      return boot.httpServer;
-    });
-
-    await startBootServices(boot.deps);
-    await closeMainServer();
-
-    assert.deepEqual(error.mock.calls.map((call) => call.arguments),
-      [[ "The HTTP server reported an error while closing during shutdown: %s.", "The close failed" ]],
-      "the close's error was logged at error level with the error in the sentence");
-  });
-
-  test("a close that never reports lets the shutdown continue once its bound lapses on the clock the close step is handed", async (t) => {
-
-    t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-
-    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
-    const boot = recordBoot();
-    const clock = new TestClock();
-
-    let closed = false;
-
-    t.mock.method(boot.httpServer, "close", (): Server => boot.httpServer);
-
-    await startBootServices(boot.deps);
-
-    const closing = closeMainServer(clock).then(() => {
-
-      closed = true;
-    });
-
-    await settle();
-
-    assert.equal(closed, false, "precondition: the close step waits while the close has not reported");
-    assert.equal(clock.advanceToNext(), true, "the close step armed its bound on the clock it was handed");
-
-    await settle();
-
-    assert.equal(closed, true, "the close step resolved once its bound lapsed, with no real time spent");
-    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ["The HTTP server did not close within %dms, so the shutdown continues."],
-      "the lapse was logged once at warn level");
-
-    await closing;
-  });
-
-  test("a close step with no server bound closes nothing and logs nothing, so a repeated shutdown close is a no-op", async (t) => {
-
-    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-    const boot = recordBoot();
-    const close = t.mock.method(boot.httpServer, "close", (callback?: (failure?: Error) => void): Server => {
-
-      callback?.();
-
-      return boot.httpServer;
-    });
-
-    await startBootServices(boot.deps);
-    await closeMainServer();
-
-    assert.equal(close.mock.callCount(), 1, "precondition: the first close step closed the server");
-
-    const logged = info.mock.callCount();
-    const error = t.mock.method(LOG, "error", () => { /* Captured via the mock. */ });
-    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
-
-    await closeMainServer();
-
-    assert.equal(close.mock.callCount(), 1, "the second close step found no server and closed nothing");
-    assert.equal(info.mock.callCount() + error.mock.callCount() + warn.mock.callCount(), logged, "the second close step logged nothing");
-  });
-
-  test("the close step destroys the open connections once, before it starts its bound", async (t) => {
-
-    t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-
-    const boot = recordBoot();
-    const clock = new TestClock();
-    const pendingAtDestroy: number[] = [];
-
-    t.mock.method(boot.httpServer, "close", (callback?: (failure?: Error) => void): Server => {
-
-      callback?.();
-
-      return boot.httpServer;
-    });
-
-    const closeAll = t.mock.method(boot.httpServer, "closeAllConnections", (): void => {
-
-      pendingAtDestroy.push(clock.pending);
-    });
-
-    await startBootServices(boot.deps);
-    await closeMainServer(clock);
-
-    assert.equal(closeAll.mock.callCount(), 1, "every open connection was destroyed once, so the close waits on no heartbeat stream");
-    assert.deepEqual(pendingAtDestroy, [0], "the connections were destroyed before the bound was armed");
-  });
-
-  test("a close that throws is caught and logged, and the close step still resolves", async (t) => {
-
-    const error = t.mock.method(LOG, "error", () => { /* Captured via the mock. */ });
-    const boot = recordBoot();
-
-    t.mock.method(boot.httpServer, "close", (): Server => {
-
-      throw new Error("The close threw.");
-    });
-
-    await startBootServices(boot.deps);
-    await assert.doesNotReject(closeMainServer(), "a throwing close never rejects the close step, so the shutdown reaches its exit");
-
-    assert.deepEqual(error.mock.calls.map((call) => call.arguments), [[ "The HTTP server could not be closed during shutdown: %s.", "The close threw" ]],
-      "the throw was logged at error level with the error in the sentence");
+    assert.equal(close.mock.callCount(), 1, "the exit sequence's close step closed the server the listen step returned");
   });
 });
 

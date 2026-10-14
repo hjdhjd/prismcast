@@ -9,7 +9,7 @@
 import "homebridge-plugin-utils/polyfills";
 import { LOG, formatError, getPackageVersion, initDebugFilter, setDebugLogging } from "./utils/index.ts";
 import { getDebugEnv, getStartupLogFilePath, initializeDataDir } from "./config/paths.ts";
-import { handleStartupFailure, releaseInstanceSlot, startServer } from "./app.ts";
+import { handleStartupFailure, startServer } from "./app.ts";
 import { isGracefulShutdown, killStaleChrome } from "./browser/index.ts";
 import { renderEnvironmentVariables, renderUsage } from "./cliHelp.ts";
 import { flushLogBufferSync } from "./utils/fileLogger.ts";
@@ -17,6 +17,7 @@ import { getEnvOverrideValue } from "./config/userConfig.ts";
 import { handleServiceCommand } from "./service/index.ts";
 import { handleUpgradeCommand } from "./upgrade/index.ts";
 import path from "node:path";
+import { releaseInstanceSlot } from "./instanceSlot.ts";
 
 /* These handlers catch unhandled promise rejections and uncaught exceptions to prevent the process from crashing. For a livestreaming server, process stability is
  * critical - a single unhandled error should not terminate all active streams. The handlers log the error and allow the process to continue. Individual stream
