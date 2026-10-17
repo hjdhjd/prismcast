@@ -176,14 +176,32 @@ async function sendCdp(session: CDPSession, method: string, params?: unknown): P
   return (session.send as unknown as ErasedCdpSend)(method, params);
 }
 
+/**
+ * Detaches a CDP session the proxy is releasing, resolving whether or not the detach succeeds. Every session the proxy releases goes through here.
+ * @param session - The CDP session to release.
+ */
+async function detachBestEffort(session: CDPSession): Promise<void> {
+
+  try {
+
+    await session.detach();
+  } catch {
+
+    // Detach is best-effort. A session whose target already closed will throw; the resulting state (session gone) is what we want anyway.
+  }
+}
+
 /* End of wire helpers. */
 
 /* The browser-level CDPSession a proxy connection speaks through and the Connection that minted it, held as one value because neither is usable without the
- * other: the session carries every browser-level command and event, and the Connection is what mints a session for a target the client attaches to.
+ * other: the session carries every browser-level command and event, and the Connection is what mints a session for a target the client attaches to. Every
+ * Target.* listener registered on the session is held beside them, so cleanup() removes each by reference in the same step that releases the attachment.
  */
 interface BrowserAttachment {
 
   readonly connection: Connection;
+  readonly onTargetCreated: (event: Protocol.Target.TargetCreatedEvent) => void;
+  readonly onTargetDestroyed: (event: Protocol.Target.TargetDestroyedEvent) => void;
   readonly session: CDPSession;
 }
 
@@ -194,10 +212,10 @@ interface BrowserAttachment {
  */
 export class CdpProxySession {
 
-  /* The browser attachment, set once in start() at the point both halves exist and released in cleanup(). A command is dispatched only while it is set, which is
-   * what lets every handler take the attachment, or the half it needs, as a non-null parameter. It answers a different question than the `attached` flag below:
-   * this is whether there is something to send to, where `attached` is whether setup completed and was announced...a socket closing late has an attachment and
-   * no announced attach.
+  /* The browser attachment, set once in start() at the point its session and Connection exist and released in cleanup(). A command is dispatched only while it is
+   * set, which is what lets every handler take the attachment, or the part it needs, as a non-null parameter, and a sub-session is kept only while it is set. It
+   * answers a different question than the `attached` flag below: this is whether there is something to send to, where `attached` is whether setup completed and
+   * was announced...a socket closing late has an attachment and no announced attach.
    */
   private attachment: Nullable<BrowserAttachment> = null;
 
@@ -320,16 +338,19 @@ export class CdpProxySession {
       return;
     }
 
-    this.attachment = { connection, session };
-
     /* Subscribe to CDP Target.* lifecycle events on the browser session so we can drive internal session cleanup and auto-attach. This is CDP-native: the
      * targetId on these events matches what Chrome reports through Target.getTargets and is the same id clients send back via Target.attachToTarget. Using
      * Puppeteer's higher-level browser.on("targetcreated") instead would force us to map Puppeteer's opaque Target objects to CDP targetIds, which Puppeteer
-     * doesn't expose. The listeners are registered before we enable discovery so no event slips past during the round-trip. The created handler takes the
-     * Connection from this closure, so it mints a sub-session for the new target without reading the field.
+     * doesn't expose. The listeners are registered before we enable discovery so no event slips past during the round-trip, and they are held in the attachment
+     * so cleanup() takes them down by reference before its first await. The created handler takes the Connection from this closure, and the mint it drives
+     * reads the field only once its session is created, to release a session that resolves after cleanup has begun.
      */
-    session.on("Target.targetCreated", (event) => { void this.handleCdpTargetCreated(connection, event); });
-    session.on("Target.targetDestroyed", (event) => { void this.handleCdpTargetDestroyed(event); });
+    const onTargetCreated = (event: Protocol.Target.TargetCreatedEvent): void => { void this.handleCdpTargetCreated(connection, event); };
+    const onTargetDestroyed = (event: Protocol.Target.TargetDestroyedEvent): void => { void this.handleCdpTargetDestroyed(event); };
+
+    session.on("Target.targetCreated", onTargetCreated);
+    session.on("Target.targetDestroyed", onTargetDestroyed);
+    this.attachment = { connection, onTargetCreated, onTargetDestroyed, session };
 
     // Capture every event the browser session emits and forward it to the client with no sessionId (it's a browser-level event).
     this.attachEventListener(session, null);
@@ -399,9 +420,9 @@ export class CdpProxySession {
   private async handleClientMessage(data: unknown): Promise<void> {
 
     /* A command can be answered only while the socket is open and the attachment exists, and the attachment read here is what hands the handlers below a
-     * non-null value. One close takes both facts away in turn: the socket leaves OPEN the moment closeWith() calls close(), and cleanup() releases the
-     * attachment once its detaches have settled. So a command closeWith() releases from the pause buffer meets a socket that is no longer open, and the close
-     * reason the client receives is its answer...the frame is dropped rather than refused.
+     * non-null value. One close takes those facts away in turn: the socket leaves OPEN the moment closeWith() calls close(), and cleanup() takes the attachment
+     * out of the field before its first await, ahead of every detach. So a command closeWith() releases from the pause buffer meets a socket that is no longer
+     * open, and the close reason the client receives is its answer...the frame is dropped rather than refused.
      */
     const attachment = this.attachment;
 
@@ -613,7 +634,14 @@ export class CdpProxySession {
       for(const targetInfo of info.targetInfos) {
 
         // eslint-disable-next-line no-await-in-loop
-        await this.attachToTargetInfo(attachment.connection, targetInfo);
+        const sessionId = await this.attachToTargetInfo(attachment.connection, targetInfo);
+
+        // No session id means cleanup released the attachment before this mint's session resolved, and every later mint would be released at once, so the
+        // enumeration ends here.
+        if(sessionId === null) {
+
+          break;
+        }
       }
     } catch(error) {
 
@@ -643,6 +671,14 @@ export class CdpProxySession {
       const info = await sendCdp(attachment.session, "Target.getTargetInfo", { targetId: params.targetId }) as Protocol.Target.GetTargetInfoResponse;
       const sessionId = await this.attachToTargetInfo(attachment.connection, info.targetInfo, { emitEvent: false });
 
+      // A session that resolved after cleanup began was released at once, so the client is told the attach failed rather than handed an id nothing routes.
+      if(sessionId === null) {
+
+        this.sendResponse({ error: { code: -32603, message: "browser attachment closed" }, id: msg.id });
+
+        return;
+      }
+
       this.sendResponse({ id: msg.id, result: { sessionId } });
     } catch(error) {
 
@@ -658,11 +694,23 @@ export class CdpProxySession {
    * @param targetInfo - The CDP TargetInfo identifying the target.
    * @param options - emitEvent: whether to emit Target.attachedToTarget after attach (defaults to true; manual attach sets false and returns the sessionId via
    *                  the original response).
-   * @returns The synthetic sessionId for the newly-attached session.
+   * @returns The synthetic sessionId for the newly-attached session, or null when cleanup released the attachment before the session resolved.
    */
-  private async attachToTargetInfo(connection: Connection, targetInfo: Protocol.Target.TargetInfo, options: { emitEvent?: boolean } = {}): Promise<string> {
+  private async attachToTargetInfo(connection: Connection, targetInfo: Protocol.Target.TargetInfo, options: { emitEvent?: boolean } = {}): Promise<Nullable<string>> {
 
     const session = await connection.createSession(targetInfo);
+
+    /* A sub-session is kept only while the attachment exists. cleanup() takes the attachment out of the field before its first await, so a creation that was
+     * already in flight resolves into a proxy whose detach loop has passed or is running over a snapshot of the map, and a session put into the map at this
+     * point would never be detached. It is released here instead, before it is mapped, wired or announced.
+     */
+    if(!this.attachment) {
+
+      await detachBestEffort(session);
+
+      return null;
+    }
+
     const sessionId = "cdp-proxy-" + String(this.nextSessionSerial++);
 
     this.sessions.set(sessionId, session);
@@ -701,8 +749,8 @@ export class CdpProxySession {
   }
 
   /**
-   * Detaches a sub-session by its synthetic sessionId, restoring the patched emit, calling CDPSession.detach() (best-effort - the session may already be gone if
-   * the target closed), and emitting Target.detachedFromTarget so the client's view is consistent.
+   * Detaches a sub-session by its synthetic sessionId, restoring the patched emit, releasing the session through detachBestEffort(), and emitting
+   * Target.detachedFromTarget so the client's view is consistent.
    * @param sessionId - The synthetic sessionId.
    */
   private async detachSessionById(sessionId: string): Promise<void> {
@@ -713,14 +761,7 @@ export class CdpProxySession {
     if(session) {
 
       this.detachEventListener(session);
-
-      try {
-
-        await session.detach();
-      } catch {
-
-        // Detach is best-effort. A session whose target already closed will throw; the resulting state (session gone) is what we want anyway.
-      }
+      await detachBestEffort(session);
     }
 
     this.sessions.delete(sessionId);
@@ -734,8 +775,9 @@ export class CdpProxySession {
 
   /**
    * Handles the CDP `Target.targetCreated` event emitted by the browser session. When autoAttach is on, mints a Puppeteer CDPSession for the new target and emits
-   * a synthetic Target.attachedToTarget to the client. Whether the client also sees the Target.targetCreated event is decided by the wildcard forwarder (which
-   * gates Target.* events on this.discoverTargets).
+   * a synthetic Target.attachedToTarget to the client. A session that resolves after cleanup began is released instead and nothing is announced, because the mint
+   * reads the attachment only once the creation settles. Whether the client also sees the Target.targetCreated event is decided by the wildcard forwarder
+   * (which gates Target.* events on this.discoverTargets).
    * @param connection - The Puppeteer Connection that mints the sub-session for the new target.
    * @param event - The CDP event payload.
    */
@@ -886,9 +928,10 @@ export class CdpProxySession {
   }
 
   /**
-   * Detaches every sub-session, restores patched emits, and unsubscribes from the browser-disconnect event. Safe to call multiple times: detach of an
-   * already-detached CDPSession is a no-op, and the disconnect-listener field is cleared after the first removal so a repeat call is a no-op too. Triggered by
-   * WS close, WS error, or closeWith().
+   * Unsubscribes from the browser-disconnect event, releases the attachment and takes its target listeners down, then detaches every sub-session and the
+   * browser session and restores patched emits. Safe to call multiple times: the disconnect-listener and attachment fields are cleared before the first await,
+   * so a repeat call releases nothing the first has not already taken, and detach of an already-detached CDPSession is a no-op. Triggered by WS close, WS
+   * error, or closeWith().
    */
   async cleanup(): Promise<void> {
 
@@ -900,6 +943,20 @@ export class CdpProxySession {
       this.onBrowserDisconnect = null;
     }
 
+    /* Release the attachment and take its target listeners down in the same synchronous run as the unsubscribe above, before the first await. A
+     * Target.targetCreated arriving during the detaches below then mints nothing, and a mint already awaiting its session finds the field empty when it
+     * resolves and releases that session itself, so no sub-session can enter the map behind the loop. The detaches read the local copy.
+     */
+    const attachment = this.attachment;
+
+    this.attachment = null;
+
+    if(attachment) {
+
+      attachment.session.off("Target.targetCreated", attachment.onTargetCreated);
+      attachment.session.off("Target.targetDestroyed", attachment.onTargetDestroyed);
+    }
+
     // Sequential detach to keep the final wave of Target.detachedFromTarget events ordered.
     for(const sessionId of Array.from(this.sessions.keys())) {
 
@@ -907,21 +964,10 @@ export class CdpProxySession {
       await this.detachSessionById(sessionId);
     }
 
-    const attachment = this.attachment;
-
     if(attachment) {
 
       this.detachEventListener(attachment.session);
-
-      try {
-
-        await attachment.session.detach();
-      } catch {
-
-        // Best-effort.
-      }
-
-      this.attachment = null;
+      await detachBestEffort(attachment.session);
     }
 
     if(this.attached) {

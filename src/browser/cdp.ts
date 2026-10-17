@@ -22,7 +22,8 @@ import { systemClock } from "homebridge-plugin-utils";
  * - The "No target with given id" error is common and expected when pages close during operations
  * - We wrap CDP operations in try/catch to handle these transient errors gracefully
  *
- * The withCDPSession helper encapsulates the common pattern of creating a session, getting the window ID, performing an operation, and handling errors.
+ * The withCDPSession helper encapsulates the common pattern of creating a session, getting the window ID, performing an operation, releasing the session, and
+ * handling errors.
  */
 
 // The wait between one read of the window's state and the next while a restore is in flight. This is a cadence rather than a settle - nothing is being given time
@@ -39,11 +40,13 @@ export const WINDOW_RESTORE_CEILING_MS = 2000;
  * 1. Creating a CDP session attached to the page's target
  * 2. Getting the browser window ID for the page
  * 3. Calling the provided operation with the session and window ID
- * 4. Gracefully handling errors when the page is closed during the operation
+ * 4. Detaching the session once the window lookup and the operation have settled
+ * 5. Gracefully handling errors when the page is closed during the operation
  *
- * Each call attaches a fresh session and never detaches it...the session stays attached until the page's target goes away. A fresh session per call keeps
- * callers stateless, so no caller holds a session that a page close would leave dangling. The price is one more attached session on the page for every call,
- * which is why the window lookup in index.ts caches its answer per page rather than calling again on every tune.
+ * Each call attaches a fresh session and detaches it once the window lookup and the operation have settled, on the result path and the error path alike...no
+ * session outlives the call that opened it. A fresh session per call keeps callers stateless, so no caller holds a session that a page close would leave
+ * dangling. The price is an attach and a window lookup for every call, which is why the window lookup in index.ts caches its answer per page rather than
+ * calling again on every tune.
  * @param page - The Puppeteer page object to create a CDP session for.
  * @param operation - An async function that receives the CDP session and window ID. The operation can use any CDP commands via session.send().
  * @returns The result of the operation, or undefined if the page was closed or an error occurred.
@@ -65,19 +68,27 @@ export async function withCDPSession<T>(
     // target. Each page has its own target in Chrome's DevTools architecture.
     const session = await page.createCDPSession();
 
-    // Get the browser window ID for this page. Chrome organizes pages into windows, and we need the window ID to perform window-level operations like resizing
-    // or minimizing. The Browser.getWindowForTarget command returns the window ID for the current target.
-    const windowResult = await session.send("Browser.getWindowForTarget") as { windowId?: number };
-    const windowId = windowResult.windowId;
+    try {
 
-    // If we couldn't get a window ID, the target may be in an invalid state. Return undefined to indicate the operation couldn't be performed.
-    if(!windowId) {
+      // Get the browser window ID for this page. Chrome organizes pages into windows, and we need the window ID to perform window-level operations like resizing
+      // or minimizing. The Browser.getWindowForTarget command returns the window ID for the current target.
+      const windowResult = await session.send("Browser.getWindowForTarget") as { windowId?: number };
+      const windowId = windowResult.windowId;
 
-      return undefined;
+      // If we couldn't get a window ID, the target may be in an invalid state. Return undefined to indicate the operation couldn't be performed.
+      if(!windowId) {
+
+        return undefined;
+      }
+
+      // Execute the caller's operation with the session and window ID.
+      return await operation(session, windowId);
+    } finally {
+
+      // Release the session on every path out of the lookup and the operation. The detach is fired rather than awaited, so the caller never waits on its round
+      // trip, and a detach that rejects - a target that has already gone takes its session with it - is absorbed here and changes nothing the caller sees.
+      void session.detach().catch(() => { /* Session may already be detached. */ });
     }
-
-    // Execute the caller's operation with the session and window ID.
-    return await operation(session, windowId);
   } catch(error) {
 
     const message = formatError(error);

@@ -113,6 +113,7 @@ function makeFakePage(): FakePage {
        */
       createCDPSession: async (): Promise<unknown> => ({
 
+        detach: async (): Promise<void> => { /* Nothing to release on a stub. */ },
         send: async (method: string): Promise<unknown> => {
 
           if(method === "Browser.getWindowForTarget") {

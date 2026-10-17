@@ -13,25 +13,49 @@ import { WINDOW_RESTORE_CEILING_MS, WINDOW_STATE_POLL_MS, minimizeWindow, readWi
 import { describe, test } from "node:test";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import assert from "node:assert/strict";
+import { assertNoUnhandledRejections } from "../testing.helpers.ts";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
 
 /* CdpStub captures every send() call so tests can assert on the command sequence. A test that supplies overrideSend replaces the router outright; otherwise
  * send() answers by method name - Browser.getWindowForTarget returns windowId 7 unless getWindowForTargetResponse overrides it, Browser.getWindowBounds reports
- * a normal window state, and every other command resolves with nothing, which is what Chrome's window-state commands themselves return.
+ * a normal window state, and every other command resolves with nothing, which is what Chrome's window-state commands themselves return. Every detach() call is
+ * recorded in detaches as the number of sends issued before it, so a row reads how many times the session was released and whether each release followed
+ * every send.
  */
 interface CdpStub {
 
   calls: { method: string; params: unknown }[];
+  detach: () => Promise<void>;
+  detaches: number[];
   send: (method: string, params?: unknown) => Promise<unknown>;
 }
 
 /* makeCdpStub returns a CDPSession-shaped stub. The optional getWindowForTargetResponse override lets a test simulate an invalid target by returning {} (no
- * windowId), and overrideSend lets a test substitute a custom command router (used for the "page closes during operation" case where send() rejects partway).
+ * windowId), overrideSend lets a test substitute a custom command router (used for the "page closes during operation" case where send() rejects partway),
+ * detachError makes detach() reject with it once the call is recorded, for the rows that release a session whose target has already gone, and
+ * detachNeverSettles holds detach() open once the call is recorded, for the row that reads whether the helper waits on its release.
  */
-function makeCdpStub(options: { getWindowForTargetResponse?: { windowId?: number }; overrideSend?: (method: string, params?: unknown) => Promise<unknown> }
-  = {}): CdpStub {
+function makeCdpStub(options: { detachError?: Error; detachNeverSettles?: boolean; getWindowForTargetResponse?: { windowId?: number };
+  overrideSend?: (method: string, params?: unknown) => Promise<unknown>; } = {}): CdpStub {
 
   const calls: { method: string; params: unknown }[] = [];
+  const detaches: number[] = [];
+
+  const detach = async (): Promise<void> => {
+
+    detaches.push(calls.length);
+
+    if(options.detachError) {
+
+      throw options.detachError;
+    }
+
+    if(options.detachNeverSettles) {
+
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      await Promise.withResolvers<void>().promise;
+    }
+  };
 
   const send = async (method: string, params?: unknown): Promise<unknown> => {
 
@@ -56,7 +80,7 @@ function makeCdpStub(options: { getWindowForTargetResponse?: { windowId?: number
     return Promise.resolve(undefined);
   };
 
-  return { calls, send };
+  return { calls, detach, detaches, send };
 }
 
 /* makePageStub returns a Page-shaped stub whose createCDPSession resolves with the supplied stub and whose isClosed flag is configurable. The cast through unknown
@@ -217,6 +241,127 @@ describe("withCDPSession", () => {
     }), async () => "should-not-reach");
 
     assert.equal(result, undefined, "expected error -> undefined without rethrow");
+  });
+
+  test("detaches the session once, after the operation's last send", async () => {
+
+    /* The session is released on the way out of the call and never while the operation still holds it. The operation issues its sends with a turn between
+     * them, so a release made before the operation settled would be recorded ahead of the last.
+     */
+    const cdpStub = makeCdpStub();
+
+    const result = await withCDPSession(makePageStub({ cdpStub }), async (session, windowId): Promise<string> => {
+
+      await session.send("Browser.getWindowBounds", { windowId });
+      await session.send("Browser.setWindowBounds", { bounds: { windowState: "normal" }, windowId });
+
+      return "operation-result";
+    });
+
+    assert.equal(result, "operation-result", "the operation's result surfaces verbatim");
+    assert.equal(cdpStub.calls.length, 3, "the window lookup and every send of the operation were issued");
+    assert.deepEqual(cdpStub.detaches, [cdpStub.calls.length], "one detach, made after every send");
+  });
+
+  test("detaches the session when the operation throws", async () => {
+
+    const cdpStub = makeCdpStub();
+
+    const result = await withCDPSession<string>(makePageStub({ cdpStub }), async (): Promise<string> => {
+
+      throw new Error("operation failed");
+    });
+
+    assert.equal(result, undefined, "the operation's throw is absorbed");
+    assert.deepEqual(cdpStub.detaches, [1], "one detach, made after the window lookup, on the error path too");
+  });
+
+  test("detaches the session when the target yields no window, though no operation runs", async () => {
+
+    // The lookup's early return leaves through the same release as the operation's paths, because the session exists from the moment it was created.
+    let opCalled = false;
+
+    const cdpStub = makeCdpStub({ getWindowForTargetResponse: {} });
+
+    const result = await withCDPSession(makePageStub({ cdpStub }), async () => {
+
+      opCalled = true;
+
+      return "should-not-reach";
+    });
+
+    assert.equal(result, undefined, "missing windowId -> undefined");
+    assert.equal(opCalled, false, "operation must not have run");
+    assert.deepEqual(cdpStub.detaches, [1], "one detach, made after the window lookup");
+  });
+
+  test("fires the release without waiting on it, so a detach that never settles holds back no result", async () => {
+
+    /* A detach whose round trip never completes stands in for a target slow to answer. The call is raced against one macrotask, which runs only once every
+     * microtask the call queues has drained: a release the helper awaited would leave the call pending past it, and the race would read the sentinel.
+     */
+    const cdpStub = makeCdpStub({ detachNeverSettles: true });
+    const pending = Symbol("pending");
+    const answer = await Promise.race([ withCDPSession(makePageStub({ cdpStub }), async (): Promise<string> => "operation-result"), settle().then(() => pending) ]);
+
+    assert.equal(answer, "operation-result", "the result returned while the detach was still in flight");
+    assert.deepEqual(cdpStub.detaches, [1], "the release was fired once, after the window lookup");
+  });
+
+  test("a detach that rejects changes neither the operation's result nor the error the helper absorbs", async () => {
+
+    /* The release is fired rather than awaited, so its rejection has nowhere to go but the catch it carries. The result path and the error path are each
+     * driven, and the only warning they produce is the operation's own. The unhandled-rejection listener is held from the row's start until after the
+     * macrotask yield, so a rejection that escaped the catch is read here rather than left to the runner.
+     */
+    const restore = assertNoUnhandledRejections();
+    const detachError = new Error("synthetic detach rejection");
+    const returning = makeCdpStub({ detachError });
+    const throwing = makeCdpStub({ detachError });
+    const answers: (string | undefined)[] = [];
+
+    const warnings = await captureWarnings(async () => {
+
+      answers.push(await withCDPSession(makePageStub({ cdpStub: returning }), async (): Promise<string> => "operation-result"));
+      answers.push(await withCDPSession<string>(makePageStub({ cdpStub: throwing }), async (): Promise<string> => {
+
+        throw new Error("synthetic operation failure");
+      }));
+
+      // Let the rejected detaches settle inside the capture, so a warning any of them raised would be counted and a rejection none caught would have been emitted.
+      await settle();
+    });
+
+    restore();
+
+    assert.equal(returning.detaches.length, 1, "the returning call's session was released");
+    assert.equal(throwing.detaches.length, 1, "the throwing call's session was released");
+    assert.deepEqual(answers, [ "operation-result", undefined ], "the result surfaces and the throw reads as undefined, as they do when the detach succeeds");
+    assert.equal(warnings.length, 1, "exactly one warning across the calls");
+    assert.match(warnings[0]?.message ?? "", /synthetic operation failure/, "the one warning is the operation's own error, never the detach's");
+  });
+
+  test("detaches nothing on a closed page", async () => {
+
+    // The closed-page return comes before any session exists, so the helper has nothing to release and the stub handed to the page records no detach.
+    const closed = makeCdpStub();
+
+    assert.equal(await withCDPSession(makePageStub({ cdpStub: closed, isClosedReturn: true }), async () => "should-not-reach"), undefined,
+      "closed page returns undefined");
+    assert.deepEqual(closed.detaches, [], "no detach for a closed page");
+  });
+
+  test("a failed session creation reaches the helper's warning once, carrying the creation's own error", async () => {
+
+    // The creation sits inside the try whose catch holds the warn rule and ahead of the try whose finally releases, so its failure is reported as itself.
+    const warnings = await captureWarnings(async () => {
+
+      assert.equal(await withCDPSession(makePageStub({ createCDPSessionError: new Error("synthetic attach failure") }), async () => "should-not-reach"), undefined,
+        "createCDPSession error -> undefined");
+    });
+
+    assert.equal(warnings.length, 1, "exactly one warning");
+    assert.match(warnings[0]?.message ?? "", /synthetic attach failure/, "the warning carries the creation's own error");
   });
 });
 

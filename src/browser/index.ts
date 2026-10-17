@@ -365,10 +365,10 @@ export function pickCarrierPage(pages: readonly Page[]): Nullable<Page> {
  */
 const sharedWindowIds = new WeakMap<Browser, number>();
 
-/* The window each page was found in, cached for the page's life in the tabIds idiom of tabSelection.ts. The lookup below attaches a CDP session the shared helper
- * does not detach, so reading a candidate fresh on every tune would leave a session behind on each launch-era page every time. A page a user drags into another
- * window keeps the window it was first read in; a stale entry costs a carrier that has since moved out of the shared window, which the placement confirmation
- * catches and answers with the plain create rather than with a tab in the wrong place.
+/* The window each page was found in, cached for the page's life in the tabIds idiom of tabSelection.ts. The lookup below attaches a CDP session and asks Chrome
+ * for the page's window, so reading a candidate fresh on every tune would pay that attach and its round trips on each launch-era page every time. A page a user
+ * drags into another window keeps the window it was first read in; a stale entry costs a carrier that has since moved out of the shared window, which the
+ * placement confirmation catches and answers with the plain create rather than with a tab in the wrong place.
  */
 const pageWindowIds = new WeakMap<Page, number>();
 

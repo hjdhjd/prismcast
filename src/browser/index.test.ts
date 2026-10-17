@@ -972,6 +972,7 @@ function makeWindowPage(options: { closed?: boolean; focusEmulationError?: Error
     },
     createCDPSession: async (): Promise<unknown> => ({
 
+      detach: async (): Promise<void> => { /* Nothing to release on a stub. */ },
       send: async (method: string): Promise<unknown> => {
 
         if(method === "Browser.getWindowForTarget") {
@@ -1175,8 +1176,8 @@ describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowP
 
   test("asks a candidate's session which window it is in once, and answers from the cache afterwards", async () => {
 
-    /* The lookup attaches a CDP session the shared helper does not detach, so a resolver that re-read every candidate on every tune would leave one behind on
-     * each launch-era page every time. The count is what makes that a fact rather than an intention.
+    /* Each lookup attaches a CDP session and asks Chrome for the page's window, so a resolver that re-read every candidate on every tune would pay that attach
+     * and its round trips on each launch-era page every time. The count is what makes that a fact rather than an intention.
      */
     const elsewhere = makeWindowPage({ windowId: 11 });
     const carrier = makeWindowPage();

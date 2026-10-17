@@ -92,11 +92,14 @@ class FakeWebSocket extends EventEmitter {
 /**
  * A test double for puppeteer-core's CDPSession. EventEmitter for the events the proxy forwards (the proxy monkey-patches `emit` to intercept every CDP event;
  * the fake's `emit` therefore needs to remain swappable). Tracks every `send()` call so tests can assert on the CDP commands the proxy forwards. The `respond`
- * helper returns canned responses by method name.
+ * helper returns canned responses by method name. `detach()` marks the session detached, then runs the onDetach hook, so a test can order other work against a
+ * detach the proxy is waiting on, then rejects with detachError when one is set, the way a session whose target already closed answers.
  */
 class FakeCdpSession extends EventEmitter {
 
+  detachError: Error | null = null;
   detached = false;
+  onDetach: (() => void) | null = null;
   readonly calls: { method: string; params?: unknown }[] = [];
   readonly responses = new Map<string, unknown>();
 
@@ -126,6 +129,12 @@ class FakeCdpSession extends EventEmitter {
   async detach(): Promise<void> {
 
     this.detached = true;
+    this.onDetach?.();
+
+    if(this.detachError) {
+
+      throw this.detachError;
+    }
   }
 }
 
@@ -133,17 +142,27 @@ class FakeCdpSession extends EventEmitter {
  * A test double for puppeteer-core's Connection. `createSession()` returns a fresh FakeCdpSession whose connectionRef points back at this connection so sub-sessions
  * remain wired into the same fake graph. Tracks every createSession invocation so tests can assert how many target sessions were created. The production
  * Connection.createSession takes a TargetInfo argument; the fake ignores it because every test that calls into this path is asserting on count + wire effects,
- * not on which target was passed.
+ * not on which target was passed. A creation gate holds every creation open until the test releases it, so a test can order a mint against cleanup(); it
+ * defaults to null, the straight-through behavior every other test wants, and a held creation enters createdSessions only once the gate releases it. A session
+ * detach error is handed to every session the connection mints, so a test can drive a release whose detach rejects.
  */
 class FakeConnection {
 
+  creationGate: Promise<void> | null = null;
   readonly createdSessions: FakeCdpSession[] = [];
+  sessionDetachError: Error | null = null;
 
   async createSession(): Promise<CDPSession> {
+
+    if(this.creationGate) {
+
+      await this.creationGate;
+    }
 
     const session = new FakeCdpSession();
 
     session.connectionRef = this;
+    session.detachError = this.sessionDetachError;
     this.createdSessions.push(session);
 
     return session as unknown as CDPSession;
@@ -207,6 +226,35 @@ async function makeProxy(): Promise<{ browser: FakeBrowser; proxy: CdpProxySessi
   await proxy.start();
 
   return { browser, proxy, ws };
+}
+
+/**
+ * Helper: maps one sub-session through Target.attachToTarget, then holds every later creation behind a gate that the mapped session's detach releases.
+ * cleanup() detaches that session first, so a creation held when cleanup begins resolves while cleanup's detach loop is still running rather than after it
+ * has returned.
+ * @param fakes - The proxy's browser and socket fakes, as makeProxy() returns them.
+ * @returns The mapped sub-session whose detach releases the gate.
+ */
+async function holdCreationsUntilCleanupDetaches(fakes: { browser: FakeBrowser; ws: FakeWebSocket }): Promise<FakeCdpSession> {
+
+  const { browser, ws } = fakes;
+  const targetInfo = { attached: false, browserContextId: "ctx", canAccessOpener: false, targetId: "t0", title: "Mapped", type: "page", url: "https://mapped/" };
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+  const gate = Promise.withResolvers<void>();
+
+  browser.browserSession.responses.set("Target.getTargetInfo", { targetInfo });
+
+  ws.deliver({ id: 100, method: "Target.attachToTarget", params: { flatten: true, targetId: "t0" } });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  const mapped = browser.connection.createdSessions[0];
+
+  assert.ok(mapped, "a sub-session is mapped before cleanup begins");
+
+  mapped.onDetach = (): void => { gate.resolve(); };
+  browser.connection.creationGate = gate.promise;
+
+  return mapped;
 }
 
 /* The proxy logs at info level on attach and detach. Tests don't assert on logs but the file logger may complain about a missing data directory; we suppress
@@ -734,5 +782,142 @@ describe("CdpProxySession - lifecycle", () => {
     // Emitting again must not throw and must not re-close (already closed) or otherwise mutate state.
     assert.doesNotThrow(() => browser.emit("disconnected"));
     assert.equal(ws.readyState, 3, "WS stays closed");
+  });
+
+  test("a Target.targetCreated emitted during cleanup's detaches under auto-attach mints nothing and announces nothing", async () => {
+
+    /* cleanup() detaches the sub-sessions across sequential awaits while the browser session can still emit. One sub-session is mapped, so the loop has a
+     * detach to wait on, and the created target is emitted while cleanup is parked there. cleanup() is called directly with the socket open, so any frame the
+     * proxy sends after cleanup began reaches the wire to be read.
+     */
+    const { browser, proxy, ws } = await makeProxy();
+    const existing = { attached: false, browserContextId: "ctx", canAccessOpener: false, targetId: "t1", title: "Tab A", type: "page", url: "https://a/" };
+    const created = { attached: false, browserContextId: "ctx", canAccessOpener: false, targetId: "t2", title: "New Tab", type: "page", url: "https://new/" };
+
+    browser.browserSession.responses.set("Target.getTargets", { targetInfos: [existing] });
+
+    ws.deliver({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true, flatten: true } });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.equal(browser.connection.createdSessions.length, 1, "auto-attach minted a sub-session for the existing target");
+
+    const sentBeforeCleanup = ws.sent.length;
+    const cleaning = proxy.cleanup();
+
+    // cleanup() is parked at its first detach here, so the event lands inside the teardown.
+    browser.browserSession.emit("Target.targetCreated", { targetInfo: created });
+    await cleaning;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const announced = ws.sent.slice(sentBeforeCleanup).filter((frame) => (frame as { method?: string }).method === "Target.attachedToTarget");
+
+    assert.equal(browser.connection.createdSessions.length, 1, "the target created during cleanup minted no sub-session");
+    assert.equal(announced.length, 0, "no attach was announced after cleanup began");
+    assert.ok(browser.connection.createdSessions.every((session) => session.detached), "every sub-session the proxy minted is detached");
+  });
+
+  test("a sub-session creation in flight when cleanup starts is detached when it resolves and announced nothing", async () => {
+
+    /* Auto-attach is enumerating when cleanup begins, its first creation held by the gate, and cleanup's detach of the mapped sub-session releases it, so the
+     * creation resolves while the detach loop is still running. The mint finds the attachment gone and releases the session it was handed, and the enumeration
+     * stops there, so the next target is never minted.
+     */
+    const { browser, proxy, ws } = await makeProxy();
+    const mapped = await holdCreationsUntilCleanupDetaches({ browser, ws });
+    const targetInfos = [
+      { attached: false, browserContextId: "ctx", canAccessOpener: false, targetId: "t1", title: "Tab A", type: "page", url: "https://a/" },
+      { attached: false, browserContextId: "ctx", canAccessOpener: false, targetId: "t2", title: "Tab B", type: "page", url: "https://b/" }
+    ];
+
+    browser.browserSession.responses.set("Target.getTargets", { targetInfos });
+
+    ws.deliver({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true, flatten: true } });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.equal(browser.connection.createdSessions.length, 1, "only the mapped sub-session exists while the first target's creation is held");
+
+    const sentBeforeCleanup = ws.sent.length;
+
+    await proxy.cleanup();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const minted = browser.connection.createdSessions;
+    const announced = ws.sent.slice(sentBeforeCleanup).filter((frame) => (frame as { method?: string }).method === "Target.attachedToTarget");
+
+    assert.equal(mapped.detached, true, "cleanup's loop detached the mapped sub-session, which released the gate");
+    assert.equal(minted.length, 2, "the held creation resolved, and the enumeration minted nothing after it");
+    assert.equal(minted[1]?.detached, true, "the session that resolved during cleanup's loop was detached");
+    assert.equal(announced.length, 0, "no attach was announced after cleanup began");
+  });
+
+  test("a Target.attachToTarget whose creation resolves after cleanup began answers an error frame and holds no session", async () => {
+
+    // cleanup's detach of the mapped sub-session releases the held creation, so the attach's mint resolves while the detach loop is still running.
+    const { browser, proxy, ws } = await makeProxy();
+    const mapped = await holdCreationsUntilCleanupDetaches({ browser, ws });
+    const targetInfo = { attached: false, browserContextId: "ctx", canAccessOpener: false, targetId: "tX", title: "Page", type: "page", url: "https://x/" };
+
+    browser.browserSession.responses.set("Target.getTargetInfo", { targetInfo });
+
+    ws.deliver({ id: 9, method: "Target.attachToTarget", params: { flatten: true, targetId: "tX" } });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.equal(ws.sent.some((frame) => (frame as { id?: number }).id === 9), false, "the attach is unanswered while its creation is held");
+
+    await proxy.cleanup();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const response = ws.sent.find((frame) => (frame as { id?: number }).id === 9) as { error?: { code: number; message: string }; id: number; result?: unknown };
+    const minted = browser.connection.createdSessions;
+
+    assert.ok(response, "the attach was answered");
+    assert.equal("result" in response, false, "the answer carries no sessionId");
+    assert.deepEqual(response.error, { code: -32603, message: "browser attachment closed" }, "the answer is an error naming the closed attachment");
+    assert.equal(mapped.detached, true, "cleanup's loop detached the mapped sub-session, which released the gate");
+    assert.equal(minted.length, 2, "the held creation resolved");
+    assert.equal(minted[1]?.detached, true, "the session it resolved with was detached rather than held");
+  });
+
+  test("cleanup takes every target listener it registered off the browser session", async () => {
+
+    // The listeners are counted per event, so a removal that dropped one of them would show here even while every sub-session is still detached by the loop.
+    const { browser, proxy } = await makeProxy();
+    const session = browser.browserSession;
+
+    assert.equal(session.listenerCount("Target.targetCreated"), 1, "setup registered one created listener");
+    assert.equal(session.listenerCount("Target.targetDestroyed"), 1, "setup registered one destroyed listener");
+
+    await proxy.cleanup();
+
+    assert.equal(session.listenerCount("Target.targetCreated"), 0, "the created listener is gone after cleanup");
+    assert.equal(session.listenerCount("Target.targetDestroyed"), 0, "the destroyed listener is gone after cleanup");
+  });
+
+  test("a late release whose detach rejects still answers the attach with the closed-attachment error", async () => {
+
+    /* The session a creation resolves with after cleanup began goes through the same best-effort detach as every other release, so its rejection is absorbed
+     * there. A rejection that escaped would reach the attach handler's catch, which answers with the rejection's own message, so the frame reads which happened.
+     */
+    const { browser, proxy, ws } = await makeProxy();
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const gate = Promise.withResolvers<void>();
+    const targetInfo = { attached: false, browserContextId: "ctx", canAccessOpener: false, targetId: "tX", title: "Page", type: "page", url: "https://x/" };
+
+    browser.browserSession.responses.set("Target.getTargetInfo", { targetInfo });
+    browser.connection.creationGate = gate.promise;
+    browser.connection.sessionDetachError = new Error("synthetic detach rejection");
+
+    ws.deliver({ id: 9, method: "Target.attachToTarget", params: { flatten: true, targetId: "tX" } });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    await proxy.cleanup();
+    gate.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const response = ws.sent.find((frame) => (frame as { id?: number }).id === 9) as { error?: { code: number; message: string }; id: number; result?: unknown };
+
+    assert.ok(response, "the attach was answered");
+    assert.deepEqual(response.error, { code: -32603, message: "browser attachment closed" }, "the answer names the closed attachment, never the detach's rejection");
+    assert.equal(browser.connection.createdSessions[0]?.detached, true, "the release was attempted on the session the creation resolved with");
   });
 });
