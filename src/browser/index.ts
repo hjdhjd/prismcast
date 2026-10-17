@@ -4,7 +4,7 @@
  */
 import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
-import type { CaptureBrowser, CaptureExtension } from "../capture/index.ts";
+import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, isProcessRunning, listProcesses, setChromeUserAgent, startTimer,
@@ -40,22 +40,16 @@ const { promises: fsPromises } = fs;
 /* Global variables maintain the application's runtime state across all operations. We minimize global state where possible, but some values must be shared across
  * the application lifecycle:
  *
- * - supervisor: The browser capture-readiness supervisor. It is the single source of truth for the shared Chrome instance and its lifecycle (every phase from
- *   absent to closing), so all streaming sessions use one Chrome process via supervisor.acquire(). It holds one discriminated-union lifecycle state that captures
- *   the browser reference, its launch timestamp, and whether a launch is in flight, and routes every relaunch through one loop-safe governor.
- *
- * - currentChromeVersion: The one piece of per-browser metadata the adapter holds directly, captured when the browser becomes ready and surfaced by the
- *   health endpoint.
+ * - installed: The browser adapter the composition root builds from its ports and installs before the warm-up launch. It owns the browser capture-readiness
+ *   supervisor, the single source of truth for the shared Chrome instance and its lifecycle (every phase from absent to closing), so all streaming sessions use
+ *   one Chrome process through its acquire(). The supervisor holds one discriminated-union lifecycle state that captures the browser reference, its launch
+ *   timestamp, and whether a launch is in flight, and routes every relaunch through one loop-safe governor; the adapter beside it holds the instance metadata,
+ *   the live Chrome's version.
  *
  * Stream tracking and ID generation live in streaming/registry.ts for unified stream management across all output types (HLS, MPEG-TS, etc.). Filesystem path
  * resolution for persistent data (the Chrome profile and the streaming extension files) is centralized in config/paths.ts and resolved on demand rather than held
  * as module state here; ensureDataDirectory() below creates the data directory at startup.
  */
-
-// The Chrome version string (e.g., "Chrome/144.0.7559.110") captured when the browser becomes capture-ready in launchReadyBrowser. Cleared when the browser
-// disconnects or is closed. This is the one piece of per-browser metadata the adapter holds directly; the browser instance, its launch timestamp, and the
-// launch mutex live inside the supervisor's lifecycle state, which is the single source of truth for "what is the browser doing, and is it usable?".
-let currentChromeVersion: Nullable<string> = null;
 
 /* The browser relaunch governor's escalating cooldown ladder: 5 minutes, then 15, then 60. This is the escalation SHAPE - a design constant - rather than an
  * operational tolerance, so it stays in code while the scalar tolerances (failure threshold, window, health hold) are operator-tunable via CONFIG.recovery. Each
@@ -94,15 +88,43 @@ function buildRelaunchPolicy(): LaunchGovernorPolicy {
   };
 }
 
-/* The one browser capture-readiness supervisor for the process lifetime. It owns the lifecycle state (one discriminated union covering every phase from absent to
- * closing) that unifies the browser reference, launch promise, and launch timestamp, and routes every relaunch through one loop-safe governor. The adapter
- * injects the impure ports: launchReadyBrowser (spawn Chrome and run the readiness gate), closeBrowserInstance (teardown), the graceful-shutdown flag (no launch
- * once shutdown has begun), systemClock.now (time), buildRelaunchPolicy (live config bounds), and onSupervisorStateChange (the loud degraded alarm and the
- * recovery notice). All browser access flows through it: getCurrentBrowser is acquire(); the non-launching reads derive from current() and currentLaunchTime().
- * The injected ports are hoisted function declarations, so referencing them here is safe even though they are defined further down the module.
+/* The installed browser adapter: the one instance the composition root builds from its ports and installs before the warm-up launch. Every exported function of
+ * this module reaches the lifecycle through it, so all of them share one supervisor, one launch in flight and one restart chain. The slot holds null until the
+ * install, and with nothing installed each read answers as an absent browser would and each entry with nothing to act on returns; only getCurrentBrowser and
+ * noteBrowserCaptureImpaired, which would have to launch or mark, refuse by name.
  */
-const supervisor = createBrowserSupervisor({ close: closeBrowserInstance, isShuttingDown: (): boolean => gracefulShutdownInProgress, launch: launchReadyBrowser,
-  now: (): number => systemClock.now(), onStateChange: onSupervisorStateChange, policy: buildRelaunchPolicy });
+let installed: Nullable<BrowserAdapter> = null;
+
+/**
+ * Installs the browser adapter the module's exported functions reach. The composition root calls it once, before anything acquires a browser.
+ * @param adapter - The adapter createBrowserAdapter built.
+ * @throws When an adapter is already installed, because a second instance would run a lifecycle beside the first: its own disconnect listener on the browser it
+ *   launched, and its own quiet-period countdown relaunching into whichever instance the slot names.
+ */
+export function installBrowserAdapter(adapter: BrowserAdapter): void {
+
+  if(installed) {
+
+    throw new Error("A browser adapter is already installed, and the composition root installs exactly one.");
+  }
+
+  installed = adapter;
+}
+
+/**
+ * Returns the installed adapter to an entry that has to act on it, since a launch or a mark has no meaningful answer without one.
+ * @returns The installed adapter.
+ * @throws When nothing is installed.
+ */
+function requireAdapter(): BrowserAdapter {
+
+  if(!installed) {
+
+    throw new Error("The browser adapter is not installed, and the composition root installs it before any launch.");
+  }
+
+  return installed;
+}
 
 /**
  * Observes supervisor lifecycle transitions purely for operator-visible signals; it never affects the transition (the supervisor treats it as best-effort, so a
@@ -137,89 +159,12 @@ function onSupervisorStateChange(next: BrowserLifecycle, previous: BrowserLifecy
       "soon as nothing holds a page on it.", next.impairment.reason);
   }
 
-  // The browser's connectivity is part of the SSE system status, so emit when a ready browser is published. Readiness-loss emits are owned by handleBrowserDisconnect
-  // (genuine disconnect) and the shutdown path; emitSystemStatusChanged dedupes, so a redundant emit is a cheap no-op.
+  // The browser's connectivity is part of the SSE system status, so emit when a ready browser is published. Readiness-loss emits are owned by the adapter's
+  // disconnect handler (genuine disconnect) and the shutdown path; emitSystemStatusChanged dedupes, so a redundant emit is a cheap no-op.
   if(next.kind === "ready") {
 
     void emitCurrentSystemStatus();
   }
-}
-
-/* The capture-readiness probe is the capability tier of the launch gate: a real capture acquisition against a throwaway page on the instance being launched - the
- * authoritative "can this browser actually capture?" predicate that must run at every (re)launch, not only boot. It lives in streaming/setup.ts (which owns the
- * capture lock and the probe policy) and is injected here via setCaptureProbe, because setup.ts already depends on this module:
- * injecting the function rather than importing it keeps the dependency one-directional and breaks the cycle, mirroring the loginDeps setter/getter
- * injection pattern between login.ts and index.ts. The probe must also take the local instance as a parameter rather than re-entering getCurrentBrowser, since
- * launchReadyBrowser IS the in-flight launch - re-entering acquire() would join its own pending promise and deadlock.
- */
-type CaptureProbe = (browser: Browser) => Promise<void>;
-
-/* The capture-readiness probe (capability tier of the launch gate). Null until streaming/setup.ts injects the real capture probe at module load, which the import
- * order places ahead of any launch: src/index.ts value-imports src/app.ts, app.ts value-imports streaming/hls.ts, and hls.ts value-imports streaming/setup.ts, so the
- * injection has run by the time src/index.ts's own body calls startServer. launchReadyBrowser refuses to publish a browser if it is somehow still null (see the call
- * site), rather than serving an unverified one.
- */
-let captureProbe: Nullable<CaptureProbe> = null;
-
-/**
- * Injects the capture-readiness probe used as the capability tier of the launch gate. Called once from streaming/setup.ts at module load (which always precedes any
- * launch, since the streaming layer is imported during server startup). Separating the wiring from the call keeps browser/index.ts from importing
- * streaming/setup.ts, which already imports this module, so the dependency stays one-directional.
- * @param probe - The probe to run against a freshly-launched browser; it resolves when the browser can capture and rejects when it cannot.
- */
-export function setCaptureProbe(probe: CaptureProbe): void {
-
-  captureProbe = probe;
-}
-
-/* Stream teardown belongs to the streaming layer: terminateStream (streaming/lifecycle.ts) owns the whole cleanup sequence - segmenter, monitor, page, registry,
- * client tracking and SSE events - and a readiness loss here runs that same sequence rather than a second one that could drift from it. It is injected via
- * setStreamTerminator because lifecycle.ts already depends on this module for the shutdown flag, the window sync and the managed-page registry: injecting the
- * function rather than importing it keeps that dependency one-directional, the same boundary setCaptureProbe draws with streaming/setup.ts. The terminator's
- * optional clock parameter is left off this type because the browser layer has no clock to offer and takes the streaming layer's default.
- */
-type StreamTerminator = (streamId: number, channelName: string, reason: string) => void;
-
-/* The authoritative stream terminator. Null until streaming/lifecycle.ts injects terminateStream at module load, which the import order places ahead of any
- * browser launch: src/index.ts value-imports src/app.ts, app.ts value-imports streaming/lifecycle.ts, and a module body finishes before the body of anything that
- * imports it, so the injection has run by the time src/index.ts's own body calls startServer - the earliest moment a launch, and so a disconnect, can happen. A
- * still-null terminator at readiness loss is reported at ERROR and the teardown carries on (see the call site), because losing the rest of the teardown on top
- * of the stream cleanup would make a recoverable situation worse.
- */
-let streamTerminator: Nullable<StreamTerminator> = null;
-
-/**
- * Injects the authoritative stream terminator used when browser readiness is lost. Called once from streaming/lifecycle.ts at module load. Separating the wiring
- * from the call keeps browser/index.ts from importing streaming/lifecycle.ts, which already imports this module, so the dependency stays one-directional.
- * @param terminator - The function that tears down one stream and all of the resources it owns.
- */
-export function setStreamTerminator(terminator: StreamTerminator): void {
-
-  streamTerminator = terminator;
-}
-
-/* A capture-ready browser matters to modules above this one: precaching requests a lineup walk over every listed service, because a launched browser starts with
- * every provider cache empty. The launch sequence reports that moment to an injected observer rather than importing the module that acts on it, so the browser
- * layer never names a feature module above it and the dependency runs one way, the boundary setStreamTerminator draws with the streaming layer. The observer
- * runs before the supervisor publishes the browser, so it returns at once, without awaiting the browser, and defers its own work until after publication.
- */
-type BrowserReadyObserver = () => void;
-
-/* The browser-ready observer. Null until src/app.ts registers one at the composition root: startServer wires precaching's launch request ahead of its warm-up
- * launch, and src/index.ts calls startServer from its server branch alone, the only path that boots the browser, so every launch finds the slot wired. A
- * still-null observer at a launch is reported at ERROR and a throwing one at WARN, and the launch carries on whatever the fault (see the call site), because a
- * fault there costs only the work the observer would have started, never the browser itself.
- */
-let browserReadyObserver: Nullable<BrowserReadyObserver> = null;
-
-/**
- * Registers the observer the launch sequence notifies each time a browser becomes capture-ready. Called once from src/app.ts's startServer. Separating the wiring
- * from the call keeps browser/index.ts from importing browser/precaching.ts, which already imports this module, so the dependency stays one-directional.
- * @param observer - The function to call, with no arguments, once a launch has a capture-ready browser and before the supervisor publishes it.
- */
-export function setBrowserReadyObserver(observer: BrowserReadyObserver): void {
-
-  browserReadyObserver = observer;
 }
 
 // The identity of the periodic sweep on the stale-page owner's registry.
@@ -506,7 +451,7 @@ export class CaptureLaunchError extends Error {
 }
 
 /* The one window-presentation executor for the process lifetime. Its collaborators all live in this module: the registry predicate that says whether capture is
- * reading the compositor, login mode's own flag, the shutdown gate, the two CDP primitives, and a page resolver built on the supervisor.
+ * reading the compositor, login mode's own flag, the shutdown gate, the CDP window primitives, and a page resolver built on the installed adapter's published browser.
  *
  * The resolver prefers the page its caller handed over, borrows any page the browser already has open when there is none, and creates a temporary page only when
  * the browser has nothing open at all. A temporary page is the only resolution that carries a dispose, so the executor releases what the resolver created and
@@ -526,7 +471,7 @@ const windowVisibilitySync = createWindowVisibilitySync({
 
   resolvePage: async (preferred: Nullable<Page>): Promise<Nullable<{ dispose: Nullable<() => Promise<void>>; page: Page }>> => {
 
-    const browser = supervisor.current();
+    const browser = getBrowserInstance();
 
     if(!browser?.connected) {
 
@@ -638,9 +583,9 @@ export async function emitCurrentSystemStatus(): Promise<void> {
 
   let pageCount = 0;
 
-  // The published browser, or null when the supervisor is not in its ready state. Connectivity and page count derive from it - there is no separate browser
-  // reference to consult.
-  const browser = supervisor.current();
+  // The published browser, or null when no adapter is installed or its supervisor is not in its ready state. Connectivity and page count derive from it - there
+  // is no separate browser reference to consult.
+  const browser = getBrowserInstance();
 
   try {
 
@@ -660,7 +605,7 @@ export async function emitCurrentSystemStatus(): Promise<void> {
    * the mark's own emit would broadcast false over the cached true and the dedupe would honor it. Reading here makes every emit describe the state at the moment
    * consumers receive it, so the later of two racing emits is also the truer one.
    */
-  emitSystemStatusChanged(composeSystemStatus({ browser, captureImpaired: supervisor.captureImpairment() !== null, memory: process.memoryUsage(), pageCount,
+  emitSystemStatusChanged(composeSystemStatus({ browser, captureImpaired: getCaptureImpairment() !== null, memory: process.memoryUsage(), pageCount,
     streams: { active: getStreamCount(), limit: CONFIG.streaming.maxConcurrentStreams }, uptime: process.uptime() }));
 }
 
@@ -1285,8 +1230,8 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
 
     /* PrismCast owns process signals, so the launcher's own listeners are off. Left on, the puppeteer launcher installs handlers for SIGHUP, SIGINT, and SIGTERM
      * on the node process and, on SIGTERM or SIGHUP, ends Chrome's entire process group with SIGKILL - and on SIGINT it kills the group and then exits the process
-     * outright. Each of them races the shutdown handler app.ts installs for the same signal and preempts closeBrowserInstance's SIGTERM ladder below, so Chrome
-     * gets no shutdown at all and forfeits whatever it had pending: a window placement inside its save debounce, its session state. With the listeners off, every
+     * outright. Each of them races the shutdown handler app.ts installs for the same signal and preempts terminateChromeInstance's SIGTERM ladder below, so
+     * Chrome gets no shutdown at all and forfeits whatever it had pending: a window placement inside its save debounce, its session state. With the listeners off, every
      * one of these signals reaches PrismCast's own handlers, the graceful path runs, and Chrome exits through the ladder with its pending writes committed.
      */
     handleSIGHUP: false,
@@ -1834,86 +1779,661 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
   }
 }
 
-/**
- * Relinquishes the current browser's capture readiness and tears down everything that depended on it. This is the single source of truth for "the published browser
- * is no longer usable", and the disconnect handler is its one caller: the browser is gone, so nothing that depended on it can be salvaged. It drops the
- * supervisor's readiness first (which supersedes any launch in flight, clears the governor's health anchor, and transitions the lifecycle to absent so the next
- * request relaunches through the gate and governor), clears the adapter-held metadata and caches, ends login mode, terminates every active stream (they were
- * capturing on the now-unusable browser), and emits status. The caller logs the specific cause. A browser that is still connected but can no longer start captures
- * takes the far gentler noteBrowserCaptureImpaired path instead, which keeps its running captures.
- * @param streamTerminationReason - The reason recorded against each terminated stream, for the stream-end logs.
+/* The browser adapter: the lifecycle core of the shared Chrome as one object, built from stated ports. Its Chrome-facing ports are the mechanics of starting,
+ * probing and ending one Chrome on this machine, which this module exports as defaultBrowserAdapterPorts; its cross-layer ports are the collaborators from the
+ * layers above this one - the capture probe, the stream terminator and the ready observer - which the composition root hands in, so the browser layer imports
+ * none of them and the dependency runs one way. app.ts builds the one production instance and installs it before the warm-up launch, and the exported functions
+ * below reach it through that installed instance. A suite builds an adapter over recording ports and drives a launch, a restart or a close without a Chrome.
+ *
+ * The supervisor, the launch sequence, the restart chain, the disconnect and close paths and the instance metadata live inside the adapter. Page tracking, the
+ * restart timers, the window sync, the user agent and the shutdown flag are process-wide, so they stay module state the adapter reaches.
  */
-function relinquishBrowserReadiness(streamTerminationReason: string): void {
 
-  // Drop readiness first: supersede any in-flight launch, clear the governor's health anchor, and move the lifecycle to absent.
-  supervisor.noteReadinessLost();
+/**
+ * The browser adapter's surface: each member is the lifecycle operation one of the module's exported functions reaches through the installed instance.
+ */
+export interface BrowserAdapter {
 
-  // Clear the adapter-held Chrome version and the cached user agent so stale values are not served before the next ready browser. We do not track Chrome's PID
-  // directly - killStaleChrome discovers orphans via the OS process table on the next startup, which removes a class of state that could go stale.
-  currentChromeVersion = null;
-  setChromeUserAgent(null);
+  // Returns the capture-ready browser, joining a launch in flight or starting one, under the supervisor's refusals. getCurrentBrowser delegates here.
+  readonly acquire: (purpose: BrowserPurpose) => Promise<Browser>;
 
-  // Cancel any pending scheduled-restart quiet timer since the browser this readiness applied to is gone.
-  cancelRestartQuietTimer();
+  // The impairment recorded on the published browser, or null when nothing is published or the published browser can still start captures. Does not launch.
+  readonly captureImpairment: () => Nullable<CaptureImpairment>;
 
-  // Clear all channel selection caches. Cached state (guide row positions, discovered page URLs) belongs to the old browser session.
-  clearChannelSelectionCaches();
+  // One tick of the periodic restart check, on the restart owner's registry, measuring the browser's age on the clock the check was started with.
+  readonly checkRestart: (timers: TimerRegistry, clock: Clock) => void;
 
-  // End login mode if it was active. We use clearLoginState() rather than endLoginMode() because the browser may already be gone and we do not want to attempt any
-  // browser operations (page close, window minimize).
-  if(clearLoginState() && !gracefulShutdownInProgress) {
+  // The version of the Chrome this adapter launched, or null when no browser is ready.
+  readonly chromeVersion: () => Nullable<string>;
 
-    LOG.info("Login mode ended due to browser readiness loss.");
-  }
+  // Retires the published browser, publishes its teardown and settles once that teardown has. closeBrowser delegates here.
+  readonly close: () => Promise<void>;
 
-  /* Terminate every active stream through the streaming layer's authoritative terminator, so a readiness loss cleans up exactly the way every other termination
-   * path does. Kept even during graceful shutdown as a defensive measure - termination is safe to call more than once, so streams the caller already tore down
-   * leave this a harmless pass over an empty array.
+  // The published browser, or null when none is ready. Does not launch.
+  readonly current: () => Nullable<Browser>;
+
+  // The moment the published browser became ready, on the supervisor's clock, or null when none is ready.
+  readonly currentLaunchTime: () => Nullable<number>;
+
+  // The supervisor's lifecycle state.
+  readonly inspect: () => BrowserLifecycle;
+
+  // Marks the published browser unable to start captures and settles once the relaunch the mark triggered has settled. noteBrowserCaptureImpaired delegates here.
+  readonly noteCaptureImpaired: (browser: Browser, reason: string) => Promise<void>;
+
+  // Relaunches a marked browser once nothing depends on it, settling once the relaunch has. restartBrowserIfImpairedAndIdle delegates here.
+  readonly restartIfImpairedAndIdle: () => Promise<void>;
+}
+
+/**
+ * The Chrome-facing ports the browser adapter is built from. defaultBrowserAdapterPorts holds the production set, and a suite builds the adapter over recording
+ * stand-ins for every member.
+ */
+export interface BrowserAdapterChromePorts {
+
+  // The supervisor's time source: the launch time it stamps on a published browser and every retry horizon it computes.
+  readonly clock: Clock;
+
+  // Probes a launched browser's GPU hardware-encoding capabilities and caches the answer codec selection reads. It never rejects.
+  readonly detectCapabilities: (browser: Browser) => Promise<void>;
+
+  // Starts Chrome with the options the capture launcher composes, puppeteer-core's own launch in production.
+  readonly launch: LaunchPort;
+
+  // Starts Chrome through the given launch with the capture extension installed, answering the browser, its extension and the server its recordings arrive on.
+  readonly launchCapture: (launch: LaunchPort, options: LaunchOptions) => Promise<CaptureBrowser>;
+
+  // Records which window is the shared one, read from a page that sits in it.
+  readonly noteSharedWindow: (browser: Browser, page: Page) => Promise<void>;
+
+  // The relaunch governor's bounds, read fresh at each governor decision so a saved recovery setting applies without rebuilding anything.
+  readonly policy: () => LaunchGovernorPolicy;
+
+  // Seeds the Chrome profile in the given directory with what the capture extension needs, before Chrome reads the profile.
+  readonly seedProfile: (profileDir: string) => void;
+
+  // Ends one Chrome: signals its process, waits a bounded time for it to exit, drops the DevTools connection and sweeps the profile's lock files.
+  readonly terminateChrome: (browser: Browser) => Promise<void>;
+}
+
+/**
+ * Every port the browser adapter is built from: the Chrome-facing set, and the collaborators the composition root hands in from the layers above this one.
+ */
+export interface BrowserAdapterPorts extends BrowserAdapterChromePorts {
+
+  /* The capture-readiness probe, the capability tier of the launch gate: a real capture acquisition against a throwaway page on the instance being launched,
+   * the authoritative "can this browser actually capture?" predicate every launch runs. It lives in streaming/setup.ts, which owns the capture lock and the probe
+   * policy. It takes the instance as a parameter rather than acquiring one, because it runs inside the launch in flight, and an acquire would join that launch
+   * and deadlock.
    */
-  const activeStreams = getAllStreams();
+  readonly captureProbe: (browser: Browser) => Promise<void>;
 
-  if(streamTerminator) {
+  /* Told each time a launch has a capture-ready browser, before the supervisor publishes it. The observer returns at once, without awaiting the browser, and
+   * defers its own work until after publication: at the root it requests a precache cycle, because a launched browser starts with every provider cache empty.
+   */
+  readonly readyObserver: () => void;
+
+  /* Tears down one stream and everything it owns: terminateStream in streaming/lifecycle.ts, the sequence every other termination path runs, so a readiness loss
+   * cleans up exactly as they do. Its optional clock parameter is left off this type because the browser layer takes the streaming layer's default.
+   */
+  readonly streamTerminator: (streamId: number, channelName: string, reason: string) => void;
+}
+
+/**
+ * Builds the browser adapter from its ports. Every lifecycle path inside closes over the one supervisor built here and this adapter's instance metadata, and
+ * reaches the module's process-wide state - page tracking, the restart timers, the window sync and the shutdown flag - directly.
+ * @param ports - The Chrome-facing ports and the collaborators the composition root hands in.
+ * @returns The adapter.
+ */
+export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter {
+
+  // The instance metadata: the version of the Chrome this adapter launched, captured when the launch becomes capture-ready and surfaced by the health endpoint,
+  // and cleared on every path that ends that browser's session. The browser itself, its launch time and the launch in flight live in the supervisor's state.
+  let currentChromeVersion: Nullable<string> = null;
+
+  /* This adapter's capture-readiness supervisor. It owns the lifecycle state (one discriminated union covering every phase from absent to closing) that unifies
+   * the browser reference, launch promise, and launch timestamp, and routes every relaunch through one loop-safe governor. The adapter injects the impure
+   * ports: launchReadyBrowser (spawn Chrome and run the readiness gate), closeInstance (teardown), the graceful-shutdown flag (no launch once shutdown has
+   * begun), the ports' clock (time) and policy (live config bounds), and onSupervisorStateChange (the loud degraded alarm and the recovery notice). Every path
+   * below goes through it: acquire is its acquire(), and the non-launching reads derive from current() and currentLaunchTime().
+   */
+  const browserSupervisor = createBrowserSupervisor({ close: closeInstance, isShuttingDown: (): boolean => gracefulShutdownInProgress, launch: launchReadyBrowser,
+    now: (): number => ports.clock.now(), onStateChange: onSupervisorStateChange, policy: ports.policy });
+
+  /**
+   * Relinquishes the current browser's capture readiness and tears down everything that depended on it. This is the single source of truth for "the published browser
+   * is no longer usable", and the disconnect handler is its one caller: the browser is gone, so nothing that depended on it can be salvaged. It drops the
+   * supervisor's readiness first (which supersedes any launch in flight, clears the governor's health anchor, and transitions the lifecycle to absent so the next
+   * request relaunches through the gate and governor), clears the adapter-held metadata and caches, ends login mode, terminates every active stream (they were
+   * capturing on the now-unusable browser), and emits status. The caller logs the specific cause. A browser that is still connected but can no longer start captures
+   * takes the far gentler noteBrowserCaptureImpaired path instead, which keeps its running captures.
+   * @param streamTerminationReason - The reason recorded against each terminated stream, for the stream-end logs.
+   */
+  function relinquishBrowserReadiness(streamTerminationReason: string): void {
+
+    // Drop readiness first: supersede any in-flight launch, clear the governor's health anchor, and move the lifecycle to absent.
+    browserSupervisor.noteReadinessLost();
+
+    // Clear the adapter-held Chrome version and the cached user agent so stale values are not served before the next ready browser. We do not track Chrome's PID
+    // directly - killStaleChrome discovers orphans via the OS process table on the next startup, which removes a class of state that could go stale.
+    currentChromeVersion = null;
+    setChromeUserAgent(null);
+
+    // Cancel any pending scheduled-restart quiet timer since the browser this readiness applied to is gone.
+    cancelRestartQuietTimer();
+
+    // Clear all channel selection caches. Cached state (guide row positions, discovered page URLs) belongs to the old browser session.
+    clearChannelSelectionCaches();
+
+    // End login mode if it was active. We use clearLoginState() rather than endLoginMode() because the browser may already be gone and we do not want to attempt any
+    // browser operations (page close, window minimize).
+    if(clearLoginState() && !gracefulShutdownInProgress) {
+
+      LOG.info("Login mode ended due to browser readiness loss.");
+    }
+
+    /* Terminate every active stream through the streaming layer's authoritative terminator, so a readiness loss cleans up exactly the way every other termination
+     * path does. Kept even during graceful shutdown as a defensive measure - termination is safe to call more than once, so streams the caller already tore down
+     * leave this a harmless pass over an empty array.
+     */
+    const activeStreams = getAllStreams();
 
     for(const streamInfo of activeStreams) {
 
-      streamTerminator(streamInfo.id, streamInfo.info.storeKey, streamTerminationReason);
+      ports.streamTerminator(streamInfo.id, streamInfo.info.storeKey, streamTerminationReason);
     }
-  } else {
 
-    /* An unwired terminator means the streaming layer never loaded, so nothing here can run the streams' cleanup sequence. Report it and keep going: the page
-     * tracking and status emission below are still worth doing, and abandoning them would compound a wiring failure with a half-finished teardown.
+    // The session those streams captured on is over, so whatever page tracking survived their termination belongs to a browser that is gone.
+    clearPageTracking();
+
+    // Emit system status after stream cleanup. Skip during graceful shutdown since no clients are listening and the process is exiting.
+    if(!gracefulShutdownInProgress) {
+
+      void emitCurrentSystemStatus();
+    }
+  }
+
+  /**
+   * Handles browser disconnection events by relinquishing readiness and terminating all active streams. Called when the browser crashes, is closed externally, or
+   * otherwise loses its connection. It runs only for a genuine, unsolicited disconnect: every intentional teardown removes this listener via closeInstance
+   * first, so a scheduled restart, an orphan close, or an invalidation never reaches here. The browser is already gone, so there is nothing to close - relinquish
+   * readiness and the next request relaunches a fresh, gate-verified browser.
+   */
+  function handleDisconnect(): void {
+
+    // Announce the unexpected disconnect before tearing down (the message says streams will be terminated, which relinquish then does). Suppressed during a full
+    // server shutdown, where the exit sequence set the flag and the disconnect is intentional.
+    if(!gracefulShutdownInProgress) {
+
+      LOG.error("Browser disconnected unexpectedly. All active streams will be terminated.");
+    }
+
+    relinquishBrowserReadiness("browser disconnect");
+  }
+
+  // The body behind noteBrowserCaptureImpaired, whose comment states its contract.
+  async function noteCaptureImpaired(browser: Browser, reason: string): Promise<void> {
+
+    // A false answer means the verdict landed on nothing: the instance was superseded by a disconnect and relaunch while the caller was confirming it, or the browser
+    // already carries a mark whose alarm and status emit have already fired. Either way there is no new state to act on.
+    if(!browserSupervisor.noteCaptureImpaired(browser, reason)) {
+
+      return;
+    }
+
+    await restartIfImpairedAndIdle();
+  }
+
+  // The body behind getCurrentBrowser, whose comment states its contract.
+  async function acquire(purpose: BrowserPurpose): Promise<Browser> {
+
+    return browserSupervisor.acquire(purpose);
+  }
+
+  /**
+   * The supervisor's `launch` port: spawns Chrome, runs the readiness gate, performs post-launch initialization (display detection, version/UA capture, notifying
+   * the browser-ready observer), and resolves ONLY with a capture-ready browser. It builds into a local instance and publishes nothing - the supervisor owns
+   * publication and transitions to "ready" only after this resolves. A launch that fails the gate tears down its own Chrome here and throws, so a broken instance is
+   * never handed up; the supervisor counts the failure and decides whether to relaunch immediately or cool down. The gate throws rather than logging a failed
+   * extension load as a warning and serving the broken browser anyway, so only a verified-capturing instance is ever published.
+   * @returns The capture-ready browser instance.
+   * @throws If the launch or the readiness gate fails.
+   */
+  async function launchReadyBrowser(): Promise<Browser> {
+
+    const browserElapsed = startTimer();
+
+    // Seed the profile's extension developer-mode flag before Chrome reads the profile. Chrome loads the unpacked capture extension only when the flag is set, and
+    // this is the one function every launch passes through, so it is also the only place that runs before the first-ever launch on a fresh install.
+    ports.seedProfile(getChromeDataDir(CONFIG));
+
+    /* The Chrome this launch started, recorded by the launch port itself. The capture module's launcher installs the extension after Chrome is up and throws without
+     * a browser when that install fails, so this record is what lets a failure at any step after Chrome started tear that Chrome down on the same path a gate
+     * failure takes.
      */
-    LOG.error("Stream cleanup was skipped on browser readiness loss because no stream terminator is wired. Active streams left untouched: %s.",
-      activeStreams.length);
+    const started: { browser: Nullable<Browser> } = { browser: null };
+
+    try {
+
+      let capture: CaptureBrowser;
+
+      /* The launch goes through the capture module's launcher with puppeteer-core's own launch as its port: the launcher starts the launch's server, starts Chrome
+       * through the port with what the extension needs added to these options, and installs the extension. This happens on first stream request, after a browser
+       * crash, during server warmup, or during a governed relaunch.
+       */
+      try {
+
+        capture = await ports.launchCapture(async (options: LaunchOptions): Promise<Browser> => {
+
+          started.browser = await ports.launch(options);
+
+          return started.browser;
+        }, buildLaunchOptions());
+      } catch(error) {
+
+        // A launch that never started Chrome fails as Chrome's own failure. One whose Chrome started and could not take the extension is a capture-infrastructure
+        // fault, typed so the setup layer answers it with a back-off.
+        if(!started.browser) {
+
+          throw error;
+        }
+
+        throw new CaptureLaunchError("The capture extension could not be installed.", { cause: error });
+      }
+
+      const { browser, extension } = capture;
+
+      LOG.debug("timing:browser", "Chrome process spawned. (+%sms)", browserElapsed());
+
+      // The init timeout is live, so it is read once per launch: the error below then names the bound the wait applied, and a save made during a handshake applies
+      // at the next launch.
+      const initTimeout = CONFIG.browser.initTimeout;
+
+      /* Readiness gate, handshake tier (cheap, on-suspicion). The capture extension is connected once its worker has been found, its offscreen document created with
+       * this launch's server address and token, and the document's hello received on that server - which proves the extension reached the server its recordings
+       * will arrive on, rather than merely that some part of it loaded. One deadline, the init timeout, bounds the whole sequence, and a browser that disconnects
+       * ends it at once. On failure this THROWS rather than warning-and-proceeding: an extension that never connected means every capture acquisition would fail, so
+       * the instance is not capture-ready and must not be published.
+       *
+       * The failure is a CaptureLaunchError with the underlying error as its cause. The type, not the wording, is what earns the 503 back-off at the setup layer
+       * (the same answer the capability-tier probe failure gets), rather than a 500 the client would not back off from - an extension that never connected is a
+       * capture-infrastructure fault, and a fresh relaunch usually clears it.
+       */
+      const handshakeElapsed = startTimer();
+      const handshakeBound = timeoutSignal(initTimeout, { reason: new Error("The capture extension's handshake ran past " + String(initTimeout) + " ms.") });
+
+      try {
+
+        await extension.connected(handshakeBound.signal);
+      } catch(error) {
+
+        throw new CaptureLaunchError("The capture extension did not connect within " + String(initTimeout) + " ms.", { cause: error });
+      } finally {
+
+        handshakeBound.cancel();
+      }
+
+      LOG.debug("timing:browser", "Capture extension connected in %dms. (+%sms)", handshakeElapsed(), browserElapsed());
+
+      // From the handshake on, a recording context that closes marks this browser impaired. A document lost before the browser is published marks nothing, because
+      // the supervisor takes a mark only in the ready state, and the first capture's classify-and-probe path is what covers it.
+      observeCaptureExtensionClosed(browser, extension, { markImpaired: noteCaptureImpaired });
+
+      /* The tab the shared window's identity is read from. It is created once, so it sits in that window by construction, and reading it here - before the capture
+       * probe, the capability detection, or any stream - is what lets every later capture tab be anchored to the window rather than placed by Chrome. It is left
+       * unmanaged, as stale page cleanup judges only the pages stream setup and discovery create; it carries no correctness duty beyond that read, so it needs no
+       * re-validation, and a user closing it costs nothing.
+       */
+      const restingTab = await browser.newPage();
+
+      await ports.noteSharedWindow(browser, restingTab);
+
+      // Readiness gate, capability tier (the authoritative arbiter). Run the injected capture probe - a real capture acquisition against a throwaway page on THIS
+      // instance - so "ready" means "really captured," not merely "the extension handshake responded." This predicate must run at every (re)launch:
+      // it exercises the exact acquisition path that fails when the extension is unregistered. A probe failure throws, so the supervisor counts the launch failure
+      // and the browser is never published.
+      await ports.captureProbe(browser);
+
+      LOG.debug("timing:browser", "Capture probe complete. (+%sms)", browserElapsed());
+
+      // Probe the browser's capabilities before the browser is published ready. Codec selection and preroll generation both read the cached GPU capabilities, so
+      // they have to be in hand before anything downstream can choose a capture codec.
+      await ports.detectCapabilities(browser);
+
+      LOG.debug("timing:browser", "Browser capability detection complete. (+%sms)", browserElapsed());
+
+      // Capture the Chrome version and User-Agent. The version is logged for diagnostics (correlating browser behavior changes with specific Chrome releases) and
+      // surfaced by the health endpoint; the User-Agent lets server-side fetch() calls to service CDNs match Chrome's identity.
+      const chromeVersion = await browser.version();
+      const userAgent = await browser.userAgent();
+
+      currentChromeVersion = chromeVersion;
+      setChromeUserAgent(userAgent);
+
+      const gpu = getGpuCapabilities();
+      const gpuSuffix = gpu ? formatGpuSuffix(gpu) : "";
+
+      LOG.info("Chrome ready: %s%s.", chromeVersion, gpuSuffix);
+
+      LOG.debug("timing:browser", "Browser ready. Total: %sms.", browserElapsed());
+
+      // Notify the browser-ready observer before the supervisor publishes this browser. The observer returns at once and defers its own work, so the launch never
+      // waits on it, and a fault in it never fails the launch: a throw is contained at WARN.
+      try {
+
+        ports.readyObserver();
+      } catch(error) {
+
+        LOG.warn("The browser-ready observer failed: %s.", formatError(error));
+      }
+
+      /* The reaper belongs to the browser instance the supervisor is about to publish: puppeteer drops a closed browser's listeners along with the instance, and
+       * a relaunch comes back through this same path and installs its own. It goes in ahead of the disconnect handler so that handler stays the last step before
+       * publication, for the reason its own comment gives.
+       */
+      installStrayOpenTabReaper(browser);
+
+      // Arm the disconnect handler only now, as the very last step before the supervisor publishes this browser as ready. It is deliberately NOT armed earlier: during
+      // the gate/init window above, a Chrome crash surfaces as a thrown init step (CDP calls and the handshake reject on a dead browser), which the supervisor counts as
+      // a launch failure and feeds to the governor - keeping the relaunch loop bounded even if Chrome dies repeatedly during init. Arming the handler earlier would let
+      // its noteReadinessLost() bump the supervisor's launch generation and the launch would be treated as superseded (uncounted), defeating the loop bound. There is
+      // no gap: every statement from the last await to this return is synchronous, so a disconnect cannot be delivered between this registration and publication.
+      browser.on("disconnected", handleDisconnect);
+
+      return browser;
+    } catch(error) {
+
+      // A launch that never started Chrome has no instance to tear down, and its failure travels as it is.
+      if(!started.browser) {
+
+        throw error;
+      }
+
+      LOG.error("Failed to launch browser: %s.", formatError(error));
+
+      // The gate (or post-launch init) failed. Clear the adapter-held metadata and tear down the Chrome instance we just spawned before propagating, so a failed
+      // launch never leaks a process and the next governed relaunch starts from a clean profile. The disconnect handler is not yet armed on this instance (it is armed
+      // only on the success path above), so this teardown never re-enters handleDisconnect - which is exactly what lets the supervisor count this as a launch
+      // failure rather than a supersession.
+      currentChromeVersion = null;
+      setChromeUserAgent(null);
+
+      await closeInstance(started.browser);
+
+      throw error;
+    }
   }
 
-  // The session those streams captured on is over, so whatever page tracking survived their termination belongs to a browser that is gone.
-  clearPageTracking();
+  /**
+   * Tears down a specific Chrome instance and is the single teardown primitive: the supervisor's `close` port (for disposing an orphaned superseded launch), the
+   * launch-failure cleanup in launchReadyBrowser, the scheduled-restart teardown in executeBrowserRestart, and the full-server close all route through it. It
+   * owns no lifecycle state - the supervisor is the single source of truth for that. It first removes the disconnect listener so this intentional teardown does not
+   * trip handleDisconnect: the SIGTERM-induced "disconnected" event can arrive after this function returns, and without the removal it could supersede a fresh
+   * launch the caller has already started (the late-disconnect race). The terminateChrome port then ends the Chrome itself.
+   * @param browser - The Chrome instance to terminate.
+   */
+  async function closeInstance(browser: Browser): Promise<void> {
 
-  // Emit system status after stream cleanup. Skip during graceful shutdown since no clients are listening and the process is exiting.
-  if(!gracefulShutdownInProgress) {
+    // Remove the disconnect handler before signalling. Every call here is an intentional teardown, so the resulting "disconnected" event must not invoke the
+    // unexpected-disconnect handler - which would clear caches, log an error, and (critically) call noteReadinessLost(), superseding any launch the caller starts next.
+    browser.off("disconnected", handleDisconnect);
 
-    void emitCurrentSystemStatus();
+    await ports.terminateChrome(browser);
   }
+
+  // The body behind closeBrowser, whose comment states its contract.
+  async function close(): Promise<void> {
+
+    // Capture the ready browser before retiring it from the lifecycle. noteReadinessLost() supersedes any launch in flight and transitions to absent; we then clear
+    // the adapter-held metadata so nothing stale is served.
+    const browser = browserSupervisor.current();
+
+    browserSupervisor.noteReadinessLost();
+
+    // The session is ending, so its page ids are spent. The call sits ahead of the early return below so the clear happens whether or not there was a browser to
+    // close.
+    clearPageTracking();
+
+    currentChromeVersion = null;
+    setChromeUserAgent(null);
+
+    if(!browser) {
+
+      return;
+    }
+
+    // Readiness was relinquished first, because that is what supersedes an in-flight launch; publishing the teardown synchronously, before any await, then keeps the
+    // launch window shut for the whole drain so nothing spawns a second Chrome against the profile lock this one still holds.
+    const teardown = closeInstance(browser);
+
+    browserSupervisor.noteTeardownBegun(teardown, BROWSER_TEARDOWN_DRAIN_BOUND_MS);
+
+    await teardown;
+  }
+
+  // The body behind restartBrowserIfImpairedAndIdle, whose comment states its contract.
+  async function restartIfImpairedAndIdle(): Promise<void> {
+
+    if(browserSupervisor.captureImpairment() === null) {
+
+      return;
+    }
+
+    // A marked browser's restart belongs to this path, so a maintenance quiet period pending from before the mark is retired the first time any trigger observes the
+    // mark - whether or not the browser is idle yet - rather than being left to fire against the browser the relaunch will have replaced.
+    cancelRestartQuietTimer();
+
+    if(!isBrowserIdleForRestart("impairment", readRestartFacts())) {
+
+      return;
+    }
+
+    await executeBrowserRestart("impairment");
+  }
+
+  /**
+   * Checks whether the browser qualifies for a restart. Called periodically by the restart check interval. The check skips when any of these conditions hold:
+   * graceful shutdown in progress, login mode active, browser not ready. A marked browser is handed to the impairment path and the tick ends there. Otherwise the
+   * tick drives the supervisor's health-gated governor reset and carries out what decideRestartQuietPeriod decides about the maintenance quiet period.
+   * @param timers - The restart owner's registry, whose quiet period this check arms and reads. Handed in by the interval closure, so the check never reads the
+   * nullable module binding and needs no null branch of its own.
+   * @param clock - The clock the check was started with, which the browser's age is measured on.
+   */
+  function checkBrowserRestart(timers: TimerRegistry, clock: Clock): void {
+
+    // Skip if the server is shutting down or login mode is active.
+    if(gracefulShutdownInProgress || isLoginModeActive()) {
+
+      return;
+    }
+
+    // Read the ready browser and its launch time from the supervisor. Both are non-null only in the ready state, so a single guard covers "no ready browser."
+    const browser = browserSupervisor.current();
+    const launchTime = browserSupervisor.currentLaunchTime();
+
+    if(!browser?.connected || (launchTime === null)) {
+
+      return;
+    }
+
+    /* A marked browser waits for idleness rather than for age, so the maintenance rules below have nothing to say about it. It is not evidence of sustained health
+     * either - the governor's reset waits for the fresh browser - so this tick neither feeds the health hold nor logs the recovery notice for it. The stream-end
+     * trigger normally restarts it well before this tick runs; the tick is the backstop for a trigger that could not act, a login session active at the time above
+     * all. The quiet period this tick would otherwise cancel below is retired inside the call, so the early return leaves no timer unobserved.
+     */
+    if(browserSupervisor.captureImpairment() !== null) {
+
+      void restartIfImpairedAndIdle();
+
+      return;
+    }
+
+    // Health-gated governor reset. On every eligible tick, tell the supervisor the browser is still ready; once it has been continuously ready for the policy's
+    // hold, this resets the relaunch governor to its normal state and returns true, so we log the recovery exactly once.
+    if(browserSupervisor.noteSustainedHealth()) {
+
+      LOG.info("Browser capture readiness has been sustained; the relaunch governor has reset to its normal state.");
+    }
+
+    /* The age is measured on the clock this check was started with. The supervisor stamps the launch time on the system clock, which is the clock production
+     * starts the check with, so in production the launch time and the reading it is subtracted from come from the same source.
+     */
+    const action = decideRestartQuietPeriod({ age: clock.now() - launchTime, quietPending: timers.has(RESTART_QUIET_KEY), streamCount: getStreamCount() });
+
+    switch(action) {
+
+      case "arm": {
+
+        LOG.debug("browser:lifecycle", "Browser uptime exceeds threshold. Quiet period started - restart will proceed if no streams start within %s minutes.",
+          Math.round(BROWSER_RESTART_QUIET_PERIOD / 60000));
+
+        timers.setTimeout(RESTART_QUIET_KEY, () => {
+
+          void executeBrowserRestart("maintenance");
+        }, BROWSER_RESTART_QUIET_PERIOD);
+
+        break;
+      }
+
+      case "cancel": {
+
+        LOG.debug("browser:lifecycle", "Browser restart quiet period cancelled - streams are active.");
+
+        cancelRestartQuietTimer();
+
+        break;
+      }
+
+      case "skip": {
+
+        break;
+      }
+    }
+  }
+
+  /**
+   * Executes a browser restart: a final guard check, then the current instance is retired and torn down and a fresh one is launched in its place. The guard's
+   * idleness test and the log line that announces the restart both depend on the cause; the teardown and relaunch sequence is shared by every cause.
+   * @param cause - Why the restart is running, for the guard's idleness test and the announcement.
+   */
+  async function executeBrowserRestart(cause: BrowserRestartCause): Promise<void> {
+
+    // Retire any pending quiet period. For a maintenance restart this is the timer that just fired, and clearing a fired handle costs nothing. For an impairment
+    // restart it may be a countdown started before the mark, which has to go: the browser it was measured against is about to be replaced, and letting it fire would
+    // restart the fresh instance a second time.
+    cancelRestartQuietTimer();
+
+    // Final guard: re-check all preconditions. Conditions may have changed during the quiet period (e.g., a stream started just before the timer fired, login mode
+    // was activated, or the browser disconnected on its own). Reading current()/currentLaunchTime() together keeps the ready-state check and the age source
+    // consistent. The idleness question is asked for this restart's own cause, because what a maintenance sweep must defer to and what a repair must defer to are
+    // not the same set of streams.
+    const browser = browserSupervisor.current();
+    const launchTime = browserSupervisor.currentLaunchTime();
+
+    if(gracefulShutdownInProgress || isLoginModeActive() || !isBrowserIdleForRestart(cause, readRestartFacts()) || !browser?.connected || (launchTime === null)) {
+
+      LOG.debug("browser:lifecycle", "Browser restart aborted - preconditions no longer met.");
+
+      return;
+    }
+
+    const age = systemClock.now() - launchTime;
+    const hours = Math.floor(age / 3600000);
+    const minutes = Math.floor((age % 3600000) / 60000);
+
+    if(cause === "impairment") {
+
+      LOG.info("Restarting the browser because it can no longer start captures (uptime: %sh %sm).", hours, minutes);
+    } else {
+
+      LOG.info("Restarting browser for scheduled maintenance (uptime: %sh %sm).", hours, minutes);
+    }
+
+    try {
+
+      // Retire the current instance from the lifecycle, tear it down, then acquire a fresh one through the supervisor. We do NOT touch the graceful-shutdown flag (the
+      // server is not shutting down): closeInstance removes the disconnect listener, which is what makes this intentional teardown quiet. acquire() publishes "ready"
+      // only after the readiness gate passes, so the completion log below is truthful: it verifies capture capability before claiming readiness, not mere liveness.
+      browserSupervisor.noteReadinessLost();
+
+      // The retiring session's version and user agent leave with it, as they do on every other path that ends a session, so neither is served before the
+      // relaunch records its own.
+      currentChromeVersion = null;
+      setChromeUserAgent(null);
+
+      // The restart swaps the whole Chrome session inside a living process, so the retiring session's page ids must not carry into the fresh one.
+      clearPageTracking();
+
+      // Readiness was relinquished first, because that is what supersedes an in-flight launch; publishing the teardown synchronously, before any await, then keeps the
+      // launch window shut for the whole drain so nothing spawns a second Chrome against the profile lock this one still holds.
+      const teardown = closeInstance(browser);
+
+      browserSupervisor.noteTeardownBegun(teardown, BROWSER_TEARDOWN_DRAIN_BOUND_MS);
+
+      await teardown;
+
+      /* The relaunch ends the browser session the channel-selection caches describe (guide row positions, discovered page URLs, watch URLs), exactly as the
+       * disconnect path ends it, so they are cleared here for the same reason. The clear waits for the process to be gone rather than running beside the teardown,
+       * because a page of the retiring session can still deliver a response event while Chrome drains - the Comcast channelmap listener writes its caches from
+       * exactly such an event - and a clear issued ahead of the drain would be undone by it.
+       */
+      clearChannelSelectionCaches();
+
+      // The preconditions were checked before the teardown, but a shutdown can begin during the seconds it takes, and relaunching then would spawn Chrome into a
+      // dying process. Re-check on the far side of the await, for the same reason the guard above re-checks on the far side of the quiet period.
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the shutdown path sets this while the teardown is awaited; TS cannot see that.
+      if(gracefulShutdownInProgress) {
+
+        LOG.debug("browser:lifecycle", "Browser restart relaunch declined because shutdown began while the previous instance was closing.");
+
+        return;
+      }
+
+      // Launch a fresh browser instance so it is ready for the next stream request. The relaunch needs nothing but the browser itself, and the instance it replaces
+      // may be refusing captures, so it acquires for a page.
+      await acquire("page");
+
+      // Bring the fresh window into agreement with the policy. A scheduled restart only runs against an idle registry, so this settles it minimized; a stream
+      // arriving while the relaunch is in flight triggers its own sync during establishment.
+      await syncWindowVisibility();
+
+      LOG.info("Browser restart complete. Fresh instance is ready.");
+    } catch(error) {
+
+      LOG.error("Browser restart failed: %s.", formatError(error));
+    }
+  }
+
+  return {
+
+    acquire,
+    captureImpairment: browserSupervisor.captureImpairment,
+    checkRestart: checkBrowserRestart,
+    chromeVersion: (): Nullable<string> => currentChromeVersion,
+    close,
+    current: browserSupervisor.current,
+    currentLaunchTime: browserSupervisor.currentLaunchTime,
+    inspect: browserSupervisor.inspect,
+    noteCaptureImpaired,
+    restartIfImpairedAndIdle
+  };
 }
 
-/**
- * Handles browser disconnection events by relinquishing readiness and terminating all active streams. Called when the browser crashes, is closed externally, or
- * otherwise loses its connection. It runs only for a genuine, unsolicited disconnect: every intentional teardown removes this listener via closeBrowserInstance
- * first, so a scheduled restart, an orphan close, or an invalidation never reaches here. The browser is already gone, so there is nothing to close - relinquish
- * readiness and the next request relaunches a fresh, gate-verified browser.
+/* The production Chrome-facing ports: puppeteer-core's launch through the capture module's launcher, this module's own seed, window, detection and teardown
+ * mechanics, the system clock, and the relaunch policy read from live configuration. The composition root spreads them into the adapter's ports beside the
+ * collaborators it hands in.
  */
-function handleBrowserDisconnect(): void {
+export const defaultBrowserAdapterPorts: BrowserAdapterChromePorts = {
 
-  // Announce the unexpected disconnect before tearing down (the message says streams will be terminated, which relinquish then does). Suppressed during a full
-  // server shutdown, where the exit sequence set the flag and the disconnect is intentional.
-  if(!gracefulShutdownInProgress) {
-
-    LOG.error("Browser disconnected unexpectedly. All active streams will be terminated.");
-  }
-
-  relinquishBrowserReadiness("browser disconnect");
-}
+  clock: systemClock,
+  detectCapabilities: detectBrowserCapabilities,
+  launch,
+  launchCapture: launchWithCaptureExtension,
+  noteSharedWindow,
+  policy: buildRelaunchPolicy,
+  seedProfile: seedProfilePreferences,
+  terminateChrome: terminateChromeInstance
+};
 
 /**
  * Records that a still-connected browser can no longer start captures - a mid-life capture death that no "disconnected" event would surface - and runs the
@@ -1928,20 +2448,15 @@ function handleBrowserDisconnect(): void {
  * The restart trigger uses this function's return value rather than the supervisor's transition observer, deliberately. The observer runs inside transition(), so a
  * restart begun there would call noteReadinessLost re-entrantly while the marking transition's notification is still on the stack. The observer stays a reporter -
  * the alarm and the status emit - and the caller that holds the verdict acts on it once the transition has completed.
+ *
+ * The mark is recorded through the installed adapter, and with none installed this rejects by name, because there is no lifecycle to mark.
  * @param browser - The specific browser instance the caller verified as unable to start captures.
  * @param reason - A short description of the evidence behind the verdict, carried in the alarm log and the impairment record.
  * @returns A promise settling once the relaunch this mark triggered has settled, or at once when the verdict landed on nothing.
  */
 export async function noteBrowserCaptureImpaired(browser: Browser, reason: string): Promise<void> {
 
-  // A false answer means the verdict landed on nothing: the instance was superseded by a disconnect and relaunch while the caller was confirming it, or the browser
-  // already carries a mark whose alarm and status emit have already fired. Either way there is no new state to act on.
-  if(!supervisor.noteCaptureImpaired(browser, reason)) {
-
-    return;
-  }
-
-  await restartBrowserIfImpairedAndIdle();
+  return requireAdapter().noteCaptureImpaired(browser, reason);
 }
 
 /**
@@ -1976,213 +2491,26 @@ export function observeCaptureExtensionClosed(browser: Browser, extension: Captu
  *
  * The purpose is what the caller intends to do with the browser, and it is the gate on a marked one: a "capture" caller is refused, because that is precisely the
  * operation the browser can no longer perform, while a "page" caller - precaching, the startup warm-up, the relaunch itself - is served as usual.
+ *
+ * The supervisor is the installed adapter's, and with none installed this rejects by name rather than launching a Chrome nothing would own.
  * @param purpose - Whether the caller goes on to start a capture or only needs a page to open.
  * @returns The capture-ready browser instance.
  * @throws BrowserUnavailableError while the governor is cooling or once shutdown has begun with no browser published, BrowserCaptureImpairedError when a capture
- *   purpose meets a browser that can no longer start captures, BrowserSupersededError if an in-flight launch was abandoned by a readiness-loss, or the underlying
- *   launch error when a launch attempt fails.
+ *   purpose meets a browser that can no longer start captures, BrowserSupersededError if an in-flight launch was abandoned by a readiness-loss, the underlying
+ *   launch error when a launch attempt fails, or an Error naming the installation when no adapter is installed.
  */
 export async function getCurrentBrowser(purpose: BrowserPurpose): Promise<Browser> {
 
-  return supervisor.acquire(purpose);
+  return requireAdapter().acquire(purpose);
 }
 
 /**
- * The supervisor's `launch` port: spawns Chrome, runs the readiness gate, performs post-launch initialization (display detection, version/UA capture, notifying
- * the browser-ready observer), and resolves ONLY with a capture-ready browser. It builds into a local instance and publishes nothing - the supervisor owns
- * publication and transitions to "ready" only after this resolves. A launch that fails the gate tears down its own Chrome here and throws, so a broken instance is
- * never handed up; the supervisor counts the failure and decides whether to relaunch immediately or cool down. The gate throws rather than logging a failed
- * extension load as a warning and serving the broken browser anyway, so only a verified-capturing instance is ever published.
- * @returns The capture-ready browser instance.
- * @throws If the launch or the readiness gate fails.
- */
-async function launchReadyBrowser(): Promise<Browser> {
-
-  const browserElapsed = startTimer();
-
-  // Seed the profile's extension developer-mode flag before Chrome reads the profile. Chrome loads the unpacked capture extension only when the flag is set, and
-  // this is the one function every launch passes through, so it is also the only place that runs before the first-ever launch on a fresh install.
-  seedProfilePreferences(getChromeDataDir(CONFIG));
-
-  /* The Chrome this launch started, recorded by the launch port itself. The capture module's launcher installs the extension after Chrome is up and throws without
-   * a browser when that install fails, so this record is what lets a failure at any step after Chrome started tear that Chrome down on the same path a gate
-   * failure takes.
-   */
-  const started: { browser: Nullable<Browser> } = { browser: null };
-
-  try {
-
-    let capture: CaptureBrowser;
-
-    /* The launch goes through the capture module's launcher with puppeteer-core's own launch as its port: the launcher starts the launch's server, starts Chrome
-     * through the port with what the extension needs added to these options, and installs the extension. This happens on first stream request, after a browser
-     * crash, during server warmup, or during a governed relaunch.
-     */
-    try {
-
-      capture = await launchWithCaptureExtension(async (options: LaunchOptions): Promise<Browser> => {
-
-        started.browser = await launch(options);
-
-        return started.browser;
-      }, buildLaunchOptions());
-    } catch(error) {
-
-      // A launch that never started Chrome fails as Chrome's own failure. One whose Chrome started and could not take the extension is a capture-infrastructure
-      // fault, typed so the setup layer answers it with a back-off.
-      if(!started.browser) {
-
-        throw error;
-      }
-
-      throw new CaptureLaunchError("The capture extension could not be installed.", { cause: error });
-    }
-
-    const { browser, extension } = capture;
-
-    LOG.debug("timing:browser", "Chrome process spawned. (+%sms)", browserElapsed());
-
-    // The init timeout is live, so it is read once per launch: the error below then names the bound the wait applied, and a save made during a handshake applies
-    // at the next launch.
-    const initTimeout = CONFIG.browser.initTimeout;
-
-    /* Readiness gate, handshake tier (cheap, on-suspicion). The capture extension is connected once its worker has been found, its offscreen document created with
-     * this launch's server address and token, and the document's hello received on that server - which proves the extension reached the server its recordings
-     * will arrive on, rather than merely that some part of it loaded. One deadline, the init timeout, bounds the whole sequence, and a browser that disconnects
-     * ends it at once. On failure this THROWS rather than warning-and-proceeding: an extension that never connected means every capture acquisition would fail, so
-     * the instance is not capture-ready and must not be published.
-     *
-     * The failure is a CaptureLaunchError with the underlying error as its cause. The type, not the wording, is what earns the 503 back-off at the setup layer
-     * (the same answer the capability-tier probe failure gets), rather than a 500 the client would not back off from - an extension that never connected is a
-     * capture-infrastructure fault, and a fresh relaunch usually clears it.
-     */
-    const handshakeElapsed = startTimer();
-    const handshakeBound = timeoutSignal(initTimeout, { reason: new Error("The capture extension's handshake ran past " + String(initTimeout) + " ms.") });
-
-    try {
-
-      await extension.connected(handshakeBound.signal);
-    } catch(error) {
-
-      throw new CaptureLaunchError("The capture extension did not connect within " + String(initTimeout) + " ms.", { cause: error });
-    } finally {
-
-      handshakeBound.cancel();
-    }
-
-    LOG.debug("timing:browser", "Capture extension connected in %dms. (+%sms)", handshakeElapsed(), browserElapsed());
-
-    // From the handshake on, a recording context that closes marks this browser impaired. A document lost before the browser is published marks nothing, because
-    // the supervisor takes a mark only in the ready state, and the first capture's classify-and-probe path is what covers it.
-    observeCaptureExtensionClosed(browser, extension);
-
-    /* The tab the shared window's identity is read from. It is created once, so it sits in that window by construction, and reading it here - before the capture
-     * probe, the capability detection, or any stream - is what lets every later capture tab be anchored to the window rather than placed by Chrome. It is left
-     * unmanaged, as stale page cleanup judges only the pages stream setup and discovery create; it carries no correctness duty beyond that read, so it needs no
-     * re-validation, and a user closing it costs nothing.
-     */
-    const restingTab = await browser.newPage();
-
-    await noteSharedWindow(browser, restingTab);
-
-    // Readiness gate, capability tier (the authoritative arbiter). Run the injected capture probe - a real capture acquisition against a throwaway page on THIS
-    // instance - so "ready" means "really captured," not merely "the extension handshake responded." This predicate must run at every (re)launch:
-    // it exercises the exact acquisition path that fails when the extension is unregistered. A probe failure throws, so the supervisor counts the launch failure
-    // and the browser is never published.
-    //
-    // If the probe is not wired (the injection point left unset by a refactor - impossible in the normal import order, which always wires it before any launch),
-    // we reject the launch rather than publish a handshake-only browser: serving an unverified browser would be the "proceed and hope" path this design
-    // eliminates. The supervisor counts the rejected launch and, on repetition, degrades loudly.
-    if(!captureProbe) {
-
-      throw new Error("The capture-readiness probe is not wired; refusing to publish a browser whose capture capability was not verified.");
-    }
-
-    await captureProbe(browser);
-
-    LOG.debug("timing:browser", "Capture probe complete. (+%sms)", browserElapsed());
-
-    // Probe the browser's capabilities before the browser is published ready. Codec selection and preroll generation both read the cached GPU capabilities, so
-    // they have to be in hand before anything downstream can choose a capture codec.
-    await detectBrowserCapabilities(browser);
-
-    LOG.debug("timing:browser", "Browser capability detection complete. (+%sms)", browserElapsed());
-
-    // Capture the Chrome version and User-Agent. The version is logged for diagnostics (correlating browser behavior changes with specific Chrome releases) and
-    // surfaced by the health endpoint; the User-Agent lets server-side fetch() calls to service CDNs match Chrome's identity.
-    const chromeVersion = await browser.version();
-    const userAgent = await browser.userAgent();
-
-    currentChromeVersion = chromeVersion;
-    setChromeUserAgent(userAgent);
-
-    const gpu = getGpuCapabilities();
-    const gpuSuffix = gpu ? formatGpuSuffix(gpu) : "";
-
-    LOG.info("Chrome ready: %s%s.", chromeVersion, gpuSuffix);
-
-    LOG.debug("timing:browser", "Browser ready. Total: %sms.", browserElapsed());
-
-    // Notify the browser-ready observer before the supervisor publishes this browser. The observer returns at once and defers its own work, so the launch never
-    // waits on it, and a fault in it never fails the launch: a throw is contained at WARN, and an unwired slot is reported at ERROR while the launch carries on.
-    if(browserReadyObserver) {
-
-      try {
-
-        browserReadyObserver();
-      } catch(error) {
-
-        LOG.warn("The browser-ready observer failed: %s.", formatError(error));
-      }
-    } else {
-
-      LOG.error("No browser-ready observer is wired, so background precaching will not start.");
-    }
-
-    /* The reaper belongs to the browser instance the supervisor is about to publish: puppeteer drops a closed browser's listeners along with the instance, and
-     * a relaunch comes back through this same path and installs its own. It goes in ahead of the disconnect handler so that handler stays the last step before
-     * publication, for the reason its own comment gives.
-     */
-    installStrayOpenTabReaper(browser);
-
-    // Arm the disconnect handler only now, as the very last step before the supervisor publishes this browser as ready. It is deliberately NOT armed earlier: during
-    // the gate/init window above, a Chrome crash surfaces as a thrown init step (CDP calls and the handshake reject on a dead browser), which the supervisor counts as a
-    // launch failure and feeds to the governor - keeping the relaunch loop bounded even if Chrome dies repeatedly during init. Arming the handler earlier would let
-    // its noteReadinessLost() bump the supervisor's launch generation and the launch would be treated as superseded (uncounted), defeating the loop bound. There is
-    // no gap: every statement from the last await to this return is synchronous, so a disconnect cannot be delivered between this registration and publication.
-    browser.on("disconnected", handleBrowserDisconnect);
-
-    return browser;
-  } catch(error) {
-
-    // A launch that never started Chrome has no instance to tear down, and its failure travels as it is.
-    if(!started.browser) {
-
-      throw error;
-    }
-
-    LOG.error("Failed to launch browser: %s.", formatError(error));
-
-    // The gate (or post-launch init) failed. Clear the adapter-held metadata and tear down the Chrome instance we just spawned before propagating, so a failed
-    // launch never leaks a process and the next governed relaunch starts from a clean profile. The disconnect handler is not yet armed on this instance (it is armed
-    // only on the success path above), so this teardown never re-enters handleBrowserDisconnect - which is exactly what lets the supervisor count this as a launch
-    // failure rather than a supersession.
-    currentChromeVersion = null;
-    setChromeUserAgent(null);
-
-    await closeBrowserInstance(started.browser);
-
-    throw error;
-  }
-}
-
-/**
- * Returns the Chrome version string captured when the browser launched, or null if the browser is not connected.
+ * Returns the Chrome version string captured when the browser launched, or null if the browser is not connected or no adapter is installed.
  * @returns The Chrome version string (e.g., "Chrome/144.0.7559.110") or null.
  */
 export function getChromeVersion(): Nullable<string> {
 
-  return currentChromeVersion;
+  return installed?.chromeVersion() ?? null;
 }
 
 /**
@@ -2192,7 +2520,7 @@ export function getChromeVersion(): Nullable<string> {
  */
 export function getBrowserInstance(): Nullable<Browser> {
 
-  return supervisor.current();
+  return installed?.current() ?? null;
 }
 
 /**
@@ -2203,7 +2531,7 @@ export function getBrowserInstance(): Nullable<Browser> {
  */
 export function getCaptureImpairment(): Nullable<CaptureImpairment> {
 
-  return supervisor.captureImpairment();
+  return installed?.captureImpairment() ?? null;
 }
 
 /**
@@ -2212,7 +2540,7 @@ export function getCaptureImpairment(): Nullable<CaptureImpairment> {
  */
 export function isBrowserConnected(): boolean {
 
-  const browser = supervisor.current();
+  const browser = getBrowserInstance();
 
   return !!browser && browser.connected;
 }
@@ -2224,7 +2552,7 @@ export function isBrowserConnected(): boolean {
 export async function getBrowserPages(): Promise<Page[]> {
 
   // Guard against calling this when no ready browser is running.
-  const browser = supervisor.current();
+  const browser = getBrowserInstance();
 
   if(!browser?.connected) {
 
@@ -2242,11 +2570,8 @@ export async function getBrowserPages(): Promise<Page[]> {
 }
 
 /**
- * Tears down a specific Chrome instance and is the single teardown primitive: the supervisor's `close` port (for disposing an orphaned superseded launch), the
- * launch-failure cleanup in launchReadyBrowser, the scheduled-restart teardown in executeBrowserRestart, and the full-server closeBrowser all route through it. It
- * owns no lifecycle state - the supervisor is the single source of truth for that. It first removes the disconnect listener so this intentional teardown does not
- * trip handleBrowserDisconnect: the SIGTERM-induced "disconnected" event can arrive after this function returns, and without the removal it could supersede a fresh
- * launch the caller has already started (the late-disconnect race).
+ * Ends one Chrome instance, the production terminateChrome port: the adapter's teardown primitive awaits it once that primitive has removed its disconnect
+ * listener, so the "disconnected" event this teardown causes reaches no handler.
  *
  * Chrome termination uses Puppeteer's ChildProcess handle and its `exit` event for detection:
  *
@@ -2260,11 +2585,7 @@ export async function getBrowserPages(): Promise<Page[]> {
  * lets the caller relaunch immediately afterward without contending on Chrome's profile lock.
  * @param browser - The Chrome instance to terminate.
  */
-async function closeBrowserInstance(browser: Browser): Promise<void> {
-
-  // Remove the disconnect handler before signalling. Every call here is an intentional teardown, so the resulting "disconnected" event must not invoke the
-  // unexpected-disconnect handler - which would clear caches, log an error, and (critically) call noteReadinessLost(), superseding any launch the caller starts next.
-  browser.off("disconnected", handleBrowserDisconnect);
+async function terminateChromeInstance(browser: Browser): Promise<void> {
 
   // Send SIGTERM through Puppeteer's ChildProcess handle and wait for the `exit` event. The ChildProcess handle is only available when Puppeteer launched Chrome
   // (not when connecting to an existing browser), but PrismCast always launches Chrome directly.
@@ -2319,36 +2640,12 @@ async function closeBrowserInstance(browser: Browser): Promise<void> {
 /**
  * Closes the browser and cleans up resources during full server shutdown. After this call the supervisor reports absent and any subsequent stream request launches
  * a fresh browser. It retires the current instance from the lifecycle (so an in-flight launch is superseded and the metadata is cleared), then delegates the actual
- * Chrome teardown to closeBrowserInstance. The exit sequence sets the graceful-shutdown flag before it calls this close, so handleBrowserDisconnect, if it runs
- * for any reason, stays quiet.
+ * Chrome teardown to the adapter's teardown primitive. The exit sequence sets the graceful-shutdown flag before it calls this close, so the adapter's disconnect
+ * handler, if it runs for any reason, stays quiet. With no adapter installed there is nothing to close, and it returns.
  */
 export async function closeBrowser(): Promise<void> {
 
-  // Capture the ready browser before retiring it from the lifecycle. noteReadinessLost() supersedes any launch in flight and transitions to absent; we then clear
-  // the adapter-held metadata so nothing stale is served.
-  const browser = supervisor.current();
-
-  supervisor.noteReadinessLost();
-
-  // The session is ending, so its page ids are spent. The call sits ahead of the early return below so the clear happens whether or not there was a browser to
-  // close.
-  clearPageTracking();
-
-  currentChromeVersion = null;
-  setChromeUserAgent(null);
-
-  if(!browser) {
-
-    return;
-  }
-
-  // Readiness was relinquished first, because that is what supersedes an in-flight launch; publishing the teardown synchronously, before any await, then keeps the
-  // launch window shut for the whole drain so nothing spawns a second Chrome against the profile lock this one still holds.
-  const teardown = closeBrowserInstance(browser);
-
-  supervisor.noteTeardownBegun(teardown, BROWSER_TEARDOWN_DRAIN_BOUND_MS);
-
-  await teardown;
+  await installed?.close();
 }
 
 /* Over time, browser pages (tabs) may accumulate if cleanup fails during stream termination. This can happen due to race conditions, errors during cleanup, or
@@ -2389,7 +2686,7 @@ export async function closeBrowser(): Promise<void> {
 export async function cleanupStalePages(now: number): Promise<void> {
 
   // Guard against calling this when no ready browser is running.
-  const browser = supervisor.current();
+  const browser = getBrowserInstance();
 
   if(!browser?.connected) {
 
@@ -2684,199 +2981,19 @@ export function decideRestartQuietPeriod(facts: QuietPeriodFacts): QuietPeriodAc
  * captures are still worth finishing, so the earliest safe moment is exactly the moment the last thing depending on this browser lets go of it.
  *
  * The returned promise settles once the relaunch has settled, for the caller that goes on to acquire the fresh browser; a trigger with nothing waiting on the
- * outcome voids it. An early return resolves at once, because there is nothing for such a caller to wait for.
+ * outcome voids it. An early return resolves at once, because there is nothing for such a caller to wait for, and with no adapter installed there is no browser
+ * to relaunch, so it resolves at once as well.
  * @returns A promise settling once the relaunch has settled, or at once when no relaunch runs.
  */
 export async function restartBrowserIfImpairedAndIdle(): Promise<void> {
 
-  if(supervisor.captureImpairment() === null) {
-
-    return;
-  }
-
-  // A marked browser's restart belongs to this path, so a maintenance quiet period pending from before the mark is retired the first time any trigger observes the
-  // mark - whether or not the browser is idle yet - rather than being left to fire against the browser the relaunch will have replaced.
-  cancelRestartQuietTimer();
-
-  if(!isBrowserIdleForRestart("impairment", readRestartFacts())) {
-
-    return;
-  }
-
-  await executeBrowserRestart("impairment");
-}
-
-/**
- * Checks whether the browser qualifies for a restart. Called periodically by the restart check interval. The check skips when any of these conditions hold:
- * graceful shutdown in progress, login mode active, browser not ready. A marked browser is handed to the impairment path and the tick ends there. Otherwise the
- * tick drives the supervisor's health-gated governor reset and carries out what decideRestartQuietPeriod decides about the maintenance quiet period.
- * @param timers - The restart owner's registry, whose quiet period this check arms and reads. Handed in by the interval closure, so the check never reads the
- * nullable module binding and needs no null branch of its own.
- * @param clock - The clock the check was started with, which the browser's age is measured on.
- */
-function checkBrowserRestart(timers: TimerRegistry, clock: Clock): void {
-
-  // Skip if the server is shutting down or login mode is active.
-  if(gracefulShutdownInProgress || isLoginModeActive()) {
-
-    return;
-  }
-
-  // Read the ready browser and its launch time from the supervisor. Both are non-null only in the ready state, so a single guard covers "no ready browser."
-  const browser = supervisor.current();
-  const launchTime = supervisor.currentLaunchTime();
-
-  if(!browser?.connected || (launchTime === null)) {
-
-    return;
-  }
-
-  /* A marked browser waits for idleness rather than for age, so the maintenance rules below have nothing to say about it. It is not evidence of sustained health
-   * either - the governor's reset waits for the fresh browser - so this tick neither feeds the health hold nor logs the recovery notice for it. The stream-end
-   * trigger normally restarts it well before this tick runs; the tick is the backstop for a trigger that could not act, a login session active at the time above
-   * all. The quiet period this tick would otherwise cancel below is retired inside the call, so the early return leaves no timer unobserved.
-   */
-  if(supervisor.captureImpairment() !== null) {
-
-    void restartBrowserIfImpairedAndIdle();
-
-    return;
-  }
-
-  // Health-gated governor reset. On every eligible tick, tell the supervisor the browser is still ready; once it has been continuously ready for the policy's
-  // hold, this resets the relaunch governor to its normal state and returns true, so we log the recovery exactly once.
-  if(supervisor.noteSustainedHealth()) {
-
-    LOG.info("Browser capture readiness has been sustained; the relaunch governor has reset to its normal state.");
-  }
-
-  /* The age is measured on the clock this check was started with. The supervisor stamps the launch time on the system clock, which is the clock production
-   * starts the check with, so in production the launch time and the reading it is subtracted from come from the same source.
-   */
-  const action = decideRestartQuietPeriod({ age: clock.now() - launchTime, quietPending: timers.has(RESTART_QUIET_KEY), streamCount: getStreamCount() });
-
-  switch(action) {
-
-    case "arm": {
-
-      LOG.debug("browser:lifecycle", "Browser uptime exceeds threshold. Quiet period started - restart will proceed if no streams start within %s minutes.",
-        Math.round(BROWSER_RESTART_QUIET_PERIOD / 60000));
-
-      timers.setTimeout(RESTART_QUIET_KEY, () => {
-
-        void executeBrowserRestart("maintenance");
-      }, BROWSER_RESTART_QUIET_PERIOD);
-
-      break;
-    }
-
-    case "cancel": {
-
-      LOG.debug("browser:lifecycle", "Browser restart quiet period cancelled - streams are active.");
-
-      cancelRestartQuietTimer();
-
-      break;
-    }
-
-    case "skip": {
-
-      break;
-    }
-  }
-}
-
-/**
- * Executes a browser restart: a final guard check, then the current instance is retired and torn down and a fresh one is launched in its place. The guard's
- * idleness test and the log line that announces the restart both depend on the cause; the teardown and relaunch sequence is shared by every cause.
- * @param cause - Why the restart is running, for the guard's idleness test and the announcement.
- */
-async function executeBrowserRestart(cause: BrowserRestartCause): Promise<void> {
-
-  // Retire any pending quiet period. For a maintenance restart this is the timer that just fired, and clearing a fired handle costs nothing. For an impairment
-  // restart it may be a countdown started before the mark, which has to go: the browser it was measured against is about to be replaced, and letting it fire would
-  // restart the fresh instance a second time.
-  cancelRestartQuietTimer();
-
-  // Final guard: re-check all preconditions. Conditions may have changed during the quiet period (e.g., a stream started just before the timer fired, login mode
-  // was activated, or the browser disconnected on its own). Reading current()/currentLaunchTime() together keeps the ready-state check and the age source
-  // consistent. The idleness question is asked for this restart's own cause, because what a maintenance sweep must defer to and what a repair must defer to are
-  // not the same set of streams.
-  const browser = supervisor.current();
-  const launchTime = supervisor.currentLaunchTime();
-
-  if(gracefulShutdownInProgress || isLoginModeActive() || !isBrowserIdleForRestart(cause, readRestartFacts()) || !browser?.connected || (launchTime === null)) {
-
-    LOG.debug("browser:lifecycle", "Browser restart aborted - preconditions no longer met.");
-
-    return;
-  }
-
-  const age = systemClock.now() - launchTime;
-  const hours = Math.floor(age / 3600000);
-  const minutes = Math.floor((age % 3600000) / 60000);
-
-  if(cause === "impairment") {
-
-    LOG.info("Restarting the browser because it can no longer start captures (uptime: %sh %sm).", hours, minutes);
-  } else {
-
-    LOG.info("Restarting browser for scheduled maintenance (uptime: %sh %sm).", hours, minutes);
-  }
-
-  try {
-
-    // Retire the current instance from the lifecycle, tear it down, then acquire a fresh one through the supervisor. We do NOT touch the graceful-shutdown flag (the
-    // server is not shutting down): closeBrowserInstance removes the disconnect listener, which is what makes this intentional teardown quiet. acquire() publishes
-    // "ready" only after the readiness gate passes, so the completion log below is truthful: it verifies capture capability before claiming readiness, not mere liveness.
-    supervisor.noteReadinessLost();
-
-    // The restart swaps the whole Chrome session inside a living process, so the retiring session's page ids must not carry into the fresh one.
-    clearPageTracking();
-
-    // Readiness was relinquished first, because that is what supersedes an in-flight launch; publishing the teardown synchronously, before any await, then keeps the
-    // launch window shut for the whole drain so nothing spawns a second Chrome against the profile lock this one still holds.
-    const teardown = closeBrowserInstance(browser);
-
-    supervisor.noteTeardownBegun(teardown, BROWSER_TEARDOWN_DRAIN_BOUND_MS);
-
-    await teardown;
-
-    /* The relaunch ends the browser session the channel-selection caches describe (guide row positions, discovered page URLs, watch URLs), exactly as the
-     * disconnect path ends it, so they are cleared here for the same reason. The clear waits for the process to be gone rather than running beside the teardown,
-     * because a page of the retiring session can still deliver a response event while Chrome drains - the Comcast channelmap listener writes its caches from
-     * exactly such an event - and a clear issued ahead of the drain would be undone by it.
-     */
-    clearChannelSelectionCaches();
-
-    // The preconditions were checked before the teardown, but a shutdown can begin during the seconds it takes, and relaunching then would spawn Chrome into a
-    // dying process. Re-check on the far side of the await, for the same reason the guard above re-checks on the far side of the quiet period.
-    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the shutdown path sets this while the teardown is awaited; TS cannot see that.
-    if(gracefulShutdownInProgress) {
-
-      LOG.debug("browser:lifecycle", "Browser restart relaunch declined because shutdown began while the previous instance was closing.");
-
-      return;
-    }
-
-    // Launch a fresh browser instance so it is ready for the next stream request. The relaunch needs nothing but the browser itself, and the instance it replaces
-    // may be refusing captures, so it acquires for a page.
-    await getCurrentBrowser("page");
-
-    // Bring the fresh window into agreement with the policy. A scheduled restart only runs against an idle registry, so this settles it minimized; a stream
-    // arriving while the relaunch is in flight triggers its own sync during establishment.
-    await syncWindowVisibility();
-
-    LOG.info("Browser restart complete. Fresh instance is ready.");
-  } catch(error) {
-
-    LOG.error("Browser restart failed: %s.", formatError(error));
-  }
+  await installed?.restartIfImpairedAndIdle();
 }
 
 /**
  * Starts the periodic browser restart eligibility check. This should be called once during server startup, after the browser is initialized. The check runs
- * indefinitely until stopBrowserRestartChecking() is called (typically during graceful shutdown). A second start while one is running changes nothing.
+ * indefinitely until stopBrowserRestartChecking() is called (typically during graceful shutdown). A second start while one is running changes nothing. Each tick
+ * checks through the installed adapter, and a tick with no adapter installed has no browser to check and does nothing.
  * @param clock - The clock the check's interval and the quiet period it arms both run on, and the browser's age is measured on. Defaults to the system clock.
  */
 export function startBrowserRestartChecking(clock: Clock = systemClock): void {
@@ -2888,7 +3005,7 @@ export function startBrowserRestartChecking(clock: Clock = systemClock): void {
 
   const timers = new TimerRegistry({ clock });
 
-  timers.setInterval(RESTART_CHECK_KEY, () => { checkBrowserRestart(timers, clock); }, BROWSER_RESTART_CHECK_INTERVAL);
+  timers.setInterval(RESTART_CHECK_KEY, () => { installed?.checkRestart(timers, clock); }, BROWSER_RESTART_CHECK_INTERVAL);
 
   restartTimers = timers;
 }

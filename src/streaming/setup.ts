@@ -5,7 +5,7 @@
 import type { Browser, Frame, Page } from "puppeteer-core";
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, acquireCaptureStream,
   emulateCaptureSurface, emulateLayoutSurface, getBrowserInstance, getCaptureImpairment, getCurrentBrowser, installActivationHeal, noteBrowserCaptureImpaired,
-  reaffirmCaptureSurface, registerManagedPage, setCaptureProbe, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
+  reaffirmCaptureSurface, registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
 import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSelectionProfile } from "../types/index.ts";
 import { CaptureAbandonedError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
 import type { CaptureCodec, Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
@@ -177,11 +177,6 @@ export const MAX_PAGE_CLOSED_RETRIES = 3;
 // Maximum time in milliseconds to wait for a single capture probe's acquisition to respond. Shared by the launch-gate verification (verifyCaptureSystem) and the
 // mid-life re-verification, so both tiers exercise the capture path with the same bound.
 const CAPTURE_PROBE_TIMEOUT_MS = 5000;
-
-// Wire the capture-readiness probe into the browser launch gate. setup.ts owns the capture lock and the readiness probe; browser/index.ts owns the launch
-// lifecycle. Injecting verifyCaptureSystem here (setup.ts already depends on browser/index.ts) keeps the dependency one-directional and breaks the
-// cycle, mirroring the loginDeps boundary between login.ts and index.ts. It runs once at module load, before any browser launch.
-setCaptureProbe(verifyCaptureSystem);
 
 // Types.
 
@@ -1724,9 +1719,10 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
 
 /**
  * Verifies that a freshly-launched Chrome instance can actually capture, by running a real capture acquisition against a throwaway page on it. This is the
- * capability tier of the browser launch gate: browser/index.ts injects it via setCaptureProbe and runs it inside launchReadyBrowser, so a browser is published as
- * ready only after its capture capability is verified - at boot AND at every relaunch, not just startup. It exercises the exact acquisition path that fails when
- * the capture extension is unregistered, so a dead extension is detected immediately rather than causing every subsequent stream request to fail.
+ * capability tier of the browser launch gate: the composition root hands it to the browser adapter as its capture probe, which runs it inside launchReadyBrowser,
+ * so a browser is published as ready only after its capture capability is verified - at boot AND at every relaunch, not just startup. It exercises the exact
+ * acquisition path that fails when the capture extension is unregistered, so a dead extension is detected immediately rather than causing every subsequent
+ * stream request to fail.
  *
  * Each attempt creates a temporary page, attempts a short capture, and tears down both cleanly. The teardown waits for the extension to confirm the recording
  * stopped, bounded by a ceiling, before closing the page, so Chrome's tabCapture state is released rather than lingering into the first real request.

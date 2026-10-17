@@ -9,9 +9,10 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, handleRequestError, isDebugLogging,
   resolveFFmpegPath, setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
+import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown, killStaleChrome,
+  setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
+  syncWindowVisibility } from "./browser/index.ts";
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
-import { ensureDataDirectory, getCurrentBrowser, isGracefulShutdown, killStaleChrome, setBrowserReadyObserver, setLoginModeEndObserver, startBrowserRestartChecking,
-  startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, syncWindowVisibility } from "./browser/index.ts";
 import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/preroll.ts";
 import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
 import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChannels.ts";
@@ -41,7 +42,9 @@ import { setupRoutes } from "./routes/index.ts";
 import { snapshotStreamSettings } from "./config/streamSettings.ts";
 import { startHdhrServer } from "./hdhr/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
+import { terminateStream } from "./streaming/lifecycle.ts";
 import { validateProfiles } from "./config/profiles.ts";
+import { verifyCaptureSystem } from "./streaming/setup.ts";
 
 // The repeating callback timer the idle stream cleanup runs on, armed through the port and disposed through its handle.
 let idleCleanupInterval: Nullable<Disposable> = null;
@@ -770,11 +773,15 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // never rejects, so voiding the promise is safe.
   setLoginModeEndObserver((url) => void revalidateDomainAuth(url));
 
-  // Wire the browser-ready observer: each launch that yields a capture-ready browser requests a precache cycle over every listed service, since a new browser starts
-  // with every provider cache empty. Composition-root wiring - the browser module never imports precaching, so the dependency runs one way. The arrow keeps the
-  // observer's no-argument signature apart from startPrecaching's injected-dependencies parameter, and the wiring precedes the warm-up launch below, so the first
-  // launch finds it.
-  setBrowserReadyObserver(() => startPrecaching());
+  /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
+   * layers above that module - the capture-readiness probe every launch gate runs, the stream terminator a readiness loss tears streams down through, and the
+   * ready observer, with which each launch that yields a capture-ready browser requests a precache cycle over every listed service, since a new browser starts
+   * with every provider cache empty. Composition-root wiring - the browser module imports none of those layers, so the dependency runs one way. The arrow keeps
+   * the observer's no-argument signature apart from startPrecaching's injected-dependencies parameter, and the install precedes the warm-up launch below, the
+   * first thing to reach the adapter.
+   */
+  installBrowserAdapter(createBrowserAdapter({ ...defaultBrowserAdapterPorts, captureProbe: verifyCaptureSystem, readyObserver: () => startPrecaching(),
+    streamTerminator: terminateStream }));
 
   // Run the cross-store consistency probe now that every store is loaded. It logs each foreign-key-style inconsistency spanning multiple stores that an operator
   // must act on, such as a variant whose canonical is missing, and changes nothing. Errors do not block startup.
