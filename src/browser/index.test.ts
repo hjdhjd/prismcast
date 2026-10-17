@@ -55,10 +55,12 @@ import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { firstOf, makeCaptureBrowserDouble, nthOf, withTempDir } from "../testing.helpers.ts";
+import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureBrowserDouble } from "../testing.helpers.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigChange } from "../config/reactivity.ts";
+import type { GpuCapabilities } from "./display.ts";
 import { LOG } from "../utils/index.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
 import type { OpenSharedWindowTabContext } from "./tabSelection.ts";
@@ -68,6 +70,7 @@ import assert from "node:assert/strict";
 import { getPresetViewport } from "../config/presets.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
+import { makeGpuCapabilities } from "./display.helpers.ts";
 import { makeNativeIdentity } from "../streaming/registry.helpers.ts";
 import { makePendingCaptureIdentity } from "../streaming/registry.ts";
 import os from "node:os";
@@ -2306,9 +2309,11 @@ interface AdapterWorld {
 /**
  * Builds an adapter world over the given doubles, each handshake already answered.
  * @param doubles - The doubles the launches hand out, in order.
+ * @param options - The row's own capability detection, in place of the recording one, for a row that reads what each detection finds cached.
+ * @param options.detect - The detection port.
  * @returns The world.
  */
-function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[]): AdapterWorld {
+function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { detect?: BrowserAdapterPorts["detectCapabilities"] } = {}): AdapterWorld {
 
   for(const double of doubles) {
 
@@ -2341,10 +2346,10 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[]): AdapterWorl
       }
     },
     clock: new TestClock(systemClock.now()),
-    detectCapabilities: async (browser: Browser): Promise<void> => {
+    detectCapabilities: options.detect ?? (async (browser: Browser): Promise<void> => {
 
       doubleOf(browser).timeline.push("detectCapabilities");
-    },
+    }),
     launch: async (): Promise<Browser> => {
 
       latest().timeline.push("launch");
@@ -2445,9 +2450,10 @@ describe("createBrowserAdapter", () => {
     assert.equal(await world.adapter.acquire("page"), double.browser, "the acquire answers the browser the launch built");
     assert.equal(world.adapter.current(), double.browser, "and the supervisor publishes it");
     assert.equal(world.adapter.chromeVersion(), "Chrome/150.0.0.0", "with its version recorded as the instance metadata");
-    assert.deepEqual(double.timeline, [ "seedProfile", "launchCapture", "launch", "extension.connected", "extension.closed", "browser.newPage", "noteSharedWindow",
-      "captureProbe", "detectCapabilities", "browser.version", "browser.userAgent", "readyObserver", "browser.on:targetcreated", "browser.on:targetchanged",
-      "browser.on:disconnected" ], "the closed reader is installed between the handshake and the resting tab, and the disconnect listener goes last");
+    assert.deepEqual(double.timeline, [ "seedProfile", "launchCapture", "launch", "extension.connected", "browser.version", "extension.closed", "browser.newPage",
+      "noteSharedWindow", "captureProbe", "detectCapabilities", "browser.userAgent", "readyObserver", "browser.on:targetcreated", "browser.on:targetchanged",
+      "browser.on:disconnected" ], "the version is read right after the handshake, the closed reader is installed before the resting tab, and the disconnect " +
+      "listener goes last");
   });
 
   test("the mark's promise stays pending while the teardown is held, and settles once the relaunch has", async () => {
@@ -2594,6 +2600,41 @@ describe("createBrowserAdapter", () => {
     await mark;
 
     assert.equal(world.adapter.chromeVersion(), "Chrome/151.0.0.0", "and the relaunch records its own");
+  });
+
+  test("a relaunch onto the same Chrome version reads the carried capabilities before detection, and one onto a different version reads none", async () => {
+
+    // The answer is the binary's, so it is kept under the version it was detected on: each detection here records what it finds cached before it runs.
+    const detected = makeGpuCapabilities({ h264HardwareEncoding: true, renderer: "detected on the first launch" });
+    const seen: Nullable<GpuCapabilities>[] = [];
+    const doubles = [ makeCaptureBrowserDouble({ version: "Chrome/160.0.0.0" }), makeCaptureBrowserDouble({ version: "Chrome/160.0.0.0" }),
+      makeCaptureBrowserDouble({ version: "Chrome/161.0.0.0" }) ];
+    const world = makeAdapterWorld(doubles, {
+
+      // Only the first launch's detection succeeds; the later ones find what they find and record nothing, as a failed detection does.
+      detect: async (browser: Browser): Promise<void> => {
+
+        seen.push(getGpuCapabilities());
+
+        if(browser === firstOf(doubles).browser) {
+
+          setGpuCapabilities(detected);
+        }
+      }
+    });
+
+    await world.adapter.acquire("page");
+    await world.adapter.close();
+    await world.adapter.acquire("page");
+
+    assert.equal(seen[1], detected, "the relaunch of the same version reads the answer detected on it");
+    assert.equal(getGpuCapabilities(), detected, "and a failed detection on that version keeps it");
+
+    await world.adapter.close();
+    await world.adapter.acquire("page");
+
+    assert.equal(seen[2], null, "the launch onto a different version reads no answer before its own detection runs");
+    assert.equal(getGpuCapabilities(), null, "and a failed detection there leaves the answer unknown");
   });
 });
 

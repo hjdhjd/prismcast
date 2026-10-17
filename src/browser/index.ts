@@ -14,7 +14,7 @@ import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
 import { getCachedTabId, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab } from "./tabSelection.ts";
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
-import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
+import { getGpuCapabilities, noteChromeVersion, setGpuCapabilities } from "./display.ts";
 import { minimizeWindow, unminimizeWindow, withCDPSession } from "./cdp.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -2075,6 +2075,12 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
       LOG.debug("timing:browser", "Capture extension connected in %dms. (+%sms)", handshakeElapsed(), browserElapsed());
 
+      // The version is read once the handshake has proven the connection and noted to the capability cache before anything reads that cache, so an answer
+      // detected on another Chrome version is dropped ahead of this launch's own detection and one detected on this version is kept.
+      const chromeVersion = await browser.version();
+
+      noteChromeVersion(chromeVersion);
+
       // From the handshake on, a recording context that closes marks this browser impaired. A document lost before the browser is published marks nothing, because
       // the supervisor takes a mark only in the ready state, and the first capture's classify-and-probe path is what covers it.
       observeCaptureExtensionClosed(browser, extension, { markImpaired: noteCaptureImpaired });
@@ -2102,9 +2108,8 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
       LOG.debug("timing:browser", "Browser capability detection complete. (+%sms)", browserElapsed());
 
-      // Capture the Chrome version and User-Agent. The version is logged for diagnostics (correlating browser behavior changes with specific Chrome releases) and
-      // surfaced by the health endpoint; the User-Agent lets server-side fetch() calls to service CDNs match Chrome's identity.
-      const chromeVersion = await browser.version();
+      // Capture the User-Agent and record the version read after the handshake. The version is logged for diagnostics (correlating browser behavior changes with
+      // specific Chrome releases) and surfaced by the health endpoint; the User-Agent lets server-side fetch() calls to service CDNs match Chrome's identity.
       const userAgent = await browser.userAgent();
 
       currentChromeVersion = chromeVersion;

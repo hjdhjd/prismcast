@@ -1,12 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * display.test.ts: Unit tests for the GPU capability cache in display.ts. The module exposes one setter and one getter over a single module-level slot holding the
- * capability bundle the launch-time probe detects. The cache is intentionally minimal (no validation, no normalization, last-write-wins) so the tests focus on the
- * round-trip contract rather than complex behavior. The describe block saves and restores the slot so state from one test cannot leak into another or into other
- * test files that rely on the cache.
+ * display.test.ts: Unit tests for the GPU capability cache in display.ts. The module exposes a setter and a getter over one module-level record holding the
+ * capability bundle the launch-time probe detects, and a version note that keeps the bundle across a relaunch of the same Chrome and drops it across a different
+ * one. The cache is intentionally minimal (no validation, no normalization, last-write-wins) so the tests focus on the round-trip contract and the version rule
+ * rather than complex behavior. The first describe block saves and restores the bundle so state from one test cannot leak into another. A noted version cannot be
+ * un-noted, so the version rows run after every row that reads the cache as never noted, the first of them included.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
+import { getGpuCapabilities, noteChromeVersion, setGpuCapabilities } from "./display.ts";
 import type { GpuCapabilities } from "./display.ts";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
@@ -71,5 +72,59 @@ describe("setGpuCapabilities / getGpuCapabilities", () => {
     setGpuCapabilities(capabilities);
 
     assert.deepEqual(getGpuCapabilities(), capabilities, "all flags and renderer surface intact");
+  });
+});
+
+describe("noteChromeVersion", () => {
+
+  test("a first note keeps the capabilities cached before any version was noted", () => {
+
+    // This row runs before any other note in the file, so it reads the record as never noted: the bundle cached ahead of the first launch's version survives it.
+    const capabilities = makeGpuCapabilities({ renderer: "cached before any note" });
+
+    setGpuCapabilities(capabilities);
+    noteChromeVersion("Chrome/150.0.0.0");
+
+    assert.equal(getGpuCapabilities(), capabilities, "the first note drops nothing");
+  });
+
+  test("a note of the same version keeps the capabilities", () => {
+
+    const capabilities = makeGpuCapabilities({ h264HardwareEncoding: true, renderer: "same version" });
+
+    noteChromeVersion("Chrome/151.0.0.0");
+    setGpuCapabilities(capabilities);
+    noteChromeVersion("Chrome/151.0.0.0");
+
+    assert.equal(getGpuCapabilities(), capabilities, "a relaunch of the same Chrome carries the answer detected on it");
+  });
+
+  test("a note of a different version drops the capabilities", () => {
+
+    noteChromeVersion("Chrome/152.0.0.0");
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true, renderer: "previous binary" }));
+    noteChromeVersion("Chrome/153.0.0.0");
+
+    assert.equal(getGpuCapabilities(), null, "the previous binary's answer is dropped before the new one's detection runs");
+  });
+
+  test("a set after a note stores under the noted version", () => {
+
+    const capabilities = makeGpuCapabilities({ av1HardwareEncoding: true, renderer: "detected after the note" });
+
+    noteChromeVersion("Chrome/154.0.0.0");
+    setGpuCapabilities(makeGpuCapabilities({ renderer: "detected on the earlier version" }));
+    noteChromeVersion("Chrome/155.0.0.0");
+    setGpuCapabilities(capabilities);
+
+    assert.equal(getGpuCapabilities(), capabilities, "the detection on the new version replaces the dropped answer");
+
+    noteChromeVersion("Chrome/155.0.0.0");
+
+    assert.equal(getGpuCapabilities(), capabilities, "and belongs to that version, so a note of it again keeps it");
+
+    noteChromeVersion("Chrome/156.0.0.0");
+
+    assert.equal(getGpuCapabilities(), null, "while a note of another version drops it");
   });
 });

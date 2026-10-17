@@ -776,12 +776,27 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
    * layers above that module - the capture-readiness probe every launch gate runs, the stream terminator a readiness loss tears streams down through, and the
    * ready observer, with which each launch that yields a capture-ready browser requests a precache cycle over every listed service, since a new browser starts
-   * with every provider cache empty. Composition-root wiring - the browser module imports none of those layers, so the dependency runs one way. The arrow keeps
-   * the observer's no-argument signature apart from startPrecaching's injected-dependencies parameter, and the install precedes the warm-up launch below, the
-   * first thing to reach the adapter.
+   * with every provider cache empty, and asks for its startup pictures. Composition-root wiring - the browser module imports none of those layers, so the
+   * dependency runs one way. The observer's body keeps its no-argument signature apart from startPrecaching's injected-dependencies parameter, and the install
+   * precedes the warm-up launch below, the first thing to reach the adapter.
    */
-  installBrowserAdapter(createBrowserAdapter({ ...defaultBrowserAdapterPorts, captureProbe: verifyCaptureSystem, readyObserver: () => startPrecaching(),
-    streamTerminator: terminateStream }));
+  installBrowserAdapter(createBrowserAdapter({
+
+    ...defaultBrowserAdapterPorts,
+    captureProbe: verifyCaptureSystem,
+
+    readyObserver: (): void => {
+
+      startPrecaching();
+
+      // A launch whose capture codec differs from the last one's needs its startup pictures encoded in the new codec, so each launch asks the scheduler for the
+      // preset's and the learned sizes' variants; the scheduler answers an ask for a variant that is already ready at once, so a relaunch onto the same codec
+      // encodes nothing.
+      void generatePreroll(snapshotStreamSettings(CONFIG));
+      void ensureLearnedPrerollVariants();
+    },
+    streamTerminator: terminateStream
+  }));
 
   // Run the cross-store consistency probe now that every store is loaded. It logs each foreign-key-style inconsistency spanning multiple stores that an operator
   // must act on, such as a variant whose canonical is missing, and changes nothing. Errors do not block startup.
