@@ -10,22 +10,8 @@
 import type { MP4Box, MP4BoxCallback } from "./mp4Parser.ts";
 import { createMP4BoxParser, iterateChildBoxes } from "./mp4Parser.ts";
 import { describe, test } from "node:test";
+import { firstOf, makeBox } from "../testing.helpers.ts";
 import assert from "node:assert/strict";
-import { firstOf } from "../testing.helpers.ts";
-
-/* makeBox builds a minimal MP4 box: 4-byte size + 4-byte type + payload. The size includes the 8-byte header.
- */
-function makeBox(type: string, payload: Buffer = Buffer.alloc(0)): Buffer {
-
-  const size = 8 + payload.length;
-  const buf = Buffer.alloc(size);
-
-  buf.writeUInt32BE(size, 0);
-  buf.write(type, 4, 4, "ascii");
-  payload.copy(buf, 8);
-
-  return buf;
-}
 
 /* makeTfhd, makeTrun, makeTfdt, makeTraf, makeMoof construct the fragment-related boxes used by iterateChildBoxes' nested-box assertions. The full fragment
  * parsing tests live in mp4Parser.fragments.test.ts; we keep these helpers here so the iterateChildBoxes describe can construct realistic input.

@@ -21,6 +21,7 @@ import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildResumeContinuity } from "./hls.ts";
 import { setImmediate as immediate } from "node:timers/promises";
+import { makeBox } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { presetVariantKey } from "./preroll.helpers.ts";
@@ -422,21 +423,6 @@ function makeAndRegisterStream(): { streamId: number } {
   registerStream(entry);
 
   return { streamId: entry.id };
-}
-
-/* makeBox builds a minimal MP4 box: 4-byte size + 4-byte type + payload. The size includes the 8-byte header. A file-local copy of the same minimal builder
- * used by mp4Parser.fragments.test.ts, per the convention that each mp4Parser.*.test.ts (and this file) defines its own copy rather than sharing one.
- */
-function makeBox(type: string, payload: Buffer = Buffer.alloc(0)): Buffer {
-
-  const size = 8 + payload.length;
-  const buf = Buffer.alloc(size);
-
-  buf.writeUInt32BE(size, 0);
-  buf.write(type, 4, 4, "ascii");
-  payload.copy(buf, 8);
-
-  return buf;
 }
 
 /* makeTfhd constructs a minimal tfhd (track fragment header) box carrying a trackId and an optional default sample duration - the two fields

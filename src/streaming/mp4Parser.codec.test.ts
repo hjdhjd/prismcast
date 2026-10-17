@@ -7,20 +7,7 @@
 import { describe, test } from "node:test";
 import { findDescriptor, parseMoovCodecConfig, readDescriptorSize } from "./mp4Parser.ts";
 import assert from "node:assert/strict";
-
-/* makeBox builds a minimal MP4 box: 4-byte size + 4-byte type + payload. The size includes the 8-byte header.
- */
-function makeBox(type: string, payload: Buffer = Buffer.alloc(0)): Buffer {
-
-  const size = 8 + payload.length;
-  const buf = Buffer.alloc(size);
-
-  buf.writeUInt32BE(size, 0);
-  buf.write(type, 4, 4, "ascii");
-  payload.copy(buf, 8);
-
-  return buf;
-}
+import { makeBox } from "../testing.helpers.ts";
 
 function makeAvcC(profile: number, profileCompatibility: number, level: number): Buffer {
 

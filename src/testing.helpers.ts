@@ -13,6 +13,7 @@
  *   - fn.helpers.ts           noop, flushMicrotasks
  *   - fs.helpers.ts           TMPDIR_PREFIX, withTempDir
  *   - loggers.helpers.ts      TestLogger, CapturedLogLine, silentLog, capturingLog
+ *   - mp4.helpers.ts          makeBox (one MP4 box: its exact size, its type and its payload)
  *   - narrowing.helpers.ts    firstOf, nthOf
  *   - page.helpers.ts         FakePage, FakePageOptions, PendingPageCall, makeDocumentResponse, makeFakePage (general Page surface double)
  *   - parity.helpers.ts       assertSameShape, declareKeysOf (factory parity checks)
@@ -38,5 +39,6 @@ export { flushMicrotasks, noop } from "./testing/fn.helpers.ts";
 export { makeDocumentResponse, makeFakePage } from "./testing/page.helpers.ts";
 export { seedVideoSelector, withDocument } from "./testing/document.helpers.ts";
 export { listConfigLeafPaths } from "./testing/configLeaves.helpers.ts";
+export { makeBox } from "./testing/mp4.helpers.ts";
 export { makeFakeCdpPage } from "./testing/cdp.helpers.ts";
 export { pendingBodyFetch } from "./testing/fetch.helpers.ts";

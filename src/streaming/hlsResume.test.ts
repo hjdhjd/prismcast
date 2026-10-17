@@ -16,26 +16,12 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { format } from "node:util";
 import { initializeDataDir } from "../config/paths.ts";
+import { makeBox } from "../testing.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 
 // The reference instant every row in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
 const BASE_TIME_MS = 1700000000000;
-
-/* makeBox builds a minimal MP4 box: 4-byte size + 4-byte type + payload. The size includes the 8-byte header. A file-local copy of the same minimal builder
- * used by mp4Parser.moov.test.ts, per the convention that each mp4Parser.*.test.ts (and this file) defines its own copy rather than sharing one.
- */
-function makeBox(type: string, payload: Buffer = Buffer.alloc(0)): Buffer {
-
-  const size = 8 + payload.length;
-  const buf = Buffer.alloc(size);
-
-  buf.writeUInt32BE(size, 0);
-  buf.write(type, 4, 4, "ascii");
-  payload.copy(buf, 8);
-
-  return buf;
-}
 
 /* makeTrak builds one complete version-0 track: a tkhd carrying the track_ID at byte 20, and an mdia holding an mdhd with the timescale at byte 20 and an hdlr
  * with the handler type at byte 16 - the offsets parseMoovTrackInfo reads.

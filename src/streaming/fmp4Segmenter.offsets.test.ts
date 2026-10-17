@@ -11,8 +11,7 @@
  * instead, to reach the shared reference position computeTimelinePosition converts the counters to: a row whose counters name the declared tracks, so every track
  * anchors to that one position, and a row whose counters name no declared track, so the conversion finds nothing and the reference stays unset. A preroll row
  * declares them too, for a segmenter behind a readied preroll variant: the reference is that variant's total duration, so the first real tfdts land where the
- * preroll ended. The box builders are file-local copies per the convention that each mp4Parser/fmp4Segmenter test file defines its own minimal builders rather
- * than sharing one.
+ * preroll ended. Every box is written through the testing barrel's makeBox, and the builders of the particular boxes on top of it are this file's own.
  */
 import { afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { ensurePrerollVariant, getPrerollTotalDurationSec, isPrerollReady } from "./preroll.ts";
@@ -24,23 +23,10 @@ import assert from "node:assert/strict";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { getSegment } from "./hlsSegments.ts";
 import { setImmediate as immediate } from "node:timers/promises";
+import { makeBox } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { offsetMoofTimestamps } from "./mp4Parser.ts";
-
-/* makeBox builds a minimal MP4 box: 4-byte size + 4-byte type + payload. The size includes the 8-byte header.
- */
-function makeBox(type: string, payload: Buffer = Buffer.alloc(0)): Buffer {
-
-  const size = 8 + payload.length;
-  const buf = Buffer.alloc(size);
-
-  buf.writeUInt32BE(size, 0);
-  buf.write(type, 4, 4, "ascii");
-  payload.copy(buf, 8);
-
-  return buf;
-}
 
 /* makeTfhd constructs a minimal tfhd (track fragment header) box carrying a trackId and a default sample duration.
  */

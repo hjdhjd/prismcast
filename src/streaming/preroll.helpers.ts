@@ -13,6 +13,7 @@ import type { CaptureCodec } from "./codec.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { getPresetViewport } from "../config/presets.ts";
+import { makeBox } from "../testing.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 // The path the synthetic encoder's resolver answers, standing in for a resolved FFmpeg binary that nothing ever executes.
@@ -36,23 +37,6 @@ const ENCODER_CODECS: Readonly<Record<string, CaptureCodec>> = { libx264: "h264"
 const TRACK_ID = 1;
 const TIMESCALE = 90000;
 const SAMPLE_DURATION = 3000;
-
-/**
- * Builds one MP4 box: a 4-byte size and a 4-byte type ahead of the payload, the size counting the 8-byte header.
- * @param type - The four-character box type.
- * @param payload - The box's contents.
- * @returns The box.
- */
-function makeBox(type: string, payload: Buffer): Buffer {
-
-  const box = Buffer.alloc(8 + payload.length);
-
-  box.writeUInt32BE(box.length, 0);
-  box.write(type, 4, 4, "ascii");
-  payload.copy(box, 8);
-
-  return box;
-}
 
 /**
  * Builds the init segment the box parser reads a track's timescale from: an ftyp, then a moov holding one trak whose tkhd names the track and whose mdia carries

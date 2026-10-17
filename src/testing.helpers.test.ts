@@ -36,6 +36,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "firstOf",
   "flushMicrotasks",
   "listConfigLeafPaths",
+  "makeBox",
   "makeCaptureBrowserDouble",
   "makeDocumentResponse",
   "makeExecFileError",

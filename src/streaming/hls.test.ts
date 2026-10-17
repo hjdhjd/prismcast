@@ -25,6 +25,7 @@ import type { Response } from "express";
 import { StreamSetupError } from "./setup.ts";
 import assert from "node:assert/strict";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
+import { makeBox } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
@@ -430,21 +431,6 @@ describe("handleHLSSegment: named init segments (T5)", () => {
     }
   });
 });
-
-/* makeBox builds a minimal MP4 box: 4-byte size + 4-byte type + payload. The size includes the 8-byte header. A file-local copy of the same minimal builder
- * used by mp4Parser.moov.test.ts, per the convention that each mp4Parser.*.test.ts (and this file) defines its own copy rather than sharing one.
- */
-function makeBox(type: string, payload: Buffer = Buffer.alloc(0)): Buffer {
-
-  const size = 8 + payload.length;
-  const buf = Buffer.alloc(size);
-
-  buf.writeUInt32BE(size, 0);
-  buf.write(type, 4, 4, "ascii");
-  payload.copy(buf, 8);
-
-  return buf;
-}
 
 describe("buildResumeContinuity", () => {
 
