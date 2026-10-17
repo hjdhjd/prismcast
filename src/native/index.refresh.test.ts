@@ -87,7 +87,6 @@ function makeFakeProxy(hooks: ProxyStubHooks, clock: TestClock): NativeProxy {
       refreshFailures = 0;
     },
     getConsecutiveErrors: (): number => 0,
-    getLastSegmentSize: (): null => null,
     getLastSegmentTime: (): number => 0,
     getPendingRefresh: (): Promise<boolean> | null => pendingRefresh,
     getPipelineShape: (): PipelineShape => hooks.pipelineShape,

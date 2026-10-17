@@ -908,7 +908,7 @@ describe("createFMP4Segmenter", () => {
     assert.doesNotThrow(() => { segmenter.stop(); }, "a second stop() call is a silent no-op, not a throw");
   });
 
-  test("degrades gracefully on a minimal moov: a null video-track flag, a copyable timestamp map, and a fresh stats object each call", () => {
+  test("degrades gracefully on a minimal moov: a copyable timestamp map and a fresh stats object each call", () => {
 
     const onError = mock.fn();
     const onStop = mock.fn();
@@ -926,8 +926,6 @@ describe("createFMP4Segmenter", () => {
     const segment0 = getSegment(streamId, "segment0.m4s");
 
     assert.ok(segment0, "segment0 emitted via the fast path");
-    assert.equal(segmenter.getLastSegmentSize(), segment0.length, "getLastSegmentSize mirrors the last stored segment's byte length");
-    assert.equal(segmenter.getLastSegmentHasVideo(), null, "a minimal moov never identifies a video track, so the flag stays null rather than false");
 
     const timestamps = segmenter.getTrackTimestamps();
 

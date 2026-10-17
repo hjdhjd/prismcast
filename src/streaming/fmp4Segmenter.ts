@@ -218,13 +218,6 @@ export interface FMP4SegmenterResult {
   // Returns a snapshot of the current keyframe detection statistics.
   getKeyframeStats: () => KeyframeStats;
 
-  // Returns whether the last segment contained at least one video traf box. Used by the monitor to distinguish dead capture pipelines (audio-only segments) from
-  // legitimate low-bitrate segments produced by static content. When the video trackId has not been identified (moov parse failure), returns null.
-  getLastSegmentHasVideo: () => Nullable<boolean>;
-
-  // Get the size in bytes of the last segment stored. Used by the monitor to detect dead capture pipelines producing empty segments.
-  getLastSegmentSize: () => number;
-
   // Get the current segment index. Used by the monitor to watch segment production, by stream termination to count the session's segments, and by the exit
   // sequence, which persists it with the resume state so the resumed playlist continues the numbering.
   getSegmentIndex: () => number;
@@ -284,13 +277,6 @@ interface SegmenterState {
 
   // Timestamp of the last detected keyframe moof, for interval calculation. Null until the first keyframe is seen.
   lastKeyframeTime: Nullable<number>;
-
-  // Whether the last segment contained at least one moof with a video traf. Null when the video trackId has not been identified. Reset per-segment in
-  // resetSegmentTracking() and set to true in handleBox() when a moof contains a traf whose trackId matches the video track.
-  lastSegmentHasVideo: Nullable<boolean>;
-
-  // Size in bytes of the last segment stored. Used by the monitor to detect dead capture pipelines producing empty segments.
-  lastSegmentSize: number;
 
   // Maximum observed interval between consecutive keyframes in milliseconds.
   maxKeyframeIntervalMs: number;
@@ -383,13 +369,6 @@ interface SegmenterState {
   // through the continuity snapshot and persisted with the resume state through getTrackTimestamps(). Audio and video tracks have separate counters because they may
   // use different timescales (e.g., 90000 for video, 48000 for audio).
   trackTimestamps: Map<number, bigint>;
-
-  // The trackId identified as the video track from the moov's hdlr box (handler_type === "vide"). Null until the moov is parsed or if no video track is found.
-  videoTrackId: Nullable<number>;
-
-  // Whether video trafs were seen in the current segment being accumulated. Null when the video trackId is unknown. Set to true when a moof contains a traf for the
-  // video track. Reset per-segment.
-  videoTrafsInCurrentSegment: Nullable<boolean>;
 }
 
 // Keyframe Stats Formatting.
@@ -636,8 +615,6 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     initVersion: startingInitVersion ?? 0,
     keyframeCount: 0,
     lastKeyframeTime: null,
-    lastSegmentHasVideo: null,
-    lastSegmentSize: 0,
     maxKeyframeIntervalMs: 0,
     minKeyframeIntervalMs: Infinity,
     nonKeyframeCount: 0,
@@ -662,9 +639,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     trackOffsets: new Map(),
     trackOffsetsInitialized: new Set(),
     trackTimescales: new Map(),
-    trackTimestamps: new Map(initialTrackTimestamps),
-    videoTrackId: null,
-    videoTrafsInCurrentSegment: null
+    trackTimestamps: new Map(initialTrackTimestamps)
   };
 
   // Reference to the input stream for cleanup.
@@ -811,9 +786,6 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     state.segmentFirstMoofChecked = false;
     state.segmentStartTime = clock.now();
     state.segmentTrackDurations = new Map();
-
-    // Reset video traf tracking for the next segment. Stays null if the video trackId is unknown; otherwise starts false until a video traf is seen.
-    state.videoTrafsInCurrentSegment = (state.videoTrackId !== null) ? false : null;
   }
 
   /**
@@ -913,10 +885,8 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     const segmentData = Buffer.concat(state.fragmentBuffer);
     const segmentName = "segment" + String(state.segmentIndex) + ".m4s";
 
-    // Store the segment and update size and track composition for health monitoring.
+    // Store the segment.
     storeSegment(streamId, segmentName, segmentData);
-    state.lastSegmentHasVideo = state.videoTrafsInCurrentSegment;
-    state.lastSegmentSize = segmentData.length;
 
     // Increment segment index and mark the first segment as emitted.
     state.segmentIndex++;
@@ -1048,10 +1018,8 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
             state.initVersion++;
           }
 
-          // Extract per-track metadata from the moov box in a single pass: timescales (for media-time EXTINF values) and handler types (for identifying the video
-          // track). The video trackId enables track-aware segment health monitoring - the monitor can distinguish dead capture pipelines (audio-only segments, no video
-          // trafs) from legitimate small segments produced by static content. Wrapped in try/catch so a malformed moov never prevents stream startup - EXTINF falls
-          // back to wall-clock time if parsing fails, and video traf tracking degrades gracefully to null.
+          // Extract the per-track timescales from the moov box, for media-time EXTINF values. Wrapped in try/catch so a malformed moov never prevents stream
+          // startup - EXTINF falls back to wall-clock time if parsing fails.
           try {
 
             const trackInfo = parseMoovTrackInfo(box.data);
@@ -1059,12 +1027,6 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
             for(const [ trackId, info ] of trackInfo) {
 
               state.trackTimescales.set(trackId, info.timescale);
-
-              if(info.handlerType === "vide") {
-
-                state.videoTrackId = trackId;
-                state.videoTrafsInCurrentSegment = false;
-              }
             }
 
             if(state.trackTimescales.size === 0) {
@@ -1084,8 +1046,8 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
             timescaleEntries.push("track " + String(trackId) + "=" + String(timescale));
           }
 
-          LOG.debug("streaming:segmenter", "Init segment received: %d bytes, version=%d, timescales=[%s], videoTrackId=%s.",
-            initData.length, state.initVersion, timescaleEntries.join(", "), String(state.videoTrackId ?? "unknown"));
+          LOG.debug("streaming:segmenter", "Init segment received: %d bytes, version=%d, timescales=[%s].",
+            initData.length, state.initVersion, timescaleEntries.join(", "));
 
           // Extract and log codec configuration from the moov for diagnostics. These parameters are needed to match preroll encoding with Chrome's output so
           // CDVR's transcoder sees consistent codec parameters across the preroll-to-real DISCONTINUITY boundary.
@@ -1253,13 +1215,6 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           offsetMoofTimestamps(box.data, newOffsets);
         }
 
-        // Check whether this moof contains a traf for the video track. The trackResults map contains an entry for every traf in the moof, keyed by trackId.
-        // If the video trackId is present, we know the capture pipeline is producing video data (even if the frame content is static/low-motion).
-        if((state.videoTrackId !== null) && trackResults.has(state.videoTrackId)) {
-
-          state.videoTrafsInCurrentSegment = true;
-        }
-
         // Track "next expected" for the continuity snapshot a successor reads and the resume state getTrackTimestamps() persists, and accumulate durations for EXTINF.
         for(const [ trackId, result ] of trackResults) {
 
@@ -1419,10 +1374,6 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
       nonKeyframeCount: state.nonKeyframeCount,
       segmentsWithoutLeadingKeyframe: state.segmentsWithoutLeadingKeyframe
     }),
-
-    getLastSegmentHasVideo: (): Nullable<boolean> => state.lastSegmentHasVideo,
-
-    getLastSegmentSize: (): number => state.lastSegmentSize,
 
     getSegmentIndex: readSegmentIndex,
 

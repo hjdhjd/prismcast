@@ -69,16 +69,6 @@ describe("createNativeProxy initial state", () => {
     proxy.stop();
   });
 
-  test("returns null from getLastSegmentSize before any segment is stored", () => {
-
-    // Boundary: the lastSegmentSize state initializes to null. Locks the contract so callers (the monitor's tiny-segment detector) can distinguish "no segments
-    // yet" from "zero-byte segment".
-    const proxy = createNativeProxy(makeProxyOptions());
-
-    assert.equal(proxy.getLastSegmentSize(), null);
-    proxy.stop();
-  });
-
   test("returns 0 from getLastSegmentTime before any segment is stored", () => {
 
     // Boundary: lastSegmentTime initializes to 0, the documented "no segments yet" sentinel. Locks the contract so the monitor's staleness detector treats this

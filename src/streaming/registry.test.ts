@@ -6,38 +6,17 @@
  * arithmetic in getStreamMemoryUsage, the capture-activity predicate the browser window's visibility policy reads, the established-stream predicate the impaired
  * browser's relaunch waits on, and the shape of a freshly-minted HLSState.
  */
-import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getLastSegmentHasVideo, getLastSegmentSize, getNextStreamId, getStream,
-  getStreamCount, getStreamMemoryUsage, getTotalSegmentMemory, hasEstablishedStreams, makePendingCaptureIdentity, registerStream,
-  unregisterStream, updateLastAccess } from "./registry.ts";
+import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, getStreamMemoryUsage,
+  getTotalSegmentMemory, hasEstablishedStreams, registerStream, unregisterStream, updateLastAccess } from "./registry.ts";
 import { beforeEach, describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
-import type { CaptureStream } from "../browser/index.ts";
-import { EventEmitter } from "node:events";
-import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
-import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { createCaptureSession } from "./captureSession.ts";
 
 // The bits-per-second the native quality-refresh rows hand the registry and then read back off the entry's identity.
 const REFRESHED_BANDWIDTH = 6000000;
-
-/* entryWithSegmenter builds a registry entry whose capture session exposes the given (partial) segmenter, so the getLastSegment* getters can be exercised through
- * the production read path (the registry's own segmenter reader). The capture stream is an event emitter carrying its destroy members and a recording completion and
- * start skew that never settle, because the session listens for the stream's error and reads both promises. A no-op pipe is supplied because attachSegmenter pipes the
- * segmenter to the session's capture output; the test doubles only implement the one getter under assertion.
- */
-function entryWithSegmenter(segmenter: Record<string, unknown>): StreamRegistryEntry {
-
-  const session = createCaptureSession({ rawCaptureStream: Object.assign(new EventEmitter(), { destroy: (): void => { /* inert */ }, destroyed: false,
-    startSkewMs: Promise.withResolvers<number>().promise, stopped: Promise.withResolvers<undefined>().promise }) as unknown as CaptureStream });
-
-  session.attachSegmenter({ pipe: (): void => { /* inert */ }, ...segmenter } as unknown as FMP4SegmenterResult);
-
-  return makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: session } });
-}
 
 /* clearRegistry removes any entries left behind by previous tests. The registry is module-scoped, so beforeEach in each describe must reset it to keep tests
  * independent. We iterate getAllStreams() and unregister each by id rather than reaching into private state, exercising the public API.
@@ -587,56 +566,5 @@ describe("applyNativeQualityRefresh", () => {
 
     assert.equal(entry.identity, before, "the capture identity is the same object it was");
     assert.equal(entry.identity.captureCodec, null, "and carries none of the refresh");
-  });
-});
-
-describe("getLastSegmentHasVideo", () => {
-
-  test("returns null when no capture session exists on the entry", () => {
-
-    // Boundary: a pending stream entry carries a capture identity whose session is still null. The getter must not crash on that path.
-    const entry = makeRegistryEntry();
-
-    assert.equal(getLastSegmentHasVideo(entry), null);
-  });
-
-  test("returns the value reported by the segmenter when present", () => {
-
-    const entry = entryWithSegmenter({ getLastSegmentHasVideo: (): boolean => true });
-
-    assert.equal(getLastSegmentHasVideo(entry), true);
-  });
-
-  test("forwards a null result from the segmenter", () => {
-
-    // Segmenters return null when the video trackId is unknown - locks the pass-through contract.
-    const entry = entryWithSegmenter({ getLastSegmentHasVideo: (): null => null });
-
-    assert.equal(getLastSegmentHasVideo(entry), null);
-  });
-});
-
-describe("getLastSegmentSize", () => {
-
-  test("returns null when no capture session exists on the entry", () => {
-
-    const entry = makeRegistryEntry();
-
-    assert.equal(getLastSegmentSize(entry), null);
-  });
-
-  test("returns the size reported by the segmenter", () => {
-
-    const entry = entryWithSegmenter({ getLastSegmentSize: (): number => 12345 });
-
-    assert.equal(getLastSegmentSize(entry), 12345);
-  });
-
-  test("returns null when the segmenter returns undefined / nullish (??)", () => {
-
-    // The getter uses ?? null to coerce an absent return into null. This locks the coercion path.
-    const entry = entryWithSegmenter({ getLastSegmentSize: (): undefined => undefined });
-
-    assert.equal(getLastSegmentSize(entry), null);
   });
 });

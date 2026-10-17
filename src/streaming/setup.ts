@@ -1433,13 +1433,12 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
       }
     }
 
-    // Monitor stream info for status updates. The serviceTag enables service-specific monitoring flags (e.g., tinySegmentEvidenceSeconds).
+    // Monitor stream info for status updates.
     const monitorStreamInfo: MonitorStreamInfo = {
 
       channelName: channel?.name ?? null,
       numericStreamId,
       serviceName,
-      serviceTag: getDomainConfig(url)?.serviceTag,
       settings,
       startTime
     };

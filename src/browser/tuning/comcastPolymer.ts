@@ -973,9 +973,6 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
       execute: directStrategy,
       resolveDirectUrl
     },
-    strategyName: config.strategyName,
-    // Seconds of consecutive below-size-threshold ("tiny") segments tolerated before tab-replacement recovery, raised well above the default window because the
-    // Comcast Polymer SPA serves long static commercial placeholder frames; five minutes of them avoids false-positive replacements.
-    tinySegmentEvidenceSeconds: 300
+    strategyName: config.strategyName
   };
 }

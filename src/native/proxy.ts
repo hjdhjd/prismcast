@@ -174,9 +174,6 @@ export interface NativeProxy {
   // staleness threshold.
   hasErrored: () => boolean;
 
-  // Returns the last segment size in bytes, or null if no segments have been fetched.
-  getLastSegmentSize: () => Nullable<number>;
-
   // Returns the timestamp of the last successfully stored segment.
   getLastSegmentTime: () => number;
 
@@ -389,7 +386,6 @@ interface VideoTrackingState {
   initCounter: number;
   lastMediaSequence: number;
   lastUpstreamMapUri: Nullable<string>;
-  lastSegmentSize: Nullable<number>;
   lastSegmentTime: number;
   lastTargetDuration: number;
   metadata: SegmentMetadata;
@@ -1642,7 +1638,6 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
     highWaterSequence: -1,
     initCounter: 0,
     lastMediaSequence: -1,
-    lastSegmentSize: null,
     lastSegmentTime: 0,
     lastTargetDuration: 6,
     lastUpstreamMapUri: null,
@@ -1701,7 +1696,6 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
     afterCommit: ({ byteLength, storedBefore }): void => {
 
-      video.lastSegmentSize = byteLength;
       video.lastSegmentTime = ctx.clock.now();
 
       // Log the first segment fetch latency for timing diagnostics.
@@ -2296,8 +2290,6 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
 
     getConsecutiveErrors: (): number => video.segmentTracker.consecutiveFailures + video.consecutiveManifestFailures +
       audio.segmentTracker.consecutiveFailures + audio.consecutiveManifestFailures,
-
-    getLastSegmentSize: (): Nullable<number> => video.lastSegmentSize,
 
     getLastSegmentTime: (): number => video.lastSegmentTime,
 

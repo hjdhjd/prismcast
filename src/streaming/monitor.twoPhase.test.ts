@@ -8,13 +8,10 @@
  * the stop calls are counted. So every row here counts, and every throttle row carries its own positive control - a later pass, outside the window, that shows the
  * trigger was still satisfied all along and the throttle is what held it.
  *
- * The file also holds the monitor's reading of the stream's settings: its bitrates and segment duration into the undersized-segment floor, which the derivation's
- * own rows cannot reach because they measure the formula, and only a running monitor shows the stream's values are what it is handed; and its tick interval,
- * which only a running monitor's cadence shows.
+ * The file also holds the monitor's reading of the stream's settings: its tick interval, which only a running monitor's cadence shows.
  */
 import type { MonitorDeps, MonitorStreamInfo } from "./monitor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
-import { TINY_SEGMENT_FLOOR_CAP_BYTES_PER_SECOND, deriveTinySegmentThresholdBytes } from "./recovery.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
@@ -48,10 +45,6 @@ const DEFAULT_EVALUATE_TIMEOUT = 15000;
 
 // The short bound a read carries once a timeout streak is open, which is the cadence every strike after the first lapses at.
 const UNRESPONSIVE_PROBE_TIMEOUT = 2000;
-
-// A segment size well above the undersized threshold the monitor watches for, so a drive built to reach the staleness trigger never trips the tiny-segment
-// trigger on its way there.
-const HEALTHY_SEGMENT_BYTES = 1000000;
 
 // The monitor's segment staleness bound, from its own constant. A row about an ended recording must reach its outcome well inside it, which is what tells that
 // trigger from the staleness one on the same frozen segmenter.
@@ -213,25 +206,6 @@ function makeSwappedSession(): CaptureSession {
 }
 
 /**
- * Builds a segmenter double whose segment index advances on every read and whose segments are always undersized and video-free, which is the exact condition the
- * tiny-segment trigger watches for.
- * @returns The segmenter double.
- */
-function makeStarvingSegmenter(): FMP4SegmenterResult {
-
-  let index = 0;
-
-  return {
-
-    getLastSegmentHasVideo: (): boolean => false,
-    getLastSegmentSize: (): number => 16,
-    getSegmentIndex: (): number => ++index,
-    pipe: (): void => { /* Nothing consumes this double. */ },
-    stop: (): void => { /* Nothing to stop. */ }
-  } as unknown as FMP4SegmenterResult;
-}
-
-/**
  * Answers a run of health reads with a progressing, healthy video state. Every outstanding read is answered on each pass rather than one indexed read, so the
  * drive stays correct whichever tick a given read belongs to; a read that is already settled ignores a second answer.
  * @param clock - The clock the row's monitor runs on.
@@ -299,77 +273,6 @@ afterEach(() => {
 });
 
 describe("monitorPlaybackHealth: a failed replacement throttles the next attempt", () => {
-
-  test("a stream whose replacement did not cure it re-attempts once per grace window, not once per tick", async (t) => {
-
-    /* The throttle, read as a count. The drive keeps the trigger satisfied continuously - every tick produces another undersized, video-free segment - so a
-     * monitor with no throttle escalates every two seconds and burns the circuit breaker down in under half a minute on a stream that is still serving its
-     * recording. The row spends most of a grace window and demands the count stay at exactly one; the positive control that follows spends past the window and
-     * demands it become two, which is what proves the trigger was still live the whole time and the window is what held it.
-     */
-    const clock = new TestClock();
-
-    const segmenter = makeStarvingSegmenter();
-    const session = { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false, segmenter,
-      [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
-
-    entry = { ...makeEntry(9301), identity: { ...makePendingCaptureIdentity(), captureSession: session } };
-    registerStream(entry);
-
-    const messages = captureLogs(t);
-    const fake = makeFakePage({ clock });
-
-    let replacements = 0;
-
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tiny-grace-1", streamInfo(9301, clock), {
-
-      onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
-      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
-
-        replacements++;
-
-        return null;
-      }
-    }, makeDivergentDeps(clock));
-
-    // Drive one tick at a time until the undersized-segment count crosses its threshold, so the window opens at an instant this row knows.
-    const episodes = (): number => countMessages(messages, "Detected");
-
-    for(let tick = 0; (tick < 60) && (episodes() === 0); tick++) {
-
-      // Sequential by definition: the trigger's own state advances one tick at a time.
-      // eslint-disable-next-line no-await-in-loop
-      await driveHealthyTicks(clock, fake, 1);
-    }
-
-    assert.equal(episodes(), 1, "the trigger fired, once");
-    assert.ok(replacements > 0, "and reached the replacement handler");
-
-    const openedAt = clock.now();
-
-    // Most of the window, with the trigger continuously satisfied: every tick still produces another undersized, video-free segment.
-    while((clock.now() - openedAt) < (RECOVERY_GRACE_MS - (MONITOR_INTERVAL * 2))) {
-
-      // eslint-disable-next-line no-await-in-loop
-      await driveHealthyTicks(clock, fake, 1);
-    }
-
-    assert.equal(episodes(), 1, "still exactly one escalation inside the window");
-
-    const attemptsInsideWindow = replacements;
-
-    /* Past the window, where the still-satisfied trigger is free again. This is the control: without it, a row asserting "exactly one" would pass just as well
-     * against a monitor that had stopped detecting anything at all, which is the failure mode a throttle is one edit away from becoming.
-     */
-    for(let tick = 0; (tick < 60) && (episodes() === 1); tick++) {
-
-      // eslint-disable-next-line no-await-in-loop
-      await driveHealthyTicks(clock, fake, 1);
-    }
-
-    assert.equal(episodes(), 2, "the window closing releases exactly one more escalation");
-    assert.ok(replacements > attemptsInsideWindow, "which reached the handler again");
-  });
 
   test("a hung tab is re-attempted once per grace window as well", async (t) => {
 
@@ -513,16 +416,14 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
   const ENDED_LINE = "The tab's recording ended while the stream still held it";
 
   /**
-   * Builds a segmenter double that reports one healthy, video-bearing segment and then never advances again, which is the exact condition the staleness trigger
-   * watches for: an index that has moved at least once, so the stream is past startup, and has not moved since.
+   * Builds a segmenter double that reports one segment and then never advances again, which is the exact condition the staleness trigger watches for: an index
+   * that has moved at least once, so the stream is past startup, and has not moved since.
    * @returns The segmenter double.
    */
   function makeStalledSegmenter(): FMP4SegmenterResult {
 
     return {
 
-      getLastSegmentHasVideo: (): boolean => true,
-      getLastSegmentSize: (): number => HEALTHY_SEGMENT_BYTES,
       getSegmentIndex: (): number => 1,
       pipe: (): void => { /* Nothing consumes this double. */ },
       stop: (): void => { /* Nothing to stop. */ }
@@ -572,63 +473,14 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     registerStream(entry);
   }
 
-  test("the tiny-segment trigger terminates the stream on the tick it fires", async (t) => {
+  test("the staleness trigger terminates the stream on the tick it fires", async (t) => {
 
     /* The arm read as counts on one tick. A capture that died on a browser which can start no replacement has nothing left that would revive it: every rung of
      * the in-page ladder spends an attempt and part of the breaker's window on a stream it cannot save, and holds the relaunch that would cure the browser behind
-     * a stream still sitting in the registry. So the row demands the termination land on the trigger's first firing - one error line, the breaker reached once,
-     * no replacement attempted, and no ladder announcement at all. The throttle describe's tiny-segment row is the control: the same double and the same drive on
-     * an unmarked browser reach the replacement handler instead.
-     */
-    const clock = new TestClock();
-
-    registerCapturing(9320, makeStarvingSegmenter());
-
-    const messages = captureLogs(t);
-    const fake = makeFakePage({ clock });
-
-    let replacements = 0;
-    let breaks = 0;
-
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tiny-marked-1", streamInfo(9320, clock), {
-
-      onCircuitBreak: (): void => { breaks++; },
-      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
-
-        replacements++;
-
-        return null;
-      }
-    }, makeMarkedDeps(clock));
-
-    // Drive one tick at a time until the stream terminates, so nothing but the trigger's own firing decides which tick the assertions read.
-    const terminations = (): number => countMessages(messages, TERMINATION_LINE);
-
-    for(let tick = 0; (tick < 80) && (terminations() === 0); tick++) {
-
-      // Sequential by definition: the trigger's own state advances one tick at a time.
-      // eslint-disable-next-line no-await-in-loop
-      await driveHealthyTicks(clock, fake, 1);
-    }
-
-    assert.equal(terminations(), 1, "the unrecoverable stream was terminated, once");
-    assert.equal(countMessages(messages, "Detected"), 1, "on the trigger's first firing rather than a later one");
-    assert.equal(breaks, 1, "through the breaker, exactly once");
-    assert.equal(replacements, 0, "with no replacement attempted, because none could start");
-    assert.equal(countMessages(messages, "Playback"), 0, "and with no rung of the in-page ladder announced");
-
-    const evaluationsAtTermination = fake.evaluations.length;
-
-    // The positive control on the termination itself: a monitor that logged and broke without stopping would keep reading the page on every later tick.
-    await driveHealthyTicks(clock, fake, 5);
-
-    assert.equal(fake.evaluations.length, evaluationsAtTermination, "and the monitor stopped, so no later tick read the page");
-  });
-
-  test("the staleness trigger terminates the stream on the tick it fires", async (t) => {
-
-    /* The same judgment reached through the other trigger. A frozen segment index leaves the video element looking perfectly healthy - the playhead advances and
-     * nothing errors - so this is the case where only the segment facts say the capture is gone, and the decision site has to be the same one either way.
+     * a stream still sitting in the registry. A frozen segment index leaves the video element looking perfectly healthy - the playhead advances and nothing
+     * errors - so only the segment facts say the capture is gone. The row demands the termination land on the trigger's first firing - one error line, the
+     * breaker reached once, no replacement attempted, and no ladder announcement at all. The row below is the control: the same double and the same drive on an
+     * unmarked browser reach the replacement handler instead.
      */
     const clock = new TestClock();
 
@@ -651,6 +503,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       }
     }, makeMarkedDeps(clock));
 
+    // Drive one tick at a time until the stream terminates, so nothing but the trigger's own firing decides which tick the assertions read.
     const terminations = (): number => countMessages(messages, TERMINATION_LINE);
 
     for(let tick = 0; (tick < 80) && (terminations() === 0); tick++) {
@@ -668,6 +521,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     const evaluationsAtTermination = fake.evaluations.length;
 
+    // The positive control on the termination itself: a monitor that logged and broke without stopping would keep reading the page on every later tick.
     await driveHealthyTicks(clock, fake, 5);
 
     assert.equal(fake.evaluations.length, evaluationsAtTermination, "and the monitor stopped, so no later tick read the page");
@@ -978,14 +832,14 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
      *
      * The row calibrates rather than encoding the trigger's count. A control monitor built from the same double and driven the same way records which tick the
      * trigger fires on; the subject then stops one tick short and parks that tick at its health read. Encoding the number here would make the row a hostage of
-     * the undersized-segment threshold rather than a statement about the stop check.
+     * the staleness timeout rather than a statement about the stop check.
      */
     const clock = new TestClock();
 
     const messages = captureLogs(t);
 
     // The control, run only to learn which tick the trigger fires on. Same double, same deps, same one-tick-at-a-time drive as the rows above.
-    registerCapturing(9323, makeStarvingSegmenter());
+    registerCapturing(9323, makeStalledSegmenter());
 
     const controlEntryId = entry.id;
     const controlPage = makeFakePage({ clock });
@@ -1013,7 +867,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     assert.equal(terminations(), 1, "the control reached the termination, so the count it recorded is the trigger's own");
 
     // The subject: the same drive stopped one tick short, so the trigger fires on a tick whose health read is still outstanding when the monitor is disposed.
-    registerCapturing(9324, makeStarvingSegmenter());
+    registerCapturing(9324, makeStalledSegmenter());
 
     const fake = makeFakePage({ clock });
 
@@ -1061,140 +915,10 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     const subjectMessages = messages.slice(sliceStart);
 
-    assert.equal(countMessages(subjectMessages, "Detected"), 1, "the resumption ran the segment check, so the tick did reach the decision site");
+    assert.equal(countMessages(subjectMessages, "No new segments produced"), 1, "the resumption ran the segment check, so the tick did reach the decision site");
     assert.equal(countMessages(subjectMessages, TERMINATION_LINE), 0, "and terminated nothing, because the stream it would terminate has already ended");
     assert.equal(breaks, 0, "so the breaker was never reached");
     assert.equal(replacements, 0, "and no replacement was attempted");
-  });
-});
-
-describe("monitorPlaybackHealth: the undersized-segment floor follows the stream's settings", () => {
-
-  /**
-   * Starts a monitor over a capture whose every segment carries video at the supplied size, drives a few healthy ticks, stops the monitor, and reports what it
-   * made of those segments. A row states the stream's bitrates and duration through the settings it passes, which the monitor reads its floor's inputs from at its start.
-   * The segment must sit under the cap's floor at the stream's duration, so that only a floor following the stream's rates can clear it.
-   * @param options - The size every segment reports, the stream's settings, the id the monitor and registry agree on, and the row's test context, which restores
-   *                  its mocks at row end.
-   * @returns How many segment sizes the monitor read, and how many segments it counted undersized.
-   */
-  async function judgeSteadySegments(options: { segmentBytes: number; settings: StreamSettings; streamId: number; t: TestContext }):
-  Promise<{ sizeReads: number; undersized: number }> {
-
-    assert.ok(options.segmentBytes < (TINY_SEGMENT_FLOOR_CAP_BYTES_PER_SECOND * options.settings.segmentDuration),
-      "the segment sits under the cap's floor at the stream's duration, so only the stream's rates can clear it");
-
-    const clock = new TestClock();
-
-    let index = 0;
-    let sizeReads = 0;
-
-    const segmenter = {
-
-      getLastSegmentHasVideo: (): boolean => true,
-      getLastSegmentSize: (): number => {
-
-        sizeReads++;
-
-        return options.segmentBytes;
-      },
-      getSegmentIndex: (): number => ++index,
-      pipe: (): void => { /* Nothing consumes this double. */ },
-      stop: (): void => { /* Nothing to stop. */ }
-    } as unknown as FMP4SegmenterResult;
-
-    const session = { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false, segmenter,
-      [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
-
-    entry = { ...makeEntry(options.streamId), identity: { ...makePendingCaptureIdentity(), captureSession: session } };
-    registerStream(entry);
-
-    const breadcrumbs: string[] = [];
-
-    options.t.mock.method(LOG, "debug", (_category: string, message: string) => { breadcrumbs.push(message); });
-
-    const fake = makeFakePage({ clock });
-
-    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "floor-rate-" + String(options.streamId),
-      streamInfo(options.streamId, clock, options.settings), {
-
-        onCircuitBreak: (): void => { /* The breaker is not what these rows read. */ },
-        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
-      }, makeDivergentDeps(clock));
-
-    // A few healthy ticks, each producing another segment of the same size.
-    await driveHealthyTicks(clock, fake, 5);
-
-    const judged = { sizeReads, undersized: countMessages(breadcrumbs, "Below-threshold segment") };
-
-    /* The last tick is parked at its fullscreen verification, a read issued after the drive's final pass answered the tick's health read, and a read left
-     * outstanding keeps its evaluate bound armed on the system clock after the row returns. Stopping the monitor and answering that read lets the tick finish
-     * inside the row.
-     */
-    handle.dispose();
-
-    for(const pending of fake.evaluations) {
-
-      pending.resolve(true);
-    }
-
-    await settle();
-
-    return judged;
-  }
-
-  test("a 300000-byte segment at a 1000000 bit-per-second video rate is not counted undersized", async (t) => {
-
-    /* The floor read through a running monitor rather than through the derivation, because the stream's bitrates reach the floor only when the monitor reads
-     * them at its start and passes them on. The segment sits under the cap's floor at the stream's duration and well above half the stream's shaped rate, so
-     * only a floor that follows the stream's rates clears it...a floor held at its cap would count every such segment undersized and replace a healthy
-     * low-bitrate capture once per evidence window. The size reads are the control: they show the monitor measured the segments it was fed, so the absence of an
-     * undersized judgment is a verdict rather than a check that never ran.
-     */
-    const judged = await judgeSteadySegments({ segmentBytes: 300000, settings: makeStreamSettings({ videoBitsPerSecond: 1000000 }), streamId: 9330, t });
-
-    assert.ok(judged.sizeReads > 0, "the monitor measured the segments it was fed");
-    assert.equal(judged.undersized, 0, "and counted none of them undersized");
-  });
-
-  test("a 140000-byte segment at a 1000000 video and 32000 audio bit-per-second rate is not counted undersized", async (t) => {
-
-    /* The audio half of the same wiring. The video rate is shaped as in the row above, so the audio rate is what separates this floor from one read at the
-     * default audio rate: at the stream's duration the segment sits above half the stream's shaped rate and below half of the same video rate beside the default
-     * audio rate, so a monitor that passed the default audio rate in place of the stream's would count every such segment undersized.
-     */
-    const settings = makeStreamSettings({ audioBitsPerSecond: 32000, videoBitsPerSecond: 1000000 });
-    const judged = await judgeSteadySegments({ segmentBytes: 140000, settings, streamId: 9331, t });
-
-    assert.ok(judged.sizeReads > 0, "the monitor measured the segments it was fed");
-    assert.equal(judged.undersized, 0, "and counted none of them undersized");
-  });
-
-  test("a 700000-byte segment is counted undersized at a 4-second stream duration that clears it at the default duration", async (t) => {
-
-    /* The duration half of the same wiring. At the default bitrates the floor sits at its cap, so the segment clears it at the default duration and falls under
-     * it at the stream's 4 seconds; a monitor that scaled its floor by the default duration, by the running configuration's, or by its own tick interval in
-     * seconds would count none of these segments undersized. The running configuration is assigned a duration apart from the stream's as the negative control.
-     */
-    const settings = makeStreamSettings({ segmentDuration: 4 });
-    const defaults = makeStreamSettings();
-    const configuredDuration = CONFIG.hls.segmentDuration;
-
-    assert.ok(700000 >= deriveTinySegmentThresholdBytes({ audioBitsPerSecond: defaults.audioBitsPerSecond, segmentDurationSeconds: defaults.segmentDuration,
-      videoBitsPerSecond: defaults.videoBitsPerSecond }), "precondition: the segment clears the floor at the default duration");
-
-    CONFIG.hls.segmentDuration = 1;
-
-    try {
-
-      const judged = await judgeSteadySegments({ segmentBytes: 700000, settings, streamId: 9332, t });
-
-      assert.ok(judged.sizeReads > 0, "the monitor measured the segments it was fed");
-      assert.ok(judged.undersized > 0, "and counted them undersized against the floor at the stream's duration");
-    } finally {
-
-      CONFIG.hls.segmentDuration = configuredDuration;
-    }
   });
 });
 

@@ -214,13 +214,6 @@ export interface ProviderModule {
   // to the correct provider module - if this drifts from the profile, the dispatcher will not find the provider and channels will fall through to generic handling.
   strategyName: ChannelSelectionStrategy;
 
-  // The window, in seconds, of consecutive tiny segments (below the size floor) tolerated before triggering tab replacement recovery. Defaults to the recovery
-  // module's window (TINY_SEGMENT_EVIDENCE_SECONDS) when undefined, and the monitor counts it in whole segments of the stream's segment duration. Providers whose
-  // normal operation includes extended periods of static or low-motion content (e.g., Comcast Polymer SPA commercial placeholder images) set a longer window to
-  // avoid false positive tab replacements while still detecting genuinely frozen video. Dead capture pipelines (segments with no video trafs, hasVideo=false)
-  // always use the default window regardless of this setting, ensuring fast detection of audio-only failures.
-  tinySegmentEvidenceSeconds?: number;
-
   // Optional validator called after a successful precache to determine whether the results prove the provider is authenticated. When defined, precaching calls
   // this with the discovered channels and only marks the provider as authenticated if it returns true. When omitted, any non-empty precache result proves auth.
   // Used by providers like Sling that return a guide lineup even without authentication - free-tier channels appear regardless of login state, so a non-empty

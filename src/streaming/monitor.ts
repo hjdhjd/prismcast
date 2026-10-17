@@ -9,13 +9,13 @@ import { EvaluateTimeoutError, LOG, capitalize, formatError, formatResolution, g
 import type { Frame, Page } from "puppeteer-core";
 import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile, VideoState } from "../types/index.ts";
-import { RECOVERY_METHODS, TINY_SEGMENT_EVIDENCE_SECONDS, checkCircuitBreaker, classifyNativeSegmentHealth, computeNextRecoveryLevel, createRecoveryMetrics,
-  deriveStreamHealth, deriveTinySegmentCountTrigger, deriveTinySegmentThresholdBytes, describeResolutionOutcome, formatIssueType, formatRecoveryDuration,
-  getIssueCategory, getIssueDescription, getRecoveryMethod, isResolutionDegraded, nextNativeIssueRecord, observeDeliveredSize, recordRecoveryAttempt,
-  recordRecoverySuccess, resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
+import { RECOVERY_METHODS, checkCircuitBreaker, classifyNativeSegmentHealth, computeNextRecoveryLevel, createRecoveryMetrics, deriveStreamHealth,
+  describeResolutionOutcome, formatIssueType, formatRecoveryDuration, getIssueCategory, getIssueDescription, getRecoveryMethod, isResolutionDegraded,
+  nextNativeIssueRecord, observeDeliveredSize, recordRecoveryAttempt, recordRecoverySuccess, resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery,
+  updateResolutionPeak } from "./recovery.ts";
 import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
-import { applyNativeQualityRefresh, getCaptureSurface, getLastSegmentHasVideo, getLastSegmentSize, getStream, getStreamMemoryUsage, getStreamSegmenter,
-  isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
+import { applyNativeQualityRefresh, getCaptureSurface, getStream, getStreamMemoryUsage, getStreamSegmenter, isCaptureIdentity, isHardwareAccelerated,
+  makePendingCaptureIdentity } from "./registry.ts";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, tuneToChannel,
   validateVideoElement, verifyFullscreen } from "../browser/video.ts";
 import { getCaptureImpairment, reaffirmCaptureSurface, syncWindowVisibility } from "../browser/index.ts";
@@ -27,7 +27,6 @@ import { clearProbeCache } from "../native/probe.ts";
 import { emitStreamHealthChanged } from "./statusEmitter.ts";
 import { getChannelLogo } from "../config/userChannels.ts";
 import { getClientSummary } from "./clients.ts";
-import { getProviderBySlug } from "../browser/channelSelection.ts";
 import { getShowName } from "./showInfo.ts";
 import { isCaptureHardwareAccelerated } from "./codec.ts";
 import { refreshNativeManifest } from "../native/index.ts";
@@ -91,10 +90,7 @@ export interface MonitorStreamInfo {
   numericStreamId: number;
   serviceName: string;
 
-  // Service filter tag from the domain config (e.g., "xfinity", "hulu"). Used to look up the ProviderModule for service-specific monitoring flags.
-  serviceTag?: string;
-
-  // The stream's settings. The monitor's tick interval and its undersized-segment floor read them, so the monitor judges the stream by the values it started with.
+  // The stream's settings. The monitor's tick interval reads them, so the monitor judges the stream by the values it started with.
   settings: StreamSettings;
 
   startTime: number;
@@ -155,17 +151,15 @@ interface ResolutionState {
 }
 
 /**
- * Segment production tracking state. Monitors both post-recovery segment verification and continuous segment size health.
+ * Segment production tracking state. Monitors post-recovery segment verification and continuous segment staleness.
  */
 interface SegmentState {
 
-  consecutiveTinySegments: number;
   lastCheckedIndex: number;
   lastSegmentAdvanceTime: number;
   preRecoveryIndex: Nullable<number>;
   productionStalled: boolean;
   waitStartTime: Nullable<number>;
-  wasInTinyState: boolean;
 }
 
 /* MonitorDeps is the cross-module collaborator set the monitor reaches other layers through: the capture-impairment read the recovery ladder consults before
@@ -359,27 +353,6 @@ export function monitorPlaybackHealth(
   // dead and we escalate directly to tab replacement. This catches the case where recovery reports success but the capture's encoders have silently died.
   const SEGMENT_STALL_TIMEOUT = 10000;
 
-  /* Tiny segment detection. A dead capture pipeline keeps emitting segments while the video element looks healthy - a few bytes each when capture has died
-   * outright, audio alone when only video has - so each new segment is measured against a floor stated as a rate and scaled to the stream's segment duration.
-   * The rate derives from the stream's video and audio bitrates, and the recovery module's floor constants state what that floor guarantees. A tab replacement
-   * is earned by TINY_SEGMENT_EVIDENCE_SECONDS of consecutive undersized segments, counted in whole segments of the stream's duration. The duration and the
-   * bitrates are the stream's own settings, which hold for its whole life, so a run of undersized segments is judged against the floor and the trigger the
-   * stream started with.
-   */
-  const { audioBitsPerSecond, segmentDuration: segmentDurationSeconds, videoBitsPerSecond } = streamInfo.settings;
-  const tinySegmentByteThreshold = deriveTinySegmentThresholdBytes({ audioBitsPerSecond, segmentDurationSeconds, videoBitsPerSecond });
-  const tinySegmentCountTrigger = deriveTinySegmentCountTrigger({ evidenceSeconds: TINY_SEGMENT_EVIDENCE_SECONDS, segmentDurationSeconds });
-
-  // Resolve the service-specific evidence window once at monitor startup. Services with extended static content (e.g., Xfinity commercial placeholders) state a
-  // longer window to tolerate small segments without false positive tab replacements. Dead capture pipelines (undersized segments with no video track) always
-  // use the default window regardless of this setting.
-  const providerModule = streamInfo.serviceTag ? getProviderBySlug(streamInfo.serviceTag) : undefined;
-  const providerTinySegmentCountTrigger = deriveTinySegmentCountTrigger({
-
-    evidenceSeconds: providerModule?.tinySegmentEvidenceSeconds ?? TINY_SEGMENT_EVIDENCE_SECONDS,
-    segmentDurationSeconds
-  });
-
   // Segment staleness timeout. When no new segments have been produced for this duration, the capture pipeline is considered dead even though the video element may
   // appear healthy. This catches the case where the capture's encoders silently stop emitting data without raising an error - the input stream stays "open" but no
   // data events fire. A fragment arrives once per keyframe interval, which is the segment duration, so the 20-second threshold is twice the longest interval the
@@ -446,18 +419,16 @@ export function monitorPlaybackHealth(
   // The reason a replacement cannot proceed, put into words in one place so every message that has to explain a decline says the same thing.
   const tabReplacementUnavailableReason = (): string => (onTabReplacement ? "the browser can no longer start captures" : "no tab replacement handler");
 
-  // Segment production state. Tracks both post-recovery segment verification and continuous segment size monitoring. After L2/L3 recovery, we verify segments are
-  // actually being produced. Independently, we monitor segment sizes on every tick to detect spontaneous capture pipeline death (dead pipelines produce tiny segments
-  // while the video element appears healthy).
+  // Segment production state. Tracks post-recovery segment verification and continuous segment staleness monitoring. After L2/L3 recovery, we verify segments are
+  // actually being produced. Independently, we watch the segment index on every tick to detect spontaneous capture pipeline death (a dead pipeline stops
+  // producing segments while the video element appears healthy).
   const segmentState: SegmentState = {
 
-    consecutiveTinySegments: 0,
     lastCheckedIndex: 0,
     lastSegmentAdvanceTime: deps.clock.now(),
     preRecoveryIndex: null,
     productionStalled: false,
-    waitStartTime: null,
-    wasInTinyState: false
+    waitStartTime: null
   };
 
   // Native stream health state. Only used when the stream is in native mode. Tracks segment delivery health to detect stalled streams where the service's manifest
@@ -1057,15 +1028,13 @@ export function monitorPlaybackHealth(
 
   /**
    * Resets all segment monitoring state variables. Called after successful recovery or sustained healthy playback to clear tracking for both post-recovery index
-   * monitoring and continuous size monitoring.
+   * monitoring and continuous staleness monitoring.
    */
   function resetSegmentMonitoringState(): void {
 
     segmentState.preRecoveryIndex = null;
     segmentState.waitStartTime = null;
     segmentState.productionStalled = false;
-    segmentState.consecutiveTinySegments = 0;
-    segmentState.wasInTinyState = false;
     segmentState.lastCheckedIndex = getStreamSegmenter(getStream(streamInfo.numericStreamId))?.getSegmentIndex() ?? 0;
     segmentState.lastSegmentAdvanceTime = deps.clock.now();
   }
@@ -1148,7 +1117,7 @@ export function monitorPlaybackHealth(
 
   /**
    * Reports whether the monitor is inside the post-recovery grace window. One state, read here by every consumer that has to honour it: the tick computes the
-   * value it threads into the health checks from this, which the tiny-segment and staleness gates read, and the triggers that sit outside that thread - the
+   * value it threads into the health checks from this, which the staleness gate reads, and the triggers that sit outside that thread - the
    * unresponsive-tab gate, the native fallback triggers through deferFallbackInsideGrace, and the replacement primitive's own entry gate - call it directly. A
    * second way of asking the same question is how a trigger ends up escalating inside a window every other trigger is respecting.
    * @returns True while the grace window from the last recovery action is still open.
@@ -1319,8 +1288,9 @@ export function monitorPlaybackHealth(
   }
 
   /**
-   * Executes tab replacement recovery with full error handling. This unified helper handles all tab replacement triggers (tiny segments, stalled capture, unresponsive
-   * tab, resolution degradation, native fallback) consistently, including metrics recording, success/failure logging, circuit breaker checks, and state resets.
+   * Executes tab replacement recovery with full error handling. This unified helper handles all tab replacement triggers (segment staleness, stalled capture,
+   * unresponsive tab, resolution degradation, native fallback) consistently, including metrics recording, success/failure logging, circuit breaker checks, and state
+   * resets.
    *
    * The handler builds the replacement capture before disposing anything: it creates a fresh page, acquires its capture, and tunes it while the existing pipeline
    * keeps producing, and only then swaps in one synchronous frame. So a failed attempt costs the stream nothing - the old capture is still running and still
@@ -1687,9 +1657,9 @@ export function monitorPlaybackHealth(
    * 1. Post-recovery verification: After L2/L3 recovery completes and the grace period ends, verifies that segments are actually being produced. This catches the case
    *    where recovery reports success but the capture's encoders have silently died.
    *
-   * 2. Continuous size monitoring: Watches segment sizes on every tick to detect spontaneous capture pipeline death. Dead pipelines produce tiny segments (18 bytes
-   *    observed) while the video element appears healthy. Also detects segment staleness when no new segments have been produced for SEGMENT_STALENESS_TIMEOUT,
-   *    and a recording that ended while the stream still held it.
+   * 2. Continuous staleness monitoring: Watches the segment index on every tick to detect spontaneous capture pipeline death, which stops segment production while
+   *    the video element appears healthy. Fires when no new segments have been produced for SEGMENT_STALENESS_TIMEOUT, and on a recording that ended while the
+   *    stream still held it.
    *
    * @param now - Current timestamp for timing calculations.
    * @param withinRecoveryGrace - Whether the monitor is within the post-recovery grace period.
@@ -1722,73 +1692,19 @@ export function monitorPlaybackHealth(
       }
     }
 
-    // Continuous segment size monitoring. Runs on every healthy interval to detect spontaneous capture pipeline death.
-    const sizeCheckEntry = getStream(streamInfo.numericStreamId);
-    const currentSegmentIndex = getStreamSegmenter(sizeCheckEntry)?.getSegmentIndex() ?? 0;
+    // Continuous segment staleness monitoring. Runs on every healthy interval to detect spontaneous capture pipeline death.
+    const streamEntry = getStream(streamInfo.numericStreamId);
+    const currentSegmentIndex = getStreamSegmenter(streamEntry)?.getSegmentIndex() ?? 0;
 
     // Whether the tab's recording ended while the stream still held it, read from the same capture session the segmenter is read through.
-    const recordingEnded = (sizeCheckEntry !== undefined) && isCaptureIdentity(sizeCheckEntry) && (sizeCheckEntry.identity.captureSession?.ended === true);
+    const recordingEnded = (streamEntry !== undefined) && isCaptureIdentity(streamEntry) && (streamEntry.identity.captureSession?.ended === true);
 
-    if((currentSegmentIndex > segmentState.lastCheckedIndex) && sizeCheckEntry) {
+    if((currentSegmentIndex > segmentState.lastCheckedIndex) && streamEntry) {
 
-      // A new segment was produced. Update the staleness tracker and check its size.
+      // A new segment was produced, so the staleness tracker restarts from it.
       segmentState.lastSegmentAdvanceTime = now;
-
-      const segmentSize = getLastSegmentSize(sizeCheckEntry) ?? 0;
-
-      if(segmentSize < tinySegmentByteThreshold) {
-
-        segmentState.consecutiveTinySegments++;
-        segmentState.wasInTinyState = true;
-
-        // Check track composition to determine the effective threshold. Dead capture pipelines produce audio-only segments (hasVideo=false) and always use the
-        // default count for fast detection. Segments with video trafs present use the service-specific threshold, which may be higher for services with extended
-        // static content (e.g., Xfinity commercial placeholders lasting several minutes).
-        const hasVideo = getLastSegmentHasVideo(sizeCheckEntry);
-        const effectiveThreshold = (hasVideo === false) ? tinySegmentCountTrigger : providerTinySegmentCountTrigger;
-
-        LOG.debug("recovery:tracks", "Below-threshold segment: %d bytes, hasVideo=%s, consecutive=%d, threshold=%d.",
-          segmentSize, String(hasVideo), segmentState.consecutiveTinySegments, effectiveThreshold);
-
-        /* Act on sustained undersized segments, but not inside the post-recovery grace window. The grace term is what keeps a stream that a replacement did not
-         * cure from re-escalating on every tick: a fresh capture needs its window to start producing real segments, and a stream still emitting tiny ones
-         * when the window closes will satisfy this again immediately. Suppressing the whole branch - the warning and the circuit-breaker fallback alongside the
-         * replacement - is deliberate, and mirrors what the staleness branch below has always done with its own grace term. The counter keeps advancing
-         * meanwhile, so the evidence is not lost, only the reaction is deferred.
-         */
-        if((segmentState.consecutiveTinySegments >= effectiveThreshold) && !withinRecoveryGrace) {
-
-          LOG.warn("Detected %d consecutive undersized segments (%dKB) - capture pipeline may have stalled.",
-            segmentState.consecutiveTinySegments, Math.round(segmentSize / 1024));
-
-          // Replace the tab when a replacement can start, and otherwise raise the stalled-production flag. The recovery action reads that flag on this same tick
-          // and terminates the stream, because no replacement can be started and the in-page ladder cannot revive a dead capture.
-          if(canReplaceTab() && !recoveryState.inProgress) {
-
-            await executeTabReplacement("tiny segments");
-
-            return true;
-          } else if(!canReplaceTab()) {
-
-            segmentState.productionStalled = true;
-          }
-        }
-      } else {
-
-        // Valid segment size. Check for spontaneous recovery from tiny segment state.
-        if(segmentState.wasInTinyState) {
-
-          const hasVideo = getLastSegmentHasVideo(sizeCheckEntry);
-
-          LOG.debug("recovery:segments", "Segment production self-healed (%d bytes, hasVideo=%s).", segmentSize, String(hasVideo));
-        }
-
-        segmentState.consecutiveTinySegments = 0;
-        segmentState.wasInTinyState = false;
-      }
-
       segmentState.lastCheckedIndex = currentSegmentIndex;
-    } else if(sizeCheckEntry && !withinRecoveryGrace && (recordingEnded || ((segmentState.lastCheckedIndex > 0) &&
+    } else if(streamEntry && !withinRecoveryGrace && (recordingEnded || ((segmentState.lastCheckedIndex > 0) &&
       ((now - segmentState.lastSegmentAdvanceTime) > SEGMENT_STALENESS_TIMEOUT)))) {
 
       /* Segment staleness detection. The segment index has not advanced for longer than SEGMENT_STALENESS_TIMEOUT. This catches the case where the
@@ -1796,13 +1712,18 @@ export function monitorPlaybackHealth(
        * receives nothing, produces no new segments, and the playlist freezes at the last known sequence number. The video element on the page continues
        * playing normally (currentTime advances, no errors), so all video health checks pass. Without this check, the stale playlist persists indefinitely.
        *
+       * A capture whose video stops reaches this branch the same way, whether or not its audio continues. The capture muxer (createSampleMuxer in
+       * capture/mux/muxer.ts) emits a fragment only when a video key closes a group of pictures or the recording ends, and every fragment carries video, so a
+       * capture whose video stops emits no further fragment, the segmenter cuts no further segment, and the index freezes. A quiet picture keeps its keys and its
+       * segments coming however few bytes they hold, which is why a segment's size is no stall signal and the index alone is read.
+       *
        * The same branch answers a recording that ended under the stream, without waiting out the timeout: its capture session reads ended once the raw stream's
        * end arrived while the session stood, which is the recording's socket closing, and nothing will feed the segmenter again. It skips the startup guard for
        * the same reason, since a recording that ended before its first segment is just as dead. A browser crash can end every stream's recording before the
        * disconnect handler runs, but this branch sits behind the tick's read of the page, which a crashed browser cannot answer, and the disconnect handler stops
        * the monitor, so the branch does not fire on a crash.
        *
-       * The sizeCheckEntry guard prevents firing on a stream that was terminated mid-tick. The segmentState.lastCheckedIndex > 0 guard ensures we don't trigger
+       * The streamEntry guard prevents firing on a stream that was terminated mid-tick. The segmentState.lastCheckedIndex > 0 guard ensures we don't trigger
        * during stream startup before the first segment has been produced. The recovery grace guard prevents false triggering during legitimate pauses (e.g.,
        * after tab replacement while the new capture pipeline is initializing).
        */
@@ -1814,6 +1735,8 @@ export function monitorPlaybackHealth(
         LOG.warn("No new segments produced for %ss - capture pipeline may have stalled.", SEGMENT_STALENESS_TIMEOUT / 1000);
       }
 
+      // Replace the tab when a replacement can start, and otherwise raise the stalled-production flag. The recovery action reads that flag on this same tick and
+      // terminates the stream, because no replacement can be started and the in-page ladder cannot revive a dead capture.
       if(canReplaceTab() && !recoveryState.inProgress) {
 
         await executeTabReplacement("segment staleness");
@@ -2584,7 +2507,7 @@ export function monitorPlaybackHealth(
         // Check if we're within the recovery grace period (recently performed a recovery action and waiting for it to take effect).
         const withinRecoveryGrace = isWithinRecoveryGrace();
 
-        // Segment production monitoring: post-recovery verification and continuous size/staleness checks.
+        // Segment production monitoring: post-recovery verification and continuous staleness checks.
         if(await monitorSegmentHealth(now, withinRecoveryGrace)) {
 
           return;

@@ -47,8 +47,6 @@ function makeSegmenter(): { calls: string[]; segmenter: FMP4SegmenterResult } {
       nonKeyframeCount: 0,
       segmentsWithoutLeadingKeyframe: 0
     }),
-    getLastSegmentHasVideo: () => null,
-    getLastSegmentSize: () => 0,
     getSegmentIndex: () => 0,
     getSessionStats: () => ({
 

@@ -633,25 +633,3 @@ export function getStreamSegmenter(entry: StreamRegistryEntry | undefined): Null
 
   return entry.identity.captureSession?.segmenter ?? null;
 }
-
-/**
- * Returns whether the last segment contained video traf boxes. Used by the monitor to distinguish dead capture pipelines (audio-only, no video trafs) from legitimate
- * small segments produced by static content (video trafs present but low-bitrate). Returns null if the segmenter does not exist or the video trackId is unknown.
- * @param entry - The stream registry entry to query.
- * @returns True if video trafs were present, false if absent, null if unknown.
- */
-export function getLastSegmentHasVideo(entry: StreamRegistryEntry): Nullable<boolean> {
-
-  return getStreamSegmenter(entry)?.getLastSegmentHasVideo() ?? null;
-}
-
-/**
- * Gets the size in bytes of the last segment stored for a stream. Used by the monitor to detect dead capture pipelines that produce empty segments (18 bytes observed)
- * while the video element appears healthy.
- * @param entry - The stream registry entry to query.
- * @returns Segment size in bytes, or null if no segmenter exists.
- */
-export function getLastSegmentSize(entry: StreamRegistryEntry): Nullable<number> {
-
-  return getStreamSegmenter(entry)?.getLastSegmentSize() ?? null;
-}
