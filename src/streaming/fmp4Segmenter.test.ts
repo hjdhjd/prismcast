@@ -8,10 +8,10 @@
  * monotonic #EXT-X-DISCONTINUITY-SEQUENCE across the prune boundary - the tests assert both properties at once. Real Chrome-capture fMP4 remains an e2e concern
  * only for codec/timescale fidelity.
  */
-import type { KeyframeStats, SessionStats } from "./fmp4Segmenter.ts";
+import type { FMP4SegmenterResult, KeyframeStats, SessionStats } from "./fmp4Segmenter.ts";
+import { SYNC_SPREAD_WARN_MS, computeDiscontinuitySequence, createFMP4Segmenter, formatKeyframeStatsSummary, formatSessionStatsSummary,
+  pruneDiscontinuityIndices, rescaleTrackCounters } from "./fmp4Segmenter.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { computeDiscontinuitySequence, createFMP4Segmenter, formatKeyframeStatsSummary, formatSessionStatsSummary, pruneDiscontinuityIndices,
-  rescaleTrackCounters } from "./fmp4Segmenter.ts";
 import { getInitSegment, getPlaylist, getSegment, getSegmentCount, storeSegment } from "./hlsSegments.ts";
 import { getStream, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
@@ -21,6 +21,7 @@ import type { PrerollVariantKey } from "./preroll.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildResumeContinuity } from "./hls.ts";
+import { format } from "node:util";
 import { setImmediate as immediate } from "node:timers/promises";
 import { keyFrameIntervalSecondsFor } from "./codec.ts";
 import { makeBox } from "../testing.helpers.ts";
@@ -57,6 +58,7 @@ function makeSessionStats(overrides: Partial<SessionStats> = {}): SessionStats {
 
     malformedMoofCount: 0,
     syncSpreadCount: 0,
+    syncSpreadEpisodeCount: 0,
     syncSpreadMaxMs: 0,
     syncSpreadMinMs: 0,
     syncSpreadSumMs: 0,
@@ -270,6 +272,25 @@ describe("formatSessionStatsSummary", () => {
 
     assert.match(summary, /1 tab replacement,/);
     assert.match(summary, /3 malformed moofs\.$/);
+  });
+
+  test("appends the sync episode count between the tab replacement and malformed moof counts, with plural 's' for more than one", () => {
+
+    const stats = makeSessionStats({
+
+      malformedMoofCount: 3,
+      syncSpreadCount: 30,
+      syncSpreadEpisodeCount: 2,
+      syncSpreadMaxMs: 4360,
+      syncSpreadMinMs: 2.0,
+      syncSpreadSumMs: 456,
+      tabReplacementCount: 1
+    });
+
+    assert.equal(formatSessionStatsSummary(stats, 100),
+      "Session: 100 segments, A-V sync: mean 15.2ms, min 2.0ms, max 4360.0ms, 1 tab replacement, 2 sync episodes, 3 malformed moofs.");
+    assert.match(formatSessionStatsSummary({ ...stats, malformedMoofCount: 0, syncSpreadEpisodeCount: 1, tabReplacementCount: 0 }, 100),
+      /max 4360\.0ms, 1 sync episode\.$/, "one episode reads in the singular");
   });
 
   test("computes mean A-V sync as syncSpreadSumMs / syncSpreadCount with one decimal", () => {
@@ -543,6 +564,126 @@ function makeMdat(payload: string): Buffer {
 function makeTestMoof(trackId = 1): Buffer {
 
   return makeMoof(makeTraf(makeTfhd({ defaultSampleDuration: 2000, trackId }), makeTfdt(0), makeTrun({ sampleCount: 1 })));
+}
+
+// The timescales the track-declaring moov gives its video track (track 1) and its audio track (track 2), and the duration of the one sample each track's traf
+// carries, in that track's timescale.
+const VIDEO_TIMESCALE = 90000;
+const AUDIO_TIMESCALE = 48000;
+const VIDEO_SAMPLE_DURATION = 2000;
+const AUDIO_SAMPLE_DURATION = 1000;
+
+/* makeTkhd, makeMdhd, and makeHdlr build the version-0 track header, media header, and handler boxes parseMoovTrackInfo reads: the track_ID at byte 20 of the
+ * tkhd, the timescale at byte 20 of the mdhd, and the handler type at byte 16 of the hdlr.
+ */
+function makeTkhd(trackId: number): Buffer {
+
+  const payload = Buffer.alloc(16);
+
+  payload.writeUInt32BE(trackId, 12);
+
+  return makeBox("tkhd", payload);
+}
+
+function makeMdhd(timescale: number): Buffer {
+
+  const payload = Buffer.alloc(16);
+
+  payload.writeUInt32BE(timescale, 12);
+
+  return makeBox("mdhd", payload);
+}
+
+function makeHdlr(handlerType: string): Buffer {
+
+  const payload = Buffer.alloc(12);
+
+  payload.write(handlerType, 8, 4, "ascii");
+
+  return makeBox("hdlr", payload);
+}
+
+/* makeMdia and makeTrak assemble the media and track containers from their children.
+ */
+function makeMdia(...children: Buffer[]): Buffer {
+
+  return makeBox("mdia", Buffer.concat(children));
+}
+
+function makeTrak(...children: Buffer[]): Buffer {
+
+  return makeBox("trak", Buffer.concat(children));
+}
+
+/* makeTrackMoov builds a moov declaring the video and audio tracks the trafs below carry, so parseMoovTrackInfo fills trackTimescales and the segmenter measures
+ * the spread between the tracks' timelines at every segment boundary.
+ */
+function makeTrackMoov(): Buffer {
+
+  return makeBox("moov", Buffer.concat([ makeTrak(makeTkhd(1), makeMdia(makeMdhd(VIDEO_TIMESCALE), makeHdlr("vide"))),
+    makeTrak(makeTkhd(2), makeMdia(makeMdhd(AUDIO_TIMESCALE), makeHdlr("soun"))) ]));
+}
+
+/* videoTraf and audioTraf build a single-track traf with the given tfdt baseMediaDecodeTime and one sample. Track 1 is video, track 2 is audio.
+ */
+function videoTraf(baseMediaDecodeTime: number): Buffer {
+
+  return makeTraf(makeTfhd({ defaultSampleDuration: VIDEO_SAMPLE_DURATION, trackId: 1 }), makeTfdt(baseMediaDecodeTime), makeTrun({ sampleCount: 1 }));
+}
+
+function audioTraf(baseMediaDecodeTime: number): Buffer {
+
+  return makeTraf(makeTfhd({ defaultSampleDuration: AUDIO_SAMPLE_DURATION, trackId: 2 }), makeTfdt(baseMediaDecodeTime), makeTrun({ sampleCount: 1 }));
+}
+
+/* makeSyncMoof builds a moof carrying a video traf and an audio traf, each tfdt placed so the track's timeline ends at the given millisecond once its one sample
+ * is counted. That end is the position the segmenter reads for the track at the boundary that closes the moof's segment, so the spread a row expects there is
+ * the difference between the video and audio milliseconds it names.
+ */
+function makeSyncMoof(videoEndMs: number, audioEndMs: number): Buffer {
+
+  return makeMoof(videoTraf(((videoEndMs * VIDEO_TIMESCALE) / 1000) - VIDEO_SAMPLE_DURATION),
+    audioTraf(((audioEndMs * AUDIO_TIMESCALE) / 1000) - AUDIO_SAMPLE_DURATION));
+}
+
+/**
+ * Drives a fresh segmenter on the track-declaring moov through one segment per spread it is handed, the boundary closing segment N reading the audio timeline
+ * the Nth spread's milliseconds past the video timeline, and cuts the last of them with one more moof whose tracks agree. The video timeline and the injected
+ * clock advance one segment duration per segment, so every moof after the first cuts the segment before it.
+ * @param streamId - The registered stream the segmenter stores its segments against.
+ * @param spreadsMs - The spread at each boundary, in milliseconds, in segment order.
+ * @returns The segmenter, every boundary already cut.
+ */
+function driveSpreads(streamId: number, spreadsMs: readonly number[]): FMP4SegmenterResult {
+
+  const clock = new TestClock(1700000000000);
+  const { segmentDuration } = makeStreamSettings();
+  const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration, streamId });
+  const readable = new PassThrough();
+
+  segmenter.pipe(readable);
+
+  readable.write(makeFtyp());
+  readable.write(makeTrackMoov());
+
+  for(const [ index, spreadMs ] of [ ...spreadsMs, 0 ].entries()) {
+
+    const videoEndMs = (index + 1) * segmentDuration * 1000;
+
+    clock.advance(segmentDuration * 1000);
+    readable.write(makeSyncMoof(videoEndMs, videoEndMs + spreadMs));
+    readable.write(makeMdat("m" + String(index)));
+  }
+
+  return segmenter;
+}
+
+/* syncLines renders the calls a mocked LOG method recorded that report on the spread between a stream's audio and video timelines, each interpolated as the
+ * logger interpolates it, so a row reads the sentence a log reader sees. Reading by prefix keeps a row indifferent to any other line written at the same level.
+ */
+function syncLines(calls: readonly { arguments: readonly unknown[] }[]): string[] {
+
+  return calls.map((call) => format(...call.arguments)).filter((line) => line.startsWith("The audio and video timelines"));
 }
 
 /* reportCount counts the captured info lines that announce a changed initialization on a continued capture. Reading by prefix rather than by total keeps the
@@ -983,8 +1124,8 @@ describe("createFMP4Segmenter", () => {
 
     const segmenter = createFMP4Segmenter({
 
-      continuity: { priorSessionStats: { malformedMoofCount: 2, syncSpreadCount: 0, syncSpreadMaxMs: 0, syncSpreadMinMs: 0, syncSpreadSumMs: 0,
-        tabReplacementCount: 1 } },
+      continuity: { priorSessionStats: { malformedMoofCount: 2, syncSpreadCount: 0, syncSpreadEpisodeCount: 0, syncSpreadMaxMs: 0, syncSpreadMinMs: 0,
+        syncSpreadSumMs: 0, tabReplacementCount: 1 } },
       onError,
       onStop,
       prerollVariant: null,
@@ -1018,6 +1159,62 @@ describe("createFMP4Segmenter", () => {
     assert.equal(segmenter.getSessionStats().tabReplacementCount, 0, "a resume is a fresh session, however much sequence state it carries");
     assert.equal(segmenter.getSegmentIndex(), 42, "while the sequence state it does carry is honoured");
     assert.equal(segmenter.getInitVersion(), 3);
+  });
+
+  test("warns once when the spread between the timelines reaches the bound, naming the spread, the segment and the bound, and not again while it stays past it",
+    (t) => {
+
+      // The first boundary is in step, the second reads the spread at exactly the bound, which opens an episode, and the two after it read wider spreads that
+      // keep it open. One warning names the boundary that opened it, where a warning per boundary would write three.
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const info = t.mock.method(LOG, "info", () => undefined);
+      const spreadsMs = [ 20, 500, 800, 700 ];
+      const segmenter = driveSpreads(streamId, spreadsMs);
+
+      assert.equal(SYNC_SPREAD_WARN_MS, 500, "precondition: the bound the warning names");
+      assert.equal(segmenter.getSessionStats().syncSpreadCount, spreadsMs.length, "precondition: every boundary measured the spread");
+      assert.deepEqual(syncLines(warn.mock.calls),
+        ["The audio and video timelines of this stream are 500 ms apart at segment 1, past the 500 ms bound, so its sound may fall out of step with its picture."],
+        "one warning, at the boundary the spread first reached the bound");
+      assert.deepEqual(syncLines(info.mock.calls), [], "and nothing reports the episode closed while the spread stays past the bound");
+      assert.equal(segmenter.getSessionStats().syncSpreadEpisodeCount, 1, "the episode is counted once");
+    });
+
+  test("notes once, with the episode's worst spread, the boundary at which the timelines come back within the bound, and warns afresh at the next episode",
+    (t) => {
+
+      // The episode opens at the first boundary, reaches its worst at the second and closes at the fourth, and the fifth, still in step, writes nothing because
+      // the closing line ended the episode. A later excursion is then a new episode with its own warning, and the statistics count each episode once.
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const info = t.mock.method(LOG, "info", () => undefined);
+      const spreadsMs = [ 600, 900, 700, 20, 10, 650 ];
+      const segmenter = driveSpreads(streamId, spreadsMs);
+
+      assert.equal(SYNC_SPREAD_WARN_MS, 500, "precondition: the bound the lines name");
+      assert.equal(segmenter.getSessionStats().syncSpreadCount, spreadsMs.length, "precondition: every boundary measured the spread");
+      assert.deepEqual(syncLines(info.mock.calls), ["The audio and video timelines of this stream are back within 500 ms at segment 3, after 900 ms apart at worst."],
+        "one line closes the episode, naming its worst spread");
+      assert.deepEqual(syncLines(warn.mock.calls), [
+        "The audio and video timelines of this stream are 600 ms apart at segment 0, past the 500 ms bound, so its sound may fall out of step with its picture.",
+        "The audio and video timelines of this stream are 650 ms apart at segment 5, past the 500 ms bound, so its sound may fall out of step with its picture." ],
+      "each episode opens with a warning of its own");
+      assert.equal(segmenter.getSessionStats().syncSpreadEpisodeCount, 2, "and the statistics count each episode once");
+    });
+
+  test("writes nothing at boundaries whose spread stays under the bound", (t) => {
+
+    // The spreads run up to a millisecond short of the bound, so the measurement is live at every boundary and only the bound keeps the log quiet.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const spreadsMs = [ 0, 120, 499, 40 ];
+    const stats = driveSpreads(streamId, spreadsMs).getSessionStats();
+
+    assert.equal(SYNC_SPREAD_WARN_MS, 500, "precondition: the bound sits a millisecond past the widest spread");
+    assert.equal(stats.syncSpreadCount, spreadsMs.length, "precondition: every boundary measured the spread");
+    assert.equal(Math.round(stats.syncSpreadMaxMs), 499, "precondition: and the widest of them came within a millisecond of the bound");
+    assert.equal(warn.mock.calls.length, 0, "no warning is written");
+    assert.equal(info.mock.calls.length, 0, "and no information line");
+    assert.equal(stats.syncSpreadEpisodeCount, 0, "and no episode is counted");
   });
 
   test("the continuity snapshot reports what a successor needs, read live", () => {

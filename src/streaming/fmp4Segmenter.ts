@@ -35,6 +35,12 @@ import { systemClock } from "homebridge-plugin-utils";
 // Useful for diagnosing frozen screen issues in downstream HLS consumers.
 const KEYFRAME_DEBUG = false;
 
+/* The inter-track spread, in milliseconds, at or past which a segment boundary opens an episode the log warns about. Half a second is well above the spread a
+ * healthy capture shows at a boundary, tens of milliseconds, and below a key interval, so a transient hold of one track's audio never crosses it and a drift a
+ * viewer would hear does.
+ */
+export const SYNC_SPREAD_WARN_MS = 500;
+
 // Types.
 
 /* The playlist facts a stream's segmenters recorded about the segments they produced, handed to the segmenter that continues the stream's sequence so its
@@ -179,6 +185,10 @@ export interface SessionStats {
   // Number of segment-level A-V sync measurements. Each segment boundary at which two or more tracks have known timescales and active counters contributes one
   // measurement; a stream with no such boundary leaves it at zero and its session summary empty.
   syncSpreadCount: number;
+
+  // Number of episodes in which the inter-track spread reached SYNC_SPREAD_WARN_MS, each counted once at the boundary that opened it however many boundaries it
+  // lasted.
+  syncSpreadEpisodeCount: number;
 
   // Maximum observed inter-track timing spread in milliseconds.
   syncSpreadMaxMs: number;
@@ -349,6 +359,10 @@ interface SegmenterState {
   // Whether the segmenter has been stopped.
   stopped: boolean;
 
+  // The worst inter-track spread, in milliseconds, of the episode in progress, and null outside one. It is this segmenter's own rather than part of the session
+  // statistics, so a tab replacement's successor starts outside an episode and a spread that persists across the replacement is warned about afresh there.
+  syncSpreadEpisodeMaxMs: Nullable<number>;
+
   // Running total of keyframe intervals in milliseconds. Used with keyframeCount to compute the average.
   totalKeyframeIntervalMs: number;
 
@@ -455,6 +469,16 @@ export function formatSessionStatsSummary(stats: SessionStats, segmentCount: num
     parts.push(", ", String(stats.tabReplacementCount), " tab replacement");
 
     if(stats.tabReplacementCount !== 1) {
+
+      parts.push("s");
+    }
+  }
+
+  if(stats.syncSpreadEpisodeCount > 0) {
+
+    parts.push(", ", String(stats.syncSpreadEpisodeCount), " sync episode");
+
+    if(stats.syncSpreadEpisodeCount !== 1) {
 
       parts.push("s");
     }
@@ -632,9 +656,11 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     segmentTrackDurations: new Map(),
     segmentsWithoutLeadingKeyframe: 0,
     sessionStats: priorSessionStats ? { ...priorSessionStats, tabReplacementCount: priorSessionStats.tabReplacementCount + 1 } :
-      { malformedMoofCount: 0, syncSpreadCount: 0, syncSpreadMaxMs: 0, syncSpreadMinMs: Infinity, syncSpreadSumMs: 0, tabReplacementCount: 0 },
+      { malformedMoofCount: 0, syncSpreadCount: 0, syncSpreadEpisodeCount: 0, syncSpreadMaxMs: 0, syncSpreadMinMs: Infinity, syncSpreadSumMs: 0,
+        tabReplacementCount: 0 },
     startingSegmentIndex: startingSegmentIndex ?? 0,
     stopped: false,
+    syncSpreadEpisodeMaxMs: null,
     totalKeyframeIntervalMs: 0,
     trackOffsets: new Map(),
     trackOffsetsInitialized: new Set(),
@@ -832,8 +858,9 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     state.segmentDurations.set(state.segmentIndex, actualDuration);
     state.segmentTimestamps.set(state.segmentIndex, clock.now());
 
-    // Compute inter-track sync spread for session statistics. This measures the timing difference between audio and video tracks at each segment boundary. Only
-    // computed when both tracks have known timescales and active timestamp counters.
+    // Compute the inter-track sync spread, the timing difference between the audio and video tracks at this segment boundary, which feeds the session statistics
+    // the closing summary reports and the live warning when the tracks drift apart. A spread is a difference between timelines, so it is only computed when more
+    // than one track has a known timescale and an active timestamp counter.
     if(state.trackTimescales.size >= 2) {
 
       let minPos = Infinity;
@@ -877,6 +904,29 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
         if(spreadMs > state.sessionStats.syncSpreadMaxMs) {
 
           state.sessionStats.syncSpreadMaxMs = spreadMs;
+        }
+
+        // A spread at or past the bound opens an episode with one warning, the boundaries after it only raise the episode's worst spread, and the first boundary
+        // back under the bound closes it with one line...so a drift that persists for minutes writes a line at each end rather than one per segment.
+        if(spreadMs >= SYNC_SPREAD_WARN_MS) {
+
+          if(state.syncSpreadEpisodeMaxMs === null) {
+
+            LOG.warn("The audio and video timelines of this stream are %d ms apart at segment %d, past the %d ms bound, so its sound may fall out of step with " +
+              "its picture.", Math.round(spreadMs), state.segmentIndex, SYNC_SPREAD_WARN_MS);
+
+            state.sessionStats.syncSpreadEpisodeCount++;
+            state.syncSpreadEpisodeMaxMs = spreadMs;
+          } else {
+
+            state.syncSpreadEpisodeMaxMs = Math.max(state.syncSpreadEpisodeMaxMs, spreadMs);
+          }
+        } else if(state.syncSpreadEpisodeMaxMs !== null) {
+
+          LOG.info("The audio and video timelines of this stream are back within %d ms at segment %d, after %d ms apart at worst.", SYNC_SPREAD_WARN_MS,
+            state.segmentIndex, Math.round(state.syncSpreadEpisodeMaxMs));
+
+          state.syncSpreadEpisodeMaxMs = null;
         }
       }
     }

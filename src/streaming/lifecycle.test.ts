@@ -53,6 +53,7 @@ function makeSegmenter(): { calls: string[]; segmenter: FMP4SegmenterResult } {
 
       malformedMoofCount: 0,
       syncSpreadCount: 0,
+      syncSpreadEpisodeCount: 0,
       syncSpreadMaxMs: 0,
       syncSpreadMinMs: 0,
       syncSpreadSumMs: 0,

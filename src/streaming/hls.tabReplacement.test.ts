@@ -105,7 +105,8 @@ function makeOutgoingSegmenter(readIndex: () => number): { segmenter: FMP4Segmen
         initialTrackTimestamps: new Map<number, bigint>([[ 1, 90000n ]]),
         previousInitSegment: null,
         priorSegmentHistory: OUTGOING_HISTORY,
-        priorSessionStats: { malformedMoofCount: 0, syncSpreadCount: 0, syncSpreadMaxMs: 0, syncSpreadMinMs: 0, syncSpreadSumMs: 0, tabReplacementCount: 4 },
+        priorSessionStats: { malformedMoofCount: 0, syncSpreadCount: 0, syncSpreadEpisodeCount: 0, syncSpreadMaxMs: 0, syncSpreadMinMs: 0, syncSpreadSumMs: 0,
+          tabReplacementCount: 4 },
         startingInitVersion: 7,
         startingSegmentIndex: readIndex()
       };
