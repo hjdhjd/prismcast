@@ -39,7 +39,8 @@ import { monitorPlaybackHealth } from "./monitor.ts";
 // The tick step: the interval of the default settings the streamInfo helper hands a row's monitor unless the row states its own.
 const MONITOR_INTERVAL = makeStreamSettings().monitorInterval;
 
-// The window a level-3 recovery arms, from the monitor's own grace table. Every throttle row spends less than this and then more.
+// The window a level-3 recovery arms, a copy of that entry of the monitor's grace table, which is local to monitorPlaybackHealth's closure where no import can
+// reach it. Every throttle row spends less than this and then more.
 const RECOVERY_GRACE_MS = 10000;
 
 // The evaluate wrapper's default bound, which is what turns an unanswered read into a timeout strike.
@@ -529,12 +530,13 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
   }
 
   /**
-   * Builds the frozen segmenter an ended recording leaves behind, recording each tick on which the monitor's segment check read it. The first of those ticks is
-   * the check that took the recording's last segment, and the second is the monitor's next segment check, the one an ended recording has to be answered on.
+   * Builds the frozen segmenter a stalled pipeline or an ended recording leaves behind, recording each tick on which the monitor's segment check read it. For an
+   * ended recording, the first of those ticks is the check that took the recording's last segment, and the second is the monitor's next segment check, the one
+   * an ended recording has to be answered on.
    * @param currentTick - Reads the tick the row is driving.
    * @returns The segmenter double and the ticks its segment was read on, in order.
    */
-  function makeEndedSegmenter(currentTick: () => number): { checkTicks: () => number[]; segmenter: FMP4SegmenterResult } {
+  function makeCheckedSegmenter(currentTick: () => number): { checkTicks: () => number[]; segmenter: FMP4SegmenterResult } {
 
     const checkTicks: number[] = [];
 
@@ -710,6 +712,86 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     assert.equal(breaks, 0, "so the breaker was never reached");
   });
 
+  test("a stalled pipeline read inside the recovery grace fires nothing until the window closes, and is answered on the first segment check after it", async (t) => {
+
+    /* The staleness branch's own grace term, read through the timeout it waits out. A replacement that succeeds resets the staleness tracker as it opens the
+     * window, so the timeout can never elapse inside a window a success armed, and the drive is the frozen segmenter of the rows above with a handler that
+     * refuses every replacement instead. The timeout elapses and fires the staleness line, the exhausted replacement arms the window and leaves the tracker
+     * where the timeout found it, and the trigger then stays satisfied on every tick of the window. The staleness line held at one inside the window is the
+     * proof, the segmenter's reads show the check ran on every one of those ticks, and the line firing again on the first segment check after the window is the
+     * control that shows the trigger stayed live throughout. The replacement attempts held inside the window are a confirmation only, because the
+     * replacement's own grace check defers any attempt there whatever this branch does.
+     */
+    const clock = new TestClock();
+
+    let tick = 0;
+
+    const stalled = makeCheckedSegmenter(() => tick);
+
+    registerCapturing(9328, stalled.segmenter);
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+
+    let replacements = 0;
+
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-grace-1", streamInfo(9328, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+
+        return null;
+      }
+    }, makeDivergentDeps(clock));
+
+    const staleLines = (): number => countMessages(messages, "No new segments produced");
+
+    while((tick < 80) && (staleLines() === 0)) {
+
+      tick++;
+
+      // Sequential by definition: the staleness clock advances one tick at a time.
+      // eslint-disable-next-line no-await-in-loop
+      await driveHealthyTicks(clock, fake, 1);
+    }
+
+    assert.equal(staleLines(), 1, "the staleness line fired, once");
+    assert.equal(countMessages(messages, "Tab replacement was unsuccessful"), 1, "and its replacement was exhausted, which armed the window");
+
+    const firedAt = tick;
+    const openedAt = clock.now();
+    const attemptsAtFiring = replacements;
+    const readsAtFiring = stalled.checkTicks().length;
+
+    // Every tick whose instant falls inside the window the exhausted replacement armed.
+    while((clock.now() + MONITOR_INTERVAL) < (openedAt + RECOVERY_GRACE_MS)) {
+
+      tick++;
+
+      // eslint-disable-next-line no-await-in-loop
+      await driveHealthyTicks(clock, fake, 1);
+    }
+
+    assert.equal(stalled.checkTicks().length - readsAtFiring, tick - firedAt, "the segment check read the stalled segmenter on every tick inside the window");
+    assert.equal(staleLines(), 1, "the window held the staleness line at one across those ticks");
+    assert.equal(replacements, attemptsAtFiring, "and no replacement was attempted inside it, a confirmation the replacement's own grace check holds");
+
+    // Past the window, where the timeout that still holds is free to fire the line again.
+    while((tick < 80) && (staleLines() === 1)) {
+
+      tick++;
+
+      // eslint-disable-next-line no-await-in-loop
+      await driveHealthyTicks(clock, fake, 1);
+    }
+
+    assert.equal(staleLines(), 2, "the window closing released the staleness line once more");
+    assert.equal(tick, firedAt + (RECOVERY_GRACE_MS / MONITOR_INTERVAL), "on the first firing's tick plus the window in ticks, the first segment check after it");
+    assert.ok(replacements > attemptsAtFiring, "which reached the replacement handler again");
+  });
+
   test("an ended recording reaches the stall branch on the next segment check and terminates the stream when no replacement can start", async (t) => {
 
     /* The staleness row above, reached through the recording's own end. A session that reads ended has lost the socket its recording arrived on, so nothing will
@@ -721,7 +803,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     let tick = 0;
     let firedAt = 0;
 
-    const ended = makeEndedSegmenter(() => tick);
+    const ended = makeCheckedSegmenter(() => tick);
 
     registerCapturing(9325, ended.segmenter, true);
 
@@ -772,7 +854,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     let tick = 0;
 
-    const ended = makeEndedSegmenter(() => tick);
+    const ended = makeCheckedSegmenter(() => tick);
 
     registerCapturing(9326, ended.segmenter, true);
 
@@ -823,7 +905,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     let tick = 0;
 
-    const ended = makeEndedSegmenter(() => tick);
+    const ended = makeCheckedSegmenter(() => tick);
 
     registerCapturing(9327, ended.segmenter, true);
 

@@ -6,7 +6,8 @@
  * error takes its signature with it. So every phase is driven here, each with a failure the pattern list recognises, and each is read through setupStream's
  * status mapping - the 503 that tells Channels DVR to back off rather than the 500 it would retry straight into. What is asserted here is that the failure
  * survives the rethrows with its signature intact and reaches that mapping as a 503. The catches' hand-off to the capture verdict answers with none, so no row
- * waits on a probe, and it records each call, so the establishment-phase and site-failure rows assert that the failure was handed off exactly once.
+ * waits on a probe, and it records each call, so the establishment-phase and site-failure rows assert that the failure was handed off exactly once. The stub
+ * page counts its navigations, so the site-failure row asserts that its failure came from the one navigation the establishment made.
  *
  * A browser whose capture system failed a launch gate reaches the same mapping by its type rather than by its wording, so its row's message carries no signature
  * the pattern list recognises and the 503 can come only from the type.
@@ -54,8 +55,12 @@ let navigationFailure: Error | null = null;
 // How many times the case's failure was handed to the capture verdict.
 let verdictCalls = 0;
 
+// How many navigations the case's stub pages were asked for.
+let navigations = 0;
+
 /**
- * Builds a stub page whose navigation raises the case's establishment failure, and which answers the handful of other members the failing path touches.
+ * Builds a stub page whose navigation is counted and raises the case's establishment failure, and which answers the handful of other members the failing path
+ * touches.
  * @returns A stub page.
  */
 function makeStubPage(): Page {
@@ -66,6 +71,8 @@ function makeStubPage(): Page {
     evaluate: async (): Promise<unknown> => undefined,
     evaluateOnNewDocument: async (): Promise<void> => { /* The injected video-selector helper needs no real document on a stub. */ },
     goto: async (): Promise<void> => {
+
+      navigations++;
 
       if(navigationFailure) {
 
@@ -169,6 +176,7 @@ beforeEach(() => {
   browserFailure = null;
   acquisitionFailure = null;
   navigationFailure = null;
+  navigations = 0;
   verdictCalls = 0;
 });
 
@@ -202,13 +210,15 @@ describe("setupStream - capture-infrastructure classification across each establ
   test("a site failure that is not capture infrastructure still reaches the client as a plain error", async () => {
 
     // The control that keeps the rows above from being satisfied by a path that answers 503 to everything. A site that simply will not load is the channel's
-    // problem, not the capture system's, and the client should see it as such. The hand-off is unconditional, because the verdict does its own filtering.
+    // problem, not the capture system's, and the client should see it as such. The hand-off is unconditional, because the verdict does its own filtering. The
+    // navigation count is what ties the 500 to the site, because a failure raised before the page was reached answers 500 as well.
     navigationFailure = new Error("The site returned an unexpected page.");
 
     const error = await runFailingTune();
 
     assert.equal(error.statusCode, 500, "a site-specific failure is not a capture-infrastructure back-off");
     assert.equal(verdictCalls, 1, "and the establishment catch still handed it to the capture verdict once");
+    assert.equal(navigations, 1, "after the one navigation the establishment made, so the failure is the site's own");
   });
 
   test("a launch-gate failure reaches the client as a back-off by its type, with its cause kept", async () => {

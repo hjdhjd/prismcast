@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * capture-imports-inward.test.ts: The reference rows for the capture module's inward boundary rule, run through ESLint's RuleTester under the TypeScript parser,
- * each row linted as a named file so the rule's reading of its own scope, its resolution of a relative source against the file's directory, and the narrower
- * allowance of the extension's sources are each exercised, every shape in both polarities.
+ * each row linted as a named file so the rule's reading of its own scope, its resolution of a relative source against the file's directory, the narrower
+ * allowance of the extension's sources and the one path a test file may read beyond the module are each exercised, every shape in both polarities.
  */
 import { describe, test } from "node:test";
 import { RuleTester } from "eslint";
@@ -25,11 +25,13 @@ const ruleTester = new RuleTester({
 
 const rule = rules["capture-imports-inward"]!;
 
-// The files the rows are linted as: a module file one directory down, the module's entry, an extension source, and a file outside the module.
+// The files the rows are linted as: a module file one directory down, the module's entry, an extension source, a file outside the module, and a test file one
+// directory down.
 const SERVER = "/abs/path/to/src/capture/launch/server.ts";
 const ENTRY = "/abs/path/to/src/capture/index.ts";
 const WORKER = "/abs/path/to/src/capture/extension/worker.ts";
 const BROWSER = "/abs/path/to/src/browser/tabCapture.ts";
+const SUITE = "/abs/path/to/src/capture/launch/launcher.test.ts";
 
 describe("prismcast/capture-imports-inward", () => {
 
@@ -124,6 +126,33 @@ describe("prismcast/capture-imports-inward", () => {
 
       invalid: [
         { code: "declare const name: string; const loaded = await import(name);", errors: [{ messageId: "computedSource" }], filename: SERVER }
+      ],
+      valid: []
+    });
+  });
+
+  test("does NOT fire on a capture test file importing the testing barrel, which an extraction of the module carries with its suites", () => {
+
+    ruleTester.run("capture-imports-inward", rule, {
+
+      invalid: [],
+      valid: [
+        { code: "import { makeTargetWait } from \"../../testing.helpers.ts\";", filename: SUITE },
+        { code: "import type { FakePage } from \"../../testing.helpers.ts\";", filename: SUITE }
+      ]
+    });
+  });
+
+  test("fires on the testing barrel in a capture production file, and on any other path outside the module in a capture test file", () => {
+
+    // The exemption is the barrel alone and for test files alone, so a production file that reads it is refused, and so is a test file that reads past it.
+    ruleTester.run("capture-imports-inward", rule, {
+
+      invalid: [
+        { code: "import { makeTargetWait } from \"../../testing.helpers.ts\";", errors: [{ data: { source: "../../testing.helpers.ts" }, messageId: "outsideImport" }],
+          filename: SERVER },
+        { code: "import { makeTargetWait } from \"../../testing/browser.helpers.ts\";", errors: [{ messageId: "outsideImport" }], filename: SUITE },
+        { code: "import { LOG } from \"../../utils/index.ts\";", errors: [{ messageId: "outsideImport" }], filename: SUITE }
       ],
       valid: []
     });

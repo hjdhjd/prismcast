@@ -23,6 +23,7 @@ import type { PrerollVariantKey } from "./preroll.ts";
 import assert from "node:assert/strict";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { getSegment } from "./hlsSegments.ts";
+import { setImmediate as immediate } from "node:timers/promises";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { offsetMoofTimestamps } from "./mp4Parser.ts";
@@ -267,7 +268,7 @@ describe("fMP4 segmenter per-track offset application", () => {
 
     readable.end();
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const mixedSegment = getSegment(streamId, "segment1.m4s");
 
@@ -301,7 +302,7 @@ describe("fMP4 segmenter per-track offset application", () => {
     readable.write(makeMdat("va0"));
     readable.write(makeMoof(videoTraf(5000)));
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const firstSegment = getSegment(streamId, "segment0.m4s");
 
@@ -337,7 +338,7 @@ describe("fMP4 segmenter per-track offset application", () => {
 
     readable.end();
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const secondSegment = getSegment(streamId, "segment1.m4s");
 
@@ -405,7 +406,7 @@ describe("fMP4 segmenter shared reference position", () => {
     readable.write(makeMdat("va0"));
     readable.write(makeMoof(videoTraf(5000)));
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const firstSegment = getSegment(streamId, "segment0.m4s");
 
@@ -475,7 +476,7 @@ describe("fMP4 segmenter shared reference position", () => {
     readable.write(makeMdat("va0"));
     readable.write(makeMoof(videoTraf(5000)));
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const firstSegment = getSegment(streamId, "segment" + String(prerollSegmentCount) + ".m4s");
 

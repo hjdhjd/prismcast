@@ -10,6 +10,7 @@ import { EventEmitter } from "node:events";
 import type { Migration } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
 import { getHealthFilePath } from "./paths.ts";
+import { sameSize } from "../types/index.ts";
 
 /* This module tracks these kinds of observed state, each with a lifetime rule of its own:
  *
@@ -754,8 +755,8 @@ export function recordDeliveredSize(channelKey: string, domain: string, size: Pi
 
   flushHealthState();
 
-  // With no record on this domain the chain reads undefined, which no size's width equals, so the first record on a domain is news.
-  return (newest?.width !== size.width) || (newest.height !== size.height);
+  // With no record on this domain there is no newest record to compare against, so the first record on a domain is news.
+  return (newest === undefined) || !sameSize(newest, size);
 }
 
 /**

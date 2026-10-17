@@ -2,7 +2,7 @@
  *
  * preroll.ts: Preroll generation and compositor for immediate HLS response during stream startup.
  */
-import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS } from "../types/index.ts";
+import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS, sameSize } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange, ConfigChangeHandler } from "../config/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
@@ -613,12 +613,12 @@ function comparePrerollPriority(a: PrerollVariantKey, b: PrerollVariantKey, pres
   // The preset's surface is the first tier, each priority surface the next in turn, and every other surface shares the last.
   const tier = (key: PrerollVariantKey): number => {
 
-    if((key.width === preset.width) && (key.height === preset.height)) {
+    if(sameSize(key, preset)) {
 
       return 0;
     }
 
-    const index = PREROLL_PRIORITY_SURFACES.findIndex((surface) => (surface.width === key.width) && (surface.height === key.height));
+    const index = PREROLL_PRIORITY_SURFACES.findIndex((surface) => sameSize(surface, key));
 
     return (index === -1) ? (PREROLL_PRIORITY_SURFACES.length + 1) : (index + 1);
   };
@@ -694,7 +694,7 @@ export async function ensureLearnedPrerollVariants({ channelKeys = listDelivered
 
     const surface = resolveChannelCaptureSurface({ channelKey, settings });
 
-    if((surface.width === preset.width) && (surface.height === preset.height)) {
+    if(sameSize(surface, preset)) {
 
       continue;
     }

@@ -3,9 +3,10 @@
  * streaming.test.ts: Unit tests for the runtime exports of streaming.ts. RECOGNIZED_CODECS is a readonly tuple that drives the CaptureCodec union, the MIME type
  * lookup in codec.ts, and the captureCodecs allowlist validation in CONFIG; the tests assert its literal membership, ordering, and disjointness, plus the
  * type-level relationship between the array and the derived CaptureCodec union via @ts-expect-error. CAPTURE_BASELINE_CODEC is held to its value and to the
- * literal type the Exclude consumers read, and CAPTURE_SOURCE_UNAVAILABLE_MESSAGE to the wording Chrome reports, the one place a test fixes that wording.
+ * literal type the Exclude consumers read, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE to the wording Chrome reports, the one place a test fixes that wording, and sameSize
+ * to equality in the width and the height.
  */
-import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, RECOGNIZED_CODECS } from "./streaming.ts";
+import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, RECOGNIZED_CODECS, sameSize } from "./streaming.ts";
 import { describe, test } from "node:test";
 import type { CaptureCodec } from "./streaming.ts";
 import assert from "node:assert/strict";
@@ -121,5 +122,16 @@ describe("CAPTURE_SOURCE_UNAVAILABLE_MESSAGE", () => {
 
     // The capture path and the classifier match this text in errors Chrome raises, so a change here has to follow a change in Chrome's own wording.
     assert.equal(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, "Could not start video source");
+  });
+});
+
+describe("sameSize", () => {
+
+  test("answers true for equal sizes and false for a size that differs in its width alone or its height alone", () => {
+
+    // Each differing size matches in one dimension, so a helper that read only the width or only the height would answer one of them true.
+    assert.equal(sameSize({ height: 720, width: 1280 }, { height: 720, width: 1280 }), true, "equal sizes are the same size");
+    assert.equal(sameSize({ height: 720, width: 1280 }, { height: 720, width: 960 }), false, "a size that differs in width alone is not");
+    assert.equal(sameSize({ height: 720, width: 1280 }, { height: 540, width: 1280 }), false, "and neither is one that differs in height alone");
   });
 });

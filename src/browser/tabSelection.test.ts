@@ -4,22 +4,25 @@
  * writes a title into, so what is asserted here is that conversation as an ordered timeline: which reads it takes, in what order it takes them, what it updates,
  * what it announces to its activation subscribers, and what it hands back.
  *
- * Everything is faked in this file rather than mocked at the loader, in the shape tabCapture.test.ts established: a capture extension whose worker evaluate
- * dispatches on the source text of the callback it is handed, a page double that records the title token it is given and answers with the title it replaced,
- * and a shared timeline every call appends to. A two-window fixture backs the rows that care which window a read was scoped to.
+ * Nothing is mocked at the loader. The browser's target wait is the testing layer's target-wait double, and everything else is faked in this file, in the shape
+ * tabCapture.test.ts established: a capture extension whose worker evaluate dispatches on the source text of the callback it is handed, a page double that
+ * records the title token it is given and answers with the title it replaced, and a shared timeline every call appends to. A two-window fixture backs the rows
+ * that care which window a read was scoped to.
  */
-import type { Browser, Page, Target } from "puppeteer-core";
+import type { Browser, Page, Target, WaitForTargetOptions } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension } from "../capture/index.ts";
+import { OPEN_TARGET_WAIT_MS, TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE, getCachedTabId, identifyTab, installStrayOpenTabReaper, onTabActivation,
+  openSharedWindowTab, withTabSelected } from "./tabSelection.ts";
 import type { SharedWindowTabDeps, TabSelectionDeps } from "./tabSelection.ts";
-import { TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE, getCachedTabId, identifyTab, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab,
-  withTabSelected } from "./tabSelection.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { beforeEach, describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
+import { EventEmitter } from "node:events";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
+import { makeTargetWait } from "../testing.helpers.ts";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
 
 // A tab in the fake browser: what the extension would report for it, plus the mutable selected flag the fake's own updates move.
@@ -233,10 +236,10 @@ interface OpenWorld {
   createdOptions: unknown[];
   createdPages: Page[];
 
-  fixture: Fixture;
+  // The emitter the browser's target events travel on: an event a row emits on it reaches the listeners browser.on registers and any target wait that holds.
+  emitter: EventEmitter;
 
-  // The listeners the browser recorded, by the event name each was registered under, which is what a row emits a target through.
-  listeners: Map<string, ((target: Target) => void)[]>;
+  fixture: Fixture;
 
   // Called by pages() once it has built its list, which is where a row places a tab that lands after the scan has looked.
   onPagesScan: Nullable<() => void>;
@@ -259,10 +262,12 @@ interface OpenWorld {
   // The answers the placement confirmation gives, taken in order. An exhausted list confirms.
   placements: boolean[];
 
-  // Whether the tab an open produced ever turns up as a target.
+  // Whether the tab an open produced is listed as a target. A tab that is not leaves its wait holding until an announced target matches or the wait's own timeout
+  // passes.
   targetAppears: boolean;
 
-  // Whether the target wait hangs until the turn's own ceiling cancels it, which is the only other way this double ends a wait.
+  // Whether the target wait hangs, matching no target listed or announced and arming no timeout of its own, so the turn's own ceiling is the one thing that
+  // cancels it.
   targetHangs: boolean;
 }
 
@@ -382,8 +387,8 @@ function landOpenedTab(world: OpenWorld, url: string): OpenedTab {
 }
 
 /**
- * Delivers a target event to the listeners the world's browser recorded, the way puppeteer delivers one.
- * @param world - The world whose browser holds the listeners.
+ * Delivers a target event on the world's emitter the way puppeteer delivers one, to the listeners the browser registered and to a target wait that holds.
+ * @param world - The world whose emitter carries the event.
  * @param event - The event name to deliver under.
  * @param target - What the target reports: the page behind it, its type, and its URL. A target with no type given is a page.
  */
@@ -396,10 +401,7 @@ function emitTarget(world: OpenWorld, event: string, target: { page?: Nullable<P
     url: (): string => target.url
   } as unknown as Target;
 
-  for(const listener of world.listeners.get(event) ?? []) {
-
-    listener(emitted);
-  }
+  world.emitter.emit(event, emitted);
 }
 
 /**
@@ -441,8 +443,8 @@ function makeOpenWorld(): OpenWorld {
     confirmedPages: [],
     createdOptions: [],
     createdPages: [],
+    emitter: new EventEmitter(),
     fixture,
-    listeners: new Map(),
     onPagesScan: null,
     onTargetWait: null,
     openRejects: [],
@@ -509,6 +511,22 @@ function makeOpenWorld(): OpenWorld {
     url: (): string => "https://example.test/carrier"
   } as unknown as Page;
 
+  /* The browser's target wait, the testing layer's double over the tabs the opens produced and the target events the world's emitter carries. Entering it
+   * records the wait in the timeline and runs a row's own hook before the tabs are listed, which is where a row places an event inside a pass's waiting window.
+   */
+  const targetWait = makeTargetWait({
+
+    emitter: world.emitter,
+    event: "targetcreated",
+    onEntered: (): void => {
+
+      fixture.timeline.push("waitForTarget");
+      world.onTargetWait?.();
+    },
+    targets: (): Target[] => (world.targetAppears ? world.opened.filter((tab) => !tab.closed) : [])
+      .map((tab) => ({ page: async (): Promise<Page> => tab.page, url: (): string => tab.url } as unknown as Target))
+  });
+
   world.browser = {
 
     newPage: async (options?: unknown): Promise<Page> => {
@@ -523,7 +541,7 @@ function makeOpenWorld(): OpenWorld {
 
     on: (event: string, listener: (target: Target) => void): void => {
 
-      world.listeners.set(event, [ ...(world.listeners.get(event) ?? []), listener ]);
+      world.emitter.on(event, listener);
     },
 
     pages: async (): Promise<Page[]> => {
@@ -535,29 +553,11 @@ function makeOpenWorld(): OpenWorld {
       return listed;
     },
 
-    waitForTarget: async (predicate: (target: Target) => boolean, options?: { signal?: AbortSignal }): Promise<Target> => {
+    // A hung wait matches nothing, listed or announced, and holds under a timeout of 0 whatever bound the subject passed, so the ceiling's signal is the one way
+    // it ends, which is what makes a row that hangs it a test of that signal being threaded to the wait.
+    waitForTarget: async (predicate: (target: Target) => boolean, options?: WaitForTargetOptions): Promise<Target> => {
 
-      fixture.timeline.push("waitForTarget");
-      world.onTargetWait?.();
-
-      // The only way this wait ends without a target is the caller's own ceiling, which is what makes a row that hangs it a test of the signal being threaded.
-      if(world.targetHangs) {
-
-        const hung = Promise.withResolvers<Target>();
-
-        options?.signal?.addEventListener("abort", () => { hung.reject(options.signal?.reason as Error); });
-
-        return hung.promise;
-      }
-
-      const match = world.opened.find((tab) => !tab.closed && predicate({ url: (): string => tab.url } as unknown as Target));
-
-      if(!match || !world.targetAppears) {
-
-        throw new Error("Waiting for target failed: timeout 3000 ms exceeded.");
-      }
-
-      return { page: async (): Promise<Nullable<Page>> => match.page } as unknown as Target;
+      return targetWait((target: Target): boolean => !world.targetHangs && predicate(target), world.targetHangs ? { ...options, timeout: 0 } : options);
     }
   } as unknown as Browser;
 
@@ -1193,21 +1193,60 @@ describe("openSharedWindowTab", () => {
     assert.equal(warnings.length, 0, "a degradation with nothing left to try is a debug matter");
   });
 
-  test("closes the tab it never found a target for, finding it by the nonce its URL carries, and falls back", async () => {
+  test("closes the tab it never found a target for, finding it by the nonce its URL carries, and falls back", async (t) => {
 
     /* The one failure path holding no page at all: the target never arrived, so the tab is looked up among the browser's pages by its nonce. A tab left behind
      * here is one nothing registered, which means the staleness sweep never judges it and it sits in the window for the life of the browser.
+     *
+     * The wait ends at the bound the subject hands it and not a millisecond before, and the row proves that bound by spending it on the mock clock: the turn
+     * still holds a millisecond short of the bound and has ended once it passes. The turn's ceiling and every bounded step run on the row's own TestClock, which
+     * the row never advances, so the target wait's timer is the one the ticks can fire, and a turn that ended at the last tick ended on that timer. The drain
+     * after each tick lets a rejection the timer caused travel the turn's abandon and fallback before the row reads it. A turn the ticks did not end would hold
+     * the module-level selection chain for every row after this one, so the finally spends the ceiling on the way out.
      */
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
     const world = makeOpenWorld();
+    const ceiling = new TestClock();
+
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const waiting = Promise.withResolvers<void>();
 
     world.targetAppears = false;
+    world.onTargetWait = (): void => { waiting.resolve(); };
 
-    const page = await openSharedWindowTab(world.browser, { deps: makeOpenDeps(world) });
+    const opening = openSharedWindowTab(world.browser, { clock: ceiling, deps: makeOpenDeps(world) });
 
-    assert.equal(world.opened.length, 1, "the open did produce a tab");
-    assert.equal(world.opened[0]?.closed, true, "which was closed on the way out");
-    assert.equal(world.fixture.timeline.includes("close:100"), true, "through the page the nonce scan found");
-    assert.equal(page, world.createdPages[0], "and the caller receives a plainly created page instead");
+    let ended = false;
+
+    void opening.then(() => { ended = true; });
+
+    try {
+
+      await waiting.promise;
+
+      t.mock.timers.tick(OPEN_TARGET_WAIT_MS - 1);
+      await immediate();
+
+      assert.equal(ended, false, "the turn holds a millisecond short of the target wait's own bound");
+
+      t.mock.timers.tick(1);
+      await immediate();
+
+      assert.equal(ended, true, "the turn ended at the target wait's own bound, with the ceiling's clock never advanced");
+
+      const page = await opening;
+
+      assert.equal(world.opened.length, 1, "the open did produce a tab");
+      assert.equal(world.opened[0]?.closed, true, "which was closed on the way out");
+      assert.equal(world.fixture.timeline.includes("close:100"), true, "through the page the nonce scan found");
+      assert.equal(page, world.createdPages[0], "and the caller receives a plainly created page instead");
+    } finally {
+
+      ceiling.advanceToNext();
+
+      await opening;
+    }
   });
 
   test("resolves a carrier again when the one it had could not carry the open, and opens on the second pass", async () => {
@@ -1308,7 +1347,8 @@ describe("openSharedWindowTab", () => {
 
     /* A turn that lapsed and carried on could still land its tab, give the selection back, or close a tab after the queue had moved on to the next holder, which
      * is the alternating-holders race the executor exists to prevent - so this ceiling CANCELS the turn rather than detaching it the way a hold's does. The
-     * target wait here ends only when the ceiling's signal fires, which is what makes this row a test of that signal reaching the wait at all.
+     * target wait here hangs, matching nothing and arming no timeout of its own, so the ceiling's signal is the one thing that can end it, which is what makes
+     * this row a test of that signal reaching the wait at all.
      */
     const world = makeOpenWorld();
     const queuedFixture = makeFixture();
@@ -1509,8 +1549,8 @@ describe("installStrayOpenTabReaper", () => {
 
     assert.equal(closesOf(world, marked), 0, "a target that is not a page is not a tab, whatever its URL says");
     assert.equal(closesOf(world, unmarked), 0, "and a page that carries no open marker is somebody else's");
-    assert.equal(world.listeners.get("targetcreated")?.length, 1, "one install registers one creation listener");
-    assert.equal(world.listeners.get("targetchanged")?.length, 1, "and one change listener");
+    assert.equal(world.emitter.listenerCount("targetcreated"), 1, "one install registers one creation listener");
+    assert.equal(world.emitter.listenerCount("targetchanged"), 1, "and one change listener");
   });
 
   test("absorbs a close that rejects rather than letting it escape as an unhandled rejection", async (t) => {

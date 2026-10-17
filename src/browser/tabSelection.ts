@@ -66,7 +66,7 @@ export const TAB_NOT_SELECTED_MESSAGE = "The capture extension did not select th
 
 // How long an open waits for the tab it asked for to show up as a target. Chrome has already been told to open it, so this bounds an event arriving rather than
 // any work: an open with no target by now is one that produced none.
-const OPEN_TARGET_WAIT_MS = 3000;
+export const OPEN_TARGET_WAIT_MS = 3000;
 
 // The ceiling on a whole open turn, its one retry included. It sits under the deadline a capture start already runs under, so a turn that lapses still leaves the
 // caller that is waiting on it time to get a page the plain way.

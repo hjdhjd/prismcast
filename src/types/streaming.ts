@@ -40,6 +40,14 @@ export interface PixelSize {
   readonly width: number;
 }
 
+/**
+ * Answers whether one pixel size is the same as another, equal in its width and in its height.
+ */
+export function sameSize(a: PixelSize, b: PixelSize): boolean {
+
+  return (a.width === b.width) && (a.height === b.height);
+}
+
 /* These types represent the state of HTML5 video elements as reported by the browser. The playback health monitor periodically evaluates video state to detect
  * problems and trigger recovery. Understanding these values is essential for diagnosing playback issues.
  */

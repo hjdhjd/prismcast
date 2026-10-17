@@ -17,6 +17,7 @@ import { getPresetViewportFor, getSmallestPresetViewport } from "./presets.ts";
 import type { StreamSettings } from "./streamSettings.ts";
 import { getLearnedSize } from "./health.ts";
 import { resolveChannelAuthDomain } from "./services.ts";
+import { sameSize } from "../types/index.ts";
 
 /**
  * Why a capture surface has the size it has. "fitted" is a surface sized to the channel's recorded size, beneath the preset. "filled" is the preset's surface
@@ -132,7 +133,7 @@ export function resolveCaptureSurface({ captureAtPreset, channelKey, domain, pre
     return { height: fitted.height, reason: "floored", width: fitted.width };
   }
 
-  if((fitted.width === preset.width) && (fitted.height === preset.height)) {
+  if(sameSize(fitted, preset)) {
 
     return { height: preset.height, reason: "filled", width: preset.width };
   }

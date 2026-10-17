@@ -4,10 +4,11 @@
  * resolves only once both the worker's answer and the recording's socket are in hand, the chunks delivered in order, and a stop that goes out once and
  * completes when the document closes its socket.
  *
- * Every double is built in this file: a server that records the routes registered on it and hands a socket double to one on demand, a socket double over an
- * emitter, an extension whose worker evaluate dispatches on the source text of the callback it is handed, and a browser that reports whether it is connected.
- * The row that reads a worker Chrome stopped between a start and its stop runs the launcher's own extension handle instead, over a browser double whose
- * service-worker targets the row replaces and worker doubles that answer the start and the stop, so the lookup it reads is the handle's rather than a double's.
+ * Every double but one target wait is built in this file: a server that records the routes registered on it and hands a socket double to one on demand, a
+ * socket double over an emitter, an extension whose worker evaluate dispatches on the source text of the callback it is handed, and a browser that reports
+ * whether it is connected. The row that reads a worker Chrome stopped between a start and its stop runs the launcher's own extension handle instead, over a
+ * browser double whose service-worker targets the row replaces and whose target wait is the testing layer's target-wait double, and worker doubles that answer
+ * the start and the stop, so the lookup it reads is the handle's rather than a double's.
  */
 import type { Browser, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL } from "./launch/extension.ts";
@@ -21,6 +22,7 @@ import type { WebSocket } from "ws";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 import { launchWithCaptureExtension } from "./index.ts";
+import { makeTargetWait } from "../testing.helpers.ts";
 
 // The settings every row starts with, less the index the recording assigns itself. The numbers are incidental - what matters is that they arrive unchanged.
 const SETTINGS: Omit<RecordingSettings, "index"> = {
@@ -236,19 +238,9 @@ async function launchOverWorkers(targets: () => Target[]): Promise<{ capture: Ca
     installExtension: async (): Promise<string> => CAPTURE_EXTENSION_ID,
     once: (event: string, listener: () => void): unknown => emitter.once(event, listener),
     uninstallExtension: async (): Promise<void> => { /* The launch's uninstall has nothing to drop on a double. */ },
-    waitForTarget: async (predicate: (target: Target) => boolean): Promise<Target> => {
 
-      lookups++;
-
-      const match = targets().find(predicate);
-
-      if(!match) {
-
-        throw new Error("No service-worker target answers the lookup.");
-      }
-
-      return match;
-    }
+    // Each lookup is counted as it is entered, whether it finds its worker listed at once or holds for one.
+    waitForTarget: makeTargetWait({ emitter, event: "targetcreated", onEntered: (): void => { lookups++; }, targets })
   } as unknown as Browser;
 
   const capture = await launchWithCaptureExtension(async (): Promise<Browser> => browser, {});

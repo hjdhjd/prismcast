@@ -32,11 +32,13 @@ import path from "node:path";
  *   imports or names in an import type nothing under src/capture/ but src/capture/index.ts. The import source is resolved against the linted file's directory,
  *   so every relative spelling of an internal path is caught, and a dynamic import whose source is not a string literal is not read.
  *
- * - capture-imports-inward: the capture module imports nothing of PrismCast's, so it can stand on its own with changes to its imports alone. A file under
- *   src/capture/ reads only a relative path that resolves under src/capture/, a Node builtin with or without its node: prefix, or a package whose root is
- *   homebridge-plugin-utils, puppeteer-core or ws, type-only imports held the same; a file under src/capture/extension/ runs in Chrome and reads only relative
- *   paths under src/capture/. The rule reads import declarations, re-exports with a source, dynamic imports and import types, and refuses a dynamic import whose
- *   source is not a string literal, because a source it cannot read is one it cannot prove inward.
+ * - capture-imports-inward: the capture module's production files import nothing of PrismCast's, so the module can stand on its own with changes to its
+ *   imports alone. A file under src/capture/ reads only a relative path that resolves under src/capture/, a Node builtin with or without its node: prefix, or
+ *   a package whose root is homebridge-plugin-utils, puppeteer-core or ws, type-only imports held the same; a file under src/capture/extension/ runs in Chrome
+ *   and reads only relative paths under src/capture/. A test file under src/capture/, one whose name ends .test.ts, may also read the testing barrel,
+ *   src/testing.helpers.ts, because an extraction of the module carries the test helpers its suites use, and the barrel alone, because
+ *   testing-helpers-barrel-only holds every suite outside src/testing/ to it. The rule reads import declarations, re-exports with a source, dynamic imports and
+ *   import types, and refuses a dynamic import whose source is not a string literal, because a source it cannot read is one it cannot prove inward.
  *
  * - log-format-arguments: a non-debug log line is one sentence with its values in its prose, so every argument an info, warn or error call hands the project
  *   logger after its message is consumed by a format specifier in that message, and the count of those specifiers equals the count of those arguments. An
@@ -134,6 +136,10 @@ export const rules = {
       const inExtension = filename.startsWith(root + "/extension/");
       const packages = new Set([ "homebridge-plugin-utils", "puppeteer-core", "ws" ]);
 
+      // A test file may also read the testing barrel beside the module, because an extraction of the module carries the test helpers its suites use. The barrel is
+      // the one path admitted, since testing-helpers-barrel-only holds every suite outside src/testing/ to it.
+      const testingBarrel = filename.endsWith(".test.ts") ? (path.dirname(root) + "/testing.helpers.ts") : null;
+
       // A package's root: the scope and name of a scoped package, and the first segment of any other, so a subpath export of an admitted package is admitted too.
       const packageRoot = (source) => source.split("/").slice(0, source.startsWith("@") ? 2 : 1).join("/");
 
@@ -143,7 +149,7 @@ export const rules = {
 
           const resolved = path.resolve(path.dirname(context.filename), source).split(path.sep).join("/");
 
-          return (resolved === root) || resolved.startsWith(root + "/");
+          return (resolved === root) || resolved.startsWith(root + "/") || (resolved === testingBarrel);
         }
 
         return !inExtension && (isBuiltin(source) || packages.has(packageRoot(source)));
@@ -170,8 +176,8 @@ export const rules = {
 
       docs: {
 
-        description: "The capture module imports only its own files, Node builtins, homebridge-plugin-utils, puppeteer-core and ws, and its extension sources only " +
-          "its own files, so the module stands on its own with changes to its imports alone."
+        description: "The capture module imports only its own files, Node builtins, homebridge-plugin-utils, puppeteer-core and ws, its test files the testing " +
+          "barrel besides, and its extension sources only its own files, so the module stands on its own with changes to its imports alone."
       },
       messages: {
 

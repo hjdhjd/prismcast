@@ -20,6 +20,7 @@ import type { PrerollVariantKey } from "./preroll.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildResumeContinuity } from "./hls.ts";
+import { setImmediate as immediate } from "node:timers/promises";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { presetVariantKey } from "./preroll.helpers.ts";
@@ -718,7 +719,7 @@ describe("createFMP4Segmenter", () => {
     readable.end();
 
     // The "end" event fires on a later tick than the end() call itself, so waiting one macrotask guarantees handleEnd() has already run before we assert.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(segmenter.getSegmentIndex(), 1, "handleEnd() flushed the buffered fragment as a final segment");
     assert.ok(getSegment(streamId, "segment0.m4s"), "the final segment was stored under the registry");

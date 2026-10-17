@@ -4,8 +4,10 @@
  * the server it starts is the real one on the loopback address, so the handshake's hello travels over a real control connection that the worker double opens
  * the way the offscreen document does.
  *
- * Every double is built in this file. The browser double records every install, listing and uninstall in one ordered log, so a row reads the launch's install,
- * uninstall and second install in the order they ran, answers the target waits from a list of fake service-worker targets, counting each wait that finds none
+ * The browser double's target waits are the testing layer's target-wait double, which bounds a wait the way Puppeteer's does: a timeout of 0 arms no timer, a
+ * positive timeout arms one, and a wait handed none arms Puppeteer's default. Everything else is built in this file. The browser double records every install,
+ * listing and uninstall in one ordered log, so a row reads the launch's install, uninstall and second install in the order they ran, answers each install and
+ * the uninstall with what the row injects, answers the target waits from the fake service-worker targets the row injects, counting each wait that finds none
  * and holds and waking a held wait on a target the row announces, lists the same targets to a lookup that reads them without waiting, and disconnects on
  * demand; the worker double answers the handshake's connect by dialing the server's control connection and saying hello with a token the row chooses, or with
  * the row's own answer for a worker Chrome stops mid-connect, and reports when that connection closes. Every row ends with its browser disconnected or its
@@ -16,6 +18,7 @@ import { CAPTURE_EXTENSION_ABSENT_MESSAGE, CAPTURE_EXTENSION_GONE_MESSAGE, CAPTU
   launchWithCaptureExtension } from "./launcher.ts";
 import { CAPTURE_EXTENSION_DIRECTORY, CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL } from "./extension.ts";
 import { EventEmitter, once } from "node:events";
+import { PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeTargetWait } from "../../testing.helpers.ts";
 import { describe, test } from "node:test";
 import type { HostAddress } from "../protocol.ts";
 import { WebSocket } from "ws";
@@ -135,10 +138,6 @@ function makeTarget(url: string, worker: WorkerDouble): Target {
   return { type: (): string => "service_worker", url: (): string => url, worker: async (): Promise<WebWorker> => worker.worker } as unknown as Target;
 }
 
-// The timeout Puppeteer's waitForTarget arms when its caller passes none, the default its documentation states for the wait's timeout option. The browser
-// double arms the same default, so a lookup that passes no timeout of its own is bounded here exactly as Puppeteer would bound it.
-const PUPPETEER_TARGET_WAIT_TIMEOUT_MS = 30000;
-
 /**
  * Builds the browser double.
  * @param options - Chrome's answers.
@@ -186,48 +185,18 @@ function makeBrowser(options: { install?: (position: number) => Promise<string>;
         await options.uninstall?.();
       },
 
-      /* A wait that finds no matching target holds until an announced target matches it, its signal aborts or its timeout passes, which is how Puppeteer's own
-       * wait reads the browser's target events, ends on a caller's signal and bounds itself: a timeout of 0 arms no timer, and a wait handed none arms
-       * Puppeteer's default.
-       */
-      waitForTarget: async (predicate: (target: Target) => boolean, waitOptions?: { signal?: AbortSignal; timeout?: number }): Promise<Target> => {
+      // The wait reads the targets a listing reports and the target events the row announces, and each wait that holds is counted and settles firstHeld.
+      waitForTarget: makeTargetWait({
 
-        const match = options.targets().find(predicate);
+        emitter,
+        event: "targetcreated",
+        onHeld: (): void => {
 
-        if(match) {
-
-          return match;
-        }
-
-        const held = Promise.withResolvers<Target>();
-        const onCreated = (target: Target): void => {
-
-          if(predicate(target)) {
-
-            held.resolve(target);
-          }
-        };
-
-        const timeout = waitOptions?.timeout ?? PUPPETEER_TARGET_WAIT_TIMEOUT_MS;
-
-        double.heldWaits++;
-        emitter.on("targetcreated", onCreated);
-        waitOptions?.signal?.addEventListener("abort", () => { held.reject(waitOptions.signal?.reason as Error); }, { once: true });
-
-        const timer = (timeout === 0) ? undefined :
-          setTimeout(() => { held.reject(new Error("The target wait timed out after " + String(timeout) + " ms.")); }, timeout);
-
-        firstHeld.resolve();
-
-        try {
-
-          return await held.promise;
-        } finally {
-
-          clearTimeout(timer);
-          emitter.off("targetcreated", onCreated);
-        }
-      }
+          double.heldWaits++;
+          firstHeld.resolve();
+        },
+        targets: options.targets
+      })
     } as unknown as Browser,
     calls: [],
     createTarget: (target: Target): void => { emitter.emit("targetcreated", target); },
@@ -481,10 +450,9 @@ describe("the capture extension handle", () => {
 
     /* The launcher turns Puppeteer's own timeout off for the handshake's wait for its worker, so the deadline the caller hands the handshake is the one bound on
      * that wait. A wait left at Puppeteer's default would end the handshake of a worker slow to start at that default with the absent-worker message, ahead of a
-     * deadline the caller set longer, and no other row can tell that wait from one the signal alone bounds, because each ends its wait long before the default.
-     * So the row spends the default on the mock clock: the double arms its timer through the setTimeout it finds when the wait holds, which the mock replaces for
-     * this row alone. The drain after the tick lets a rejection the timer caused travel the handshake's chain of awaits before the row reads the wait, because a
-     * read taken in the tick's own turn would find the wait pending whether or not the timer had fired.
+     * deadline the caller set longer. So the row spends the default on the mock clock: the target-wait double arms its timer through the setTimeout it finds when
+     * the wait holds, which the mock replaces for this row alone. The drain after the tick lets a rejection the timer caused travel the handshake's chain of
+     * awaits before the row reads the wait, because a read taken in the tick's own turn would find the wait pending whether or not the timer had fired.
      */
     t.mock.timers.enable({ apis: ["setTimeout"] });
 

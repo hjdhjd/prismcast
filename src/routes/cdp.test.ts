@@ -14,6 +14,7 @@ import { CdpProxySession } from "./cdp.ts";
 import { EventEmitter } from "node:events";
 import type { WebSocket } from "ws";
 import assert from "node:assert/strict";
+import { setImmediate as immediate } from "node:timers/promises";
 import { initDebugFilter } from "../utils/index.ts";
 
 /* The WebSocket OPEN readyState constant. The ws library sets WebSocket.OPEN = 1; we hardcode the literal here to avoid pulling the real ws into the test harness
@@ -245,7 +246,7 @@ async function holdCreationsUntilCleanupDetaches(fakes: { browser: FakeBrowser; 
   browser.browserSession.responses.set("Target.getTargetInfo", { targetInfo });
 
   ws.deliver({ id: 100, method: "Target.attachToTarget", params: { flatten: true, targetId: "t0" } });
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await immediate();
 
   const mapped = browser.connection.createdSessions[0];
 
@@ -283,7 +284,7 @@ describe("CdpProxySession - browser-level command routing", () => {
     ws.deliver({ id: 42, method: "Browser.getVersion", params: {} });
 
     // Wait for the async dispatch.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const call = browser.browserSession.calls.find((c) => c.method === "Browser.getVersion");
 
@@ -303,7 +304,7 @@ describe("CdpProxySession - browser-level command routing", () => {
 
     ws.deliver({ id: 7, method: "Browser.getVersion", params: {} });
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const response = ws.sent.find((frame) => (frame as { id?: number }).id === 7) as { error: { message: string }; id: number };
 
@@ -326,7 +327,7 @@ describe("CdpProxySession - Target domain synthesis", () => {
 
     ws.deliver({ id: 1, method: "Target.setDiscoverTargets", params: { discover: true } });
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const targetCreatedEvents = ws.sent.filter((frame) => (frame as { method?: string }).method === "Target.targetCreated");
 
@@ -362,7 +363,7 @@ describe("CdpProxySession - Target domain synthesis", () => {
 
     ws.deliver({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true, flatten: true } });
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const attached = ws.sent.filter((frame) => (frame as { method?: string }).method === "Target.attachedToTarget");
 
@@ -383,7 +384,7 @@ describe("CdpProxySession - Target domain synthesis", () => {
 
     ws.deliver({ id: 9, method: "Target.attachToTarget", params: { flatten: true, targetId: "tX" } });
 
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const response = ws.sent.find((frame) => (frame as { id?: number }).id === 9) as { id: number; result: { sessionId: string } };
 
@@ -401,11 +402,11 @@ describe("CdpProxySession - Target domain synthesis", () => {
     browser.browserSession.responses.set("Target.getTargets", { targetInfos: [] });
 
     ws.deliver({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true, flatten: true } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     // The proxy subscribed to Target.targetCreated on the browser session during setup, and the handler takes its Connection from that closure.
     browser.browserSession.emit("Target.targetCreated", { targetInfo });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(browser.connection.createdSessions.length, 1, "the created target was attached through the Connection captured at setup");
 
@@ -427,7 +428,7 @@ describe("CdpProxySession - sub-session routing", () => {
     browser.browserSession.responses.set("Target.getTargetInfo", { targetInfo });
 
     ws.deliver({ id: 1, method: "Target.attachToTarget", params: { flatten: true, targetId: "tA" } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const attachResponse = ws.sent.find((frame) => (frame as { id?: number }).id === 1) as { result: { sessionId: string } };
     const sessionId = attachResponse.result.sessionId;
@@ -438,7 +439,7 @@ describe("CdpProxySession - sub-session routing", () => {
     subSession.responses.set("Runtime.evaluate", { result: { type: "string", value: "hello" } });
 
     ws.deliver({ id: 2, method: "Runtime.evaluate", params: { expression: "1" }, sessionId });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const evalResponse = ws.sent.find((frame) => (frame as { id?: number }).id === 2) as { id: number; result: unknown; sessionId: string };
 
@@ -452,7 +453,7 @@ describe("CdpProxySession - sub-session routing", () => {
     const { ws } = await makeProxy();
 
     ws.deliver({ id: 99, method: "Runtime.evaluate", params: { expression: "1" }, sessionId: "nonexistent" });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const response = ws.sent.find((frame) => (frame as { id?: number }).id === 99) as { error: { message: string }; id: number };
 
@@ -483,7 +484,7 @@ describe("CdpProxySession - event forwarding", () => {
     browser.browserSession.responses.set("Target.getTargetInfo", { targetInfo });
 
     ws.deliver({ id: 1, method: "Target.attachToTarget", params: { flatten: true, targetId: "tA" } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const attachResponse = ws.sent.find((frame) => (frame as { id?: number }).id === 1) as { result: { sessionId: string } };
     const sessionId = attachResponse.result.sessionId;
@@ -542,7 +543,7 @@ describe("CdpProxySession - commands that arrive during setup", () => {
     await started;
 
     // Let the released command's dispatch settle.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const response = ws.sent[0] as { error?: unknown; id?: number; result?: unknown };
 
@@ -572,7 +573,7 @@ describe("CdpProxySession - commands that arrive during setup", () => {
 
     gate.resolve();
     await started;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const responses = ws.sent.filter((frame) => typeof (frame as { id?: number }).id === "number") as { error?: unknown; id: number; result?: unknown }[];
 
@@ -598,7 +599,7 @@ describe("CdpProxySession - commands that arrive during setup", () => {
 
     gate.resolve();
     await started;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const calls = browser.browserSession.calls;
 
@@ -641,7 +642,7 @@ describe("CdpProxySession - commands that arrive during setup", () => {
     assert.equal(browser.browserSession.calls.length, 0, "the discovery enable was never sent");
 
     ws.deliver({ id: 1, method: "Browser.getVersion" });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(browser.browserSession.calls.length, 0, "a command delivered afterward reached nothing");
     assert.equal(ws.sent.length, 0, "no frame answered it");
@@ -661,7 +662,7 @@ describe("CdpProxySession - commands that arrive during setup", () => {
 
     gate.resolve();
     await started;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(ws.sent.length, 0, "the buffered command was dropped rather than refused");
     assert.equal(ws.readyState, 3, "the disconnect closed the socket");
@@ -680,7 +681,7 @@ describe("CdpProxySession - commands that arrive during setup", () => {
     ws.deliver({ id: 1, method: "Browser.getVersion" });
 
     // Let any dispatch the drop was meant to prevent settle.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const methods = browser.browserSession.calls.map((call) => call.method);
 
@@ -704,19 +705,19 @@ describe("CdpProxySession - lifecycle", () => {
 
     // Enable discovery so the client will receive Target.* events.
     ws.deliver({ id: 1, method: "Target.setDiscoverTargets", params: { discover: true } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     browser.browserSession.responses.set("Target.getTargetInfo", { targetInfo });
 
     ws.deliver({ id: 2, method: "Target.attachToTarget", params: { flatten: true, targetId: "tA" } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const subSession = browser.connection.createdSessions[0];
 
     assert.ok(subSession);
 
     browser.browserSession.emit("Target.targetDestroyed", { targetId: "tA" });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const detached = ws.lastEvent("Target.detachedFromTarget") as { method: string; params: { sessionId: string; targetId: string } };
 
@@ -733,7 +734,7 @@ describe("CdpProxySession - lifecycle", () => {
     browser.browserSession.responses.set("Target.getTargetInfo", { targetInfo });
 
     ws.deliver({ id: 1, method: "Target.attachToTarget", params: { flatten: true, targetId: "tA" } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const subSession = browser.connection.createdSessions[0];
 
@@ -742,7 +743,7 @@ describe("CdpProxySession - lifecycle", () => {
     ws.close();
 
     // Let async cleanup settle.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(subSession.detached, true, "sub-session was detached on WS close");
     assert.equal(browser.browserSession.detached, true, "browser session was detached on WS close");
@@ -761,7 +762,7 @@ describe("CdpProxySession - lifecycle", () => {
     browser.emit("disconnected");
 
     // Let the WS close handler and async cleanup settle.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(ws.readyState, 3, "WS closed when its browser disconnected");
     assert.equal(browser.browserSession.detached, true, "browser-level CDPSession detached during cleanup");
@@ -775,7 +776,7 @@ describe("CdpProxySession - lifecycle", () => {
     const { browser, ws } = await makeProxy();
 
     ws.close();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(browser.listenerCount("disconnected"), 0, "no disconnect listener after cleanup");
 
@@ -797,7 +798,7 @@ describe("CdpProxySession - lifecycle", () => {
     browser.browserSession.responses.set("Target.getTargets", { targetInfos: [existing] });
 
     ws.deliver({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true, flatten: true } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(browser.connection.createdSessions.length, 1, "auto-attach minted a sub-session for the existing target");
 
@@ -807,7 +808,7 @@ describe("CdpProxySession - lifecycle", () => {
     // cleanup() is parked at its first detach here, so the event lands inside the teardown.
     browser.browserSession.emit("Target.targetCreated", { targetInfo: created });
     await cleaning;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const announced = ws.sent.slice(sentBeforeCleanup).filter((frame) => (frame as { method?: string }).method === "Target.attachedToTarget");
 
@@ -832,14 +833,14 @@ describe("CdpProxySession - lifecycle", () => {
     browser.browserSession.responses.set("Target.getTargets", { targetInfos });
 
     ws.deliver({ id: 1, method: "Target.setAutoAttach", params: { autoAttach: true, flatten: true } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(browser.connection.createdSessions.length, 1, "only the mapped sub-session exists while the first target's creation is held");
 
     const sentBeforeCleanup = ws.sent.length;
 
     await proxy.cleanup();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const minted = browser.connection.createdSessions;
     const announced = ws.sent.slice(sentBeforeCleanup).filter((frame) => (frame as { method?: string }).method === "Target.attachedToTarget");
@@ -860,12 +861,12 @@ describe("CdpProxySession - lifecycle", () => {
     browser.browserSession.responses.set("Target.getTargetInfo", { targetInfo });
 
     ws.deliver({ id: 9, method: "Target.attachToTarget", params: { flatten: true, targetId: "tX" } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     assert.equal(ws.sent.some((frame) => (frame as { id?: number }).id === 9), false, "the attach is unanswered while its creation is held");
 
     await proxy.cleanup();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const response = ws.sent.find((frame) => (frame as { id?: number }).id === 9) as { error?: { code: number; message: string }; id: number; result?: unknown };
     const minted = browser.connection.createdSessions;
@@ -908,11 +909,11 @@ describe("CdpProxySession - lifecycle", () => {
     browser.connection.sessionDetachError = new Error("synthetic detach rejection");
 
     ws.deliver({ id: 9, method: "Target.attachToTarget", params: { flatten: true, targetId: "tX" } });
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     await proxy.cleanup();
     gate.resolve();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await immediate();
 
     const response = ws.sent.find((frame) => (frame as { id?: number }).id === 9) as { error?: { code: number; message: string }; id: number; result?: unknown };
 

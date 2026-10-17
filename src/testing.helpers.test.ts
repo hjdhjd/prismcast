@@ -40,6 +40,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "makeExecFileError",
   "makeFakeCdpPage",
   "makeFakePage",
+  "makeTargetWait",
   "noop",
   "nthOf",
   "pendingBodyFetch",
@@ -53,6 +54,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
  */
 const EXPECTED_VALUE_EXPORTS: Readonly<Record<string, "boolean" | "number" | "string">> = {
 
+  PUPPETEER_TARGET_WAIT_TIMEOUT_MS: "number",
   TMPDIR_PREFIX: "string"
 };
 

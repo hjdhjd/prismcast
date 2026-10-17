@@ -12,6 +12,7 @@ import { describe, test } from "node:test";
 import type { CaptureRunOptions } from "./captureLock.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { setImmediate as immediate } from "node:timers/promises";
 import { waitWithTimeout } from "../utils/index.ts";
 
 // A standard set of per-call options: a 10s task deadline and turn-wait, matching the stream call site's navigationTimeout default. Returned fresh each call so no
@@ -30,15 +31,6 @@ async function flushMicro(): Promise<void> {
     // eslint-disable-next-line no-await-in-loop -- Sequential microtask yields are the point; parallelizing would defeat the drain.
     await Promise.resolve();
   }
-}
-
-// Yields one macrotask so any unhandledRejection event has been emitted before assertNoUnhandledRejections's cleanup reads its capture buffer.
-async function flushMacro(): Promise<void> {
-
-  await new Promise<void>((resolve) => {
-
-    setImmediate(resolve);
-  });
 }
 
 // The waits a held turn registers, in the order run() asks for them: the turn-wait bound, the wedge, and the caller-facing deadline bound. Rows read the clock's
@@ -145,7 +137,8 @@ describe("createCaptureLock", () => {
     assert.equal(await pA, "A");
     assert.equal(await pC, "C");
 
-    await flushMacro();
+    // Yields one macrotask so any unhandledRejection event has been emitted before assertNoUnhandledRejections's cleanup reads its capture buffer.
+    await immediate();
 
     restore();
   });
@@ -457,7 +450,7 @@ describe("createCaptureLock", () => {
     assert.equal(observedAtBStart.retireComplete, true, "the stop confirmation completed before the turn released");
     assert.equal(await pB, "B");
 
-    await flushMacro();
+    await immediate();
 
     restore();
   });
@@ -531,7 +524,7 @@ describe("createCaptureLock", () => {
       assert.equal(await pB, "B");
     }
 
-    await flushMacro();
+    await immediate();
 
     restore();
   });

@@ -172,7 +172,7 @@ export class DirectUrlEstablishmentError extends Error {
 
 // Maximum number of times createPageWithCapture() will retry when it detects that the page was closed while waiting for its turn on the capture lock (e.g., due to a
 // browser crash). An explicit guard prevents unbounded recursion.
-const MAX_PAGE_CLOSED_RETRIES = 3;
+export const MAX_PAGE_CLOSED_RETRIES = 3;
 
 // Maximum time in milliseconds to wait for a single capture probe's acquisition to respond. Shared by the launch-gate verification (verifyCaptureSystem) and the
 // mid-life re-verification, so both tiers exercise the capture path with the same bound.

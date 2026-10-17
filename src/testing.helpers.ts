@@ -3,6 +3,7 @@
  * testing.helpers.ts: Barrel re-export for the cross-cutting testing helper modules under src/testing/. Test files import from this single entry to keep
  * import paths stable as the implementation modules evolve. The thematic submodules under src/testing/ each own one concern:
  *
+ *   - browser.helpers.ts      PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeTargetWait (a Puppeteer target-wait double, shaped as Browser.waitForTarget)
  *   - cdp.helpers.ts          FakeCdpSession, FakeConnection, makeFakeCdpPage, CapturedCdpCommand, CdpSessionListenerOp (puppeteer CDP stubs)
  *   - configLeaves.helpers.ts listConfigLeafPaths (the configuration's leaf paths, for the reactivity drift tests)
  *   - document.helpers.ts     withDocument (a happy-dom document and window installed as the process globals for a body's duration), seedVideoSelector
@@ -24,6 +25,7 @@ export type { CapturedLogLine, TestLogger } from "./testing/loggers.helpers.ts";
 export type { FakeExecFile, FakeExecFileResult } from "./testing/exec.helpers.ts";
 export type { FakePage, FakePageOptions, PendingPageCall } from "./testing/page.helpers.ts";
 export { FakeCdpSession, FakeConnection } from "./testing/cdp.helpers.ts";
+export { PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeTargetWait } from "./testing/browser.helpers.ts";
 export { TMPDIR_PREFIX, withTempDir } from "./testing/fs.helpers.ts";
 export { assertNoUnhandledRejections, expectAt } from "./testing/process.helpers.ts";
 export { assertSameShape, declareKeysOf } from "./testing/parity.helpers.ts";

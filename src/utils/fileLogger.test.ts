@@ -15,6 +15,7 @@ import { flushLogBuffer, flushLogBufferSync, initializeFileLogger, shutdownFileL
 import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { setImmediate as immediate } from "node:timers/promises";
 import { initDebugFilter } from "./debugFilter.ts";
 import path from "node:path";
 import { withTempDir } from "../testing.helpers.ts";
@@ -574,7 +575,7 @@ describe("trim/flush write-ordering (interleave race)", () => {
       for(let i = 0; i < 5; i++) {
 
         // eslint-disable-next-line no-await-in-loop
-        await new Promise((resolve) => setImmediate(resolve));
+        await immediate();
       }
 
       assert.equal(settled, false, "shutdown is still waiting while the trim's rename is in flight");

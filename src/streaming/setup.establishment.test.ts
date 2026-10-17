@@ -20,6 +20,7 @@ import type { InitializePlaybackOptions } from "../browser/video.ts";
 import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
 import { assertNoUnhandledRejections } from "../testing.helpers.ts";
+import { setImmediate as immediate } from "node:timers/promises";
 import { makeProfile } from "../config/profiles.helpers.ts";
 
 /* A Fox master manifest URL in the shape the live provider verifier decodes: the call sign sits in a fixed segment, so this URL reads as "fnc". The verifier-
@@ -30,16 +31,6 @@ const FOX_MASTER_URL = "https://cdn.example.test/abc123/prod/fnc-ue2/index.m3u8"
 // The tune result the recording initializer resolves with unless a row supplies its own. The context is the only field the composition passes through, and it is
 // never dereferenced here.
 const TUNE: TuneResult = { context: {} as unknown as Page };
-
-// Yields one macrotask, so a settlement chain that was going to fire has fired before a row reads its recorder, and any unhandledRejection event has been emitted
-// before assertNoUnhandledRejections's cleanup reads its capture buffer.
-async function flushMacro(): Promise<void> {
-
-  await new Promise<void>((resolve) => {
-
-    setImmediate(resolve);
-  });
-}
 
 // A bare page reference. The composition hands the page straight to the injected initializer and reads no property off it, so an empty object cast through
 // unknown is a faithful stub; each call produces a distinct identity, which is what the settlement hook's closure row needs.
@@ -188,7 +179,9 @@ describe("establishChannelPlayback", () => {
       }
     }, makeDeps({ steps }));
 
-    await flushMacro();
+    // Yields one macrotask, so a settlement chain that was going to fire has fired before a row reads its recorder, and any unhandledRejection event has been
+    // emitted before assertNoUnhandledRejections's cleanup reads its capture buffer.
+    await immediate();
 
     assert.deepEqual(steps, [ "navigate", "epoch", "initialize" ], "nothing appends after the initialization when no hook was supplied");
     assert.equal(result, TUNE, "a resolving initialization still returns its result");
@@ -212,7 +205,7 @@ describe("establishChannelPlayback", () => {
       }
     }, makeDeps({ steps }));
 
-    await flushMacro();
+    await immediate();
 
     assert.deepEqual(steps, [ "navigate", "epoch", "initialize", "settled" ], "the hook fires after the initialization, not before it");
     assert.equal(steps.filter((step) => step === "settled").length, 1, "the hook fires exactly once");
@@ -244,7 +237,7 @@ describe("establishChannelPlayback", () => {
 
     await assert.rejects(() => settled, (error: unknown): boolean => error === failure);
 
-    await flushMacro();
+    await immediate();
 
     assert.deepEqual(steps, [ "navigate", "epoch", "initialize", "settled" ], "the hook fires on the failure path as well");
 
