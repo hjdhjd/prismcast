@@ -12,24 +12,33 @@
  */
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { buildResumeContinuity, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality, handleHLSPlaylist, handleHLSSegment,
-  handleSetupFailure, hasStreamCapacity, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
-import { createHLSState, getNextStreamId, registerStream, unregisterStream } from "./registry.ts";
+import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality,
+  handleHLSPlaylist, handleHLSSegment, handleSetupFailure, hasStreamCapacity, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
+import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "./lifecycle.ts";
+import { deleteResumeData, loadResumeState, peekResumeData, saveResumeState } from "./hlsResume.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
+import { mkdtemp, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureStream } from "../browser/index.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
 import type { Response } from "express";
 import { StreamSetupError } from "./setup.ts";
+import type { StreamSetupResult } from "./setup.ts";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { createCaptureSession } from "./captureSession.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { getCaptureCodecString } from "./codec.ts";
+import { initializeDataDir } from "../config/paths.ts";
 import { makeBox } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import os from "node:os";
+import path from "node:path";
 import { setServiceSelections } from "../config/services.ts";
 
 describe("validateChannel", () => {
@@ -770,6 +779,168 @@ describe("handleHLSPlaylist: a setup failure before the first playlist", () => {
     } finally {
 
       unregisterStream(entry.id);
+    }
+  });
+});
+
+describe("createCaptureSegmenter: the end handlers observe, and the setup answers a recording that ended before the attach", () => {
+
+  /* The handlers a capture segmenter is built with decide nothing about a recording's end: the monitor's ladder reads the session's ended flag once the segmenter
+   * is attached, and the setup terminates a stream whose recording ended before it. Every row runs the real segmenter over a real capture session, whose stream
+   * double is a PassThrough, so the stream's own end and error events are what reach the handlers.
+   */
+
+  /**
+   * Builds a recording double over a real readable stream, carrying the members a capture session reads: its completion and its start skew.
+   * @returns The stream and a handle that completes its recording, the way the recording's socket closing would.
+   */
+  function makeRecording(): { complete: () => void; stream: CaptureStream } {
+
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const stopped = Promise.withResolvers<void>();
+    const stream = Object.assign(new PassThrough(), { startSkewMs: Promise.withResolvers<number>().promise, stopped: stopped.promise }) as unknown as CaptureStream;
+
+    return { complete: (): void => { stopped.resolve(); }, stream };
+  }
+
+  /**
+   * Registers an entry whose capture session is the real one over a fresh recording double, under a store key of the row's own, and builds the setup result the
+   * segmenter's creation reads that session from.
+   * @param storeKey - The key the entry is registered and terminated under.
+   * @returns The entry, its recording, its session, and the setup result.
+   */
+  function registerRecordingEntry(storeKey: string): { entry: ReturnType<typeof makeRegistryEntry>; recording: ReturnType<typeof makeRecording>;
+    session: ReturnType<typeof createCaptureSession>; setup: StreamSetupResult; } {
+
+    const recording = makeRecording();
+    const session = createCaptureSession({ rawCaptureStream: recording.stream });
+    const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: session }, info: { lastPlaylistRequest: 0, storeKey } });
+
+    registerStream(entry);
+
+    return { entry, recording, session, setup: { captureSession: session } as unknown as StreamSetupResult };
+  }
+
+  /**
+   * Captures the termination summaries terminateStream writes, intercepted at withStreamId, which is where it obtains its bound logger.
+   * @param t - The test context whose mock registry restores the method at row end.
+   * @returns The array the summaries accumulate into.
+   */
+  function captureTerminations(t: TestContext): string[] {
+
+    const summaries: string[] = [];
+
+    t.mock.method(LOG, "withStreamId", () => ({
+
+      debug: (): void => undefined,
+      error: (): void => undefined,
+      info: (message: string): void => { summaries.push(message); },
+      warn: (): void => undefined
+    }));
+
+    return summaries;
+  }
+
+  // Lets every promise continuation and stream event queued so far run, so an ended or failed stream has reached the segmenter and the session.
+  async function settleEvents(): Promise<void> {
+
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+  }
+
+  test("the segmenter's stop on a live stream is noted and leaves the stream registered for the monitor to answer", async (t) => {
+
+    // A recording's end reaches the segmenter's stop, and the stop decides nothing: the monitor's ladder reads the session on its next tick and replaces the tab or
+    // terminates through the breaker, so the handler leaves the entry exactly where the ladder will find it.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const summaries = captureTerminations(t);
+    const { entry, recording, session, setup } = registerRecordingEntry("lifecycle-stop");
+
+    try {
+
+      assert.equal(createCaptureSegmenter({ entry, now: Date.now(), setup }), true, "precondition: the segmenter attached");
+
+      recording.stream.push(null);
+      await settleEvents();
+
+      const stopLines = warn.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The capture's segmenter stopped"));
+
+      assert.equal(stopLines.length, 1, "the segmenter's stop was noted once");
+      assert.equal(getStream(entry.id), entry, "and the stream is still registered, its end left to the monitor's ladder");
+      assert.equal(summaries.length, 0, "with no termination");
+    } finally {
+
+      session.dispose();
+      unregisterStream(entry.id);
+    }
+  });
+
+  test("the segmenter's error on a live stream faults the session, which reads ended, and leaves the stream registered", async (t) => {
+
+    // A failed stream reaches the segmenter's error, which hands it to the session's fault rather than terminating. With a segmenter attached the session's own
+    // listener reports nothing, so the one line is fault's, and the ended flag it leaves is what the monitor's ladder answers.
+    const error = t.mock.method(LOG, "error", () => undefined);
+    const summaries = captureTerminations(t);
+    const { entry, recording, session, setup } = registerRecordingEntry("lifecycle-error");
+
+    try {
+
+      assert.equal(createCaptureSegmenter({ entry, now: Date.now(), setup }), true, "precondition: the segmenter attached");
+
+      recording.stream.destroy(new Error("The capture muxer refused a sample out of order."));
+      await settleEvents();
+
+      const faultLines = error.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The capture stream failed"));
+
+      assert.equal(faultLines.length, 1, "the fault was reported once, through the session");
+      assert.equal(session.ended, true, "and the session reads the recording's death");
+      assert.equal(getStream(entry.id), entry, "the stream is still registered, its end left to the monitor's ladder");
+      assert.equal(summaries.length, 0, "with no termination");
+    } finally {
+
+      session.dispose();
+      unregisterStream(entry.id);
+    }
+  });
+
+  test("a recording that ended before the attach terminates the stream during setup and leaves the resume data for the channel's next stream", async (t) => {
+
+    /* The setup's half of a dead recording's ownership. The monitor answers a dead recording only once the segmenter is attached, so the setup terminates a stream
+     * whose recording ended before it, with the reason that says so, and consumes nothing: the channel carries resume data from a previous shutdown, and the next
+     * stream for the channel must still find it.
+     */
+    const storeKey = "lifecycle-ended";
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "prismcast-hls-resume-"));
+    const now = Date.now();
+
+    initializeDataDir(tempDir);
+    saveResumeState([{ channelName: storeKey, discontinuityCount: 0, initSegment: null, initVersion: 1, segmentIndex: 40, trackTimestamps: new Map() }], now);
+    loadResumeState(now);
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const summaries = captureTerminations(t);
+    const { entry, recording, session, setup } = registerRecordingEntry(storeKey);
+
+    try {
+
+      recording.complete();
+      await settleEvents();
+
+      assert.equal(session.ended, true, "precondition: the recording ended before the segmenter attached");
+      assert.equal(createCaptureSegmenter({ entry, now, setup }), false, "the setup reports that no segmenter attached");
+
+      const endedLines = warn.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The tab's recording ended before its segmenter attached"));
+
+      assert.equal(endedLines.length, 1, "the death was named once");
+      assert.equal(getStream(entry.id), undefined, "the stream was terminated");
+      assert.equal(summaries.length, 1, "once");
+      assert.match(summaries[0] ?? "", /\(recording ended during setup\)\.$/, "with the reason that says the recording ended during setup");
+      assert.equal(peekResumeData(storeKey, now)?.segmentIndex, 40, "and the channel's resume data is still there for its next stream");
+    } finally {
+
+      deleteResumeData(storeKey);
+      session.dispose();
+      unregisterStream(entry.id);
+      await rm(tempDir, { force: true, recursive: true });
     }
   });
 });

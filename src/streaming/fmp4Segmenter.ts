@@ -885,7 +885,6 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     const segmentData = Buffer.concat(state.fragmentBuffer);
     const segmentName = "segment" + String(state.segmentIndex) + ".m4s";
 
-    // Store the segment.
     storeSegment(streamId, segmentName, segmentData);
 
     // Increment segment index and mark the first segment as emitted.

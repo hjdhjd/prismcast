@@ -27,8 +27,9 @@
  * which a stream nobody reads - a replacement before its swap - never emits. The first is the recording's own completion, CaptureStream.stopped, resolving while
  * the session stands: a lost offscreen document, a closed tab or an encoder failure closes the recording's socket, and disposal is the only other path that
  * completes it. The second is the stream's error, a muxer refusal, which ends the recording whatever the session's state. Either sets ended, and the monitor
- * answers it on its next tick the way it answers a stalled pipeline. A refusal is logged here only while no segmenter is attached; once one is, the segmenter's
- * own error handling is the one line and the termination, so every refusal logs once.
+ * answers it on its next tick the way it answers a stalled pipeline. A segmenter that cannot parse what it was fed reports the fault through the session, which
+ * ends the stream with it, so that death raises the same flag through the stream's own error, and the monitor's ladder answers the flag for every death alike.
+ * The session reports each fault once, whichever reaches it first: its own error listener while no segmenter is attached, or the segmenter through fault.
  *
  * Scope: the composite owns ONLY the pipeline's resources. It deliberately does NOT own the browser page or the managed-page registration - those are the stream owner's
  * concern and remain caller-owned steps (unregisterManagedPage, page.close) that must still bracket dispose() at each teardown site. Window presentation is not a
@@ -65,6 +66,11 @@ export interface CaptureSession extends Disposable {
   // monitor reads it as a dead pipeline, and a tab replacement discards a replacement that reads it before its swap.
   readonly ended: boolean;
 
+  // Reports a fault in the pipeline the capture stream feeds and ends the stream with it, unless the stream is already destroyed, so ended rises through the
+  // stream's own error. The segmenter's error handling calls it for every error it meets. A fault is reported once per session, and a disposed session's fault
+  // does nothing, because its teardown already ended the stream.
+  readonly fault: (error: Error) => void;
+
   // The attached fMP4 segmenter, or null before attachSegmenter() has run. Exposed read-only so the registry, monitor, and shutdown resume-state collector can
   // read segment indices, init segments, and session statistics without reaching past the session. The reference is retained after disposal because the segmenter's
   // accumulated statistics remain valid and readable after stop(), even though every current caller reads them before disposing.
@@ -98,6 +104,7 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
 
   let disposed = false;
   let ended = false;
+  let reported = false;
   let segmenter: Nullable<FMP4SegmenterResult> = null;
 
   // The recording completing while the session stands is the recording dying under its stream. Disposal completes it too, through the stop the stream's close
@@ -110,19 +117,34 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
     }
   });
 
-  /* A failed stream is a dead recording whatever the session's state. The listener is bound to the context the session was created in, because the stream emits
-   * from its socket's callbacks, outside any stream's context, and the line belongs to this stream. The recording's own listener already keeps the event from
-   * ever going unhandled, so this one only reads it.
+  /* The one report of a fault, shared by the stream's error listener and fault, so each fault logs once whichever of them reaches it first. A stream error the
+   * listener reported can still reach fault afterwards, and a parse fault that fault reported reaches it a second time through the segmenter's error handling once
+   * fault has ended the stream with that error. The report is bound to the context the session was created in, because each reader runs from the socket's
+   * callbacks, outside any stream's context, and the line belongs to this stream.
    */
-  rawCaptureStream.on("error", AsyncLocalStorage.bind((error: Error): void => {
+  const report = AsyncLocalStorage.bind((error: Error): void => {
+
+    if(reported) {
+
+      return;
+    }
+
+    reported = true;
+
+    LOG.error("The capture stream failed: %s.", formatError(error));
+  });
+
+  // A failed stream is a dead recording whatever the session's state. The listener reports the fault only while no segmenter is attached, because an attached
+  // segmenter hands every error it meets to fault. The recording's own listener already keeps the event from ever going unhandled, so this one only reads it.
+  rawCaptureStream.on("error", (error: Error): void => {
 
     ended = true;
 
     if(!segmenter) {
 
-      LOG.error("The capture stream failed: %s.", formatError(error));
+      report(error);
     }
-  }));
+  });
 
   // The startup skew the capture extension measured, logged once per recording so the gap between the two tracks' first captures stays observable.
   void rawCaptureStream.startSkewMs.then((skewMs: number) => {
@@ -167,6 +189,22 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
     segmenter?.stop();
   };
 
+  // A fault ends the stream with its error, which the listener above reads as ended, so a fault the stream itself never raised dies the way a refusal does.
+  const fault = (error: Error): void => {
+
+    if(disposed) {
+
+      return;
+    }
+
+    report(error);
+
+    if(!rawCaptureStream.destroyed) {
+
+      rawCaptureStream.destroy(error);
+    }
+  };
+
   return {
 
     attachSegmenter,
@@ -182,6 +220,8 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
 
       return ended;
     },
+
+    fault,
 
     get segmenter(): Nullable<FMP4SegmenterResult> {
 

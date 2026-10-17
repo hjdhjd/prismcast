@@ -883,6 +883,123 @@ describe("monitorPlaybackHealth: tab replacement on a browser that can no longer
   });
 });
 
+describe("monitorPlaybackHealth: the circuit breaker across a tab replacement", () => {
+
+  /**
+   * Drives a stream whose recording dies, is replaced onto a live recording, plays for the given stretch, and then dies again, and reports what the second death
+   * met: the replacement handler, or the breaker. Every read is answered at once with a progressing video, so every tick runs to completion inside its firing.
+   * Each replacement's tune runs longer than the sustained window before the swap, the clock moving while the handler holds the tick, so the healthy stretch is
+   * measured from the swap's success: a stretch measured from the attempt's start would clear the count on the first healthy tick after the swap.
+   * @param options - The healthy stretch between the deaths and the stream id the drive registers under.
+   * @param options.healthyMs - How long the replaced stream plays before its recording dies again.
+   * @param options.numericStreamId - The id the monitor and registry agree on.
+   * @returns How many times the breaker fired and the replacement handler was reached.
+   */
+  async function driveSecondDeath({ healthyMs, numericStreamId }: { healthyMs: number; numericStreamId: number }): Promise<{ breaks: number; replacements: number }> {
+
+    const clock = new TestClock();
+
+    // A tune longer than the sustained window, which every replacement spends before its swap.
+    const tuneMs = CONFIG.playback.sustainedPlaybackRequired + MONITOR_INTERVAL;
+
+    let ended = true;
+    let playhead = 0;
+    let segmentIndex = 0;
+    let breaks = 0;
+    let replacements = 0;
+
+    // The session reads ended through a getter over the row's flag, so the drive can end the recording on its schedule, and its segmenter's index advances on every
+    // read, so the staleness trigger stays quiet across the healthy stretch.
+    const segmenter = { getSegmentIndex: (): number => ++segmentIndex } as unknown as FMP4SegmenterResult;
+    const session = {
+
+      attachSegmenter: (): void => undefined,
+      dispose: (): void => undefined,
+      disposed: false,
+
+      get ended(): boolean {
+
+        return ended;
+      },
+
+      segmenter,
+      [Symbol.dispose]: (): void => undefined
+    } as unknown as CaptureSession;
+
+    registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession: session } }));
+
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(readableState(++playhead)); } });
+    const handle = startMonitor(fake.page, "breaker-sustained-" + String(numericStreamId), numericStreamId, clock, {
+
+      onCircuitBreak: (): void => { breaks++; },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+
+        // The tune spends its length on the row's clock before the swap. The handler first yields, so the advance runs after the firing that started this tick
+        // has returned rather than inside it.
+        await Promise.resolve();
+        clock.advance(tuneMs);
+
+        // Stands in for the real handler's swap onto a fresh recording, which plays until the drive ends it.
+        ended = false;
+
+        return { context: fake.page, page: fake.page };
+      }
+    });
+
+    try {
+
+      await advanceSettled({ clock, totalMs: MONITOR_INTERVAL });
+
+      assert.equal(replacements, 1, "precondition: the first death was answered by a replacement on the first tick");
+
+      await advanceSettled({ clock, totalMs: healthyMs });
+
+      ended = true;
+
+      await advanceSettled({ clock, totalMs: MONITOR_INTERVAL });
+
+      return { breaks, replacements };
+    } finally {
+
+      handle.dispose();
+      unregisterStream(numericStreamId);
+    }
+  }
+
+  test("a replaced stream that plays the sustained window clears its breaker count", async (t) => {
+
+    /* A tab replacement's success zeroes the escalation level and leaves the circuit breaker counting, so the sustained-healthy reset reads the breaker's count
+     * as well, and a replaced stream that then plays the sustained window clears the death the breaker counted. The breaker trips at its second failure here.
+     * The control is the same drive with a stretch that clears the recovery grace but not the sustained window: its second death trips the breaker on the count
+     * the swap left, which is what shows the subject's count was there to clear. Each replacement's tune outlasts the sustained window, so the control also
+     * reads the window measured from the swap's success: measured from the attempt's start, the tune alone would have cleared the control's count.
+     */
+    const messages = captureLogs(t);
+    const threshold = CONFIG.recovery.circuitBreakerThreshold;
+
+    CONFIG.recovery.circuitBreakerThreshold = 2;
+
+    try {
+
+      const control = await driveSecondDeath({ healthyMs: CONFIG.playback.sustainedPlaybackRequired / 2, numericStreamId: 9121 });
+
+      assert.equal(control.breaks, 1, "the control's second death tripped the breaker on the count the swap left, its window measured from the swap's success");
+      assert.equal(control.replacements, 1, "with no second replacement");
+
+      const subject = await driveSecondDeath({ healthyMs: CONFIG.playback.sustainedPlaybackRequired + (2 * MONITOR_INTERVAL), numericStreamId: 9122 });
+
+      assert.equal(subject.breaks, 0, "the subject's sustained stretch cleared the count, so its second death did not trip the breaker");
+      assert.equal(subject.replacements, 2, "and was answered by a replacement instead");
+      assert.equal(countMessages(messages, "Recovery failed after"), 1, "the one trip line is the control's");
+    } finally {
+
+      CONFIG.recovery.circuitBreakerThreshold = threshold;
+    }
+  });
+});
+
 describe("monitorPlaybackHealth: resolution escalation on a browser that can no longer start captures", () => {
 
   /* Builds a Page double that answers every read itself: the first sixteen readings at full size to establish the peak, every reading after them at 480x270, which

@@ -27,6 +27,7 @@ import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, termina
 import { getResolvedChannel, getServiceTagForChannel, isChannelAvailableByService, resolveChannelAuthDomain, resolveServiceKey } from "../config/services.ts";
 import { markChannelFailure, markChannelSuccess, raiseDeliveredSize, recordDeliveredSize } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { Page } from "puppeteer-core";
@@ -79,19 +80,21 @@ const PREROLL_DELAY_MS = 9000;
 const PLAYLIST_WAIT_MS = 30000;
 
 /**
- * Builds the onError/onStop callbacks for createFMP4Segmenter. Both callbacks share the same termination chain (skip-if-already-terminating guard, log error,
- * terminate stream, emit current system status); the only differences between callsites are the log-message and termination-reason suffixes used to mark the
- * post-tab-replacement scenario. Centralizing the shape prevents drift if the termination contract evolves.
+ * Builds the onError/onStop callbacks for createFMP4Segmenter. The handlers observe a recording's end and decide nothing: the stop notes that the segmenter
+ * stopped, and the error faults the capture session, which ends the stream with it so the session reads ended. The playback monitor's ladder answers a dead
+ * recording once the segmenter is attached, with a tab replacement where the browser can start one and the circuit breaker where it cannot, and the setup answers
+ * one that died before the attach. A termination the host started is already tearing the pipeline down, so the handlers stay silent through it. Every capture
+ * segmenter is built with these, so no site's handlers can drift from another's.
  * @param streamId - The numeric stream id.
  * @param channelName - The channel name for log messages.
- * @param options - Optional logSuffix appended to the log message; optional reasonSuffix appended to the termination reason. Both default to no suffix.
+ * @param session - The capture session the segmenter is attached to, which a segmenter's error faults.
+ * @param options - Optional logSuffix appended to the stop's log message, marking the post-tab-replacement scenario. Defaults to no suffix.
  * @returns onError and onStop callbacks ready to spread into createFMP4Segmenter options.
  */
-function buildSegmenterTerminationHandlers(streamId: number, channelName: string,
-  options: { logSuffix?: string; reasonSuffix?: string } = {}): { onError: (error: Error) => void; onStop: () => void } {
+function buildSegmenterEndHandlers(streamId: number, channelName: string, session: CaptureSession,
+  options: { logSuffix?: string } = {}): { onError: (error: Error) => void; onStop: () => void } {
 
   const logSfx = options.logSuffix ? " " + options.logSuffix : "";
-  const reasonSfx = options.reasonSuffix ? " " + options.reasonSuffix : "";
 
   return {
 
@@ -102,10 +105,7 @@ function buildSegmenterTerminationHandlers(streamId: number, channelName: string
         return;
       }
 
-      LOG.error("Segmenter error" + logSfx + " for %s: %s.", channelName, formatError(error));
-
-      terminateStream(streamId, channelName, "stream processing error" + reasonSfx);
-      void emitCurrentSystemStatus();
+      session.fault(error);
     },
     onStop: (): void => {
 
@@ -114,10 +114,7 @@ function buildSegmenterTerminationHandlers(streamId: number, channelName: string
         return;
       }
 
-      LOG.error("Segmenter stopped unexpectedly" + logSfx + " for %s.", channelName);
-
-      terminateStream(streamId, channelName, "stream ended unexpectedly" + reasonSfx);
-      void emitCurrentSystemStatus();
+      LOG.warn("The capture's segmenter stopped" + logSfx + " for %s, and the playback monitor answers the recording's end.", channelName);
     }
   };
 }
@@ -825,7 +822,7 @@ interface SpliceReplacementCaptureOptions {
   // The injected establishment collaborators, so the page release here goes through the same substitutable boundary the establishment above did.
   readonly deps: TabReplacementDeps;
 
-  // The registry entry being re-pointed at the new pipeline. The new segmenter stores under its id, its termination handlers close over its key, and it cuts at its
+  // The registry entry being re-pointed at the new pipeline. The new segmenter stores under its id, its end handlers close over its key, and it cuts at its
   // segment duration.
   readonly entry: StreamRegistryEntry;
 
@@ -889,7 +886,7 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
   // playlist's target duration holds across the replacement.
   const newSegmenter = createFMP4Segmenter({
 
-    ...buildSegmenterTerminationHandlers(entry.id, entry.info.storeKey, { logSuffix: "after tab replacement", reasonSuffix: "after recovery" }),
+    ...buildSegmenterEndHandlers(entry.id, entry.info.storeKey, captureResult.captureSession, { logSuffix: "after tab replacement" }),
     ...(continuity ? { continuity } : {}),
     pendingDiscontinuity: true,
     prerollVariant: null,
@@ -989,7 +986,8 @@ export function createTabReplacementHandler(
      * stream. Until the swap the fresh capture is not the stream yet, so its death must not reach the circuit breaker - the stream it would terminate is the one
      * still running on the old page. Either way the fresh page and capture are discarded in the teardown order every other site uses (dispose the session first
      * so chrome.tabCapture releases cleanly, then unregister the managed page, then close it) and the stream is left exactly as it was. Once the swap has
-     * committed, the fresh capture IS the stream, and its death reaches the stream through its segmenter like any capture's.
+     * committed, the fresh capture IS the stream, and a death after the swap reaches the stream through the monitor's next tick, which reads the session the
+     * entry now holds.
      */
     const entry = getStream(numericStreamId);
 
@@ -1673,8 +1671,10 @@ export function buildResumeContinuity(options: BuildResumeContinuityOptions): Se
 
 /**
  * Options for creating a capture stream's segmenter.
+ *
+ * Exported for unit-test coverage of createCaptureSegmenter(), whose suite builds these options the way completeStreamSetup() does.
  */
-interface CaptureSegmenterOptions {
+export interface CaptureSegmenterOptions {
 
   // The stream's registry entry, read for its key, its id, its preroll state, its registered resume position, and its settings.
   readonly entry: StreamRegistryEntry;
@@ -1689,14 +1689,33 @@ interface CaptureSegmenterOptions {
 /**
  * Creates the fMP4 segmenter for capture mode streams. Reads resume data, creates the segmenter with preroll and resume configuration, and attaches it to the
  * capture session (which pipes the session's capture output into it). Resume data is consumed only after the segmenter is successfully attached to a non-disposed
- * session, ensuring it survives if the stream was terminated during setup.
+ * session, ensuring it survives if the stream was terminated during setup or its recording ended before the attach.
+ *
+ * Exported for unit-test coverage of the end handlers it attaches and of the setup's answer to a recording that ended before the attach. Production callers reach
+ * this only through completeStreamSetup().
  * @param options - The stream's entry, its setup result, and the instant the resume data's TTL is measured against.
- * @returns True if the segmenter was attached, false if the stream was terminated during setup (the session was already disposed).
+ * @returns True if the segmenter was attached, false if the stream was terminated during setup (the session was already disposed) or is terminated here because
+ *          its recording ended before the attach.
  */
-function createCaptureSegmenter(options: CaptureSegmenterOptions): boolean {
+export function createCaptureSegmenter(options: CaptureSegmenterOptions): boolean {
 
   const { entry, now, setup } = options;
   const { id: numericStreamId, info: { storeKey: channelName } } = entry;
+
+  /* A recording that ended before its segmenter attached is the setup's to answer, because the monitor's ladder answers a dead recording only once the segmenter
+   * is attached: a replacement started now would meet this setup's own attach on a session the swap disposed. So the stream terminates here, before the resume
+   * peek, leaving the resume data for the channel's next stream. Nothing yields between this read and the attach below, so a recording that dies after it is
+   * the monitor's, read on its next tick with the segmenter in place.
+   */
+  if(setup.captureSession.ended) {
+
+    LOG.warn("The tab's recording ended before its segmenter attached, so the stream cannot start.");
+
+    terminateStream(numericStreamId, channelName, "recording ended during setup");
+    void emitCurrentSystemStatus();
+
+    return false;
+  }
 
   // Peek at resume data from a previous shutdown without consuming it. The data is consumed (deleted) only after the segmenter is successfully created and
   // stored in the registry. This ensures resume data survives if segmenter creation fails - the next stream start retries with the same resume state instead
@@ -1727,7 +1746,7 @@ function createCaptureSegmenter(options: CaptureSegmenterOptions): boolean {
 
     ...((resumeData || (prerollSegmentCount > 0)) ? { pendingDiscontinuity: true } : {}),
 
-    ...buildSegmenterTerminationHandlers(numericStreamId, channelName),
+    ...buildSegmenterEndHandlers(numericStreamId, channelName, setup.captureSession),
     segmentDuration: entry.settings.segmentDuration,
     streamId: numericStreamId
   });

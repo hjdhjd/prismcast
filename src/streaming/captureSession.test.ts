@@ -5,7 +5,8 @@
  * safety, the segmenter-less (setup-phase / native-upgrade) shape, the "using" scope-bound path, and the orphaned-segmenter fold where attaching a segmenter to an
  * already-disposed session stops it instead of wiring it. The composite is pure orchestration over the handles' own operations that are already safe to call
  * twice, so synthetic doubles fully exercise it without a real browser capture or fMP4 feed. The ended flag is read the same way: the capture stream double can
- * complete its recording, fail and report its start skew on demand, so a row tells a recording that died under its session from a teardown's own completion.
+ * complete its recording, fail and report its start skew on demand, so a row tells a recording that died under its session from a teardown's own completion. A
+ * fault is read through the same double, whose destroy emits the error it is handed, so a row reads the fault's one report and the ended flag it raises.
  */
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { describe, test } from "node:test";
@@ -38,7 +39,8 @@ interface Rig {
 
 /* createRig builds the two synthetic capture resources wired to a shared call record. The capture stream double holds its recording's completion and its start
  * skew as promises a row settles, and its error as an event a row emits, the way a recording's socket closing, its document's skew frame and a muxer refusal would.
- * startDestroyed seeds an already-destroyed capture stream to exercise the destroy guard.
+ * A destroy handed an error emits it on the next tick, as a Node stream's does, so a fault that ends the stream reaches the session's error listener the way it
+ * would in production. startDestroyed seeds an already-destroyed capture stream to exercise the destroy guard.
  */
 function createRig(options: { startDestroyed?: boolean } = {}): Rig {
 
@@ -57,11 +59,16 @@ function createRig(options: { startDestroyed?: boolean } = {}): Rig {
   // of the CaptureStream contract).
   const rawCaptureStream = {
 
-    destroy: (): void => {
+    destroy: (error?: Error): void => {
 
       calls.destroyCount++;
       destroyed = true;
       calls.order.push("destroy");
+
+      if(error) {
+
+        process.nextTick(() => errors.emit("error", error));
+      }
     },
 
     get destroyed(): boolean {
@@ -292,8 +299,8 @@ describe("createCaptureSession - the recording's end", () => {
 
   test("reads ended on the stream's error without logging it once a segmenter is attached, and whatever the session's state", (t) => {
 
-    // Once the segmenter is attached its own error handling is the one line and the termination, so the session logs nothing of its own. A failed stream is a dead
-    // recording even behind a teardown.
+    // Once the segmenter is attached it hands every error it meets to the session's fault, which is the one line, so the listener logs nothing of its own. A
+    // failed stream is a dead recording even behind a teardown.
     const error = t.mock.method(LOG, "error", () => undefined);
     const rig = createRig();
     const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
@@ -302,7 +309,7 @@ describe("createCaptureSession - the recording's end", () => {
     rig.fail(new Error("The capture muxer refused a frame shorter than its header."));
 
     assert.equal(session.ended, true, "a failed stream reads as ended");
-    assert.equal(error.mock.callCount(), 0, "the segmenter's own line is the one line");
+    assert.equal(error.mock.callCount(), 0, "the line is left to the fault the segmenter reports");
 
     const disposedRig = createRig();
     const disposedSession = createCaptureSession({ rawCaptureStream: disposedRig.rawCaptureStream });
@@ -326,5 +333,75 @@ describe("createCaptureSession - the recording's end", () => {
 
     assert.equal(lines.length, 1, "one line per recording");
     assert.equal(lines[0]?.arguments[2], -12, "carrying the skew the document measured");
+  });
+});
+
+describe("createCaptureSession - a fault", () => {
+
+  test("reports the fault once at error level and ends the stream with it, so the session reads ended", async (t) => {
+
+    // A segmenter that cannot parse what it was fed hands the fault to the session, which ends the stream with it. The stream's own error path then raises ended,
+    // the flag a refusal raises, so the monitor answers every death alike.
+    const error = t.mock.method(LOG, "error", () => undefined);
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    session.attachSegmenter(rig.segmenter);
+    session.fault(new Error("The segmenter could not parse a fragment."));
+
+    assert.equal(error.mock.callCount(), 1, "the fault is reported once");
+    assert.equal(rig.calls.destroyCount, 1, "and the stream is ended with it");
+
+    await settle();
+
+    assert.equal(session.ended, true, "which the stream's own error path reads as a dead recording");
+    assert.equal(error.mock.callCount(), 1, "with no second line");
+  });
+
+  test("reports nothing on a second fault", (t) => {
+
+    // The segmenter meets the error fault ended the stream with and hands it back, so one fault reaches the session twice.
+    const error = t.mock.method(LOG, "error", () => undefined);
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    session.attachSegmenter(rig.segmenter);
+    session.fault(new Error("The segmenter could not parse a fragment."));
+    session.fault(new Error("The segmenter could not parse a fragment."));
+
+    assert.equal(error.mock.callCount(), 1, "the second fault writes no line");
+    assert.equal(rig.calls.destroyCount, 1, "and ends no stream already ended");
+  });
+
+  test("reports a stream error followed by a fault once", async (t) => {
+
+    // The listener reports a refusal while no segmenter is attached, and the same death can still reach fault afterwards, so the report is shared between them.
+    const error = t.mock.method(LOG, "error", () => undefined);
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    rig.fail(new Error("The capture muxer refused a sample out of order."));
+    session.fault(new Error("The capture muxer refused a sample out of order."));
+    await settle();
+
+    assert.equal(session.ended, true, "the failed stream reads as ended");
+    assert.equal(error.mock.callCount(), 1, "and the death is reported once, whichever reader reached it first");
+  });
+
+  test("does nothing once the session is disposed", async (t) => {
+
+    // A disposed session's teardown already ended the stream, so a fault arriving behind it has nothing to report and nothing to end.
+    const error = t.mock.method(LOG, "error", () => undefined);
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    session.attachSegmenter(rig.segmenter);
+    session.dispose();
+    session.fault(new Error("The segmenter could not parse a fragment."));
+    await settle();
+
+    assert.equal(error.mock.callCount(), 0, "no line is written");
+    assert.equal(rig.calls.destroyCount, 1, "the stream is ended once, by the teardown");
+    assert.equal(session.ended, false, "and the teardown does not read as a dead recording");
   });
 });

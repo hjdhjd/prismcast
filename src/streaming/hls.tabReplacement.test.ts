@@ -67,6 +67,7 @@ function makeRecordingSession(onAttach?: () => void): RecordingSession {
     dispose,
     disposed: false,
     ended: false,
+    fault: (): void => { /* No row faults this double's pipeline. */ },
     segmenter: null,
     [Symbol.dispose]: dispose
   };

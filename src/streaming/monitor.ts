@@ -1218,14 +1218,18 @@ export function monitorPlaybackHealth(
 
     recordRecoverySuccess(metrics, RECOVERY_METHODS.tabReplacement, settledAt);
 
-    // Full state reset for fresh tab.
+    /* Reset the fresh tab's state, every tally but the circuit breaker's. The breaker keeps counting across the swap, because a fault that recurs on every fresh
+     * capture would otherwise be cleared by each success and re-tune the stream without bound; the sustained-healthy reset in the tick is the breaker's one reset,
+     * reached once the replaced stream plays a clean stretch. The recovery instant is written at the success rather than left at the attempt's start, so that
+     * stretch is measured from the swap: a tune longer than the sustained window would otherwise clear the count on the first healthy tick after it.
+     */
     lastPageNavigationTime = deps.clock.now();
+    recoveryState.lastRecoveryTime = settledAt;
     resetRecoveryCounters();
     resetEscalationState();
     resetSegmentMonitoringState();
     resetResolutionState();
     setRecoveryGracePeriod(3);
-    resetCircuitBreaker(circuitBreaker);
   }
 
   /**
@@ -1271,8 +1275,9 @@ export function monitorPlaybackHealth(
 
     /* The safety net for the one state that still strands a stream: termination raced the exhaustion and took the page while this settled. A replacement that
      * simply failed leaves the old page open and serving, so this does not fire for it - that stream continues on its existing capture with the breaker counting,
-     * which is the designed outcome. When the page really is gone, the next tick would silently clear the interval via currentPage.isClosed() with no termination
-     * log, no status emission, and no cleanup, leaving a zombie entry in the registry. Terminate explicitly instead.
+     * which is the designed outcome. When the page really is gone, waiting on a later tick helps nothing: a capture stream's would spend another attempt on the
+     * closed tab once the window lapses, and a native stream's, after a failed capture fallback, would silently clear the interval via currentPage.isClosed()
+     * with no termination log, no status emission, and no cleanup, leaving a zombie entry in the registry. Terminate explicitly instead.
      */
     if((failureOutcome.outcome === "failed") && currentPage.isClosed()) {
 
@@ -1288,9 +1293,9 @@ export function monitorPlaybackHealth(
   }
 
   /**
-   * Executes tab replacement recovery with full error handling. This unified helper handles all tab replacement triggers (segment staleness, stalled capture,
-   * unresponsive tab, resolution degradation, native fallback) consistently, including metrics recording, success/failure logging, circuit breaker checks, and state
-   * resets.
+   * Executes tab replacement recovery with full error handling. This unified helper handles all tab replacement triggers (segment staleness, stalled capture, a
+   * dead recording, unresponsive tab, resolution degradation, native fallback) consistently, including metrics recording, success/failure logging, circuit breaker
+   * checks, and state resets.
    *
    * The handler builds the replacement capture before disposing anything: it creates a fresh page, acquires its capture, and tunes it while the existing pipeline
    * keeps producing, and only then swaps in one synchronous frame. So a failed attempt costs the stream nothing - the old capture is still running and still
@@ -1399,6 +1404,75 @@ export function monitorPlaybackHealth(
 
       finalizeTabReplacement();
     }
+  }
+
+  /**
+   * Logs the circuit breaker's trip, the line every arm that terminates on a tripped breaker writes, so the count and the elapsed window read the same wherever
+   * the trip was reached.
+   * @param totalCount - The failure count the trip was reached at.
+   * @param now - The instant of the failure that tripped it.
+   */
+  function logCircuitBreakerTrip(totalCount: number, now: number): void {
+
+    const elapsedSeconds = circuitBreaker.firstFailureTime ? Math.round((now - circuitBreaker.firstFailureTime) / 1000) : 0;
+
+    LOG.error("Recovery failed after %s attempts in %ss - terminating stream.", totalCount, elapsedSeconds);
+  }
+
+  /**
+   * Reports whether the registry still holds this monitor's stream as a capture stream. The tick's closed-page stops read it: a stream the registry no longer
+   * holds was terminated or lost its browser, and a native stream has no capture to answer, so each of them stops the monitor, while a registered capture stream's
+   * closed page is a dead recording that the ladder or the setup answers.
+   * @returns True while the registry holds the stream with a capture identity.
+   */
+  function holdsCaptureStream(): boolean {
+
+    const entry = getStream(streamInfo.numericStreamId);
+
+    return (entry !== undefined) && isCaptureIdentity(entry);
+  }
+
+  /**
+   * Answers a dead recording on a capture stream whose segmenter is attached, the tick's dead-recording check having read its session ended or its tab closed. The
+   * death is counted through the circuit breaker before the ladder acts, so a fault that recurs on every fresh capture faster than the breaker's rate ends through
+   * the breaker. Otherwise the stall path runs: the in-page ladder cannot revive a capture whose recording is gone, so a replacement is the one cure, and a stream
+   * no replacement can start for terminates at once.
+   * @param sessionEnded - Whether the session read ended, rather than the tab closing ahead of its recording's socket.
+   */
+  async function answerDeadRecording(sessionEnded: boolean): Promise<void> {
+
+    if(sessionEnded) {
+
+      LOG.warn("The tab's recording ended while the stream still held it, so the capture pipeline is dead.");
+    } else {
+
+      LOG.warn("The tab closed while the stream still held it, so the capture pipeline is dead.");
+    }
+
+    const now = deps.clock.now();
+    const cbResult = checkCircuitBreaker(circuitBreaker, now);
+
+    if(cbResult.shouldTrip) {
+
+      logCircuitBreakerTrip(cbResult.totalCount, now);
+
+      stopMonitoring();
+      onCircuitBreak();
+
+      return;
+    }
+
+    if(canReplaceTab()) {
+
+      await executeTabReplacement("recording ended");
+
+      return;
+    }
+
+    LOG.error("The tab's recording ended and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
+
+    stopMonitoring();
+    onCircuitBreak();
   }
 
   /**
@@ -1658,8 +1732,7 @@ export function monitorPlaybackHealth(
    *    where recovery reports success but the capture's encoders have silently died.
    *
    * 2. Continuous staleness monitoring: Watches the segment index on every tick to detect spontaneous capture pipeline death, which stops segment production while
-   *    the video element appears healthy. Fires when no new segments have been produced for SEGMENT_STALENESS_TIMEOUT, and on a recording that ended while the
-   *    stream still held it.
+   *    the video element appears healthy. Fires when no new segments have been produced for SEGMENT_STALENESS_TIMEOUT.
    *
    * @param now - Current timestamp for timing calculations.
    * @param withinRecoveryGrace - Whether the monitor is within the post-recovery grace period.
@@ -1696,16 +1769,13 @@ export function monitorPlaybackHealth(
     const streamEntry = getStream(streamInfo.numericStreamId);
     const currentSegmentIndex = getStreamSegmenter(streamEntry)?.getSegmentIndex() ?? 0;
 
-    // Whether the tab's recording ended while the stream still held it, read from the same capture session the segmenter is read through.
-    const recordingEnded = (streamEntry !== undefined) && isCaptureIdentity(streamEntry) && (streamEntry.identity.captureSession?.ended === true);
-
     if((currentSegmentIndex > segmentState.lastCheckedIndex) && streamEntry) {
 
       // A new segment was produced, so the staleness tracker restarts from it.
       segmentState.lastSegmentAdvanceTime = now;
       segmentState.lastCheckedIndex = currentSegmentIndex;
-    } else if(streamEntry && !withinRecoveryGrace && (recordingEnded || ((segmentState.lastCheckedIndex > 0) &&
-      ((now - segmentState.lastSegmentAdvanceTime) > SEGMENT_STALENESS_TIMEOUT)))) {
+    } else if(streamEntry && !withinRecoveryGrace && (segmentState.lastCheckedIndex > 0) &&
+      ((now - segmentState.lastSegmentAdvanceTime) > SEGMENT_STALENESS_TIMEOUT)) {
 
       /* Segment staleness detection. The segment index has not advanced for longer than SEGMENT_STALENESS_TIMEOUT. This catches the case where the
        * capture's encoders silently stop emitting data - the input Readable stream stays "open" (no end/error events) but no data events fire. The segmenter
@@ -1717,23 +1787,11 @@ export function monitorPlaybackHealth(
        * capture whose video stops emits no further fragment, the segmenter cuts no further segment, and the index freezes. A quiet picture keeps its keys and its
        * segments coming however few bytes they hold, which is why a segment's size is no stall signal and the index alone is read.
        *
-       * The same branch answers a recording that ended under the stream, without waiting out the timeout: its capture session reads ended once the raw stream's
-       * end arrived while the session stood, which is the recording's socket closing, and nothing will feed the segmenter again. It skips the startup guard for
-       * the same reason, since a recording that ended before its first segment is just as dead. A browser crash can end every stream's recording before the
-       * disconnect handler runs, but this branch sits behind the tick's read of the page, which a crashed browser cannot answer, and the disconnect handler stops
-       * the monitor, so the branch does not fire on a crash.
-       *
        * The streamEntry guard prevents firing on a stream that was terminated mid-tick. The segmentState.lastCheckedIndex > 0 guard ensures we don't trigger
        * during stream startup before the first segment has been produced. The recovery grace guard prevents false triggering during legitimate pauses (e.g.,
        * after tab replacement while the new capture pipeline is initializing).
        */
-      if(recordingEnded) {
-
-        LOG.warn("The tab's recording ended while the stream still held it, so the capture pipeline is dead.");
-      } else {
-
-        LOG.warn("No new segments produced for %ss - capture pipeline may have stalled.", SEGMENT_STALENESS_TIMEOUT / 1000);
-      }
+      LOG.warn("No new segments produced for %ss - capture pipeline may have stalled.", SEGMENT_STALENESS_TIMEOUT / 1000);
 
       // Replace the tab when a replacement can start, and otherwise raise the stalled-production flag. The recovery action reads that flag on this same tick and
       // terminates the stream, because no replacement can be started and the in-page ladder cannot revive a dead capture.
@@ -2099,9 +2157,7 @@ export function monitorPlaybackHealth(
 
     if(cbResult.shouldTrip) {
 
-      const elapsedSeconds = circuitBreaker.firstFailureTime ? Math.round((now - circuitBreaker.firstFailureTime) / 1000) : 0;
-
-      LOG.error("Recovery failed after %s attempts in %ss - terminating stream.", cbResult.totalCount, elapsedSeconds);
+      logCircuitBreakerTrip(cbResult.totalCount, now);
 
       stopMonitoring();
       onCircuitBreak();
@@ -2289,9 +2345,13 @@ export function monitorPlaybackHealth(
    * 2. tickInProgress, so a firing that lands while the previous body is still running skips instead of stacking a second body on the same counters.
    * 3. recoveryState.inProgress. On the capture path this covers the window a recovery await holds open inside a tick body; on the native path it is the only
    *    guard there is, since a native recovery is launched fire-and-forget and outlives the tick that started it.
-   * 4. currentPage.isClosed(), for page termination outside of recovery. It must come after the recovery check: the page reference this monitor holds is the one
-   *    a replacement is about to retire, and the swap closes it, so a tick landing between the close and applyTabReplacementSuccess's re-point would read the
-   *    closed page and clear the interval mid-recovery, stopping status updates permanently.
+   * 4. The dead-recording check, for a capture stream whose segmenter is attached and whose recording ended or whose tab closed, outside the recovery grace. It
+   *    comes before the closed-page and static-capture returns, which a closed tab and a static capture would otherwise leave on unanswered, and after the
+   *    recovery check for the reason the closed-page check is: a replacement in flight retires the page this monitor holds.
+   * 5. currentPage.isClosed(), for page termination outside of recovery, which stops the monitor only for a stream the registry no longer holds as a capture
+   *    stream; a registered capture stream's closed page is the dead-recording check's to answer. It must come after the recovery check: the page reference this
+   *    monitor holds is the one a replacement is about to retire, and the swap closes it, so a tick landing between the close and applyTabReplacementSuccess's
+   *    re-point would read the closed page and clear the interval mid-recovery, stopping status updates permanently.
    */
   const interval = deps.clock.schedule((): void => {
 
@@ -2321,8 +2381,46 @@ export function monitorPlaybackHealth(
       return;
     }
 
-    // Stop monitoring if the page was closed outside of recovery. This handles cases like browser disconnect or explicit stream termination.
+    /* The dead-recording check. A capture stream whose segmenter is attached and whose recording is gone, its session reading ended or its tab closed, is the
+     * ladder's to answer, and this is the one place every capture stream's tick passes: it precedes the closed-page return, which a closed tab would otherwise
+     * take, and the static-capture return, which a static capture always takes. The page's closed state is read beside the flag because the page closes on the
+     * DevTools connection while the recording's socket closes on its own, in either order, so a tick can see the tab gone before the session reads ended. A
+     * stream whose segmenter has not attached yet is the setup's, which terminates a stream whose recording ended before the attach.
+     *
+     * Inside the recovery grace the check falls through to the rest of the tick, so a replacement that just armed the window is given its settling time, and the
+     * first tick after the window answers a death that is still there. The death is counted through the circuit breaker before the ladder acts, so a death whose
+     * replacement then fails counts twice, the death here and the failed repair in the exhaustion path, which are two distinct failures.
+     *
+     * The check leaves these windows unguarded. A tick landing between a recording's socket closing and the browser's disconnect event can start a replacement on a dead
+     * browser, which the failed-replacement net in handleExhaustedTabReplacement ends in a termination and the disconnect handler ends for every stream. A tick
+     * landing between a lost offscreen document closing a recording's socket and the impairment mark that follows its control socket's close can start a
+     * replacement the acquisition's refusal then ends through the same net. Neither buys a guard.
+     */
+    const tickEntry = getStream(streamInfo.numericStreamId);
+    const tickSession = (tickEntry && isCaptureIdentity(tickEntry)) ? tickEntry.identity.captureSession : null;
+
+    if(tickSession && (getStreamSegmenter(tickEntry) !== null) && (tickSession.ended || currentPage.isClosed()) && !isWithinRecoveryGrace()) {
+
+      const sessionEnded = tickSession.ended;
+
+      dispatchSerializedTick(() => runWithStreamContext(streamContext, async () => answerDeadRecording(sessionEnded)));
+
+      return;
+    }
+
+    /* A closed page outside of recovery. The monitor stops when the registry no longer holds the stream as a capture stream: a termination or a browser disconnect
+     * already ran, or the stream is native. A registered capture stream's closed page is a dead recording instead, so the monitor keeps reporting status: the
+     * check above answers it once the segmenter is attached and the recovery grace has passed, and before the attach the setup ends the stream, whose closed tab
+     * ends its recording ahead of the segmenter's attach, terminateStream disposing this monitor with the entry.
+     */
     if(currentPage.isClosed()) {
+
+      if(holdsCaptureStream()) {
+
+        emitStatusUpdate();
+
+        return;
+      }
 
       stopMonitoring();
 
@@ -2623,7 +2721,9 @@ export function monitorPlaybackHealth(
 
           const healthyDuration = now - recoveryState.lastRecoveryTime;
 
-          if((recoveryState.escalationLevel > 0) && (healthyDuration > CONFIG.playback.sustainedPlaybackRequired)) {
+          // The gate reads the breaker's count beside the escalation level, because a tab replacement's success zeroes the level and leaves the count, so a
+          // replaced stream reaches the breaker's one reset only through this term.
+          if(((recoveryState.escalationLevel > 0) || (circuitBreaker.totalFailureCount > 0)) && (healthyDuration > CONFIG.playback.sustainedPlaybackRequired)) {
 
             // Clear buffering state. The bufferingStartTime may persist through recovery cycles due to networkState === 2 (NETWORK_LOADING) being true for live streams
             // even during healthy playback. The stream has gone sustainedPlaybackRequired (60 seconds by default) since its last recovery attempt and is progressing
@@ -2664,8 +2764,18 @@ export function monitorPlaybackHealth(
 
         recoveryState.inProgress = false;
 
-        // If the session or page was closed, stop monitoring gracefully.
+        /* A closed session or page stops the monitor for a stream the registry no longer holds as a capture stream, the cases the closed-page return above
+         * stops for. A registered capture stream's monitor keeps ticking instead: a closed page is the dead-recording check's to answer, and a detached frame on
+         * a page still open, which the session-closed patterns also match, leaves a page the next tick reads again.
+         */
         if(isSessionClosedError(error) || currentPage.isClosed()) {
+
+          if(holdsCaptureStream()) {
+
+            emitStatusUpdate();
+
+            return;
+          }
 
           stopMonitoring();
 

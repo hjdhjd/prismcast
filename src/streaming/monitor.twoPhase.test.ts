@@ -200,6 +200,7 @@ function makeSwappedSession(): CaptureSession {
     dispose: (): void => { /* Nothing to tear down. */ },
     disposed: false,
     ended: false,
+    fault: (): void => { /* Nothing to fault on a double. */ },
     segmenter: null,
     [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }
   };
@@ -274,10 +275,11 @@ afterEach(() => {
 
 describe("monitorPlaybackHealth: a failed replacement throttles the next attempt", () => {
 
-  test("a hung tab is re-attempted once per grace window as well", async (t) => {
+  test("a hung tab is re-attempted once per grace window", async (t) => {
 
-    /* The same throttle on the trigger with the sharpest consequence. Evaluate timeouts against a page mid-establishment are ordinary, so a monitor that
-     * escalated on them inside the settling window would spend attempts - and eventually terminate the stream - on evidence the window exists to discount.
+    /* The grace window throttles the hung-tab trigger, the trigger with the sharpest consequence. Evaluate timeouts against a page mid-establishment are
+     * ordinary, so a monitor that escalated on them inside the settling window would spend attempts - and eventually terminate the stream - on evidence the
+     * window exists to discount.
      */
     const clock = new TestClock();
 
@@ -409,11 +411,20 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
 describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no replacement", () => {
 
-  // The line the terminate arm emits, which is what every row here counts.
+  // The line the stall arm's terminate emits, which is what every staleness row here counts.
   const TERMINATION_LINE = "Capture pipeline stalled and tab replacement is unavailable";
 
   // The line an ended recording earns in place of the staleness line.
   const ENDED_LINE = "The tab's recording ended while the stream still held it";
+
+  // The line a tab closed ahead of its recording's end earns, in place of the ended line.
+  const CLOSED_LINE = "The tab closed while the stream still held it";
+
+  // The line the dead-recording check's terminate emits, which is what every dead-recording row that terminates counts.
+  const ENDED_TERMINATION_LINE = "The tab's recording ended and tab replacement is unavailable";
+
+  // The line the circuit breaker's trip emits.
+  const BREAKER_LINE = "Recovery failed after";
 
   /**
    * Builds a segmenter double that reports one segment and then never advances again, which is the exact condition the staleness trigger watches for: an index
@@ -431,9 +442,8 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
   }
 
   /**
-   * Builds the frozen segmenter a stalled pipeline or an ended recording leaves behind, recording each tick on which the monitor's segment check read it. For an
-   * ended recording, the first of those ticks is the check that took the recording's last segment, and the second is the monitor's next segment check, the one
-   * an ended recording has to be answered on.
+   * Builds the frozen segmenter a stalled pipeline or an ended recording leaves behind, recording each tick on which the monitor read its segment index, so a row
+   * can tell the tick a trigger fired on from the ticks the segment check ran on.
    * @param currentTick - Reads the tick the row is driving.
    * @returns The segmenter double and the ticks its segment was read on, in order.
    */
@@ -461,16 +471,47 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
   /**
    * Registers the row's entry carrying a capture session built around the supplied segmenter, which is what the monitor reads every segment fact through.
    * @param numericStreamId - The id the monitor and registry agree on.
-   * @param segmenter - The segmenter double the session exposes.
+   * @param segmenter - The segmenter double the session exposes, or null for a session whose segmenter has not attached yet.
    * @param ended - Whether the session reports that its recording ended under it. Defaults to a recording still running.
    */
-  function registerCapturing(numericStreamId: number, segmenter: FMP4SegmenterResult, ended = false): void {
+  function registerCapturing(numericStreamId: number, segmenter: Nullable<FMP4SegmenterResult>, ended = false): void {
 
-    const session = { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false, ended, segmenter,
-      [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
-
-    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(), captureSession: session } };
+    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(segmenter, ended) } };
     registerStream(entry);
+  }
+
+  /**
+   * Builds a capture session double around the supplied segmenter, the shape the monitor reads every segment fact and the recording's end through.
+   * @param segmenter - The segmenter double the session exposes, or null for a session whose segmenter has not attached yet.
+   * @param ended - Whether the session reports that its recording ended under it. Defaults to a recording still running.
+   * @returns The session double.
+   */
+  function makeCapturingSession(segmenter: Nullable<FMP4SegmenterResult>, ended = false): CaptureSession {
+
+    return { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false, ended, segmenter,
+      [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
+  }
+
+  /**
+   * Builds a page double that answers every read the moment it is issued with a progressing video whose ready state sits below the fullscreen check's threshold,
+   * so each tick issues the state read alone and runs to completion inside its own firing. A row that reads which tick a trigger fires on needs every tick to
+   * reach the segment check, which a drive that leaves a read outstanding across a firing does not give it.
+   * @param clock - The clock the double stamps its issue times from.
+   * @returns The page double.
+   */
+  function makeAnsweringPage(clock: TestClock): ReturnType<typeof makeFakePage> {
+
+    return makeFakePage({
+
+      clock,
+      onEvaluate: (call): void => {
+
+        playheadSeconds++;
+
+        call.resolve({ currentTime: playheadSeconds, ended: false, error: false, muted: false, networkState: 1, paused: false, readyState: 2, videoHeight: 0,
+          videoWidth: 0, volume: 1 });
+      }
+    });
   }
 
   test("the staleness trigger terminates the stream on the tick it fires", async (t) => {
@@ -646,11 +687,12 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     assert.ok(replacements > attemptsAtFiring, "which reached the replacement handler again");
   });
 
-  test("an ended recording reaches the stall branch on the next segment check and terminates the stream when no replacement can start", async (t) => {
+  test("an ended recording reaches the dead-recording check at the head of the next tick and terminates the stream when no replacement can start", async (t) => {
 
-    /* The staleness row above, reached through the recording's own end. A session that reads ended has lost the socket its recording arrived on, so nothing will
-     * ever feed the segmenter again and there is no timeout to wait out. The frozen segmenter is the staleness row's own, so the trigger is told apart by its
-     * line, by the tick it fires on, and by the outcome landing well inside the staleness bound.
+    /* The dead-recording check at the head of the tick, reached through the recording's own end. A session that reads ended has lost the socket its recording
+     * arrived on, so nothing will ever feed the segmenter again and there is no timeout to wait out. The frozen segmenter is the staleness row's own, so the
+     * check is told apart from the staleness trigger by its line, by the tick it fires on, ahead of any segment check, and by the outcome landing well inside
+     * the staleness bound.
      */
     const clock = new TestClock();
 
@@ -678,7 +720,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       }
     }, makeMarkedDeps(clock));
 
-    const terminations = (): number => countMessages(messages, TERMINATION_LINE);
+    const terminations = (): number => countMessages(messages, ENDED_TERMINATION_LINE);
 
     while((tick < 80) && (terminations() === 0)) {
 
@@ -694,13 +736,14 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     assert.equal(terminations(), 1, "the stream whose recording ended was terminated, once");
     assert.equal(countMessages(messages, ENDED_LINE), 1, "under the ended recording's own line");
     assert.equal(countMessages(messages, "No new segments produced"), 0, "rather than the staleness line");
-    assert.equal(firedAt, ended.checkTicks()[1], "the line fired on the monitor's next segment check after the one that took the recording's last segment");
+    assert.equal(firedAt, 1, "the line fired on the monitor's next tick");
+    assert.deepEqual(ended.checkTicks(), [], "ahead of any segment check, at the head of the tick");
     assert.ok((tick * MONITOR_INTERVAL) < SEGMENT_STALENESS_TIMEOUT_MS, "and the stream ended well inside the staleness bound, so the end itself is what fired");
     assert.equal(breaks, 1, "through the breaker, exactly once");
     assert.equal(replacements, 0, "with no replacement attempted, because none could start");
   });
 
-  test("an ended recording reaches the replacement handler on the next segment check on a browser that can still start one", async (t) => {
+  test("an ended recording reaches the replacement handler on the next tick on a browser that can still start one", async (t) => {
 
     // The control for the row above: the same session and drive on an unmarked browser, so the mark is the only thing that decides between replacing the tab and
     // terminating the stream.
@@ -740,20 +783,21 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     assert.equal(countMessages(messages, ENDED_LINE), 1, "the ended recording's line fired, once");
     assert.ok(replacements > 0, "and reached the replacement handler");
-    assert.equal(tick, ended.checkTicks()[1], "on the monitor's next segment check after the one that took the recording's last segment");
-    assert.equal(countMessages(messages, TERMINATION_LINE), 0, "with no termination, because a replacement could still start");
+    assert.equal(tick, 1, "on the monitor's next tick");
+    assert.deepEqual(ended.checkTicks(), [], "ahead of any segment check, at the head of the tick");
+    assert.equal(countMessages(messages, ENDED_TERMINATION_LINE), 0, "with no termination, because a replacement could still start");
     assert.equal(breaks, 0, "so the breaker was never reached");
   });
 
-  test("an ended recording read inside the recovery grace fires nothing until the window closes, and is answered on the first segment check after it", async (t) => {
+  test("an ended recording read inside the recovery grace fires nothing until the window closes, and is answered on the first tick after it", async (t) => {
 
-    /* The staleness branch's own grace term, read through the ended recording. A replacement arms the recovery grace, and a session that still reads ended inside
-     * that window satisfies the ended trigger on every tick of it, so a branch that did not read the window would warn and ask for a replacement on each one. The
+    /* The dead-recording check's own grace term, read through the ended recording. A replacement arms the recovery grace, and a session that still reads ended
+     * inside that window satisfies the check on every tick of it, so a check that did not read the window would warn and ask for a replacement on each one. The
      * handler returns the stream's own page and leaves the entry's identity in place, so the registered session stays ended across the replacement: that is the
      * drive that keeps the trigger satisfied through the window, not a claim about production, where the handler's swap installs a fresh session. The ended line
-     * held at one inside the window is the proof, the segmenter's reads show the check ran on every one of those ticks, and the line firing again on the first
-     * check after the window is the control that shows the trigger stayed live throughout. The replacement count held at one inside the window is a confirmation
-     * only, because the replacement's own grace check defers any attempt there whatever this branch does.
+     * held at one inside the window is the proof, the segmenter's reads show the check fell through to the segment check on every one of those ticks, and the
+     * line firing again on the first tick after the window is the control that shows the trigger stayed live throughout. The replacement count held at one
+     * inside the window is a confirmation only, because the replacement's own grace check defers any attempt there whatever this check does.
      */
     const clock = new TestClock();
 
@@ -820,7 +864,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     }
 
     assert.equal(endedLines(), 2, "the window closing released the ended line once more");
-    assert.equal(tick, firedAt + (RECOVERY_GRACE_MS / MONITOR_INTERVAL), "on the first firing's tick plus the window in ticks, the first segment check after it");
+    assert.equal(tick, firedAt + (RECOVERY_GRACE_MS / MONITOR_INTERVAL), "on the first firing's tick plus the window in ticks, the first tick after it");
     assert.equal(replacements, 2, "which reached the replacement handler again");
   });
 
@@ -919,6 +963,446 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     assert.equal(countMessages(subjectMessages, TERMINATION_LINE), 0, "and terminated nothing, because the stream it would terminate has already ended");
     assert.equal(breaks, 0, "so the breaker was never reached");
     assert.equal(replacements, 0, "and no replacement was attempted");
+  });
+
+  describe("the dead-recording check at the head of the tick", () => {
+
+    test("an ended recording with no attached segmenter does not fire the check", async (t) => {
+
+      /* A session whose segmenter has not attached yet belongs to a setup still in flight, which terminates a stream whose recording ended before the attach,
+       * and a replacement started from here would meet that setup's own attach on a session the swap disposed. So the check holds off however long the session
+       * reads ended. The browser can still start a replacement, so a check that ignored the attachment would reach the handler on the first tick.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9341, null, true);
+
+      const messages = captureLogs(t);
+      const fake = makeAnsweringPage(clock);
+
+      let replacements = 0;
+      let breaks = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-unattached-1", streamInfo(9341, clock), {
+
+        onCircuitBreak: (): void => { breaks++; },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return null;
+        }
+      }, makeDivergentDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL * 5);
+
+      assert.equal(countMessages(messages, ENDED_LINE), 0, "the ended line never fired");
+      assert.equal(replacements, 0, "no replacement was attempted");
+      assert.equal(breaks, 0, "and the breaker was never reached");
+      assert.equal(fake.evaluations.length, 5, "while the monitor read the page on every tick");
+    });
+
+    test("an ended recording on a closed page reaches the replacement handler", async (t) => {
+
+      /* A closed tab and an ended recording are one death, and the check answers it ahead of the closed-page return, which a registered capture stream's closed
+       * page would otherwise end the tick on. The replacement succeeds onto a fresh tab, so the net for a failed replacement on a closed page has no part in the
+       * outcome.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9342, makeStalledSegmenter(), true);
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+      const fresh = makeFakePage({ clock });
+
+      let replacements = 0;
+      let breaks = 0;
+
+      fake.setClosed(true);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-closed-1", streamInfo(9342, clock), {
+
+        onCircuitBreak: (): void => { breaks++; },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return { context: fresh.page, page: fresh.page };
+        }
+      }, makeDivergentDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, ENDED_LINE), 1, "the ended recording's line fired on the first tick");
+      assert.equal(replacements, 1, "and reached the replacement handler");
+      assert.equal(breaks, 0, "with no termination");
+    });
+
+    test("a closed page under a live attached stream whose session has not yet read ended reaches the replacement handler on the next tick", async (t) => {
+
+      /* The page closes on the DevTools connection and the recording's socket closes on its own, so a tick can read the tab gone before the session reads ended.
+       * The check reads the closed page beside the flag, so that tick is answered rather than left to wait on a socket close it cannot see coming.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9343, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+      const fresh = makeFakePage({ clock });
+
+      let replacements = 0;
+      let breaks = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-live-1", streamInfo(9343, clock), {
+
+        onCircuitBreak: (): void => { breaks++; },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return { context: fresh.page, page: fresh.page };
+        }
+      }, makeDivergentDeps(clock));
+
+      fake.setClosed(true);
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, CLOSED_LINE), 1, "the closed tab's line fired on the next tick");
+      assert.equal(countMessages(messages, ENDED_LINE), 0, "rather than the ended line, the session still reading live");
+      assert.equal(replacements, 1, "and reached the replacement handler");
+      assert.equal(breaks, 0, "with no termination");
+    });
+
+    test("a closed page read inside the recovery grace keeps the monitor ticking and is answered on the first tick after the window", async (t) => {
+
+      /* The check falls through inside the recovery grace, so a tab that closes in that window reaches the closed-page return, which keeps a registered capture
+       * stream's monitor ticking rather than stopping it with the entry still registered, a stream no tick would ever answer. The first death is an ended
+       * recording on the stream's own page, whose replacement swaps a live session onto a fresh tab and arms the window; the row closes that tab inside it.
+       */
+      const clock = new TestClock();
+
+      let tick = 0;
+
+      registerCapturing(9344, makeStalledSegmenter(), true);
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+      const fresh = makeFakePage({ clock });
+
+      let replacements = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-grace-1", streamInfo(9344, clock), {
+
+        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          // Stands in for the real handler's swap: a live session with its segmenter attached, on a fresh tab.
+          entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeStalledSegmenter()) };
+
+          return { context: fresh.page, page: fresh.page };
+        }
+      }, makeDivergentDeps(clock));
+
+      tick++;
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, ENDED_LINE), 1, "precondition: the ended recording was answered on the first tick");
+      assert.equal(replacements, 1, "by a replacement that armed the window");
+
+      const openedAt = clock.now();
+      const replacedAt = tick;
+
+      fresh.setClosed(true);
+
+      // Every tick whose instant falls inside the window the replacement armed.
+      while((clock.now() + MONITOR_INTERVAL) < (openedAt + RECOVERY_GRACE_MS)) {
+
+        tick++;
+
+        // Sequential by definition: the window is read one tick at a time.
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+      }
+
+      assert.ok(tick > replacedAt, "precondition: ticks landed inside the window");
+      assert.equal(countMessages(messages, CLOSED_LINE), 0, "the closed tab fired nothing inside the window");
+      assert.equal(replacements, 1, "and no replacement was attempted there");
+
+      tick++;
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, CLOSED_LINE), 1, "the monitor was still ticking, and answered the closed tab once the window closed");
+      assert.equal(tick, replacedAt + (RECOVERY_GRACE_MS / MONITOR_INTERVAL), "on the replacement's tick plus the window in ticks, the first tick after it");
+      assert.equal(replacements, 2, "through the replacement handler");
+    });
+
+    test("a closed page on a stream no longer registered stops the monitor with no termination", async (t) => {
+
+      // The case the closed-page return exists for: a termination or a browser disconnect already removed the stream, so there is nothing left to answer and the
+      // monitor stops on the tick that reads the page closed.
+      const clock = new TestClock();
+
+      entry = makeEntry(9345);
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+
+      let closedReads = 0;
+      let replacements = 0;
+      let breaks = 0;
+
+      t.mock.method(fake.page, "isClosed", (): boolean => {
+
+        closedReads++;
+
+        return true;
+      });
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-gone-1", streamInfo(9345, clock), {
+
+        onCircuitBreak: (): void => { breaks++; },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return null;
+        }
+      }, makeDivergentDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      const readsAtStop = closedReads;
+
+      assert.ok(readsAtStop > 0, "precondition: the tick read the closed page");
+
+      await advance(clock, MONITOR_INTERVAL * 5);
+
+      assert.equal(closedReads, readsAtStop, "the monitor stopped on that tick, so no later tick read the page");
+      assert.equal(breaks, 0, "with no termination");
+      assert.equal(replacements, 0, "and no replacement");
+      assert.equal(countMessages(messages, CLOSED_LINE), 0, "and no dead-recording line");
+    });
+
+    test("a detached-frame error thrown by the tick's read on a registered capture stream whose page is open leaves the monitor ticking", async (t) => {
+
+      /* The session-closed patterns the tick's catch reads also match a detached frame, which can fail a read while the page itself stays open. The catch stops the
+       * monitor only for a stream the registry no longer holds as a capture stream, so a registered one keeps ticking and its next tick reads the page again.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9346, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+
+      let replacements = 0;
+      let breaks = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "detached-open-1", streamInfo(9346, clock), {
+
+        onCircuitBreak: (): void => { breaks++; },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return null;
+        }
+      }, makeDivergentDeps(clock));
+
+      // How many reads the monitor has issued, read live on each call.
+      const reads = (): number => fake.evaluations.length;
+
+      // The first tick's state read reports a muted video, so the tick restores the volume, and that read fails on a detached frame.
+      await advance(clock, MONITOR_INTERVAL);
+
+      playheadSeconds++;
+      fake.evaluations[0]?.resolve({ currentTime: playheadSeconds, ended: false, error: false, muted: true, networkState: 2, paused: false, readyState: 3,
+        videoHeight: 0, videoWidth: 0, volume: 1 });
+      await settle();
+
+      assert.equal(reads(), 2, "precondition: the muted state sent the tick to restore the volume");
+
+      fake.evaluations[1]?.reject(new Error("Protocol error (Runtime.callFunctionOn): Attempted to use detached Frame 'F1'."));
+      await settle();
+
+      const readsAtError = reads();
+
+      await driveHealthyTicks(clock, fake, 2);
+
+      assert.ok(reads() > readsAtError, "the monitor kept ticking and read the page again");
+      assert.equal(countMessages(messages, "Monitor check failed"), 0, "the detached frame was not taken for an ordinary failure");
+      assert.equal(breaks, 0, "with no termination");
+      assert.equal(replacements, 0, "and no replacement");
+    });
+
+    test("an ended recording on a static-capture profile reaches the breaker when no replacement can start", async (t) => {
+
+      /* A static capture's tick returns before every video check, the segment check among them, so a dead recording there is answered only by a check that sits
+       * ahead of that return. The browser can start no replacement, so the answer is the termination through the breaker.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9349, makeStalledSegmenter(), true);
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+
+      let replacements = 0;
+      let breaks = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile({ staticCapture: true }), "https://two-phase.test/watch", "ended-static-1",
+        streamInfo(9349, clock), {
+
+          onCircuitBreak: (): void => { breaks++; },
+          onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+            replacements++;
+
+            return null;
+          }
+        }, makeMarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, ENDED_LINE), 1, "the ended recording's line fired on the first tick");
+      assert.equal(countMessages(messages, ENDED_TERMINATION_LINE), 1, "and the stream was terminated, once");
+      assert.equal(breaks, 1, "through the breaker");
+      assert.equal(replacements, 0, "with no replacement attempted, because none could start");
+      assert.equal(fake.evaluations.length, 0, "and with no video read, a static capture having none");
+    });
+
+    test("a recording that dies again after each swap, the threshold's count of times inside the window, ends through the breaker", async (t) => {
+
+      /* The bound on a fault that recurs on every fresh capture. Each death is counted through the circuit breaker before the ladder acts, and a replacement's
+       * success leaves the count standing, so the deaths accumulate across the swaps and the threshold's last one trips the breaker instead of starting another
+       * replacement. The handler returns the stream's own page and leaves the ended session in place, so each window's close finds the recording dead again.
+       */
+      const clock = new TestClock();
+      const threshold = CONFIG.recovery.circuitBreakerThreshold;
+      const startedAt = clock.now();
+
+      registerCapturing(9350, makeStalledSegmenter(), true);
+
+      const messages = captureLogs(t);
+      const fake = makeAnsweringPage(clock);
+
+      let replacements = 0;
+      let breaks = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-recurring-1", streamInfo(9350, clock), {
+
+        onCircuitBreak: (): void => { breaks++; },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return { context: fake.page, page: fake.page };
+        }
+      }, makeDivergentDeps(clock));
+
+      for(let tick = 0; (tick < 200) && (breaks === 0); tick++) {
+
+        // Sequential by definition: the deaths accumulate one tick at a time.
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+      }
+
+      assert.equal(breaks, 1, "the recurring death ended through the breaker, once");
+      assert.equal(countMessages(messages, BREAKER_LINE), 1, "under the breaker's own trip line");
+      assert.equal(countMessages(messages, ENDED_LINE), threshold, "on the threshold's count of deaths");
+      assert.equal(replacements, threshold - 1, "every death before the last answered by a replacement, and the last by none");
+      assert.ok((clock.now() - startedAt) < CONFIG.recovery.circuitBreakerWindow, "all inside the breaker's window");
+    });
+  });
+
+  describe("the staleness timeout", () => {
+
+    test("a segmenter whose index advances every tick is never judged stale across a run longer than the staleness timeout", async (t) => {
+
+      // An index that keeps advancing restarts the staleness tracker on every tick, however long the run, so a capture that keeps producing is never replaced for
+      // staleness. The row below is its control: the same drive on an index that stops.
+      const clock = new TestClock();
+
+      let tick = 0;
+
+      registerCapturing(9347, { ...makeStalledSegmenter(), getSegmentIndex: (): number => tick });
+
+      const messages = captureLogs(t);
+      const fake = makeAnsweringPage(clock);
+
+      let replacements = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "advancing-1", streamInfo(9347, clock), {
+
+        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return null;
+        }
+      }, makeDivergentDeps(clock));
+
+      while(tick < ((2 * SEGMENT_STALENESS_TIMEOUT_MS) / MONITOR_INTERVAL)) {
+
+        tick++;
+
+        // Sequential by definition: the staleness clock advances one tick at a time.
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+      }
+
+      assert.ok((tick * MONITOR_INTERVAL) > SEGMENT_STALENESS_TIMEOUT_MS, "precondition: the run outlasted the staleness timeout");
+      assert.equal(countMessages(messages, "No new segments produced"), 0, "an advancing index was never judged stale");
+      assert.equal(replacements, 0, "so no replacement was asked for");
+    });
+
+    test("a segmenter frozen after its first segment is judged stale on the first tick past the staleness timeout from its last advance, and not before", async (t) => {
+
+      /* The staleness timeout's figure, read off the tick the trigger fires on. The index advances once, on the first segment check, and never again, so that check
+       * is the tracker's last advance; the trigger holds on every tick up to the timeout and fires on the first one past it, so a timeout at any other figure
+       * moves the firing tick.
+       */
+      const clock = new TestClock();
+
+      let tick = 0;
+
+      const frozen = makeCheckedSegmenter(() => tick);
+
+      registerCapturing(9348, frozen.segmenter);
+
+      const messages = captureLogs(t);
+      const fake = makeAnsweringPage(clock);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "frozen-1", streamInfo(9348, clock), {
+
+        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeDivergentDeps(clock));
+
+      const staleLines = (): number => countMessages(messages, "No new segments produced");
+
+      while((tick < 80) && (staleLines() === 0)) {
+
+        tick++;
+
+        // Sequential by definition: the staleness clock advances one tick at a time.
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+      }
+
+      const advancedAt = frozen.checkTicks()[0] ?? 0;
+
+      assert.equal(staleLines(), 1, "the frozen index was judged stale, once");
+      assert.equal(advancedAt, 1, "precondition: its last advance was the first segment check");
+      assert.ok(((tick - advancedAt) * MONITOR_INTERVAL) > SEGMENT_STALENESS_TIMEOUT_MS, "on a tick past the staleness timeout from that advance");
+      assert.ok(((tick - 1 - advancedAt) * MONITOR_INTERVAL) <= SEGMENT_STALENESS_TIMEOUT_MS, "and on the first such tick, the one before it still inside the timeout");
+    });
   });
 });
 
