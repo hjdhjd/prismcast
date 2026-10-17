@@ -19,13 +19,14 @@
  * precondition. The no-variant branches stay in preroll.test.ts, which needs the cache empty for the whole file, and the boot's side-by-side encode of the
  * preset's baseline and HEVC variants stays in preroll.boot.test.ts, whose own process starts with neither variant ready.
  */
+import type { Config, PixelSize } from "../types/index.ts";
 import type { GatedPrerollEncoder, GatedPrerollRun } from "./preroll.helpers.ts";
 import { LOG, formatResolution } from "../utils/index.ts";
 import { SYNTHETIC_FFMPEG_PATH, makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey, syntheticInitSegment,
   usePrerollSchedulerOnClock } from "./preroll.helpers.ts";
 import { buildPrerollEntries, buildPrerollInitUri, choosePrerollVariant, computeProgressiveReveal, createPrerollSettingsHandler, drainPrerollEncodes,
   ensureLearnedPrerollVariants, ensurePrerollVariant, generatePreroll, generatePrerollPlaylist, getPrerollMaxDuration, getPrerollSegmentCount,
-  getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant, isPrerollReady, prerollKeyFor, prerollKeysForSurface,
+  getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant, isPrerollReady, prerollKeyFor, prerollKeysForSurface, prerollVariantId,
   setupPrerollRoutes } from "./preroll.ts";
 import { createInitialStreamStatus, emitStreamAdded, emitStreamHealthChanged, emitStreamRemoved, getStreamStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
@@ -34,11 +35,13 @@ import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
-import type { Config } from "../types/index.ts";
+import type { CaptureCodec } from "./codec.ts";
+import type { ConfigChange } from "../config/reactivity.ts";
 import type { Express } from "express";
 import type { PrerollVariantKey } from "./preroll.ts";
 import type { StreamHealthStatus } from "./statusEmitter.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
+import type { StreamSettings } from "../config/streamSettings.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "../testing.helpers.ts";
@@ -82,6 +85,23 @@ function presetSurface(): string {
 }
 
 /**
+ * Returns the key of a codec's variant at a surface under a stream's settings, by default the running configuration's, the settings the boot, the learned-size
+ * asks and a registration read when a row hands them none, so the cadence and the level are the ones those asks carry.
+ * @param codec - The capture codec.
+ * @param surface - The surface the variant is encoded at.
+ * @param settings - The settings whose segment duration, frame rate and video bitrate decide the cadence and the level.
+ * @returns The variant's key.
+ */
+function keyAt(codec: CaptureCodec, surface: PixelSize, settings: StreamSettings = snapshotStreamSettings(CONFIG)): PrerollVariantKey {
+
+  return prerollKeyFor({ codec, settings, surface });
+}
+
+// The cadence and level the rows' keys past the level table carry, at surfaces no capture is ever encoded at. Every such key carries the same pair, so the
+// scheduler and chooser rows that ask for them directly compare their surfaces and codecs alone.
+const BEYOND_TABLE = { cadence: 2, level: "5.2" } as const;
+
+/**
  * Returns the bytes of one fragment of the synthetic output, the media segment a route should serve for that index.
  * @param output - The synthetic fragmented MP4.
  * @param index - The fragment's index.
@@ -112,7 +132,7 @@ function startedKeys(encoder: GatedPrerollEncoder): PrerollVariantKey[] {
  */
 function gateKey(height: number): PrerollVariantKey {
 
-  return { codec: "h264", height, width: 360 };
+  return keyAt("h264", { height, width: 360 });
 }
 
 /**
@@ -204,7 +224,8 @@ function candidateWith(streaming: Partial<Config["streaming"]>): Config {
  */
 function slotFillers(height: number): PrerollVariantKey[] {
 
-  return Array.from({ length: PREROLL_ENCODE_CONCURRENCY }, (_unused, index): PrerollVariantKey => ({ codec: "h264", height, width: 100 + index }));
+  return Array.from({ length: PREROLL_ENCODE_CONCURRENCY }, (_unused, index): PrerollVariantKey => keyAt("h264", { height,
+    width: 100 + index }));
 }
 
 describe("generatePreroll and the populated variant", () => {
@@ -231,7 +252,7 @@ describe("generatePreroll and the populated variant", () => {
 
     assert.equal(encoder.runs.length, 1, "the baseline variant's encode ran once");
     assert.equal(warn.mock.callCount(), 1, "one warning reports the failure");
-    assert.deepEqual(warn.mock.calls[0]?.arguments, [ "Preroll %s generation failed: %s.", "h264/" + presetSurface(), "The encoder crashed." ],
+    assert.deepEqual(warn.mock.calls[0]?.arguments, [ "Preroll %s generation failed: %s.", prerollVariantId(presetVariantKey("h264")), "The encoder crashed." ],
       "naming the variant and the cause");
     assert.equal(isPrerollReady(presetVariantKey("h264")), false, "and no variant was stored");
   });
@@ -243,8 +264,9 @@ describe("generatePreroll and the populated variant", () => {
 
     await generatePreroll(snapshotStreamSettings(CONFIG), makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4([]) }));
 
-    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Preroll %s generation produced incomplete output.", "h264/" + presetSurface() ]],
-      "one warning reports the incomplete output for the variant");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Preroll %s generation produced incomplete output.",
+      prerollVariantId(presetVariantKey("h264")) ]],
+    "one warning reports the incomplete output for the variant");
     assert.equal(isPrerollReady(presetVariantKey("h264")), false, "and no variant was stored");
   });
 
@@ -289,8 +311,8 @@ describe("generatePreroll and the populated variant", () => {
      * on, and every preferred key read here - each codec, at surfaces below, at and above the preset - finds that variant rather than null.
      */
     const ready = presetVariantKey("h264");
-    const preferred: PrerollVariantKey[] = [ { codec: "h264", height: 480, width: 854 }, { codec: "h264", height: 2160, width: 3840 }, { ...ready, codec: "hevc" },
-      { codec: "hevc", height: 576, width: 1024 }, { codec: "hevc", height: 1440, width: 2560 } ];
+    const preferred: PrerollVariantKey[] = [ keyAt("h264", { height: 480, width: 854 }), keyAt("h264", { height: 2160, width: 3840 }), { ...ready, codec: "hevc" },
+      keyAt("hevc", { height: 576, width: 1024 }), keyAt("hevc", { height: 1440, width: 2560 }) ];
 
     assert.equal(hasAnyPrerollVariant(), true, "a ready variant admits a registration");
     assert.ok(preferred.every((key) => !isPrerollReady(key)), "precondition: none of the preferred keys is itself ready");
@@ -304,8 +326,10 @@ describe("generatePreroll and the populated variant", () => {
     const lines = playlist.split("\n");
     const segmentUrls = lines.filter((line) => line.startsWith(BASE_URL + "/preroll/"));
 
-    assert.ok(lines.includes("#EXT-X-MAP:URI=\"" + BASE_URL + "/preroll/h264/" + presetSurface() + "/init.mp4\""), "the playlist maps the variant's init segment");
-    assert.ok(segmentUrls.every((url) => url.startsWith(BASE_URL + "/preroll/h264/" + presetSurface() + "/segment")), "and lists the variant's own segments");
+    const path = "/preroll/h264/" + presetSurface() + "/" + String(key.cadence) + "/" + key.level;
+
+    assert.ok(lines.includes("#EXT-X-MAP:URI=\"" + BASE_URL + path + "/init.mp4\""), "the playlist maps the variant's init segment");
+    assert.ok(segmentUrls.every((url) => url.startsWith(BASE_URL + path + "/segment")), "and lists the variant's own segments");
     assert.deepEqual(lines.filter((line) => line.startsWith("#EXTINF:")), [ "#EXTINF:2.000,", "#EXTINF:2.000,", "#EXTINF:1.500,", "#EXTINF:2.000," ],
       "the initial window lists the stored durations in order");
     assert.ok(lines.includes("#EXT-X-MEDIA-SEQUENCE:0"), "a fresh stream's playlist starts its media sequence at zero");
@@ -315,12 +339,12 @@ describe("generatePreroll and the populated variant", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const initRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/init.mp4");
-    const segmentRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:segment");
+    const initRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/init.mp4");
+    const segmentRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:segment");
 
     assert.ok(initRoute && segmentRoute, "the init and segment routes are registered");
 
-    const init = makeReqRes({ params: { codec: "h264", surface: presetSurface() } });
+    const init = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, surface: presetSurface() } });
 
     void initRoute.handler(init.req, init.res);
 
@@ -328,14 +352,16 @@ describe("generatePreroll and the populated variant", () => {
 
     // The last URL the playlist names, requested by its file name, is a segment the route serves: the playlist and the route agree on the extension.
     const lastUrl = segmentUrls.at(-1) ?? "";
-    const named = makeReqRes({ params: { codec: "h264", segment: lastUrl.slice(lastUrl.lastIndexOf("/") + 1), surface: presetSurface() } });
+    const named = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, segment: lastUrl.slice(lastUrl.lastIndexOf("/") + 1),
+      surface: presetSurface() } });
 
     void segmentRoute.handler(named.req, named.res);
 
     assert.ok((named.send.mock.calls[0]?.arguments[0] as Buffer).equals(fragmentBytes(makeSyntheticFmp4(FRAGMENT_DURATIONS), segmentUrls.length - 1)),
       "the segment route serves the fragment the playlist's last URL names");
 
-    const beyond = makeReqRes({ params: { codec: "h264", segment: "segment" + String(FRAGMENT_DURATIONS.length) + ".m4s", surface: presetSurface() } });
+    const beyond = makeReqRes({ params: { cadence: String(key.cadence), codec: "h264", level: key.level, segment: "segment" + String(FRAGMENT_DURATIONS.length) +
+      ".m4s", surface: presetSurface() } });
 
     void segmentRoute.handler(beyond.req, beyond.res);
 
@@ -353,23 +379,23 @@ describe("the variant scheduler and the chooser", () => {
      * has nothing.
      */
     const preset = presetVariantKey("h264");
-    const quadHd: PrerollVariantKey = { codec: "h264", height: 1440, width: 2560 };
+    const quadHd: PrerollVariantKey = keyAt("h264", { height: 1440, width: 2560 });
     const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(FRAGMENT_DURATIONS) });
 
     assert.ok((preset.width * preset.height) < (2560 * 1440), "precondition: the preset's surface is smaller than 2560x1440");
     assert.equal(await ensurePrerollVariant(quadHd, encoder), true, "precondition: the 2560x1440 baseline variant is ready");
 
     assert.deepEqual(choosePrerollVariant(quadHd), quadHd, "a ready variant answers itself");
-    assert.deepEqual(choosePrerollVariant({ codec: "h264", height: 2160, width: 3840 }), quadHd, "a surface above takes its codec's nearest ready variant");
-    assert.deepEqual(choosePrerollVariant({ codec: "h264", height: 480, width: 854 }), preset, "and so does a surface below");
-    assert.deepEqual(choosePrerollVariant({ codec: "hevc", height: 1440, width: 2560 }), quadHd,
+    assert.deepEqual(choosePrerollVariant(keyAt("h264", { height: 2160, width: 3840 })), quadHd, "a surface above takes its codec's nearest ready variant");
+    assert.deepEqual(choosePrerollVariant(keyAt("h264", { height: 480, width: 854 })), preset, "and so does a surface below");
+    assert.deepEqual(choosePrerollVariant(keyAt("hevc", { height: 1440, width: 2560 })), quadHd,
       "a codec with nothing ready takes another codec's variant at its own surface");
-    assert.deepEqual(choosePrerollVariant({ codec: "hevc", height: 2160, width: 3840 }), quadHd, "and, with none at its surface, that codec's nearest");
+    assert.deepEqual(choosePrerollVariant(keyAt("hevc", { height: 2160, width: 3840 })), quadHd, "and, with none at its surface, that codec's nearest");
 
-    const hevcSmall: PrerollVariantKey = { codec: "hevc", height: 360, width: 640 };
+    const hevcSmall: PrerollVariantKey = keyAt("hevc", { height: 360, width: 640 });
 
     assert.equal(await ensurePrerollVariant(hevcSmall, encoder), true, "precondition: a 640x360 HEVC variant is ready");
-    assert.deepEqual(choosePrerollVariant({ codec: "hevc", height: 1440, width: 2560 }), hevcSmall,
+    assert.deepEqual(choosePrerollVariant(keyAt("hevc", { height: 1440, width: 2560 })), hevcSmall,
       "once its codec has a ready variant, the nearest of its own codec wins over another codec's at its exact surface");
     assert.equal(encoder.runs.length, 2, "the chooser itself started no encode");
   });
@@ -378,7 +404,7 @@ describe("the variant scheduler and the chooser", () => {
 
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     const [ first, ...otherFillers ] = slotFillers(101);
-    const queued: PrerollVariantKey = { codec: "h264", height: 288, width: 512 };
+    const queued: PrerollVariantKey = keyAt("h264", { height: 288, width: 512 });
 
     assert.ok(first, "precondition: there is an encode slot");
 
@@ -417,8 +443,8 @@ describe("the variant scheduler and the chooser", () => {
   test("at most the cap's encodes run at once across every ask, and each freed slot starts the next", async () => {
 
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const batch = async (heights: number[]): Promise<boolean[]> => Promise.all(heights.map(async (height) => ensurePrerollVariant({ codec: "h264", height,
-      width: 100 }, encoder)));
+    const batch = async (heights: number[]): Promise<boolean[]> => Promise.all(heights.map(async (height) => ensurePrerollVariant(keyAt("h264", { height,
+      width: 100 }), encoder)));
 
     try {
 
@@ -462,7 +488,7 @@ describe("the variant scheduler and the chooser", () => {
 
       const preset = presetVariantKey("h264");
 
-      assert.deepEqual(preset, { codec: "h264", height: 480, width: 854 }, "precondition: the preset's surface is 854x480");
+      assert.deepEqual(preset, keyAt("h264", { height: 480, width: 854 }), "precondition: the preset's surface is 854x480");
 
       const fillers = slotFillers(102);
       const held = fillers.map(async (key) => ensurePrerollVariant(key, encoder));
@@ -475,12 +501,12 @@ describe("the variant scheduler and the chooser", () => {
        */
       const batch: PrerollVariantKey[] = [
 
-        { codec: "hevc", height: 2880, width: 5120 },
-        { codec: "h264", height: 2880, width: 5120 },
-        { codec: "hevc", height: 900, width: 1600 },
-        { codec: "h264", height: 576, width: 1024 },
-        { codec: "h264", height: 1080, width: 1920 },
-        { codec: "hevc", height: 720, width: 1280 },
+        { ...BEYOND_TABLE, codec: "hevc", height: 2880, width: 5120 },
+        { ...BEYOND_TABLE, codec: "h264", height: 2880, width: 5120 },
+        keyAt("hevc", { height: 900, width: 1600 }),
+        keyAt("h264", { height: 576, width: 1024 }),
+        keyAt("h264", { height: 1080, width: 1920 }),
+        keyAt("hevc", { height: 720, width: 1280 }),
         preset
       ];
       const asks = batch.map(async (key) => ensurePrerollVariant(key, encoder));
@@ -496,9 +522,9 @@ describe("the variant scheduler and the chooser", () => {
         await flushMicrotasks();
       }
 
-      assert.deepEqual(encoder.runs.slice(fillers.length).map((run) => run.key), [ preset, { codec: "hevc", height: 720, width: 1280 },
-        { codec: "h264", height: 1080, width: 1920 }, { codec: "h264", height: 576, width: 1024 }, { codec: "hevc", height: 900, width: 1600 },
-        { codec: "h264", height: 2880, width: 5120 }, { codec: "hevc", height: 2880, width: 5120 } ],
+      assert.deepEqual(encoder.runs.slice(fillers.length).map((run) => run.key), [ preset, keyAt("hevc", { height: 720, width: 1280 }),
+        keyAt("h264", { height: 1080, width: 1920 }), keyAt("h264", { height: 576, width: 1024 }), keyAt("hevc", { height: 900, width: 1600 }),
+        { ...BEYOND_TABLE, codec: "h264", height: 2880, width: 5120 }, { ...BEYOND_TABLE, codec: "hevc", height: 2880, width: 5120 } ],
       "the preset's key, asked last, starts first, and the rest start in the ruled order");
       assert.deepEqual(await Promise.all([ ...held, ...asks ]), Array.from({ length: fillers.length + batch.length }, () => true), "and every ask resolved ready");
     } finally {
@@ -516,8 +542,8 @@ describe("the variant scheduler and the chooser", () => {
      */
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     const originalPreset = CONFIG.streaming.qualityPreset;
-    const atNewPreset: PrerollVariantKey = { codec: "hevc", height: 2160, width: 3840 };
-    const small: PrerollVariantKey = { codec: "h264", height: 90, width: 160 };
+    const atNewPreset: PrerollVariantKey = keyAt("hevc", { height: 2160, width: 3840 });
+    const small: PrerollVariantKey = keyAt("h264", { height: 90, width: 160 });
 
     try {
 
@@ -559,8 +585,8 @@ describe("the variant scheduler and the chooser", () => {
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     const handler = createPrerollSettingsHandler(encoder);
     const next = candidateWith({ captureAtPreset: false, captureCodecs: ["h264"], qualityPreset: "4k" });
-    const fitted = prerollKeyFor({ height: 844, width: 1500 }, "h264");
-    const preset = prerollKeyFor({ height: 2160, width: 3840 }, "h264");
+    const fitted = keyAt("h264", { height: 844, width: 1500 });
+    const preset = keyAt("h264", { height: 2160, width: 3840 });
 
     try {
 
@@ -583,7 +609,7 @@ describe("the variant scheduler and the chooser", () => {
 
       assert.equal(isPrerollReady(fitted), true, "the fitted variant completed");
       assert.equal(isPrerollReady(preset), false, "and the failed 4K encode stored nothing");
-      assert.deepEqual(warn.mock.calls.map((call) => call.arguments[1]), ["h264/3840x2160"], "the one warning is the failed 4K encode's");
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments[1]), [prerollVariantId(preset)], "the one warning is the failed 4K encode's");
     } finally {
 
       encoder.releaseAll();
@@ -604,8 +630,8 @@ describe("the variant scheduler and the chooser", () => {
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     const handler = createPrerollSettingsHandler(encoder);
     const next = candidateWith({ captureAtPreset: false, captureCodecs: ["h264"], qualityPreset: "4k" });
-    const fitted = prerollKeyFor({ height: 956, width: 1700 }, "h264");
-    const preset = prerollKeyFor({ height: 2160, width: 3840 }, "h264");
+    const fitted = keyAt("h264", { height: 956, width: 1700 });
+    const preset = keyAt("h264", { height: 2160, width: 3840 });
     const entry = registerCapture({ health: "healthy", startTime: clock.now() - PREROLL_SETTLE_MS });
 
     try {
@@ -630,7 +656,7 @@ describe("the variant scheduler and the chooser", () => {
 
       assert.equal(isPrerollReady(fitted), true, "the fitted variant completed");
       assert.equal(isPrerollReady(preset), false, "and the failed 4K encode stored nothing");
-      assert.deepEqual(warn.mock.calls.map((call) => call.arguments[1]), ["h264/3840x2160"], "the one warning is the failed 4K encode's");
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments[1]), [prerollVariantId(preset)], "the one warning is the failed 4K encode's");
     } finally {
 
       encoder.releaseAll();
@@ -640,20 +666,20 @@ describe("the variant scheduler and the chooser", () => {
     }
   });
 
-  test("the settings handler asks for nothing when a save touches none of the preset, the codec allowlist or the capture-at-preset setting", async () => {
+  test("the settings handler asks for nothing when a save touches none of the settings a new stream's variant is keyed by", async () => {
 
     /* The candidate names the 4K preset, whose baseline variant no earlier row readied, so a handler that asked for the candidate's variants on any save would run
      * an encode the gated encoder records. The row runs ahead of the row that saves the preset, which readies that variant.
      */
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     const handler = createPrerollSettingsHandler(encoder);
-    const next = { ...CONFIG, streaming: { ...CONFIG.streaming, frameRate: 30, qualityPreset: "4k" } };
+    const next = { ...CONFIG, streaming: { ...CONFIG.streaming, audioBitsPerSecond: 96000, qualityPreset: "4k" } };
 
     try {
 
-      assert.equal(isPrerollReady(prerollKeyFor({ height: 2160, width: 3840 }, "h264")), false, "precondition: the candidate preset's baseline variant is not ready");
+      assert.equal(isPrerollReady(keyAt("h264", { height: 2160, width: 3840 })), false, "precondition: the candidate preset's baseline variant is not ready");
 
-      const rejections = await handler([{ current: 30, path: "streaming.frameRate", previous: CONFIG.streaming.frameRate }], next);
+      const rejections = await handler([{ current: 96000, path: "streaming.audioBitsPerSecond", previous: CONFIG.streaming.audioBitsPerSecond }], next);
 
       await flushMicrotasks();
 
@@ -674,7 +700,7 @@ describe("the variant scheduler and the chooser", () => {
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
     const handler = createPrerollSettingsHandler(encoder);
     const next = { ...CONFIG, streaming: { ...CONFIG.streaming, captureCodecs: ["h264"], qualityPreset: "4k" } };
-    const expected = prerollKeyFor({ height: 2160, width: 3840 }, "h264");
+    const expected = keyAt("h264", { height: 2160, width: 3840 });
 
     try {
 
@@ -704,8 +730,8 @@ describe("the variant scheduler and the chooser", () => {
     const handler = createPrerollSettingsHandler(encoder);
     const originalCodecs = CONFIG.streaming.captureCodecs;
     const originalPreset = CONFIG.streaming.qualityPreset;
-    const baseline = prerollKeyFor({ height: 1080, width: 1920 }, "h264");
-    const expected = prerollKeyFor({ height: 1080, width: 1920 }, "hevc");
+    const baseline = keyAt("h264", { height: 1080, width: 1920 });
+    const expected = keyAt("hevc", { height: 1080, width: 1920 });
 
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
 
@@ -736,10 +762,118 @@ describe("the variant scheduler and the chooser", () => {
     }
   });
 
-  test("the module registers the settings handler under the streaming. prefix when it loads", () => {
+  test("the module registers the settings handler under the streaming. prefix and the segment duration's own leaf when it loads", () => {
 
-    // No other module registers the prefix, and a second registration would throw at load, so a handler under it is this module's own.
+    // No other module registers either, and a second registration would throw at load, so a handler under each is this module's own.
     assert.equal(hasConfigChangeHandler("streaming."), true);
+    assert.equal(hasConfigChangeHandler("hls.segmentDuration"), true, "the leaf routes the one hls setting without taking every hls save");
+  });
+
+  test("the settings handler asks for the preset's variant at the candidate's cadence or level when a save changes the segment duration, frame rate or bitrate",
+    async () => {
+
+      /* Each save moves the key a new stream at the running preset wants - the segment duration its cadence, the frame rate and the video bitrate its level - so
+       * the handler asks for the candidate's variant, which no earlier row readied.
+       */
+      const preset = getPresetViewport(CONFIG);
+      const saves: { change: ConfigChange; next: Config }[] = [
+        { change: { current: 4, path: "hls.segmentDuration", previous: CONFIG.hls.segmentDuration }, next: { ...CONFIG, hls: { ...CONFIG.hls, segmentDuration: 4 } } },
+        { change: { current: 30, path: "streaming.frameRate", previous: CONFIG.streaming.frameRate },
+          next: { ...CONFIG, streaming: { ...CONFIG.streaming, frameRate: 30 } } },
+        { change: { current: 30000000, path: "streaming.videoBitsPerSecond", previous: CONFIG.streaming.videoBitsPerSecond },
+          next: { ...CONFIG, streaming: { ...CONFIG.streaming, videoBitsPerSecond: 30000000 } } }
+      ];
+
+      for(const { change, next } of saves) {
+
+        const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
+        const expected = keyAt("h264", preset, snapshotStreamSettings(next));
+
+        try {
+
+          assert.notDeepEqual(expected, presetVariantKey("h264"), "precondition: the save of " + change.path + " moves the preset's key");
+          assert.equal(isPrerollReady(expected), false, "precondition: the moved key's variant is not ready");
+
+          // Sequential by definition: each save's asks are read off its own encoder before the next save runs.
+          // eslint-disable-next-line no-await-in-loop
+          assert.deepEqual(await createPrerollSettingsHandler(encoder)([change], next), [], "the handler refuses nothing");
+
+          // eslint-disable-next-line no-await-in-loop
+          await flushMicrotasks();
+
+          assert.deepEqual(startedKeys(encoder), [expected], "a save of " + change.path + " asks for the preset's variant at the candidate's key");
+        } finally {
+
+          encoder.releaseAll();
+        }
+      }
+    });
+
+  test("a variant's encode declares the capture's profile and the key's level, and a group of pictures as long as the key's cadence", async () => {
+
+    // The source runs at a constant 30 frames a second, so a group as long as the cadence is thirty frames a second of it.
+    const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(FRAGMENT_DURATIONS) });
+    const h264 = keyAt("h264", { height: 620, width: 1100 }, makeStreamSettings({ segmentDuration: 3 }));
+    const hevc = keyAt("hevc", { height: 620, width: 1100 }, makeStreamSettings({ segmentDuration: 5 }));
+    const after = (args: readonly string[], flag: string): readonly string[] => args.slice(args.indexOf(flag), args.indexOf(flag) + 2);
+
+    assert.equal(await ensurePrerollVariant(h264, encoder), true, "precondition: the H.264 variant is ready");
+    assert.equal(await ensurePrerollVariant(hevc, encoder), true, "precondition: the HEVC variant is ready");
+
+    const [ h264Args = [], hevcArgs = [] ] = encoder.runs.map((run) => run.args);
+
+    assert.deepEqual([ after(h264Args, "-profile:v"), after(h264Args, "-level") ], [ [ "-profile:v", "high" ], [ "-level", h264.level ] ],
+      "H.264 declares High at the key's level");
+    assert.deepEqual([ after(hevcArgs, "-profile:v"), after(hevcArgs, "-x265-params") ],
+      [ [ "-profile:v", "main" ], [ "-x265-params", "level-idc=" + hevc.level + ":high-tier=0" ] ], "HEVC declares Main at the key's level in the Main tier");
+    assert.deepEqual([ after(h264Args, "-g"), after(hevcArgs, "-g") ], [ [ "-g", "90" ], [ "-g", "150" ] ], "each group is its key's cadence in frames");
+  });
+
+  test("two cadences of one codec and surface are two variants, and each route serves its own", async () => {
+
+    // The two outputs carry the same fragment count at other durations, so their segments differ byte for byte and a route that served the other's would show.
+    const twoSecond = makeSyntheticFmp4(FRAGMENT_DURATIONS);
+    const sixSecond = makeSyntheticFmp4(FRAGMENT_DURATIONS.map(() => 6));
+    const short = keyAt("h264", { height: 630, width: 1120 }, makeStreamSettings({ segmentDuration: 2 }));
+    const long = keyAt("h264", { height: 630, width: 1120 }, makeStreamSettings({ segmentDuration: 6 }));
+
+    assert.equal(await ensurePrerollVariant(short, makeSyntheticPrerollEncoder({ output: twoSecond })), true, "precondition: the two-second variant is ready");
+    assert.equal(await ensurePrerollVariant(long, makeSyntheticPrerollEncoder({ output: sixSecond })), true, "precondition: the six-second variant is ready");
+    assert.notEqual(prerollVariantId(short), prerollVariantId(long), "the two keys spell two ids");
+    assert.deepEqual([ getPrerollSegmentDuration(short, 0), getPrerollSegmentDuration(long, 0) ], [ 2, 6 ], "and each holds its own segments");
+
+    const stub = makeExpressStub();
+
+    setupPrerollRoutes(stub.app as Express);
+
+    const segmentRoute = stub.routes.find((route) => route.path === "/preroll/:codec/:surface/:cadence/:level/:segment");
+
+    assert.ok(segmentRoute, "the segment route is registered");
+
+    for(const [ key, output ] of [ [ short, twoSecond ], [ long, sixSecond ] ] as const) {
+
+      const exchange = makeReqRes({ params: { cadence: String(key.cadence), codec: key.codec, level: key.level, segment: "segment0.m4s", surface: "1120x630" } });
+
+      void segmentRoute.handler(exchange.req, exchange.res);
+
+      assert.ok((exchange.send.mock.calls[0]?.arguments[0] as Buffer).equals(fragmentBytes(output, 0)), "the " + String(key.cadence) + "-second route serves its own");
+    }
+  });
+
+  test("the chooser prefers a ready variant of the stream's own cadence and level over a nearer one, and falls back to the nearest without one", async () => {
+
+    /* The surfaces and the cadences are ones no other row uses. The own variant sits far from the target and the other one beside it, so a chooser that ranked by
+     * area alone would answer the near one for both preferred keys, and one that never fell back would answer null for the key with no own variant.
+     */
+    const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(FRAGMENT_DURATIONS) });
+    const own: PrerollVariantKey = { cadence: 7, codec: "h264", height: 100, level: "3.1", width: 200 };
+    const near: PrerollVariantKey = { cadence: 8, codec: "h264", height: 610, level: "3.1", width: 1100 };
+
+    assert.equal(await ensurePrerollVariant(own, encoder), true, "precondition: the own variant is ready");
+    assert.equal(await ensurePrerollVariant(near, encoder), true, "precondition: the near variant is ready");
+
+    assert.deepEqual(choosePrerollVariant({ ...own, height: 600, width: 1100 }), own, "the stream's own cadence and level win over a nearer surface");
+    assert.deepEqual(choosePrerollVariant({ ...own, cadence: 9, height: 600, width: 1100 }), near, "and without one the nearest ready variant answers");
   });
 
   test("the chooser breaks an equal-distance tie toward the larger surface, whichever was stored first", async () => {
@@ -751,9 +885,9 @@ describe("the variant scheduler and the chooser", () => {
      * answers the smaller baseline one.
      */
     const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(FRAGMENT_DURATIONS) });
-    const larger = (codec: PrerollVariantKey["codec"]): PrerollVariantKey => ({ codec, height: 4320, width: 7680 });
-    const smaller = (codec: PrerollVariantKey["codec"]): PrerollVariantKey => ({ codec, height: 3456, width: 6144 });
-    const target = (codec: PrerollVariantKey["codec"]): PrerollVariantKey => ({ codec, height: 3936, width: 6912 });
+    const larger = (codec: PrerollVariantKey["codec"]): PrerollVariantKey => ({ ...BEYOND_TABLE, codec, height: 4320, width: 7680 });
+    const smaller = (codec: PrerollVariantKey["codec"]): PrerollVariantKey => ({ ...BEYOND_TABLE, codec, height: 3456, width: 6144 });
+    const target = (codec: PrerollVariantKey["codec"]): PrerollVariantKey => ({ ...BEYOND_TABLE, codec, height: 3936, width: 6912 });
 
     assert.equal((7680 * 4320) - (6912 * 3936), (6912 * 3936) - (6144 * 3456), "precondition: 6912x3936 is equidistant from each in area");
 
@@ -772,7 +906,7 @@ describe("the variant scheduler and the chooser", () => {
 
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
-    const key: PrerollVariantKey = { codec: "h264", height: 540, width: 960 };
+    const key: PrerollVariantKey = keyAt("h264", { height: 540, width: 960 });
 
     try {
 
@@ -783,7 +917,7 @@ describe("the variant scheduler and the chooser", () => {
 
       assert.equal(await failed, false, "the failed ask answers false");
       assert.equal(isPrerollReady(key), false, "and no variant was stored");
-      assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Preroll %s generation failed: %s.", "h264/960x540", "The encoder crashed." ]],
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Preroll %s generation failed: %s.", prerollVariantId(key), "The encoder crashed." ]],
         "one warning names the variant and the cause");
 
       const retried = ensurePrerollVariant(key, encoder);
@@ -802,71 +936,75 @@ describe("the variant scheduler and the chooser", () => {
     }
   });
 
-  test("the routes serve a generated variant at the exact URLs it names, and answer 404 for a surface the cache never held or cannot read", async () => {
+  test("the routes serve a generated variant at the exact URLs it names, and answer 404 for a surface, cadence or level the cache never held or cannot read",
+    async () => {
 
-    const output = makeSyntheticFmp4(FRAGMENT_DURATIONS);
-    const key: PrerollVariantKey = { codec: "h264", height: 1152, width: 2048 };
+      const output = makeSyntheticFmp4(FRAGMENT_DURATIONS);
+      const key: PrerollVariantKey = keyAt("h264", { height: 1152, width: 2048 });
 
-    assert.equal(await ensurePrerollVariant(key, makeSyntheticPrerollEncoder({ output })), true, "precondition: the 2048x1152 variant is ready");
+      assert.equal(await ensurePrerollVariant(key, makeSyntheticPrerollEncoder({ output })), true, "precondition: the 2048x1152 variant is ready");
 
-    const stub = makeExpressStub();
+      const stub = makeExpressStub();
 
-    setupPrerollRoutes(stub.app as Express);
+      setupPrerollRoutes(stub.app as Express);
 
-    // Requests a path the way Express routes it: the first registered pattern whose segments match, each parameter bound to the segment in its place.
-    const request = (path: string): ReturnType<typeof makeReqRes> => {
+      // Requests a path the way Express routes it: the first registered pattern whose segments match, each parameter bound to the segment in its place.
+      const request = (path: string): ReturnType<typeof makeReqRes> => {
 
-      const segments = path.split("/");
+        const segments = path.split("/");
 
-      for(const route of stub.routes) {
+        for(const route of stub.routes) {
 
-        const params: Record<string, string> = {};
-        const pattern = route.path.split("/");
-        const matches = (pattern.length === segments.length) && pattern.every((part, index) => {
+          const params: Record<string, string> = {};
+          const pattern = route.path.split("/");
+          const matches = (pattern.length === segments.length) && pattern.every((part, index) => {
 
-          if(part.startsWith(":")) {
+            if(part.startsWith(":")) {
 
-            params[part.slice(1)] = segments[index] ?? "";
+              params[part.slice(1)] = segments[index] ?? "";
 
-            return true;
+              return true;
+            }
+
+            return part === segments[index];
+          });
+
+          if(matches) {
+
+            const exchange = makeReqRes({ params });
+
+            void route.handler(exchange.req, exchange.res);
+
+            return exchange;
           }
-
-          return part === segments[index];
-        });
-
-        if(matches) {
-
-          const exchange = makeReqRes({ params });
-
-          void route.handler(exchange.req, exchange.res);
-
-          return exchange;
         }
+
+        throw new Error("No preroll route matches " + path + ".");
+      };
+
+      const init = request(buildPrerollInitUri("", key));
+
+      assert.equal(init.status.mock.callCount(), 0, "the init URI the variant names answers 200");
+      assert.ok((init.send.mock.calls[0]?.arguments[0] as Buffer).equals(syntheticInitSegment()), "with the variant's init segment");
+
+      const lastEntry = buildPrerollEntries({ baseUrl: "", prerollSegmentCount: FRAGMENT_DURATIONS.length, startIndex: 0, variant: key }).at(-1);
+      const segment = request(lastEntry?.url ?? "");
+
+      assert.equal(segment.status.mock.callCount(), 0, "the last segment URL the variant names answers 200");
+      assert.ok((segment.send.mock.calls[0]?.arguments[0] as Buffer).equals(fragmentBytes(output, FRAGMENT_DURATIONS.length - 1)), "with that segment's bytes");
+
+      const timing = String(key.cadence) + "/" + key.level;
+
+      for(const path of [ buildPrerollInitUri("", keyAt("h264", { height: 1080, width: 2048 })), "/preroll/h264/2048x1152p/" + timing + "/init.mp4",
+        "/preroll/av1/2048x1152/" + timing + "/init.mp4", "/preroll/hevc/2048x1152/" + timing + "/segment0.m4s", "/preroll/h264/2048x1152/x/" + key.level + "/init.mp4",
+        "/preroll/h264/2048x1152/" + String(key.cadence) + "/50/init.mp4", "/preroll/h264/2048x1152/" + String(key.cadence + 1) + "/" + key.level + "/init.mp4" ]) {
+
+        const missing = request(path);
+
+        assert.equal(missing.status.mock.calls[0]?.arguments[0], 404, path + " answers 404");
+        assert.equal(missing.send.mock.calls[0]?.arguments[0], "Preroll not available.", "with the no-variant body");
       }
-
-      throw new Error("No preroll route matches " + path + ".");
-    };
-
-    const init = request(buildPrerollInitUri("", key));
-
-    assert.equal(init.status.mock.callCount(), 0, "the init URI the variant names answers 200");
-    assert.ok((init.send.mock.calls[0]?.arguments[0] as Buffer).equals(syntheticInitSegment()), "with the variant's init segment");
-
-    const lastEntry = buildPrerollEntries({ baseUrl: "", prerollSegmentCount: FRAGMENT_DURATIONS.length, startIndex: 0, variant: key }).at(-1);
-    const segment = request(lastEntry?.url ?? "");
-
-    assert.equal(segment.status.mock.callCount(), 0, "the last segment URL the variant names answers 200");
-    assert.ok((segment.send.mock.calls[0]?.arguments[0] as Buffer).equals(fragmentBytes(output, FRAGMENT_DURATIONS.length - 1)), "with that segment's bytes");
-
-    for(const path of [ buildPrerollInitUri("", { codec: "h264", height: 1080, width: 2048 }), "/preroll/h264/2048x1152p/init.mp4", "/preroll/av1/2048x1152/init.mp4",
-      "/preroll/hevc/2048x1152/segment0.m4s" ]) {
-
-      const missing = request(path);
-
-      assert.equal(missing.status.mock.calls[0]?.arguments[0], 404, path + " answers 404");
-      assert.equal(missing.send.mock.calls[0]?.arguments[0], "Preroll not available.", "with the no-variant body");
-    }
-  });
+    });
 });
 
 describe("the settle gate", () => {
@@ -1287,8 +1425,8 @@ describe("the learned-size asks", () => {
     try {
 
       assert.deepEqual(prerollKeysForSurface({ settings: makeStreamSettings({ captureCodecs: [ "h264", "hevc" ] }), surface }),
-        [ prerollKeyFor(surface, "h264"), prerollKeyFor(surface, "hevc") ], "an allowlist whose effective codec is HEVC names the baseline's key and then HEVC's");
-      assert.deepEqual(prerollKeysForSurface({ settings: makeStreamSettings({ captureCodecs: ["h264"] }), surface }), [prerollKeyFor(surface, "h264")],
+        [ keyAt("h264", surface), keyAt("hevc", surface) ], "an allowlist whose effective codec is HEVC names the baseline's key and then HEVC's");
+      assert.deepEqual(prerollKeysForSurface({ settings: makeStreamSettings({ captureCodecs: ["h264"] }), surface }), [keyAt("h264", surface)],
         "an allowlist of the baseline alone names the baseline's key alone");
     } finally {
 
@@ -1320,7 +1458,7 @@ describe("the learned-size asks", () => {
 
         try {
 
-          assert.equal(isPrerollReady(prerollKeyFor({ height: 480, width: 854 }, "hevc")), false, "precondition: the 480p preset's HEVC variant is not ready");
+          assert.equal(isPrerollReady(keyAt("hevc", { height: 480, width: 854 })), false, "precondition: the 480p preset's HEVC variant is not ready");
 
           // Each call is read before it is awaited, so an ask it wrongly made fails the assertion rather than holding the row on the gated encoder.
           const presetAsks = ensureLearnedPrerollVariants({ encoder: excluded, settings: smallest });
@@ -1341,19 +1479,19 @@ describe("the learned-size asks", () => {
           setGpuCapabilities(makeGpuCapabilities());
         }
 
-        assert.equal(isPrerollReady(prerollKeyFor(SHARED_FIT, "h264")), false, "precondition: the shared fit's variant is not ready");
+        assert.equal(isPrerollReady(keyAt("h264", SHARED_FIT)), false, "precondition: the shared fit's variant is not ready");
 
         const asked = ensureLearnedPrerollVariants({ encoder, settings: makeStreamSettings({ captureCodecs: ["h264"], qualityPreset: "720p" }) });
 
         await flushMicrotasks();
 
-        assert.deepEqual(startedKeys(encoder), [prerollKeyFor(SHARED_FIT, "h264")],
+        assert.deepEqual(startedKeys(encoder), [keyAt("h264", SHARED_FIT)],
           "the fit the channels share is asked for once, and the channel whose learned size fills the preset asks for nothing");
 
         encoder.releaseAll();
         await asked;
 
-        assert.equal(isPrerollReady(prerollKeyFor(SHARED_FIT, "h264")), true, "and the call resolves once the fitted variant is ready");
+        assert.equal(isPrerollReady(keyAt("h264", SHARED_FIT)), true, "and the call resolves once the fitted variant is ready");
       } finally {
 
         excluded.releaseAll();
@@ -1380,8 +1518,8 @@ describe("the learned-size asks", () => {
 
         recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), { height: 360, width: 640 });
 
-        assert.ok(isPrerollReady(prerollKeyFor(floor, "h264")), "precondition: the floor's baseline variant is ready, so an ask for it runs no encode");
-        assert.equal(isPrerollReady(prerollKeyFor(floor, "hevc")), false, "precondition: the floor's HEVC variant is not ready");
+        assert.ok(isPrerollReady(keyAt("h264", floor)), "precondition: the floor's baseline variant is ready, so an ask for it runs no encode");
+        assert.equal(isPrerollReady(keyAt("hevc", floor)), false, "precondition: the floor's HEVC variant is not ready");
 
         // Each call is read before it is awaited, so an ask it wrongly made fails the assertion rather than holding the row on the gated encoder.
         const smallestAsks = ensureLearnedPrerollVariants({ encoder, settings: makeStreamSettings({ captureCodecs: [ "h264", "hevc" ], qualityPreset: "480p" }) });
@@ -1396,12 +1534,12 @@ describe("the learned-size asks", () => {
 
         await flushMicrotasks();
 
-        assert.deepEqual(startedKeys(encoder), [prerollKeyFor(floor, "hevc")], "beneath the 720p preset the floored surface is asked for once");
+        assert.deepEqual(startedKeys(encoder), [keyAt("hevc", floor)], "beneath the 720p preset the floored surface is asked for once");
 
         encoder.releaseAll();
         await asked;
 
-        assert.equal(isPrerollReady(prerollKeyFor(floor, "hevc")), true, "and the call resolves once the floor's variant is ready");
+        assert.equal(isPrerollReady(keyAt("hevc", floor)), true, "and the call resolves once the floor's variant is ready");
       } finally {
 
         setGpuCapabilities(makeGpuCapabilities());
@@ -1423,14 +1561,14 @@ describe("the learned-size asks", () => {
       recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), fullWidth);
       recordDeliveredSize("cbs", resolveChannelAuthDomain("cbs"), fullHeight);
 
-      assert.equal(isPrerollReady(prerollKeyFor(fullWidth, "h264")), false, "precondition: the variant of the surface as wide as the preset is not ready");
-      assert.equal(isPrerollReady(prerollKeyFor(fullHeight, "h264")), false, "precondition: the variant of the surface as tall as the preset is not ready");
+      assert.equal(isPrerollReady(keyAt("h264", fullWidth)), false, "precondition: the variant of the surface as wide as the preset is not ready");
+      assert.equal(isPrerollReady(keyAt("h264", fullHeight)), false, "precondition: the variant of the surface as tall as the preset is not ready");
 
       const asked = ensureLearnedPrerollVariants({ encoder, settings: makeStreamSettings({ captureCodecs: ["h264"], qualityPreset: "1080p" }) });
 
       await flushMicrotasks();
 
-      assert.deepEqual(startedKeys(encoder), [ prerollKeyFor(fullWidth, "h264"), prerollKeyFor(fullHeight, "h264") ],
+      assert.deepEqual(startedKeys(encoder), [ keyAt("h264", fullWidth), keyAt("h264", fullHeight) ],
         "the surface as wide as the preset and the surface as tall as it are each asked for");
 
       encoder.releaseAll();
@@ -1455,7 +1593,7 @@ describe("the learned-size asks", () => {
         recordDeliveredSize("nbc", resolveChannelAuthDomain("nbc"), fit);
 
         assert.ok(isPrerollReady(presetVariantKey("h264")), "precondition: the running preset's baseline variant is ready, so the preset ask runs no encode");
-        assert.equal(isPrerollReady(prerollKeyFor(fit, "h264")), false, "precondition: the learned fit's variant is not ready");
+        assert.equal(isPrerollReady(keyAt("h264", fit)), false, "precondition: the learned fit's variant is not ready");
 
         const on = candidateWith({ captureAtPreset: true, captureCodecs: ["h264"] });
 
@@ -1469,12 +1607,12 @@ describe("the learned-size asks", () => {
         await createPrerollSettingsHandler(offEncoder)([{ current: false, path: "streaming.captureAtPreset", previous: true }], off);
         await flushMicrotasks();
 
-        assert.deepEqual(startedKeys(offEncoder), [prerollKeyFor(fit, "h264")], "turning it off asks for the learned channel's fitted variant");
+        assert.deepEqual(startedKeys(offEncoder), [keyAt("h264", fit)], "turning it off asks for the learned channel's fitted variant");
 
         offEncoder.releaseAll();
         await flushMicrotasks();
 
-        assert.equal(isPrerollReady(prerollKeyFor(fit, "h264")), true, "which completes");
+        assert.equal(isPrerollReady(keyAt("h264", fit)), true, "which completes");
       } finally {
 
         onEncoder.releaseAll();

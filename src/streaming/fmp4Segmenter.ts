@@ -4,7 +4,8 @@
  */
 import { LOG, toError } from "../utils/index.ts";
 import { buildPrerollEntries, buildPrerollInitUri, computePrerollWindow, getPrerollTotalDurationSec } from "./preroll.ts";
-import { computeTimelinePosition, createMP4BoxParser, detectMoofKeyframe, offsetMoofTimestamps, parseMoovCodecConfig, parseMoovTrackInfo } from "./mp4Parser.ts";
+import { computeTimelinePosition, createMP4BoxParser, detectMoofKeyframe, offsetMoofTimestamps, parseInitSegmentTrackInfo, parseMoovCodecConfig,
+  parseMoovTrackInfo } from "./mp4Parser.ts";
 import { getSegmentCount, storeInitSegment, storeSegment, updatePlaylist } from "./hlsSegments.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -16,10 +17,12 @@ import type { Readable } from "node:stream";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import { buildPlaylist } from "./playlistBuilder.ts";
 import { getStream } from "./registry.ts";
+import { keyFrameIntervalSecondsFor } from "./codec.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
-/* This module transforms FFmpeg's fMP4 remux of the tab capture into HLS fMP4 segments. The overall flow is: (1) receive fMP4 data from FFmpeg's stdout (the
- * configured capture codec, H.264 or HEVC per codec.ts, paired with AAC audio), (2) parse MP4 box structure to identify ftyp + moov (initialization segment) and
+/* This module transforms the capture's fragmented MP4 into HLS fMP4 segments. The overall flow is: (1) receive fMP4 data from the capture stream, which the
+ * capture module muxes from the capture extension's encoded samples (the configured capture codec, H.264 or HEVC per codec.ts, paired with AAC audio, one
+ * fragment per group of pictures), (2) parse MP4 box structure to identify ftyp + moov (initialization segment) and
  * moof + mdat pairs (media fragments), (3) store init segment and accumulate media fragments into segments, and (4) generate and update the m3u8 playlist.
  *
  * Keyframe detection is available for diagnostics by setting KEYFRAME_DEBUG to true. When enabled, each moof's traf/trun sample flags are parsed (ISO 14496-12) to
@@ -170,7 +173,7 @@ export interface KeyframeStats {
  */
 export interface SessionStats {
 
-  // Number of moofs that failed timestamp processing (caught by try/catch in the moof handler). Non-zero values indicate malformed fMP4 from the FFmpeg remux.
+  // Number of moofs that failed timestamp processing (caught by try/catch in the moof handler). Non-zero values indicate malformed fMP4 from the capture.
   malformedMoofCount: number;
 
   // Number of segment-level A-V sync measurements. Each segment boundary at which two or more tracks have known timescales and active counters contributes one
@@ -363,12 +366,12 @@ interface SegmenterState {
   // Running total of keyframe intervals in milliseconds. Used with keyframeCount to compute the average.
   totalKeyframeIntervalMs: number;
 
-  // Per-track constant offsets applied to the remux's original tfdt values. Zero when the segmenter continues no counters and has no preroll (pure pass-through).
+  // Per-track constant offsets applied to the capture's original tfdt values. Zero when the segmenter continues no counters and has no preroll (pure pass-through).
   // Otherwise derived from normalizedReferencePositionSec so all tracks anchor to the same second-position, eliminating inter-track bias, or from the track's own
   // continued counter when no reference is available. Computed lazily on first moof per track.
   trackOffsets: Map<number, bigint>;
 
-  // Tracks which track IDs have had their offset computed. Offsets are computed lazily on the first moof per track because the remux's first tfdt value isn't
+  // Tracks which track IDs have had their offset computed. Offsets are computed lazily on the first moof per track because the capture's first tfdt value isn't
   // known until it arrives.
   trackOffsetsInitialized: Set<number>;
 
@@ -559,6 +562,52 @@ export function computeDiscontinuitySequence(options: { discontinuityIndices: Se
 // Segmenter Implementation.
 
 /**
+ * Rescales track counters from one set of timescales to another, each counter times its track's new timescale over its old one, rounded to nearest. A track
+ * whose two timescales agree, or that either set lacks, keeps its counter.
+ * @param options - The counters and the timescales they are counted in and are to be counted in.
+ * @param options.counters - The track counters, keyed by track id.
+ * @param options.from - The timescales the counters are counted in.
+ * @param options.to - The timescales the counters are to be counted in.
+ * @returns The rescaled counters, or the counters themselves when no track's timescale differs.
+ */
+export function rescaleTrackCounters({ counters, from, to }: { counters: ReadonlyMap<number, bigint>; from: ReadonlyMap<number, number>;
+  to: ReadonlyMap<number, number>; }): ReadonlyMap<number, bigint> {
+
+  const differs = Array.from(counters.keys()).some((trackId) => {
+
+    const stored = from.get(trackId);
+    const live = to.get(trackId);
+
+    return (stored !== undefined) && (live !== undefined) && (stored !== live);
+  });
+
+  if(!differs) {
+
+    return counters;
+  }
+
+  return new Map(Array.from(counters, ([ trackId, counter ]): [ number, bigint ] => {
+
+    const stored = from.get(trackId);
+    const live = to.get(trackId);
+
+    if((stored === undefined) || (live === undefined) || (stored === live)) {
+
+      return [ trackId, counter ];
+    }
+
+    // Rounded to nearest in integer arithmetic: twice the scaled value plus the divisor, over twice the divisor.
+    return [ trackId, ((counter * BigInt(live) * 2n) + BigInt(stored)) / (BigInt(stored) * 2n) ];
+  }));
+}
+
+// Formats a timescale map for a debug line, "track 1=90000, track 2=48000".
+function formatTimescales(timescales: ReadonlyMap<number, number>): string {
+
+  return Array.from(timescales, ([ trackId, timescale ]) => "track " + String(trackId) + "=" + String(timescale)).join(", ");
+}
+
+/**
  * Creates an fMP4 segmenter that transforms MP4 input into HLS segments. The segmenter parses MP4 boxes, extracts the init segment, optionally detects keyframes
  * in each moof fragment when KEYFRAME_DEBUG is enabled, and accumulates media fragments into segments based on the segment duration it is given.
  * @param options - Segmenter options including stream ID and callbacks.
@@ -569,6 +618,9 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
   const { clock = systemClock, continuity, onError, onStop, pendingDiscontinuity, prerollBaseUrl, prerollSegmentCount, prerollVariant, segmentDuration,
     streamId } = options;
   const { initialTrackTimestamps, previousInitSegment, priorSegmentHistory, priorSessionStats, startingInitVersion, startingSegmentIndex } = continuity ?? {};
+
+  // The continued track counters, rescaled at the moov when the initialization they were counted under declares other timescales than this capture's.
+  let continuedTrackTimestamps: ReadonlyMap<number, bigint> | undefined = initialTrackTimestamps;
 
   // Initialize state. A continued sequence seeds the collections its playlist and its prune read from the history it carries, so an earlier segment is listed,
   // dated, marked, pruned and counted exactly as one this segmenter produced.
@@ -990,7 +1042,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           }
 
           // Version the init URI for HLS cache busting. Incrementing the version makes the #EXT-X-MAP URI different from the previous playlist, forcing clients
-          // to re-fetch the init segment. This prevents timescale mismatches when the FFmpeg remux's track timescales differ between capture sessions.
+          // to re-fetch the init segment. This prevents timescale mismatches when a capture's track timescales differ from the initialization it continues.
           if(initChanged) {
 
             state.initVersion++;
@@ -1061,18 +1113,39 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
             LOG.debug("streaming:segmenter", "Failed to parse codec configuration from moov.");
           }
 
-          // Compute the normalized reference position the per-track offsets derive from when this segmenter continues earlier counters. computeTimelinePosition,
-          // the timeline conversion in the parser module, converts the counters to seconds via the new moov's timescales (which the remux keeps consistent across
-          // captures), then averages across tracks to produce a single shared position - the same position the resume line reports from persisted counters.
-          // Deriving all per-track offsets from this shared reference eliminates the inter-track bias that per-track independent offsets would freeze from the old
-          // segmenter's A-V jitter at the moment of replacement. A null result, when no track carries both a counter and a timescale, leaves the reference unset.
-          if(initialTrackTimestamps) {
+          /* A continued capture whose stored initialization declares other timescales than this one carries its counters in the stored scales: a resume
+           * whose persisted initialization a different muxer wrote, its video at 16000 where this init reads 90000. Each counter is rescaled to this init's
+           * timescale for its track, rounded to nearest, so the timeline continues at the live scale rather than converting the stored counters at the wrong
+           * one. The segment index and the discontinuity count are counts, not media time, so they continue as they are.
+           */
+          if(continuedTrackTimestamps && previousInitSegment) {
 
-            state.normalizedReferencePositionSec = computeTimelinePosition({ timescales: state.trackTimescales, trackTimestamps: initialTrackTimestamps });
+            const storedTracks = parseInitSegmentTrackInfo(previousInitSegment);
+            const storedTimescales = new Map(Array.from(storedTracks, ([ trackId, info ]): [ number, number ] => [ trackId, info.timescale ]));
+            const rescaled = rescaleTrackCounters({ counters: continuedTrackTimestamps, from: storedTimescales, to: state.trackTimescales });
+
+            if(rescaled !== continuedTrackTimestamps) {
+
+              LOG.debug("streaming:segmenter", "Rescaled the continued track counters from the stored timescales [%s] to the live timescales [%s].",
+                formatTimescales(storedTimescales), formatTimescales(state.trackTimescales));
+
+              continuedTrackTimestamps = rescaled;
+              state.trackTimestamps = new Map(rescaled);
+            }
           }
 
-          // When preroll is active, override the normalized reference position with the total preroll duration in seconds. This makes the remuxed capture's real
-          // content PTS continue from where the preroll ended, eliminating the PTS discontinuity at the preroll-to-live boundary. Without this, the remuxed capture
+          // Compute the normalized reference position the per-track offsets derive from when this segmenter continues earlier counters. computeTimelinePosition,
+          // the timeline conversion in the parser module, converts the counters to seconds via the new moov's timescales (the stored counters having been
+          // rescaled to them above), then averages across tracks to produce a single shared position - the same position the resume line reports from persisted counters.
+          // Deriving all per-track offsets from this shared reference eliminates the inter-track bias that per-track independent offsets would freeze from the old
+          // segmenter's A-V jitter at the moment of replacement. A null result, when no track carries both a counter and a timescale, leaves the reference unset.
+          if(continuedTrackTimestamps) {
+
+            state.normalizedReferencePositionSec = computeTimelinePosition({ timescales: state.trackTimescales, trackTimestamps: continuedTrackTimestamps });
+          }
+
+          // When preroll is active, override the normalized reference position with the total preroll duration in seconds. This makes the capture's real
+          // content PTS continue from where the preroll ended, eliminating the PTS discontinuity at the preroll-to-live boundary. Without this, the capture
           // starts at PTS 0, causing CDVR's remuxer to detect a PTS reset and apply a sentinel pts_offset (1152921504606840.75) that breaks the Apple TV's timeline
           // display. With continuous PTS, the remuxer sees smooth progression and computes a normal offset. This overrides any resume-based reference because the
           // new session's preroll PTS timeline takes precedence over the prior session's timestamps. The offset is the total of the variant the stream registered
@@ -1105,32 +1178,37 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           outputSegment();
         } else {
 
+          /* A fragment arrives once per keyframe interval, which is the segment duration, so the cut fires within half an interval of the target and the
+           * fragment nearest it closes the segment. A cut that waited for the full duration would pass on a fragment that arrived a little before it and
+           * close the segment one fragment later, doubling every segment after the first.
+           */
           const elapsedMs = clock.now() - state.segmentStartTime;
           const targetMs = segmentDuration * 1000;
+          const toleranceMs = (keyFrameIntervalSecondsFor(segmentDuration) * 1000) / 2;
 
-          if(elapsedMs >= targetMs) {
+          if(elapsedMs >= (targetMs - toleranceMs)) {
 
             outputSegment();
           }
         }
       }
 
-      // Rewrite tfdt.baseMediaDecodeTime in each traf by adding a constant per-track offset to the remux's original values. This preserves the remux's
+      // Rewrite tfdt.baseMediaDecodeTime in each traf by adding a constant per-track offset to the capture's original values. This preserves the capture's
       // wall-clock-based inter-track sync rather than regenerating timestamps from trun durations (which accumulates drift). The offset is 0 when the segmenter
       // continues no counters and has no preroll (pure pass-through). When it continues earlier counters (a tab replacement or a resume) or follows a preroll,
       // offsets are derived from a normalized reference position (the shared position in seconds every track anchors to) to eliminate inter-track bias - see
       // normalizedReferencePositionSec.
-      // Wrapped in try/catch so a malformed moof never crashes the segmenter - the segment passes through with the remux's original timestamps, which is better
+      // Wrapped in try/catch so a malformed moof never crashes the segmenter - the segment passes through with the capture's original timestamps, which is better
       // than dropping it entirely.
       try {
 
         const trackResults = offsetMoofTimestamps(box.data, state.trackOffsets);
 
-        // Two-pass offset handling. The first call above applied every already-known track's stored offset in place, leaving any track first seen in this moof at
-        // the remux's original tfdt (an absent trackId is a 0n no-op write). This loop computes and stores each newly seen track's offset and records it in newOffsets -
-        // the offsets finalized this moof, and only those. The corrective call below applies exactly newOffsets, so a track the first call already offset stays
-        // untouched (absent from newOffsets, a 0n no-op) while a track initialized here is offset exactly once. No track's offset can be applied twice regardless of
-        // how tracks stagger their first trafs across moofs.
+        // Two-pass offset handling. The first call above applied every already-known track's stored offset in place, leaving any track first seen in this moof at the
+        // capture's original tfdt (an absent trackId is a 0n no-op write). This loop computes and stores each newly seen track's offset and records it in newOffsets -
+        // the offsets finalized this moof, and only those. The corrective call below applies exactly newOffsets, so a track the first call already offset stays untouched
+        // (absent from newOffsets, a 0n no-op) while a track initialized here is offset exactly once. No track's offset can be applied twice regardless of how tracks
+        // stagger their first trafs across moofs.
         const newOffsets = new Map<number, bigint>();
 
         let needsRewrite = false;
@@ -1139,7 +1217,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
           if(!state.trackOffsetsInitialized.has(trackId)) {
 
-            const initialValue = initialTrackTimestamps?.get(trackId);
+            const initialValue = continuedTrackTimestamps?.get(trackId);
             const timescale = state.trackTimescales.get(trackId);
             let offset = 0n;
 
@@ -1162,12 +1240,12 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
               needsRewrite = true;
             }
 
-            LOG.debug("streaming:segmenter", "Initialized offset for track %d: %s (initial=%s, remux=%s).",
+            LOG.debug("streaming:segmenter", "Initialized offset for track %d: %s (initial=%s, capture=%s).",
               trackId, String(offset), String(initialValue ?? 0n), String(result.originalTfdt));
           }
         }
 
-        // Corrective rewrite, scoped to the tracks initialized this moof. Those tracks still hold the remux's original tfdt (the first call left them at 0n), so
+        // Corrective rewrite, scoped to the tracks initialized this moof. Those tracks still hold the capture's original tfdt (the first call left them at 0n), so
         // this single re-call with newOffsets applies each of their offsets exactly once. Already-known tracks are absent from newOffsets and pass through as 0n no-op
         // writes, so they cannot be offset a second time. Skipped entirely when no newly initialized track carries a nonzero offset.
         if(needsRewrite) {
@@ -1189,7 +1267,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
           state.trackTimestamps.set(trackId, result.originalTfdt + trackOffset + result.duration);
 
-          // Accumulate duration for media-time EXTINF computation. No sanity check needed - the remux's trun durations are trusted.
+          // Accumulate duration for media-time EXTINF computation. No sanity check needed - the capture's trun durations are trusted.
           if(result.duration > 0n) {
 
             const prev = state.segmentTrackDurations.get(trackId) ?? 0n;

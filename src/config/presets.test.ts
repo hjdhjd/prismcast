@@ -5,9 +5,10 @@
  * dimensions. Nothing outside the preset table participates in a preset's dimensions, so there is no display, window, or cache state for these tests to arrange.
  * We exercise the table, the id list, and every branch of the viewport getters including the fallback for an unknown id.
  */
-import { VIDEO_QUALITY_PRESETS, getPresetViewport, getPresetViewportFor, getSmallestPresetViewport, getValidPresetIds } from "./presets.ts";
+import { DEFAULT_PRESET, VIDEO_QUALITY_PRESETS, getPresetViewport, getPresetViewportFor, getSmallestPresetViewport, getValidPresetIds } from "./presets.ts";
 import { describe, test } from "node:test";
 import type { Config } from "../types/index.ts";
+import { DEFAULTS } from "./userConfig.ts";
 import assert from "node:assert/strict";
 
 // makeConfig builds the minimal Config shape needed for preset resolution. Only streaming.qualityPreset is read by the functions under test.
@@ -33,6 +34,15 @@ describe("VIDEO_QUALITY_PRESETS", () => {
       assert.ok(typeof preset.values["streaming.frameRate"] === "number", preset.id + " has frameRate");
       assert.ok(typeof preset.values["streaming.videoBitsPerSecond"] === "number", preset.id + " has videoBitsPerSecond");
     }
+  });
+});
+
+describe("DEFAULT_PRESET", () => {
+
+  test("is the preset DEFAULTS names, so an unknown preset id falls back to the default configuration's surface", () => {
+
+    assert.equal(DEFAULTS.streaming.qualityPreset, DEFAULT_PRESET.id);
+    assert.deepEqual(getPresetViewportFor("no-such-preset"), getPresetViewportFor(DEFAULTS.streaming.qualityPreset));
   });
 });
 

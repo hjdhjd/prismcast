@@ -106,8 +106,8 @@ export function isTerminationInitiated(streamId: number): boolean {
  *
  * The order matters: abort first so pending page.evaluate() calls reject immediately instead of hanging on Puppeteer's 180s protocolTimeout while teardown
  * proceeds; stop the monitor so it no longer reacts to the stream; cancel the preroll timer; dispose the active pipeline (capture and native modes are mutually
- * exclusive - the capture session kills FFmpeg first, then destroys its capture stream, sending the recording's stop while the browser is still connected, then stops
- * the segmenter); and close the page last, after that destroy.
+ * exclusive - the capture session destroys its capture stream first, sending the recording's stop while the browser is still connected, then stops the
+ * segmenter); and close the page last, after that destroy.
  * @param entry - The registry entry whose owned resources to dispose.
  */
 function disposeStreamResources(entry: StreamRegistryEntry): void {
@@ -122,8 +122,8 @@ function disposeStreamResources(entry: StreamRegistryEntry): void {
   // Cancel the deferred preroll timer so it cannot fire after teardown and write to the soon-to-be-unregistered HLS state.
   cancelPrerollTimer(entry.hls);
 
-  // Dispose the active pipeline. The CaptureSession kills its FFmpeg child, then destroys its capture stream, then stops its segmenter; the native proxy stops
-  // its polling loop and token-refresh timer. The identity's shape is what makes only one of them present: a stream holds either a capture pipeline or a proxy,
+  // Dispose the active pipeline. The CaptureSession destroys its capture stream, then stops its segmenter; the native proxy stops its polling loop and
+  // token-refresh timer. The identity's shape is what makes only one of them present: a stream holds either a capture pipeline or a proxy,
   // never both, so the branch here is the type's own structure rather than a convention this function has to trust.
   if(entry.identity.mode === "native") {
 

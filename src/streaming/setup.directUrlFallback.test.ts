@@ -19,13 +19,11 @@ import { evictPersistedWatchUrl, persistProviderLineup } from "../config/provide
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
-import type { FFmpegProcess } from "../utils/index.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { Readable } from "node:stream";
 import assert from "node:assert/strict";
 import { getProviderBySlug } from "../browser/channelSelection.ts";
 import { initializeDataDir } from "../config/paths.ts";
-import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { mkdtemp } from "node:fs/promises";
@@ -84,7 +82,7 @@ function makeStubPage(): Page {
 const deps: CreatePageWithCaptureDeps = {
 
   acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-    { stop: async (): Promise<void> => undefined, stopped: Promise.resolve() }),
+    { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.resolve() }),
 
   // Every failure these rows drive happens past acquisition, where the verdict is started and never waited on, so the stub answers with no verdict. It counts
   // each hand-off, so the fallback row can read how many of its establishments handed a failure on.
@@ -99,8 +97,6 @@ const deps: CreatePageWithCaptureDeps = {
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
   openSharedWindowTab: async (): Promise<Page> => makeStubPage(),
   reaffirmCaptureSurface: async (): Promise<void> => { /* A failing establishment never reaches the re-affirmation. */ },
-  resolveFFmpegPath: async (): Promise<string> => "ffmpeg",
-  spawnFFmpeg: (): FFmpegProcess => makeFakeFFmpeg(),
   startOverlayHandling: async (): Promise<void> => { /* No overlay poll matters on a failing establishment. */ },
   syncWindowVisibility: async (): Promise<void> => { /* Window presentation is not what this path measures. */ }
 };
@@ -114,7 +110,7 @@ function makeOptions(overrides: { skipDirectUrl?: boolean } = {}): Parameters<ty
 
   const profile: ResolvedSiteProfile = makeProfile({ channelSelection: { strategy: "hboGrid" }, channelSelector: "HBO" });
 
-  return { codec: "h264", profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "direct-url-fallback", surface: SURFACE,
+  return { codecString: "avc1.64002A", profile, settings: makeStreamSettings(), skipManifestInterception: true, surface: SURFACE,
     url: GUIDE_URL, ...overrides };
 }
 
@@ -222,8 +218,9 @@ describe("setupStream - the guide fallback", () => {
      * guide attempt it would have had if the hint had never existed. The navigation list is the assertion - two attempts, the hint then the guide - so removing the
      * fallback leaves a single entry. The typed attempt classifies nothing, so across both establishments exactly one failure, the guide's, reaches the verdict.
      */
-    await assert.rejects(setupStream({ channelSelector: "HBO", codec: "h264", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(),
-      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL }, (): void => { /* No circuit break here. */ }, deps),
+    await assert.rejects(setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
+      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+    (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the fallback's own failure surfaces to the caller");
 
     assert.deepEqual(gotoUrls, [ PERSISTED_WATCH_URL, GUIDE_URL ], "exactly two establishments ran: the hint, then the guide");
@@ -236,8 +233,9 @@ describe("setupStream - the guide fallback", () => {
     // guide retry, since a page death is no evidence against the URL.
     gotoFailure = new Error("Attempted to use detached Frame '5D2393C3BF7A9BFEAB6C38D638EA01D8'");
 
-    await assert.rejects(setupStream({ channelSelector: "HBO", codec: "h264", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(),
-      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL }, (): void => { /* No circuit break here. */ }, deps),
+    await assert.rejects(setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
+      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+    (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("detached Frame"), "the untyped failure surfaces to the caller");
 
     assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "only the first establishment ran");
@@ -248,8 +246,9 @@ describe("setupStream - the guide fallback", () => {
     // The ordinary guide tune. With no hint to resolve, usedDirectUrl is false, the catch's typed arm is never entered, and the fallback has nothing to decline.
     evictPersistedWatchUrl("hbomax", "HBO");
 
-    await assert.rejects(setupStream({ channelSelector: "HBO", codec: "h264", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(),
-      startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL }, (): void => { /* No circuit break here. */ }, deps),
+    await assert.rejects(setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
+      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
+    (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the guide failure surfaces to the caller");
 
     assert.deepEqual(gotoUrls, [GUIDE_URL], "a tune with no hint makes exactly one attempt");

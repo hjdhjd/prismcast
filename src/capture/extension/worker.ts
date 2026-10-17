@@ -7,10 +7,10 @@
  * The worker holds nothing the host depends on. Chrome stops an idle service worker and starts it again on the next event, so everything that has to outlive one
  * worker - the host's address, the control connection, every recording - lives in the offscreen document, which the worker creates once and hands the address
  * to in the document's own URL. What the worker does itself is what only a worker can do: chrome.tabCapture.getMediaStreamId, which names the tab to capture by
- * its id, and the relay of each start and stop to the document. Every chrome.tabs call the host makes runs here too, through the same evaluate, so the host
- * needs no extension page to speak through.
+ * its id, and the relay of each start, each stop and each capability question to the document. Every chrome.tabs call the host makes runs here too, through
+ * the same evaluate, so the host needs no extension page to speak through.
  */
-import type { CaptureWorker, DocumentReply, DocumentRequest, HostAddress, RecordingSettings } from "../protocol.ts";
+import type { CaptureWorker, DocumentReply, DocumentRequest, HardwareSupportQuery, HostAddress, RecordingSettings, SupportReply } from "../protocol.ts";
 
 // The offscreen document's page, relative to the extension's root.
 const OFFSCREEN_DOCUMENT = "offscreen.html";
@@ -64,49 +64,69 @@ async function connectHost(host: HostAddress): Promise<void> {
 }
 
 /**
- * Asks Chrome for the stream id of one tab. The callback form is the one measured against this Chrome, and it reports a refusal through
- * chrome.runtime.lastError, whose text is passed on unchanged so the host reads Chrome's own words.
+ * Asks Chrome for the stream id of one tab. A refusal's text is passed on unchanged, so the host reads Chrome's own words, and a refusal that carries no text
+ * is given this worker's own, which names the capture extension.
  * @param targetTabId - The tab to capture.
  * @returns The stream id the offscreen document opens the capture with.
  */
 async function mediaStreamId(targetTabId: number): Promise<string> {
 
-  const { promise, reject, resolve } = Promise.withResolvers<string>();
+  try {
 
-  chrome.tabCapture.getMediaStreamId({ targetTabId }, (streamId: string) => {
+    return await chrome.tabCapture.getMediaStreamId({ targetTabId });
+  } catch(error) {
 
-    const failure = chrome.runtime.lastError;
+    const message = (error instanceof Error) ? error.message : "";
 
-    if(failure) {
-
-      reject(new Error(failure.message ?? TAB_CAPTURE_REFUSED_MESSAGE));
-
-      return;
-    }
-
-    resolve(streamId);
-  });
-
-  return promise;
+    throw new Error((message.length > 0) ? message : TAB_CAPTURE_REFUSED_MESSAGE);
+  }
 }
 
 /**
- * Relays one request to the offscreen document and turns its answer into an outcome: a reply carrying an error rejects with that error's text unchanged.
+ * Relays one request to the offscreen document and hands back the document's reply.
  * @param request - The request to relay.
+ * @returns The document's reply.
+ * @throws When the document did not answer.
  */
-async function relay(request: DocumentRequest): Promise<void> {
+async function relay<Reply extends DocumentReply | SupportReply>(request: DocumentRequest): Promise<Reply> {
 
-  const reply = await chrome.runtime.sendMessage<DocumentRequest, DocumentReply | undefined>(request);
+  const reply = await chrome.runtime.sendMessage<DocumentRequest, Reply | undefined>(request);
 
   if(!reply) {
 
     throw new Error(DOCUMENT_SILENT_MESSAGE);
   }
 
+  return reply;
+}
+
+/**
+ * Relays a start or a stop and turns the document's reply into an outcome: a reply carrying an error rejects with that error's text unchanged.
+ * @param request - The request to relay.
+ */
+async function relayRecording(request: DocumentRequest): Promise<void> {
+
+  const reply = await relay<DocumentReply>(request);
+
   if(!reply.ok) {
 
     throw new Error(reply.error);
   }
+}
+
+/**
+ * Asks the offscreen document the capability question, and hands its reply back to the host unchanged.
+ * @param query - The codec string and the capture it would encode.
+ * @returns The document's reply.
+ */
+async function hardwareSupport(query: HardwareSupportQuery): Promise<SupportReply> {
+
+  if(!(await documentOpen())) {
+
+    throw new Error(DOCUMENT_ABSENT_MESSAGE);
+  }
+
+  return relay<SupportReply>({ ...query, target: "offscreen", type: "hardwareSupport" });
 }
 
 /**
@@ -120,7 +140,7 @@ async function startCapture(settings: RecordingSettings): Promise<void> {
     throw new Error(DOCUMENT_ABSENT_MESSAGE);
   }
 
-  await relay({ settings, streamId: await mediaStreamId(settings.tabId), target: "offscreen", type: "start" });
+  await relayRecording({ settings, streamId: await mediaStreamId(settings.tabId), target: "offscreen", type: "start" });
 }
 
 /**
@@ -134,9 +154,9 @@ async function stopCapture(index: number): Promise<void> {
     return;
   }
 
-  await relay({ index, target: "offscreen", type: "stop" });
+  await relayRecording({ index, target: "offscreen", type: "stop" });
 }
 
-const worker: CaptureWorker = { connectHost, startCapture, stopCapture };
+const worker: CaptureWorker = { connectHost, hardwareSupport, startCapture, stopCapture };
 
 Object.assign(globalThis, worker);

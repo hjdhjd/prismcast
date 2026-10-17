@@ -5,7 +5,8 @@
  * the UI-tab/section accessors - and for one write through the configuration store itself, which shows the store's write hook storing corrected capture
  * values. The merge priority order, env var handling, and filterDefaults are covered in userConfig.merge.test.ts.
  */
-import { CONFIG_METADATA, DEFAULTS, PROCESS_FIELDS, collectStoredCaptureCorrections, correctCaptureValues, correctStoredDeviceId, getAdvancedSections,
+import { CONFIG_METADATA, CURRENT_CONFIG_SCHEMA_VERSION, DEFAULTS, PROCESS_FIELDS, applyCaptureModeRetirementMigration, collectStoredCaptureCorrections,
+  correctCaptureValues, correctStoredDeviceId, getAdvancedSections,
   getNestedValue, getReactivityClass, getSettingByPath, getSettingsTabSections, getUITabs, isEqualToDefault, mergeConfiguration, mutateConfig,
   normalizeStoredConfig, readConfig, setNestedValue } from "./userConfig.ts";
 import type { Config, ReactivityClass } from "../types/index.ts";
@@ -41,7 +42,6 @@ describe("DEFAULTS", () => {
     // These are the values production code asserts against in many places; asserting them prevents subtle drift.
     assert.equal(DEFAULTS.server.port, 5589);
     assert.equal(DEFAULTS.streaming.qualityPreset, "720p-high");
-    assert.equal(DEFAULTS.streaming.captureMode, "ffmpeg");
     assert.deepEqual(DEFAULTS.streaming.captureCodecs, [ "h264", "hevc" ]);
     assert.equal(DEFAULTS.streaming.captureAtPreset, false);
     assert.equal(DEFAULTS.recovery.circuitBreakerThreshold, 10);
@@ -259,18 +259,41 @@ describe("isEqualToDefault", () => {
   });
 });
 
+/* Migration 4, the capture mode's retirement: a saved value leaves the streaming block silently, and the setting has no metadata left to restore one.
+ */
+describe("applyCaptureModeRetirementMigration", () => {
+
+  test("drops a saved capture mode and keeps every other streaming value", () => {
+
+    const data = { streaming: { captureCodecs: ["h264"], captureMode: "native", frameRate: 30 } } as unknown as UserConfig;
+
+    applyCaptureModeRetirementMigration(data);
+
+    assert.deepEqual(data, { streaming: { captureCodecs: ["h264"], frameRate: 30 } });
+  });
+
+  test("leaves a file with no streaming block untouched, and the schema version this build writes is the migration's", () => {
+
+    const data: UserConfig = { server: { port: 6000 } };
+
+    applyCaptureModeRetirementMigration(data);
+
+    assert.deepEqual(data, { server: { port: 6000 } });
+    assert.equal(CURRENT_CONFIG_SCHEMA_VERSION, 4, "every file this build writes carries the version migration 4 brings it to");
+  });
+
+  test("the retired setting has no metadata, so nothing on the settings page or in the environment can set it again", () => {
+
+    assert.equal(getSettingByPath("streaming.captureMode"), undefined);
+  });
+});
+
 /* The capture corrections and the store's write normalization. Every expected answer is written out as a literal, so a row reads what the correction produces
  * rather than what a second call of the same code produces.
  */
 describe("capture corrections", () => {
 
-  const MODE_CORRECTION = { configured: "native", kind: "mode", using: "ffmpeg" } as const;
   const CORRECTION_LINE = "The configuration file is written with its capture values corrected (%s).";
-
-  test("a mode other than FFmpeg is corrected to FFmpeg, carrying the configured mode", () => {
-
-    assert.deepEqual(correctCaptureValues({ captureMode: "native" }), { corrections: [MODE_CORRECTION], values: { captureMode: "ffmpeg" } });
-  });
 
   test("a codec list drops each identifier the server does not recognize, carrying the ignored identifiers and the list in effect", () => {
 
@@ -284,28 +307,19 @@ describe("capture corrections", () => {
       { corrections: [{ configured: ["hevc"], kind: "baseline", using: [ "h264", "hevc" ] }], values: { captureCodecs: [ "h264", "hevc" ] } });
   });
 
-  test("every correction a layer needs is made in order, the mode first and the baseline last, each naming the list in effect", () => {
+  test("every correction a layer needs is made in order, the unrecognized identifiers first and the baseline last, each naming the list in effect", () => {
 
-    assert.deepEqual(correctCaptureValues({ captureCodecs: ["av1"], captureMode: "native" }), {
+    assert.deepEqual(correctCaptureValues({ captureCodecs: ["av1"] }), {
 
-      corrections: [ MODE_CORRECTION, { configured: ["av1"], ignored: ["av1"], kind: "unrecognizedCodecs", using: ["h264"] },
-        { configured: ["av1"], kind: "baseline", using: ["h264"] } ],
-      values: { captureCodecs: ["h264"], captureMode: "ffmpeg" }
+      corrections: [ { configured: ["av1"], ignored: ["av1"], kind: "unrecognizedCodecs", using: ["h264"] }, { configured: ["av1"], kind: "baseline", using: ["h264"] } ],
+      values: { captureCodecs: ["h264"] }
     });
   });
 
   test("values that need no correction pass unchanged, and a layer that defines no capture value gains none", () => {
 
-    assert.deepEqual(correctCaptureValues({ captureCodecs: [ "hevc", "h264" ], captureMode: "ffmpeg" }),
-      { corrections: [], values: { captureCodecs: [ "hevc", "h264" ], captureMode: "ffmpeg" } });
+    assert.deepEqual(correctCaptureValues({ captureCodecs: [ "hevc", "h264" ] }), { corrections: [], values: { captureCodecs: [ "hevc", "h264" ] } });
     assert.deepEqual(correctCaptureValues({}), { corrections: [], values: {} });
-  });
-
-  test("a stored native mode normalizes to a file with no capture mode", (t) => {
-
-    t.mock.method(LOG, "info", () => undefined);
-
-    assert.deepEqual(normalizeStoredConfig({ streaming: { captureMode: "native" } }), {});
   });
 
   test("a stored list with an unrecognized codec normalizes to the list in effect, which differs from the default and is kept", (t) => {
@@ -325,15 +339,15 @@ describe("capture corrections", () => {
   test("normalizing logs one info line naming the corrections a file needed, and nothing for a file that needs none", (t) => {
 
     const info = t.mock.method(LOG, "info", () => undefined);
-    const native = { streaming: { captureMode: "native" } };
+    const unrecognized = { streaming: { captureCodecs: [ "h264", "av1" ] } };
     const clean = { server: { port: 6000 } };
 
-    assert.deepEqual(collectStoredCaptureCorrections(native), [MODE_CORRECTION]);
+    assert.deepEqual(collectStoredCaptureCorrections(unrecognized), [{ configured: [ "h264", "av1" ], ignored: ["av1"], kind: "unrecognizedCodecs", using: ["h264"] }]);
     assert.deepEqual(collectStoredCaptureCorrections(clean), []);
 
-    normalizeStoredConfig(native);
+    normalizeStoredConfig(unrecognized);
 
-    assert.deepEqual(info.mock.calls.map((call) => call.arguments), [[ CORRECTION_LINE, "mode" ]]);
+    assert.deepEqual(info.mock.calls.map((call) => call.arguments), [[ CORRECTION_LINE, "unrecognizedCodecs" ]]);
 
     info.mock.resetCalls();
     normalizeStoredConfig(clean);
@@ -352,9 +366,7 @@ describe("capture corrections", () => {
     try {
 
       process.env["CAPTURE_CODECS"] = "h264,av1";
-      process.env["CAPTURE_MODE"] = "native";
       CONFIG.streaming.captureCodecs = [ "h264", "av1" ];
-      CONFIG.streaming.captureMode = "native";
 
       assert.deepEqual(normalizeStoredConfig({ server: { port: 6000 } }), { server: { port: 6000 } });
     } finally {
@@ -658,9 +670,6 @@ describe("reactivity classification", () => {
     // Copied into each stream's settings when the stream registers; the preroll scheduler encodes the preset's variants on a save.
     [ "next-stream", [ "streaming.audioBitsPerSecond", "streaming.captureAtPreset", "streaming.captureCodecs", "streaming.frameRate", "streaming.qualityPreset",
       "streaming.videoBitsPerSecond" ] ],
-
-    // Read at boot, where the capture pipeline is chosen.
-    [ "restart", ["streaming.captureMode"] ],
 
     // Read per admission or per use.
     [ "live", [ "streaming.maxConcurrentStreams", "streaming.maxNavigationRetries", "streaming.navigationTimeout", "streaming.videoTimeout" ] ]

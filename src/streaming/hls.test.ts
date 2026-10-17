@@ -5,18 +5,18 @@
  * (formatCapturePipelineLabel, formatNativeQuality), the segment route over registered entries (handleHLSSegment), buildResumeContinuity including a row over a
  * live segmenter, the setup-failure description and response (describeSetupFailure, sendSetupFailure), and the playlist wait's answer to a setup failure
  * (handleHLSPlaylist with handleSetupFailure). The browser-bound entry points (ensureChannelStream, initializeStream, completeStreamSetup) need a real Chrome
- * browser, FFmpeg subprocess, and Express runtime to exercise as written, so they are left out here.
+ * browser with the capture extension, and an Express runtime, to exercise as written, so they are left out here.
  *
  * The login-mode 503 branch lives in a sibling file (hls.loginMode.test.ts), which drives the real isLoginModeActive() flag through the setLoginDeps()
  * dependency injection point - the same one browser/index.ts wires at startup - with a stub browser and page, rather than substituting the accessor.
  */
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { buildResumeContinuity, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality, handleHLSPlaylist, handleHLSSegment, handleSetupFailure,
-  hasStreamCapacity, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
+import { buildResumeContinuity, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality, handleHLSPlaylist, handleHLSSegment,
+  handleSetupFailure, hasStreamCapacity, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
+import { createHLSState, getNextStreamId, registerStream, unregisterStream } from "./registry.ts";
+import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
-import { registerStream, unregisterStream } from "./registry.ts";
-import { setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import { LOG } from "../utils/index.ts";
@@ -25,6 +25,7 @@ import type { Response } from "express";
 import { StreamSetupError } from "./setup.ts";
 import assert from "node:assert/strict";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
+import { getCaptureCodecString } from "./codec.ts";
 import { makeBox } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
@@ -243,40 +244,71 @@ describe("formatCapturePipelineLabel", () => {
 
     const surface: CaptureSurface = { height: 1080, reason: "fitted", width: 1920 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1080p (matched to the channel)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1080p (matched to the channel)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "hvc1.1.6.L123.B0", hardwareAccelerated: false, surface }),
+      "Capture [hvc1.1.6.L123.B0] at 1080p (matched to the channel)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "hvc1.1.6.L123.B0", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 hvc1.1.6.L123.B0] at 1080p (matched to the channel)");
   });
 
   test("names a preset surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 576, reason: "preset", width: 1024 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1024x576 (at the preset, no recorded size)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1024x576 (at the preset, no recorded size)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "hvc1.1.6.L123.B0", hardwareAccelerated: false, surface }),
+      "Capture [hvc1.1.6.L123.B0] at 1024x576 (at the preset, no recorded size)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "hvc1.1.6.L123.B0", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 hvc1.1.6.L123.B0] at 1024x576 (at the preset, no recorded size)");
   });
 
   test("names a forced surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 720, reason: "forced", width: 1280 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: false, surface }), "FFmpeg [H264] at 720p (Always Capture at Preset is on)");
-    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 H264] at 720p (Always Capture at Preset is on)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "avc1.64001F", hardwareAccelerated: false, surface }),
+      "Capture [avc1.64001F] at 720p (Always Capture at Preset is on)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "avc1.64001F", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 avc1.64001F] at 720p (Always Capture at Preset is on)");
   });
 
   test("names a filled surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 1080, reason: "filled", width: 1920 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 1080p (the channel fills the preset)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 1080p (the channel fills the preset)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "hvc1.1.6.L123.B0", hardwareAccelerated: false, surface }),
+      "Capture [hvc1.1.6.L123.B0] at 1080p (the channel fills the preset)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "hvc1.1.6.L123.B0", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 hvc1.1.6.L123.B0] at 1080p (the channel fills the preset)");
   });
 
   test("names a floored surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 480, reason: "floored", width: 854 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "FFmpeg [HEVC] at 480p (below the smallest preset)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "FFmpeg [\u26A1 HEVC] at 480p (below the smallest preset)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "hvc1.1.6.L123.B0", hardwareAccelerated: false, surface }),
+      "Capture [hvc1.1.6.L123.B0] at 480p (below the smallest preset)");
+    assert.equal(formatCapturePipelineLabel({ codecString: "hvc1.1.6.L123.B0", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 hvc1.1.6.L123.B0] at 480p (below the smallest preset)");
+  });
+});
+
+describe("createPendingEntry: the codec string", () => {
+
+  test("computes the codec string once at registration, at the level the stream's surface, frame rate and bitrate derive for its codec", () => {
+
+    // The entry carries the string beside the codec and the surface, so every capture the stream establishes, the stream's log line and its status read the one
+    // string rather than deriving their own.
+    const entry = createPendingEntry({ channelName: "pending-codec-test", hls: createHLSState(), numericStreamId: getNextStreamId(), streamIdStr: "pending-codec",
+      url: "https://adhoc.example/live" });
+
+    try {
+
+      assert.equal(entry.codecString, getCaptureCodecString(entry.codec, { bitrate: entry.settings.videoBitsPerSecond, frameRate: entry.settings.frameRate,
+        height: entry.surface.height, width: entry.surface.width }), "the string is the codec's profile at the level the entry's capture derives");
+    } finally {
+
+      unregisterStream(entry.id);
+      deleteChannelStreamId(entry.info.storeKey);
+    }
   });
 });
 

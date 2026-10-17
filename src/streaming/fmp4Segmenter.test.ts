@@ -10,7 +10,8 @@
  */
 import type { KeyframeStats, SessionStats } from "./fmp4Segmenter.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { computeDiscontinuitySequence, createFMP4Segmenter, formatKeyframeStatsSummary, formatSessionStatsSummary, pruneDiscontinuityIndices } from "./fmp4Segmenter.ts";
+import { computeDiscontinuitySequence, createFMP4Segmenter, formatKeyframeStatsSummary, formatSessionStatsSummary, pruneDiscontinuityIndices,
+  rescaleTrackCounters } from "./fmp4Segmenter.ts";
 import { getInitSegment, getPlaylist, getSegment, getSegmentCount, storeSegment } from "./hlsSegments.ts";
 import { getStream, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
@@ -21,14 +22,15 @@ import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { buildResumeContinuity } from "./hls.ts";
 import { setImmediate as immediate } from "node:timers/promises";
+import { keyFrameIntervalSecondsFor } from "./codec.ts";
 import { makeBox } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { presetVariantKey } from "./preroll.helpers.ts";
 
-// The preroll variant the resumed-preroll rows' segmenters list, whose codec and surface their preroll URLs name. Its surface is not the default preset's, because
-// a segmenter that read the preset's key in place of the one it carries would otherwise build the same URLs and pass.
-const PREROLL_VARIANT: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
+// The preroll variant the resumed-preroll rows' segmenters list, whose codec, surface, cadence and level their preroll URLs name. Its surface is not the default
+// preset's, because a segmenter that read the preset's key in place of the one it carries would otherwise build the same URLs and pass.
+const PREROLL_VARIANT: PrerollVariantKey = { cadence: 2, codec: "h264", height: 1080, level: "4.2", width: 1920 };
 
 /* makeKeyframeStats builds a KeyframeStats literal with sensible zeros. Tests override only the fields they assert on.
  */
@@ -62,6 +64,25 @@ function makeSessionStats(overrides: Partial<SessionStats> = {}): SessionStats {
     ...overrides
   };
 }
+
+describe("rescaleTrackCounters", () => {
+
+  test("rescales each counter to its track's new timescale, rounded to nearest, and keeps a track whose timescales agree", () => {
+
+    const rescaled = rescaleTrackCounters({ counters: new Map([ [ 1, 1928001n ], [ 2, 6072000n ] ]), from: new Map([ [ 1, 16000 ], [ 2, 48000 ] ]),
+      to: new Map([ [ 1, 90000 ], [ 2, 48000 ] ]) });
+
+    // 1928001 at 16000 is 10845005.625 at 90000, which rounds to 10845006.
+    assert.deepEqual(Array.from(rescaled), [ [ 1, 10845006n ], [ 2, 6072000n ] ]);
+  });
+
+  test("answers the counters themselves when no track's timescale differs, so a continuation in the same scales is untouched", () => {
+
+    const counters = new Map([ [ 1, 10845000n ], [ 2, 6072000n ] ]);
+
+    assert.equal(rescaleTrackCounters({ counters, from: new Map([ [ 1, 90000 ], [ 2, 48000 ] ]), to: new Map([ [ 1, 90000 ], [ 2, 48000 ] ]) }), counters);
+  });
+});
 
 describe("formatKeyframeStatsSummary", () => {
 
@@ -647,12 +668,13 @@ describe("createFMP4Segmenter", () => {
     assert.equal(onError.mock.calls.length, 0);
   });
 
-  test("cuts the second segment only once elapsed time reaches the segment duration it was constructed with, never before", () => {
+  test("cuts the second segment once elapsed time reaches the segment duration it was constructed with less half a keyframe interval, never before", () => {
 
     const clock = new TestClock(1700000000000);
     const onError = mock.fn();
     const onStop = mock.fn();
     const { segmentDuration } = makeStreamSettings();
+    const thresholdMs = (segmentDuration * 1000) - ((keyFrameIntervalSecondsFor(segmentDuration) * 1000) / 2);
     const segmenter = createFMP4Segmenter({ clock, onError, onStop, prerollVariant: null, segmentDuration, streamId });
     const readable = new PassThrough();
 
@@ -675,14 +697,58 @@ describe("createFMP4Segmenter", () => {
 
     assert.equal(segmenter.getSegmentIndex(), 1, "zero elapsed time is below the segment-duration target, so no cut happens yet");
 
-    // Advance the injected clock to exactly the segment-duration boundary and feed the next fragment. This is the boundary case (elapsed === target) that a
-    // flipped comparison (> instead of >=) would get wrong in either direction.
-    clock.advance(segmentDuration * 1000);
+    // A millisecond short of the cut threshold, the target less half a keyframe interval, the buffered fragments still wait.
+    clock.advance(thresholdMs - 1);
 
     readable.write(makeMdat("m2"));
     readable.write(makeTestMoof());
 
-    assert.equal(segmenter.getSegmentIndex(), 2, "elapsed time reaching the target cuts the second segment");
+    assert.equal(segmenter.getSegmentIndex(), 1, "elapsed time short of the threshold does not cut");
+
+    // Advance the injected clock to exactly the threshold and feed the next fragment. This is the boundary case (elapsed === threshold) that a flipped
+    // comparison (> instead of >=) would get wrong in either direction.
+    clock.advance(1);
+
+    readable.write(makeMdat("m3"));
+    readable.write(makeTestMoof());
+
+    assert.equal(segmenter.getSegmentIndex(), 2, "elapsed time reaching the threshold cuts the second segment");
+    assert.equal(onError.mock.calls.length, 0);
+  });
+
+  test("cuts one segment per fragment when fragments arrive once per segment duration with jitter either side of it", () => {
+
+    /* The capture's keyframe interval is the segment duration, so a fragment arrives about once per duration, a little early or a little late. Each one closes
+     * its own segment, so every segment holds one group of pictures. A cut that waited for the full duration would pass on each early fragment and close the
+     * segment one fragment later, two groups to a segment.
+     */
+    const clock = new TestClock(1700000000000);
+    const onError = mock.fn();
+    const { segmentDuration } = makeStreamSettings({ segmentDuration: 2 });
+    const segmenter = createFMP4Segmenter({ clock, onError, onStop: mock.fn(), prerollVariant: null, segmentDuration, streamId });
+    const readable = new PassThrough();
+    const arrivalsMs = [ 1850, 2150, 1900, 2100, 1950, 2050 ];
+
+    segmenter.pipe(readable);
+
+    readable.write(makeFtyp());
+    readable.write(makeMoov());
+    readable.write(makeTestMoof());
+    readable.write(makeMdat("m0"));
+    clock.advance(segmentDuration * 1000);
+    readable.write(makeTestMoof());
+    readable.write(makeMdat("m1"));
+
+    assert.equal(segmenter.getSegmentIndex(), 1, "precondition: segment0 emitted via the fast path");
+
+    for(const [ index, arrivalMs ] of arrivalsMs.entries()) {
+
+      clock.advance(arrivalMs);
+      readable.write(makeTestMoof());
+      readable.write(makeMdat("m" + String(index + 2)));
+    }
+
+    assert.equal(segmenter.getSegmentIndex(), 1 + arrivalsMs.length, "each fragment closed one segment");
     assert.equal(onError.mock.calls.length, 0);
   });
 
@@ -1355,9 +1421,10 @@ describe("createFMP4Segmenter", () => {
     const firstEntries = listedEntries(first);
 
     assert.equal(segmenter.getSegmentIndex(), 3, "precondition: the first real segment follows the preroll's indices");
-    assert.deepEqual(firstEntries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/segment0.m4s",
-      "http://127.0.0.1:1/preroll/h264/1920x1080/segment1.m4s", "segment2.m4s" ], "the window lists the preroll from its first index, then the real segment");
-    assert.match(first, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/init\.mp4"$/m, "and maps the preroll's init at the carried variant");
+    assert.deepEqual(firstEntries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment0.m4s",
+      "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment1.m4s", "segment2.m4s" ], "the window lists the preroll from its first index, then the real segment");
+    assert.match(first, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/2\/4\.2\/init\.mp4"$/m,
+      "and maps the preroll's init at the carried variant");
     assert.deepEqual(firstEntries.map((entry) => entry.tags.includes("#EXT-X-DISCONTINUITY")), [ true, false, true ],
       "the preroll's first entry carries the resume's marker and the real segment the preroll-to-real one, two in all");
     assert.match(first, /^#EXT-X-DISCONTINUITY-SEQUENCE:3$/m, "the persisted count, with no marker off the front yet");
@@ -1423,10 +1490,10 @@ describe("createFMP4Segmenter", () => {
     assert.equal(segmenter.getSegmentIndex(), 516, "precondition: the first real segment follows the preroll's indices");
     assert.match(playlist, /^#EXT-X-MEDIA-SEQUENCE:512$/m, "the window starts at the preroll cap counted from the preroll's first index");
     assert.match(playlist, /^#EXT-X-DISCONTINUITY-SEQUENCE:4$/m, "the persisted count plus the resume's marker, which is off the front");
-    assert.deepEqual(entries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/segment12.m4s",
-      "http://127.0.0.1:1/preroll/h264/1920x1080/segment13.m4s", "http://127.0.0.1:1/preroll/h264/1920x1080/segment14.m4s", "segment515.m4s" ],
+    assert.deepEqual(entries.map((entry) => entry.url), [ "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment12.m4s",
+      "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment13.m4s", "http://127.0.0.1:1/preroll/h264/1920x1080/2/4.2/segment14.m4s", "segment515.m4s" ],
     "the preroll's last entries, then the first real segment, and nothing between");
-    assert.match(playlist, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/init\.mp4"$/m,
+    assert.match(playlist, /^#EXT-X-MAP:URI="http:\/\/127\.0\.0\.1:1\/preroll\/h264\/1920x1080\/2\/4\.2\/init\.mp4"$/m,
       "the window maps the preroll's init at the carried variant");
     assert.equal(entries.at(-1)?.tags[0], "#EXT-X-DISCONTINUITY", "the real segment opens with the preroll-to-real marker");
   });

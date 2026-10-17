@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * recording.test.ts: Unit tests for one recording's host side: a route registered on the launch's server before the worker is asked to start, a start that
- * resolves only once both the worker's answer and the recording's socket are in hand, the chunks delivered in order, and a stop that goes out once and
- * completes when the document closes its socket.
+ * resolves only once both the worker's answer and the recording's socket are in hand, the sample frames delivered in order to the muxer whose fragmented MP4
+ * the stream yields, a muxer refusal that rejects a start still waiting and is never unhandled after it, the start skew settling on the stream, and a stop
+ * that goes out once and completes when the document closes its socket.
  *
  * Every double but one target wait is built in this file: a server that records the routes registered on it and hands a socket double to one on demand, a
  * socket double over an emitter, an extension whose worker evaluate dispatches on the source text of the callback it is handed, and a browser that reports
@@ -14,10 +15,11 @@ import type { Browser, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL } from "./launch/extension.ts";
 import { CAPTURE_STREAM_HIGH_WATER_MARK, startTabCapture } from "./recording.ts";
 import type { CaptureBrowser, CaptureExtension, CaptureServer, CaptureStream } from "./index.ts";
+import { FRAME_KIND, audioFrame, descriptionFrames, makeSampleFrame, videoFrame, walkBoxes } from "./mux/mux.helpers.ts";
 import { describe, test } from "node:test";
 import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import type { RecordingSettings } from "./protocol.ts";
+import { Transform } from "node:stream";
 import type { WebSocket } from "ws";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -27,21 +29,25 @@ import { makeTargetWait } from "../testing.helpers.ts";
 // The settings every row starts with, less the index the recording assigns itself. The numbers are incidental - what matters is that they arrive unchanged.
 const SETTINGS: Omit<RecordingSettings, "index"> = {
 
-  audio: true,
   audioBitsPerSecond: 128000,
-  mimeType: "video/x-matroska;codecs=h264,opus",
+  codec: "avc1.64002A",
+  frameRate: 60,
+  keyFrameIntervalUs: 2000000,
+  shedBoundFrames: 30,
   tabId: 42,
-  video: true,
   videoBitsPerSecond: 8000000,
   videoConstraints: { mandatory: { maxFrameRate: 60, maxHeight: 1080, maxWidth: 1920, minFrameRate: 60, minHeight: 1080, minWidth: 1920 } }
 };
+
+// A frame the muxer refuses: a kind outside the frame table.
+const REFUSED_FRAME = makeSampleFrame({ kind: 9 });
 
 // A socket double: the emitter the row drives, and how often the recording closed it.
 interface FakeSocket {
 
   closes: number;
   emitClose: () => void;
-  emitMessage: (data: string) => void;
+  emitMessage: (data: Buffer) => void;
   socket: WebSocket;
 }
 
@@ -71,7 +77,7 @@ function makeSocket(): FakeSocket {
 
     closes: 0,
     emitClose: (): void => { emitter.emit("close"); },
-    emitMessage: (data: string): void => { emitter.emit("message", Buffer.from(data)); },
+    emitMessage: (data: Buffer): void => { emitter.emit("message", data); },
     socket: {
 
       close: (): void => { double.closes++; },
@@ -302,32 +308,88 @@ describe("startTabCapture", () => {
     await pending;
   });
 
-  test("delivers the socket's messages in order into a stream sized for a keyframe burst, and ends when the socket closes", async () => {
+  test("delivers the socket's sample frames in order to the muxer, yields its fragmented MP4 in a stream sized for a fragment, and ends when the socket closes",
+    async () => {
 
-    const world = makeWorld();
-    const { socket, stream } = await startWithSocket(world);
-    const chunks: string[] = [];
+      const world = makeWorld();
+      const { socket, stream } = await startWithSocket(world);
+      const chunks: Buffer[] = [];
 
-    stream.on("data", (chunk: Buffer) => { chunks.push(chunk.toString()); });
+      stream.on("data", (chunk: Buffer) => { chunks.push(chunk); });
 
-    assert.equal(stream.readableHighWaterMark, CAPTURE_STREAM_HIGH_WATER_MARK, "the stream is sized to absorb Chrome's keyframe bursts");
+      assert.equal(stream.readableHighWaterMark, CAPTURE_STREAM_HIGH_WATER_MARK, "the stream is sized to hold a whole group of pictures");
 
-    socket.emitMessage("first");
-    socket.emitMessage("second");
+      for(const frame of [ ...descriptionFrames(), videoFrame(1000000, true, 20000), audioFrame(5000000, 20000), videoFrame(1020000, false, 20000),
+        audioFrame(5020000, 20000) ]) {
+
+        socket.emitMessage(frame);
+      }
+
+      await immediate();
+
+      assert.deepEqual(walkBoxes(Buffer.concat(chunks)).map((box) => box.type), [ "ftyp", "moov" ], "the init is out once both descriptions arrived");
+
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const ended = Promise.withResolvers<void>();
+
+      stream.once("end", () => { ended.resolve(); });
+      socket.emitClose();
+
+      await Promise.all([ ended.promise, stream.stopped ]);
+
+      const boxes = walkBoxes(Buffer.concat(chunks));
+
+      assert.deepEqual(boxes.map((box) => box.type), [ "ftyp", "moov", "moof", "mdat" ], "the socket's close wrote the fragment the muxer held");
+      assert.equal(boxes[3]?.body.toString(), "v1000000v1020000a5000000a5020000", "with every sample in the order it was sent");
+      assert.equal(stream.readableEnded, true, "and ended the stream");
+    });
+
+  test("a muxer refusal of a frame that arrives during the start rejects the start and leaves nothing behind", async () => {
+
+    // The document sends its first frames before the worker's answer reaches the host, so a refusal can land while the start still waits on that answer.
+    const answered = Promise.withResolvers<undefined>();
+    const world = makeWorld({ onStart: async (): Promise<void> => { await answered.promise; } });
+    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS });
 
     await immediate();
 
-    assert.deepEqual(chunks, [ "first", "second" ], "the chunks arrive in the order they were sent");
+    const socket = world.connect(world.starts[0]!.index);
 
-    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-    const ended = Promise.withResolvers<void>();
+    socket.emitMessage(REFUSED_FRAME);
 
-    stream.once("end", () => { ended.resolve(); });
-    socket.emitClose();
+    await assert.rejects(starting, /kind 9, outside the frame table/, "the muxer's refusal is the start's rejection");
+    await immediate();
 
-    await Promise.all([ ended.promise, stream.stopped ]);
+    assert.equal(socket.closes, 1, "the socket that arrived was closed");
+    assert.equal(world.timeline.at(-1), "withdraw", "and the route came off the server");
 
-    assert.equal(stream.readableEnded, true, "the socket's close ended the stream");
+    answered.resolve(undefined);
+  });
+
+  test("a muxer refusal after the start destroys the stream with its error and is never an unhandled error", async () => {
+
+    // The owner reports a refusal through its own listener; the recording's silent listener is what keeps an error event the owner has not attached to yet
+    // from reaching the process's uncaught-exception handler, which would fail this row.
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+
+    socket.emitMessage(REFUSED_FRAME);
+
+    await immediate();
+    await immediate();
+
+    assert.equal(stream.destroyed, true, "the refusal destroyed the stream");
+    assert.match(stream.errored?.message ?? "", /kind 9, outside the frame table/, "with the muxer's error");
+  });
+
+  test("settles startSkewMs on the stream with the skew the document measured, for an owner that reads it after the start", async () => {
+
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+
+    socket.emitMessage(makeSampleFrame({ kind: FRAME_KIND.startSkew, timestampUs: 8250 }));
+
+    assert.equal(await stream.startSkewMs, 8.25, "the skew in milliseconds");
   });
 
   test("stop() asks the worker once across repeated calls, hands back the same promise, and completes when the document closes the socket", async () => {
@@ -444,7 +506,7 @@ describe("startTabCapture", () => {
      * arrived is closed, which ends the document's recording on it, and the recording's stream is destroyed. The start never hands that stream back, so the row
      * reads it through a spy on the stream's destroy that keeps the original behavior.
      */
-    const destroy = t.mock.method(PassThrough.prototype, "destroy");
+    const destroy = t.mock.method(Transform.prototype, "destroy");
     const refusal = new Error("Cannot capture a tab with an active stream.");
     const world = makeWorld({ onStart: async (): Promise<void> => { throw refusal; } });
     const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS });
@@ -454,7 +516,7 @@ describe("startTabCapture", () => {
     assert.deepEqual(world.timeline, [ "route", "start", "withdraw" ], "the route came off the server");
     assert.equal(world.routes.size, 0, "and no route remains for a late socket to claim");
 
-    const streams = [...new Set(destroy.mock.calls.map((call) => call.this as PassThrough))];
+    const streams = [...new Set(destroy.mock.calls.map((call) => call.this as Transform))];
     const [stream] = streams;
 
     assert.equal(streams.length, 1, "one stream was destroyed");

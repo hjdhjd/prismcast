@@ -41,15 +41,26 @@ describe("buildPlaylist", () => {
     assert.deepEqual(result.split("\n").filter((line) => line.startsWith("#EXTINF:")), [ "#EXTINF:1.500,", "#EXTINF:2.000,", "#EXTINF:2.000," ]);
   });
 
-  test("computes TARGETDURATION as the ceiling of the maximum entry duration", () => {
+  test("computes TARGETDURATION as the longest entry rounded to the nearest integer, a half rounding up", () => {
 
-    // The spec mandates TARGETDURATION as an integer that meets or exceeds the longest segment. A 2.5s segment must produce TARGETDURATION:3, not 2.
+    // The spec bounds each segment's EXTINF, rounded to the nearest integer, by TARGETDURATION. A 2.5s segment rounds to 3, so it must produce TARGETDURATION:3.
     const result = buildPlaylist({ mediaSequence: 0, version: 7 }, [
       { duration: 2.5, url: "a.m4s" },
       { duration: 1.0, url: "b.m4s" }
     ]);
 
-    assert.match(result, /^#EXT-X-TARGETDURATION:3$/m, "ceil(2.5) -> 3");
+    assert.match(result, /^#EXT-X-TARGETDURATION:3$/m, "round(2.5) -> 3");
+  });
+
+  test("declares the configured duration for segments that run a frame past it, where a ceiling would declare one more", () => {
+
+    // A capture segment holds one group of pictures and runs a frame and an audio sample past the configured duration. Rounded to nearest it is the duration.
+    const result = buildPlaylist({ mediaSequence: 0, targetDuration: 2, version: 7 }, [
+      { duration: 2.033, url: "a.m4s" },
+      { duration: 2.017, url: "b.m4s" }
+    ]);
+
+    assert.match(result, /^#EXT-X-TARGETDURATION:2$/m, "round(2.033) -> 2, the configured duration");
   });
 
   test("uses the targetDuration option as a floor when entries are shorter", () => {
@@ -68,7 +79,7 @@ describe("buildPlaylist", () => {
     // The floor is a minimum, not a cap. When the longest entry exceeds the floor, the entry duration drives TARGETDURATION.
     const result = buildPlaylist({ mediaSequence: 0, targetDuration: 2, version: 7 }, [{ duration: 5.1, url: "a.m4s" }]);
 
-    assert.match(result, /^#EXT-X-TARGETDURATION:6$/m, "ceil(5.1) > floor (2)");
+    assert.match(result, /^#EXT-X-TARGETDURATION:5$/m, "round(5.1) > floor (2)");
   });
 
   test("computes TARGETDURATION:0 when no entries are present and no floor is provided", () => {

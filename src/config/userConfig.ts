@@ -4,12 +4,12 @@
  */
 import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, RECOGNIZED_CODECS } from "../types/index.ts";
 import type { Config, Nullable, ProcessFieldReactivity, ReactivityClass } from "../types/index.ts";
+import { DEFAULT_PRESET, getValidPresetIds } from "./presets.ts";
 import { LOG, assertNever, generateDeviceId, isPlainObject, sanitizeString, validateDeviceId } from "../utils/index.ts";
 import type { CliOverrides } from "./index.ts";
 import type { Migration } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
 import { getConfigFilePath } from "./paths.ts";
-import { getValidPresetIds } from "./presets.ts";
 import { isDeepStrictEqual } from "node:util";
 
 /* PrismCast stores user configuration in config.json inside the data directory (default: ~/.prismcast). This file allows users to customize settings without using
@@ -603,19 +603,6 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
   streaming: [
     {
 
-      description: "FFmpeg converts the browser's capture into the stream, copying its video and transcoding its audio to AAC, and is the capture mode every " +
-        "stream uses.",
-      disabledReason: "Native capture, which records fMP4 directly in Chrome, is unavailable because Chrome's fMP4 MediaRecorder corrupts its output after " +
-        "20-30 minutes of recording.",
-      envVar: "CAPTURE_MODE",
-      label: "Capture Mode",
-      path: "streaming.captureMode",
-      reactivity: "restart",
-      type: "string",
-      validValues: [ "ffmpeg", "native" ]
-    },
-    {
-
       description: "Video codecs allowed for browser capture. H.264 is always available as the universal baseline. Additional codecs require GPU hardware " +
         "encoding support - codecs without hardware support are shown as disabled.",
       envVar: "CAPTURE_CODECS",
@@ -648,7 +635,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Audio bitrate for browser capture. HLS copies this stream directly (no re-encoding). 256kbps provides high-quality stereo audio.",
+      description: "Audio bitrate for browser capture. The capture encodes its audio as AAC at this rate. 256kbps provides high-quality stereo audio.",
       displayDivisor: 1000,
       displayUnit: "kbps",
       envVar: "AUDIO_BITRATE",
@@ -821,7 +808,6 @@ export interface UserStreamingConfig {
   audioBitsPerSecond?: number;
   captureAtPreset?: boolean;
   captureCodecs?: string[];
-  captureMode?: string;
   frameRate?: number;
   maxConcurrentStreams?: number;
   maxNavigationRetries?: number;
@@ -951,8 +937,9 @@ export interface UserConfigLoadResult {
  *       the channels.enabledServices array. Companion to channels.json v3 which renames foxcom in channel keys and selections.
  *   3 - DVR connection namespace. Moves the top-level `dvrHost` field into `channelsDvr.host`, splitting any legacy `host:port` value so the host portion
  *       lands at `channelsDvr.host` (host-only) and the port portion lands at `channelsDvr.port` only when the user has not already customized the port.
+ *   4 - Capture mode retirement. Drops the retired capture mode setting from the streaming block.
  */
-export const CURRENT_CONFIG_SCHEMA_VERSION = 3;
+export const CURRENT_CONFIG_SCHEMA_VERSION = 4;
 
 /* Declarative schema migrations. The file store framework runs these in order from the file's stored schemaVersion up to CURRENT_CONFIG_SCHEMA_VERSION,
  * stamping the new version and recording the description in migrationsApplied after each application. Apply functions mutate the data in place.
@@ -969,8 +956,32 @@ const configMigrations: Record<number, Migration<UserConfig>> = {
 
     apply: applyDvrHostNamespaceMigration,
     description: "Move dvrHost into channelsDvr.host (split legacy host:port format)"
+  },
+
+  4: {
+
+    apply: applyCaptureModeRetirementMigration,
+    description: "Drop the retired capture mode setting"
   }
 };
+
+/**
+ * Drops a saved capture mode from the streaming block. No setting reads it, so a saved value names nothing and is removed silently.
+ *
+ * Exported for unit-test coverage of the removal. Production callers reach this only through the schema migration runner, never directly.
+ *
+ * @param data - The pre-migration UserConfig data, mutated in place.
+ */
+export function applyCaptureModeRetirementMigration(data: UserConfig): void {
+
+  // Cast to a permissive shape because the retired key is not declared on UserStreamingConfig - it only exists on older on-disk files.
+  const streaming = data.streaming as Record<string, unknown> | undefined;
+
+  if(streaming) {
+
+    delete streaming["captureMode"];
+  }
+}
 
 /**
  * Renames the legacy provider-themed channel fields to their current service-themed names: `enabledProviders` -> `enabledServices`,
@@ -1101,7 +1112,6 @@ export function applyDvrHostNamespaceMigration(data: UserConfig): void {
 export interface CaptureValues {
 
   readonly captureCodecs?: readonly string[];
-  readonly captureMode?: string;
 }
 
 /**
@@ -1109,12 +1119,10 @@ export interface CaptureValues {
  * value in effect, and the codec list's correction for unrecognized identifiers also carries the identifiers it ignores.
  *
  * - baseline: a codec list without the H.264 baseline gains it first, because every capture can fall back to it without GPU encoding.
- * - mode: a capture mode other than "ffmpeg" becomes "ffmpeg", because Chrome's native fMP4 MediaRecorder corrupts output after 20-30 minutes of recording.
  * - unrecognizedCodecs: a codec list drops every identifier outside RECOGNIZED_CODECS, the one definition of the codecs the server can capture.
  */
 export type CaptureCorrection =
   { readonly configured: readonly string[]; readonly kind: "baseline"; readonly using: readonly string[] } |
-  { readonly configured: string; readonly kind: "mode"; readonly using: "ffmpeg" } |
   { readonly configured: readonly string[]; readonly ignored: readonly string[]; readonly kind: "unrecognizedCodecs"; readonly using: readonly string[] };
 
 /**
@@ -1122,11 +1130,11 @@ export type CaptureCorrection =
  */
 export interface CorrectedCapture {
 
-  // The corrections made, in a fixed order: the mode, then the codec list's unrecognized identifiers, then its baseline. Empty when the values needed none.
+  // The corrections made, in a fixed order: the codec list's unrecognized identifiers, then its baseline. Empty when the values needed none.
   readonly corrections: CaptureCorrection[];
 
   // The corrected values, holding exactly the keys the input held, so a caller spreads them over the layer they came from.
-  readonly values: { readonly captureCodecs?: string[]; readonly captureMode?: "ffmpeg" };
+  readonly values: { readonly captureCodecs?: string[] };
 }
 
 /**
@@ -1139,17 +1147,7 @@ export interface CorrectedCapture {
 export function correctCaptureValues(values: CaptureValues): CorrectedCapture {
 
   const corrections: CaptureCorrection[] = [];
-  const corrected: { captureCodecs?: string[]; captureMode?: "ffmpeg" } = {};
-
-  if(values.captureMode !== undefined) {
-
-    if(values.captureMode !== "ffmpeg") {
-
-      corrections.push({ configured: values.captureMode, kind: "mode", using: "ffmpeg" });
-    }
-
-    corrected.captureMode = "ffmpeg";
-  }
+  const corrected: { captureCodecs?: string[] } = {};
 
   if(values.captureCodecs !== undefined) {
 
@@ -1182,24 +1180,19 @@ export function correctCaptureValues(values: CaptureValues): CorrectedCapture {
 }
 
 /**
- * Reads the capture values a configuration file defines itself: a stored codec list with an array's shape, and a stored mode. A codec value of any other shape
- * is left out, because the merge counts it as absent and filterDefaults() drops it, so it never needs a correction of its own.
+ * Reads the capture values a configuration file defines itself: a stored codec list with an array's shape. A codec value of any other shape is left out, because
+ * the merge counts it as absent and filterDefaults() drops it, so it never needs a correction of its own.
  * @param data - The configuration file.
  * @returns The capture values the file defines.
  */
 function readStoredCaptureValues(data: UserConfig): CaptureValues {
 
   const stored = data.streaming;
-  const values: { captureCodecs?: readonly string[]; captureMode?: string } = {};
+  const values: { captureCodecs?: readonly string[] } = {};
 
   if(Array.isArray(stored?.captureCodecs)) {
 
     values.captureCodecs = stored.captureCodecs;
-  }
-
-  if(stored?.captureMode !== undefined) {
-
-    values.captureMode = stored.captureMode;
   }
 
   return values;
@@ -1296,10 +1289,10 @@ export function correctStoredDeviceId(options: { readonly candidate: Config; rea
   return { configured, generated, kind: "deviceId", using };
 }
 
-/* Transactional store instance for config.json. The beforeWrite hook corrects the stored capture values and drops every value equal to its default on every
- * write - a save, the boot's correcting write, a startup migration's or a backup recovery's, and every other write the process makes - and logs the capture
- * correction it makes, whichever call site started it. The capture correction belongs here rather than in any one caller because the settings form cannot
- * change a stored capture mode or clear the H.264 box, so a stored value the server cannot capture with would otherwise outlive every save. The DeviceID is
+/* Transactional store instance for config.json. The beforeWrite hook corrects the stored codec list and drops every value equal to its default on every write
+ * - a save, the boot's correcting write, a startup migration's or a backup recovery's, and every other write the process makes - and logs the codec list's
+ * correction it makes, whichever call site started it. The correction belongs here rather than in any one caller because the settings form cannot clear the
+ * H.264 box or show an identifier outside the recognized codecs, so a stored list the server cannot capture with would otherwise outlive every save. The DeviceID is
  * corrected by the configuration layer instead, where the boot loads the file and where a settings save writes it, and never by a process write, because a
  * generated id is random and cannot be corrected twice independently: a hook that generated its own would store one id while the process ran another. Schema
  * migrations run automatically via the file store framework's migration runner before the data reaches mergeConfiguration.
@@ -1529,12 +1522,11 @@ export const DEFAULTS: Config = {
     audioBitsPerSecond: 256000,
     captureAtPreset: false,
     captureCodecs: [ CAPTURE_BASELINE_CODEC, "hevc" ],
-    captureMode: "ffmpeg",
     frameRate: 60,
     maxConcurrentStreams: 10,
     maxNavigationRetries: 4,
     navigationTimeout: 10000,
-    qualityPreset: "720p-high",
+    qualityPreset: DEFAULT_PRESET.id,
     videoBitsPerSecond: 12000000,
     videoTimeout: 11000
   }
@@ -1951,8 +1943,8 @@ const SETTINGS_TAB_SECTIONS: { displayName: string; id: string; paths: string[] 
 
     displayName: "Capture",
     id: "capture",
-    paths: [ "streaming.captureMode", "streaming.captureCodecs", "streaming.qualityPreset", "streaming.captureAtPreset", "streaming.videoBitsPerSecond",
-      "streaming.audioBitsPerSecond", "streaming.frameRate" ]
+    paths: [ "streaming.captureCodecs", "streaming.qualityPreset", "streaming.captureAtPreset", "streaming.videoBitsPerSecond", "streaming.audioBitsPerSecond",
+      "streaming.frameRate" ]
   },
   {
 

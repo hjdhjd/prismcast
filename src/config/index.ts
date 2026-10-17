@@ -540,12 +540,12 @@ function buildCandidate(userConfig: UserConfig): BuiltCandidate {
 
 /**
  * Normalizes a configuration in place WITHOUT any global side effects: clamps an out-of-vocabulary quality preset to the default, clamps an out-of-range frame
- * rate to the nearer bound its metadata declares, corrects an unavailable capture mode or codec list to values the server can capture with, corrects an
- * unrecognized HTTP log level to the level that logs every request, and rewrites the persisted debug-filter string to its canonical form. It logs nothing and
- * answers each correction it made, in order, because a configuration's corrections are announced by the boot and by a save whose write has landed, never while
- * a candidate a save may still refuse is built. Pure with respect to process state - it touches only the passed config - so it is safe to run on a candidate a
- * save may still refuse. Every configuration is built through buildCandidate, so the boot and the save cannot drift. The live runtime debug filter is applied
- * separately, by the boot and by the registered debug-filter handler a landed save dispatches, so a refused save never changes the running filter.
+ * rate to the nearer bound its metadata declares, corrects a codec list to one the server can capture with, corrects an unrecognized HTTP log level to the
+ * level that logs every request, and rewrites the persisted debug-filter string to its canonical form. It logs nothing and answers each correction it made, in
+ * order, because a configuration's corrections are announced by the boot and by a save whose write has landed, never while a candidate a save may still refuse
+ * is built. Pure with respect to process state - it touches only the passed config - so it is safe to run on a candidate a save may still refuse. Every
+ * configuration is built through buildCandidate, so the boot and the save cannot drift. The live runtime debug filter is applied separately, by the boot and by
+ * the registered debug-filter handler a landed save dispatches, so a refused save never changes the running filter.
  * @param config - The freshly merged configuration to normalize in place.
  * @returns The corrections made, in the order they were made; empty when the configuration needed none.
  */
@@ -654,13 +654,6 @@ function logConfigurationCorrection(correction: ConfigurationCorrection): void {
       break;
     }
 
-    case "mode": {
-
-      LOG.warn("The configured capture mode '%s' is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg is in use.", correction.configured);
-
-      break;
-    }
-
     case "qualityPreset": {
 
       LOG.warn("The configured quality preset '%s' is not one the server recognizes, so the default preset '%s' is in use.",
@@ -682,6 +675,21 @@ function logConfigurationCorrection(correction: ConfigurationCorrection): void {
       assertNever(correction);
     }
   }
+}
+
+/**
+ * Returns the capture codec allowlist the next stream registers with when it is the user's own choice - one whose codecs differ from the default's as a set - and
+ * null when it holds the default's codecs in any order, so a report on the allowlist tracks the user's customization rather than restating the default.
+ * @returns The user's own allowlist, or null.
+ */
+export function getCustomCaptureCodecAllowlist(): Nullable<readonly string[]> {
+
+  const allowlist = CONFIG.streaming.captureCodecs;
+  const defaults = DEFAULTS.streaming.captureCodecs;
+  const sameSet = (allowlist.length === defaults.length) && allowlist.every((codec) => defaults.includes(codec)) &&
+    defaults.every((codec) => allowlist.includes(codec));
+
+  return sameSet ? null : allowlist;
 }
 
 /**

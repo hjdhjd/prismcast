@@ -3,7 +3,7 @@
  * lifecycle.test.ts: Unit tests for the stream lifecycle module - the documented SSOT for stream termination. lifecycle.ts owns three concerns: the channel-name
  * to stream-id lookup index (channelToStreamId), the in-flight termination guard set (terminationInitiated), and the authoritative terminateStream() function that
  * tears down every resource associated with a stream. The terminateStream tests focus on the contract: safe repeated calls, registry removal, channel-mapping
- * cleanup, preroll-timer cancellation, abort-controller signaling, segmenter.stop() invocation, FFmpeg.kill() invocation, and "terminated" event emission.
+ * cleanup, preroll-timer cancellation, abort-controller signaling, the capture stream's destroy ahead of segmenter.stop(), and "terminated" event emission.
  */
 import { LOG, registerAbortController } from "../utils/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -11,17 +11,15 @@ import { deleteChannelStreamId, getChannelStreamId, isTerminationInitiated, setC
 import { getNextStreamId, getStream, makePendingCaptureIdentity, registerStream } from "./registry.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import type { CaptureSession } from "./captureSession.ts";
+import type { CaptureStream } from "../browser/index.ts";
 import { EventEmitter } from "node:events";
-import type { FFmpegProcess } from "../utils/index.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { NativeProxy } from "../native/proxy.ts";
-import type { Readable } from "node:stream";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
-import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { setGracefulShutdown } from "../browser/index.ts";
 
 // The reference instant the rows that measure a stream's lifetime count from, so their expected durations read as offsets rather than absolute epochs.
@@ -74,21 +72,21 @@ function makeSegmenter(): { calls: string[]; segmenter: FMP4SegmenterResult } {
 // Synthetic capture handles a lifecycle test can supply to makeCaptureSession; each is optional so a test provides only the handle whose teardown it asserts on.
 interface CaptureSessionParts {
 
-  ffmpeg?: { kill: () => void };
   rawStream?: { destroy: () => void; destroyed: boolean };
   segmenter?: FMP4SegmenterResult;
 }
 
 /* makeCaptureSession builds a real CaptureSession over synthetic capture handles so the lifecycle tests exercise the production teardown path: terminateStream
- * disposes the session, which kills the FFmpeg child, destroys the capture stream, and stops the segmenter in order. Omitted parts get inert defaults. The
- * capture stream is an event emitter carrying its destroy members, because the session listens once for that stream's end.
+ * disposes the session, which destroys the capture stream and stops the segmenter in order. Omitted parts get inert defaults. The capture stream is an event
+ * emitter carrying its destroy members and a recording completion and start skew that never settle, because the session listens for the stream's error and
+ * reads both promises.
  */
 function makeCaptureSession(parts: CaptureSessionParts = {}): CaptureSession {
 
   const rawStream = parts.rawStream ?? { destroy: (): void => { /* inert default */ }, destroyed: false };
-  const rawCaptureStream = Object.assign(new EventEmitter(), rawStream) as unknown as Readable;
-  const ffmpegProcess = (parts.ffmpeg ?? makeFakeFFmpeg()) as FFmpegProcess;
-  const session = createCaptureSession({ ffmpegProcess, rawCaptureStream });
+  const pending = { startSkewMs: Promise.withResolvers<number>().promise, stopped: Promise.withResolvers<undefined>().promise };
+  const rawCaptureStream = Object.assign(new EventEmitter(), rawStream, pending) as unknown as CaptureStream;
+  const session = createCaptureSession({ rawCaptureStream });
 
   if(parts.segmenter) {
 
@@ -290,7 +288,7 @@ describe("terminateStream", () => {
 
   test("destroys the raw capture stream when present", () => {
 
-    // terminateStream disposes the capture session, which kills its FFmpeg child and then destroys the raw capture stream.
+    // terminateStream disposes the capture session, which destroys the raw capture stream.
     let destroyed = false;
     const session = makeCaptureSession({ rawStream: { destroy: () => { destroyed = true; }, destroyed: false } });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: session } });
@@ -314,20 +312,18 @@ describe("terminateStream", () => {
     assert.equal(destroyed, false, "destroy not called on already-destroyed stream");
   });
 
-  test("invokes ffmpegProcess.kill() and segmenter.stop() during cleanup", () => {
+  test("destroys the capture stream and then stops the segmenter during cleanup", () => {
 
-    // terminateStream disposes the capture session, which kills the FFmpeg child and stops the segmenter (the composite owns the kill-before-stop order; this test
-    // confirms terminateStream routes the teardown through it so both run).
-    const order: string[] = [];
+    // terminateStream disposes the capture session, which destroys the capture stream and stops the segmenter (the composite owns the destroy-before-stop order;
+    // this test confirms terminateStream routes the teardown through it so both run, in that order).
     const { calls, segmenter } = makeSegmenter();
-    const session = makeCaptureSession({ ffmpeg: { kill: () => { order.push("ffmpeg.kill"); } }, segmenter });
+    const session = makeCaptureSession({ rawStream: { destroy: () => { calls.push("destroy"); }, destroyed: false }, segmenter });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: session } });
 
     registerStream(entry);
     terminateStream(entry.id, entry.channelName ?? "", "test");
 
-    assert.ok(order.includes("ffmpeg.kill"), "ffmpeg.kill was invoked");
-    assert.ok(calls.includes("stop"), "segmenter.stop was invoked");
+    assert.deepEqual(calls.filter((call) => [ "destroy", "stop" ].includes(call)), [ "destroy", "stop" ], "the capture stream is destroyed, then the segmenter stopped");
   });
 
   test("disposes the monitor handle when present", () => {

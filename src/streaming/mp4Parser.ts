@@ -62,16 +62,16 @@ const MIN_HEADER_SIZE = 8;
 // Extended header size: 4 bytes size (==1) + 4 bytes type + 8 bytes extended size.
 const EXTENDED_HEADER_SIZE = 16;
 
-/* Sane ceiling on a single declared box size, and by extension on the pending (un-emitted) buffer. fMP4 fragments captured from Chrome's MediaRecorder are
- * kilobytes to low-megabytes (a moof + mdat for a couple of seconds of 1080p video), so a box claiming to be larger than this is corrupt framing rather than
- * legitimate media. This ceiling is the single mechanism that bounds memory: processBuffer() only parks bytes while it waits for the rest of an in-progress box,
- * and it refuses to wait for any box whose declared size exceeds the ceiling - so the resident buffer can never exceed this ceiling plus one inbound chunk.
- * Resyncing (the malformed-size paths below) only ever shrinks the buffer, so there is no second accumulation path to guard against. Without this ceiling a single
- * malformed size field (e.g., a bit-flip that turns a 0x0000XXXX size into 0x40000000) would make the parser buffer incoming chunks toward a box that never
- * completes, leaking memory for the lifetime of the stream. When a declared size exceeds the ceiling we treat the framing as lost and resync one byte at a time,
- * exactly as we do for the other malformed-size cases below.
+/* Sane ceiling on a single declared box size, and by extension on the pending (un-emitted) buffer. A capture fragment carries one group of pictures, a segment
+ * duration's worth of media, so its mdat at the longest segment duration and the highest video bitrate the settings admit runs to tens of megabytes before an encoder's
+ * overshoot. The ceiling sits well clear of that, so a box claiming to be larger than this is corrupt framing rather than legitimate media. This ceiling is the single
+ * mechanism that bounds memory: processBuffer() only parks bytes while it waits for the rest of an in-progress box, and it refuses to wait for any box whose declared
+ * size exceeds the ceiling - so the resident buffer can never exceed this ceiling plus one inbound chunk. Resyncing (the malformed-size paths below) only ever shrinks
+ * the buffer, so there is no second accumulation path to guard against. Without this ceiling a single malformed size field (e.g., a bit-flip that turns a 0x0000XXXX size
+ * into 0x40000000) would make the parser buffer incoming chunks toward a box that never completes, leaking memory for the lifetime of the stream. When a declared size
+ * exceeds the ceiling we treat the framing as lost and resync one byte at a time, exactly as we do for the other malformed-size cases below.
  */
-const MAX_BOX_SIZE = 64 * 1024 * 1024;
+const MAX_BOX_SIZE = 128 * 1024 * 1024;
 
 // Streaming Parser.
 
@@ -989,7 +989,7 @@ export function computeTimelinePosition(options: TimelinePositionOptions): Nulla
 // Codec Configuration Extraction.
 
 /**
- * Video codec configuration extracted from the avcC box inside the moov. These are the parameters Chrome's MediaRecorder used to encode the video, needed to match
+ * Video codec configuration extracted from the avcC box inside the moov. These are the parameters the capture's video encoder used, needed to match
  * the preroll's FFmpeg encoding so CDVR's transcoder sees consistent codec parameters across the preroll-to-real DISCONTINUITY boundary.
  */
 export interface VideoCodecConfig {

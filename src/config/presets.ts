@@ -139,8 +139,8 @@ export const VIDEO_QUALITY_PRESETS: QualityPreset[] = [
   PRESET_480P, PRESET_720P, PRESET_720P_HIGH, PRESET_1080P, PRESET_1080P_HIGH, PRESET_4K
 ];
 
-// The default preset when no preset is configured. 720p is the established default.
-const DEFAULT_PRESET = PRESET_720P;
+// The default preset: the one DEFAULTS names, and the one an unknown preset id falls back to, so the two can never disagree.
+export const DEFAULT_PRESET = PRESET_720P_HIGH;
 
 /**
  * Returns the list of valid preset IDs.

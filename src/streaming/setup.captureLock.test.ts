@@ -54,8 +54,6 @@ const deps: CreatePageWithCaptureDeps = {
     return makeClosedStubPage();
   },
   reaffirmCaptureSurface: async (): Promise<void> => { /* The closed-page path never reaches the establishment's re-affirmation. */ },
-  resolveFFmpegPath: async (): Promise<string> => "ffmpeg",
-  spawnFFmpeg: (): never => { throw new Error("The FFmpeg spawn must not run when the page is already closed at turn grant."); },
   startOverlayHandling: async (): Promise<void> => { /* No overlay poll runs on the closed-page path. */ },
   syncWindowVisibility: async (): Promise<void> => { /* Window presentation is not what this path measures. */ }
 };
@@ -76,7 +74,7 @@ describe("createPageWithCapture - closed-page turn recursion", () => {
     const profile = makeProfile({ staticCapture: true });
 
     await assert.rejects(
-      createPageWithCapture({ codec: "h264", profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "closed-test",
+      createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), skipManifestInterception: true,
         surface: { height: 1080, width: 1920 }, url: "https://closed.example/live" }, deps),
       (error: unknown) => (error instanceof Error) && (error.message === "Browser crashed too many times during capture initialization."),
       "the closed-page recursion exhausts the retry cap and throws the terminal error"

@@ -8,7 +8,7 @@
  * the stream down first.
  *
  * The handler reaches the establishment through its injected TabReplacementDeps, so a substituted createPageWithCapture stands in for a Chrome tune - which is
- * also what lets a row fire the pipeline's own FFmpeg error callback at a chosen moment, before or after the swap, and read which way it was routed.
+ * also what lets a row complete the fresh recording at a chosen moment, before or after the swap, and read what the handler and the registry make of it.
  */
 import type { CreatePageWithCaptureOptions, CreatePageWithCaptureResult } from "./setup.ts";
 import type { FMP4SegmenterResult, SegmentHistory, SegmenterContinuity } from "./fmp4Segmenter.ts";
@@ -16,11 +16,14 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
+import type { CaptureStream } from "../browser/index.ts";
+import { EventEmitter } from "node:events";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { TabReplacementDeps } from "./hls.ts";
 import assert from "node:assert/strict";
+import { createCaptureSession } from "./captureSession.ts";
 import { createTabReplacementHandler } from "./hls.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
@@ -172,11 +175,9 @@ afterEach(() => {
 /**
  * Builds the handler under test with a substituted establishment.
  * @param establish - Stands in for createPageWithCapture; receives the same options the real one would.
- * @param onCircuitBreak - The breaker callback, so a row can count the times a fault was routed to it.
  * @returns The handler.
  */
-function makeHandler(establish: TabReplacementDeps["createPageWithCapture"],
-  onCircuitBreak: () => void = (): void => { /* Most rows expect the breaker never to be reached. */ }): () => Promise<Nullable<unknown>> {
+function makeHandler(establish: TabReplacementDeps["createPageWithCapture"]): () => Promise<Nullable<unknown>> {
 
   const deps: TabReplacementDeps = {
 
@@ -184,7 +185,7 @@ function makeHandler(establish: TabReplacementDeps["createPageWithCapture"],
     unregisterManagedPage: (page: Page): void => { unregistered.push(page); }
   };
 
-  return createTabReplacementHandler(entry.id, "tab-test", "https://replacement.test/watch", makeProfile(), undefined, onCircuitBreak, deps);
+  return createTabReplacementHandler(entry.id, "tab-test", "https://replacement.test/watch", makeProfile(), deps);
 }
 
 /**
@@ -214,6 +215,66 @@ function makeEstablishment(onAttach?: () => void): Establishment {
 
   return { newPage, newSession, result: { captureSession: newSession, context: newPage.page, directTune: false, manifestInterception: null,
     page: newPage.page } };
+}
+
+/**
+ * An establishment whose capture session is the real one, over a capture stream double whose recording completes when a row says, so a row drives the session's
+ * own ended signal rather than a scripted flag.
+ */
+interface LiveEstablishment {
+
+  // Completes the fresh recording, the way its socket closing would.
+  readonly complete: () => void;
+
+  // How many times the fresh capture stream was destroyed, which is how the real session's disposal shows.
+  readonly destroys: () => number;
+
+  // The fresh page, and how many times it was closed.
+  readonly newPage: { closes: () => number; page: Page };
+
+  // The real capture session over the stream double.
+  readonly newSession: CaptureSession;
+
+  // The result the substituted establishment hands back.
+  readonly result: CreatePageWithCaptureResult;
+}
+
+/**
+ * Builds a successful establishment around a real capture session over a stream double that never emits data, the shape a replacement has before its swap.
+ * @returns The establishment result plus the handles behind it.
+ */
+function makeLiveEstablishment(): LiveEstablishment {
+
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+  const stopped = Promise.withResolvers<void>();
+  const stream = new EventEmitter();
+
+  let destroyed = false;
+  let destroys = 0;
+
+  Object.assign(stream, {
+
+    destroy: (): void => {
+
+      destroys++;
+      destroyed = true;
+    },
+    startSkewMs: Promise.withResolvers<number>().promise,
+    stopped: stopped.promise
+  });
+  Object.defineProperty(stream, "destroyed", { get: (): boolean => destroyed });
+
+  const newSession = createCaptureSession({ rawCaptureStream: stream as unknown as CaptureStream });
+  const newPage = makePageDouble();
+
+  return { complete: (): void => { stopped.resolve(); }, destroys: (): number => destroys, newPage, newSession,
+    result: { captureSession: newSession, context: newPage.page, directTune: false, manifestInterception: null, page: newPage.page } };
+}
+
+// Lets every promise continuation queued so far run, so a completed recording has reached its session.
+async function settle(): Promise<void> {
+
+  await new Promise<void>((resolve) => { setImmediate(resolve); });
 }
 
 describe("createTabReplacementHandler: the replacement builds before it tears down", () => {
@@ -302,6 +363,7 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
     entry = makeRegistryEntry({
 
       codec: "hevc",
+      codecString: "hvc1.1.6.L93.B0",
       identity: { ...makePendingCaptureIdentity(), captureCodec: "HEVC", captureSession: oldSession, hardwareAccelerated: true },
       page: oldPage.page,
       surface: { height: 576, reason: "fitted", width: 1024 }
@@ -326,7 +388,7 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
 
       assert.equal(received.length, 1, "precondition: the replacement established exactly once");
       assert.equal(received[0]?.surface, entry.surface, "the establishment receives the entry's surface object itself");
-      assert.equal(received[0].codec, entry.codec, "and the entry's codec");
+      assert.equal(received[0].codecString, entry.codecString, "and the entry's codec string");
     } finally {
 
       CONFIG.streaming.captureCodecs = originalCodecs;
@@ -444,58 +506,56 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
   });
 });
 
-describe("createTabReplacementHandler: the replacement's own FFmpeg faults are routed by phase", () => {
+describe("createTabReplacementHandler: a replacement recording that dies is read by phase", () => {
 
-  test("a fault before the swap discards the fresh resources and leaves the existing pipeline untouched", async () => {
+  test("a recording that dies before the swap discards the fresh resources and leaves the existing pipeline untouched", async () => {
 
-    /* The wiring hazard the two-phase order creates: the replacement pipeline's error callback is live from the moment capture is acquired, and it points at the
-     * same circuit breaker that terminates the stream. Before the swap that stream is the OLD one, which is healthy - so the fault must be absorbed. The fresh
-     * page and capture are then discarded, which is asserted because leaking them would leave a Chrome tab and an FFmpeg child behind on every pre-swap fault.
+    /* The hazard the two-phase order creates: the replacement recording can die while the tune is still running, before anything reads its stream, so its
+     * stream never ends. Before the swap the stream is the OLD one, which is healthy - so the death must be absorbed, read off the fresh session's ended flag,
+     * which the recording's own completion sets. The fresh page and capture are then discarded, which is asserted because leaking them would leave a Chrome tab
+     * and a recording behind on every pre-swap death.
      */
-    const establishment = makeEstablishment();
-    let breaks = 0;
+    const establishment = makeLiveEstablishment();
 
-    const handler = makeHandler(async (options: CreatePageWithCaptureOptions): Promise<CreatePageWithCaptureResult> => {
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => {
 
-      options.onFFmpegError?.(new Error("The replacement's FFmpeg died during the tune."));
+      establishment.complete();
+      await settle();
 
       return establishment.result;
-    }, () => { breaks++; });
+    });
 
     const result = await handler();
 
     assert.equal(result, null, "the attempt is abandoned");
-    assert.equal(breaks, 0, "the breaker is never reached - the stream the fault would have killed is the healthy one");
     assert.equal(oldSession.disposals(), 0, "the outgoing pipeline is untouched");
     assert.equal(oldPage.closes(), 0, "as is the outgoing page");
-    assert.equal(establishment.newSession.disposals(), 1, "the fresh pipeline is disposed");
+    assert.equal(getStream(entry.id)?.identity.mode, "capture", "the stream is still registered");
+    assert.equal((getStream(entry.id)?.identity as { captureSession: unknown }).captureSession, oldSession, "and still served by the outgoing pipeline");
+    assert.equal(establishment.destroys(), 1, "the fresh pipeline is disposed");
     assert.equal(establishment.newPage.closes(), 1, "and the fresh page is closed rather than leaked");
     assert.ok(unregistered.includes(establishment.newPage.page), "the fresh page is released from managed tracking on the way out");
   });
 
-  test("a fault after the swap reaches the circuit breaker exactly once", async () => {
+  test("a recording that dies after the swap is the stream's own death, read off the session the entry now holds", async () => {
 
-    // The other polarity, and the reason the phase is a tri-state rather than a suppression flag: once the swap has committed, the new pipeline IS the stream, so
-    // a fault on it is a real stream failure and must reach the circuit breaker exactly once.
-    let breaks = 0;
-    let raise: Nullable<(error: Error) => void> = null;
-
-    const establishment = makeEstablishment();
-
-    const handler = makeHandler(async (options: CreatePageWithCaptureOptions): Promise<CreatePageWithCaptureResult> => {
-
-      raise = (error: Error): void => options.onFFmpegError?.(error);
-
-      return establishment.result;
-    }, () => { breaks++; });
+    // The other polarity: once the swap has committed, the new pipeline IS the stream, so its recording dying is a real stream failure. The handler has nothing
+    // left to absorb, and the session the entry now holds reads ended, which the monitor answers as a dead pipeline.
+    const establishment = makeLiveEstablishment();
+    const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => establishment.result);
 
     const result = await handler();
 
     assert.notEqual(result, null, "the replacement committed");
-    assert.equal(breaks, 0, "and nothing had faulted yet");
+    assert.equal(establishment.newSession.ended, false, "and nothing had died yet");
 
-    (raise as unknown as (error: Error) => void)(new Error("The live pipeline's FFmpeg died."));
+    establishment.complete();
+    await settle();
 
-    assert.equal(breaks, 1, "a post-swap fault breaks the circuit exactly once");
+    const identity = getStream(entry.id)?.identity as { captureSession: CaptureSession };
+
+    assert.equal(identity.captureSession, establishment.newSession, "the entry holds the fresh session");
+    assert.equal(identity.captureSession.ended, true, "which reads the recording's death for the monitor");
+    assert.equal(establishment.destroys(), 0, "and the handler disposed nothing of the stream it now is");
   });
 });

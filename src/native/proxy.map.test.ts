@@ -30,9 +30,9 @@ const AUDIO_VARIANT_URL = "https://cdn.test/audio.m3u8";
 // The relay's network window, mirrored from proxy.ts so a row can recognize a poll's bound in the clock's ledger among the cadences parked on the same clock.
 const SEGMENT_FETCH_TIMEOUT = 10000;
 
-// The preroll variant the composite rows register their streams with, whose codec and surface the preroll init URL names. Its surface is not the default preset's,
-// because a proxy that read the preset's key in place of the one it carries would otherwise build the same URL and pass.
-const PREROLL_VARIANT: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
+// The preroll variant the composite rows register their streams with, whose codec, surface, cadence and level the preroll init URL names. Its surface is not the
+// default preset's, because a proxy that read the preset's key in place of the one it carries would otherwise build the same URL and pass.
+const PREROLL_VARIANT: PrerollVariantKey = { cadence: 2, codec: "h264", height: 1080, level: "4.2", width: 1920 };
 
 /* A recording fetch stub. Routes are matched by longest URL prefix so a test can register both a manifest and the segments beneath it; anything unmatched
  * answers 404 so an unintended request surfaces as a missing segment rather than a silent pass. Every request URL is appended to calls, which is what the
@@ -884,8 +884,8 @@ describe("fMP4 relay: composite playlists with preroll", () => {
 
     const playlist = getStream(entry.id)?.hls.playlist ?? "";
 
-    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/1920x1080\/init\.mp4"/, "the window opens with the preroll init");
-    assert.match(playlist, /^http:\/\/host\.test\/preroll\/h264\/1920x1080\/segment0\.m4s$/m, "and its preroll entries name the same variant");
+    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/init\.mp4"/, "the window opens with the preroll init");
+    assert.match(playlist, /^http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/segment0\.m4s$/m, "and its preroll entries name the same variant");
     assert.match(playlist, /#EXT-X-MAP:URI="init-v0\.mp4"/, "the relay's init is redirected into the window");
     assert.equal(playlist.match(/#EXT-X-MAP/g)?.length, 2, "exactly one preroll reference and one redirect - no per-entry stamping");
 
@@ -959,8 +959,8 @@ describe("fMP4 relay: composite playlists with preroll", () => {
     const playlist = getStream(entry.id)?.hls.playlist ?? "";
 
     assert.equal(playlist.match(/#EXT-X-MAP/g)?.length, 1, "only the preroll reference is emitted for a TS tail");
-    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/1920x1080\/init\.mp4"/, "and it is the preroll init");
-    assert.match(playlist, /^http:\/\/host\.test\/preroll\/h264\/1920x1080\/segment0\.m4s$/m, "and its preroll entries name the same variant");
+    assert.match(playlist, /#EXT-X-MAP:URI="http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/init\.mp4"/, "and it is the preroll init");
+    assert.match(playlist, /^http:\/\/host\.test\/preroll\/h264\/1920x1080\/2\/4\.2\/segment0\.m4s$/m, "and its preroll entries name the same variant");
     assert.ok(Array.from(getStream(entry.id)?.hls.segments.keys() ?? []).every((name) => name.endsWith(".ts")), "TS fragments keep the .ts extension");
 
     proxy.stop();

@@ -4,13 +4,14 @@
  * compile - the host running in Node and the extension running in Chrome.
  *
  * The conversation runs over separate channels. The host calls the extension's service worker through Puppeteer's evaluate, reaching the functions CaptureWorker
- * names. The worker relays a recording's start and stop to the offscreen document as a DocumentRequest and answers with the DocumentReply that comes back. The offscreen
- * document talks to the host's WebSocket server itself: a control connection to ws://<host>:<port>/ whose first message is the Hello carrying the launch's token,
- * and one recording socket per recording at ws://<host>:<port>/?index=<index>&token=<token>, on which every binary message is one chunk of that recording.
+ * names. The worker relays a recording's start and stop, and the capability question, to the offscreen document as a DocumentRequest and answers with the reply
+ * that comes back. The offscreen document talks to the host's WebSocket server itself: a control connection to ws://<host>:<port>/ whose first message is the
+ * Hello carrying the launch's token, and one recording socket per recording at ws://<host>:<port>/?index=<index>&token=<token>, on which every binary message is
+ * one sample frame of that recording, laid out as SampleFrameLayout states.
  *
  * Nothing here has a runtime form, because the programs share no runtime code: the extension compiles against Chrome's DOM and the host against Node, and each
- * carries the values it needs. The loopback address is the one value each side spells, so it is typed here as a literal and each side's constant is held to it by
- * its own compiler.
+ * carries the values it needs. The loopback address and the sample frame's layout are the values each side spells, so each is typed here as literals and each
+ * side's constant is held to it by its own compiler.
  */
 
 // The address the host's server binds and the offscreen document dials. Loopback alone, so nothing beyond this machine can reach a recording.
@@ -44,19 +45,79 @@ export interface VideoConstraints {
 
 /**
  * One recording's settings. The index names the recording on the host's server and in the offscreen document, the tab id names the tab Chrome captures, and the
- * rest configure the recorder. The bitrates are optional because an absent value selects the recorder's own default. videoConstraints is required because it is
- * the only thing tying the encoder to the emulated surface, and a recording made without it would compose whatever the window was presenting.
+ * rest configure the encoders. The codec is the WebCodecs codec string the video encoder is configured with, an avc1. or an hvc1. string naming its profile and
+ * level, and the audio is AAC-LC at audioBitsPerSecond. keyFrameIntervalUs is the media time between keyframes in microseconds rather than a frame count, because
+ * a frame count would scale with the rate the tab delivers, which can sit well under the frame rate asked for. shedBoundFrames is the video encoder's queue depth
+ * past which an arriving frame is dropped unencoded, so an encoder that falls behind the tab sheds frames rather than holding the capture back. videoConstraints
+ * is required because it is the only thing tying the encoder to the emulated surface, and a recording made without it would compose whatever the window was
+ * presenting.
  */
 export interface RecordingSettings {
 
-  readonly audio: boolean;
-  readonly audioBitsPerSecond?: number;
+  readonly audioBitsPerSecond: number;
+  readonly codec: string;
+  readonly frameRate: number;
   readonly index: number;
-  readonly mimeType: string;
+  readonly keyFrameIntervalUs: number;
+  readonly shedBoundFrames: number;
   readonly tabId: number;
-  readonly video: boolean;
-  readonly videoBitsPerSecond?: number;
+  readonly videoBitsPerSecond: number;
   readonly videoConstraints: VideoConstraints;
+}
+
+/**
+ * The framing of one binary message on a recording socket, stated as the literal offsets each program spells for itself: the document writes it in
+ * extension/encoder/frames.ts and the host reads it in mux/frames.ts, each constant held to this type with satisfies, so the two cannot drift apart. A message
+ * is a fixed header followed by its payload:
+ *
+ * - byte kindOffset: the kind, one of the values kinds names. A video or audio sample carries one encoded chunk, a description carries the decoder configuration
+ *   the encoder reported with its first chunk (an avcC or hvcC record for video, the AudioSpecificConfig for audio), and the start skew is sent once with an
+ *   empty payload.
+ * - byte keyOffset: 1 for a video key chunk, 0 otherwise.
+ * - bytes timestampOffset to timestampOffset + 7: the chunk's timestamp in microseconds as a signed 64-bit big-endian integer. For the start skew it is the
+ *   signed difference, in microseconds on the document's own clock, between the audio track processor's first data and the video track processor's first frame.
+ * - bytes durationOffset to durationOffset + 3: the chunk's duration in microseconds as an unsigned 32-bit big-endian integer, 0 when the encoder gave none.
+ * - bytes payloadLengthOffset to payloadLengthOffset + 3: the payload's length as an unsigned 32-bit big-endian integer.
+ * - bytes headerLength onward: the payload. The bytes between the key flag and the timestamp are zero.
+ */
+export interface SampleFrameLayout {
+
+  readonly durationOffset: 12;
+  readonly headerLength: 20;
+  readonly keyOffset: 1;
+  readonly kindOffset: 0;
+  readonly kinds: {
+
+    readonly audioDescription: 4;
+    readonly audioSample: 2;
+    readonly startSkew: 5;
+    readonly videoDescription: 3;
+    readonly videoSample: 1;
+  };
+  readonly payloadLengthOffset: 16;
+  readonly timestampOffset: 4;
+}
+
+/**
+ * The capability question the host asks the offscreen document, where WebCodecs runs: a video codec string and the capture it would encode.
+ */
+export interface HardwareSupportQuery {
+
+  readonly bitrate: number;
+  readonly codec: string;
+  readonly frameRate: number;
+  readonly height: number;
+  readonly width: number;
+}
+
+/**
+ * The document's answer to the capability question. hardware is whether VideoEncoder.isConfigSupported accepts the configuration with a hardware encoder
+ * preferred, which reads true only where a hardware encoder exists, and supported whether it accepts the configuration with no preference, software included.
+ */
+export interface HardwareSupport {
+
+  readonly hardware: boolean;
+  readonly supported: boolean;
 }
 
 /**
@@ -74,12 +135,19 @@ export interface Hello {
  * request for its own.
  */
 export type DocumentRequest = { readonly index: number; readonly target: "offscreen"; readonly type: "stop" } |
-  { readonly settings: RecordingSettings; readonly streamId: string; readonly target: "offscreen"; readonly type: "start" };
+  { readonly settings: RecordingSettings; readonly streamId: string; readonly target: "offscreen"; readonly type: "start" } |
+  (HardwareSupportQuery & { readonly target: "offscreen"; readonly type: "hardwareSupport" });
 
 /**
- * The document's answer to a request: success, or the text of the failure exactly as Chrome raised it.
+ * The document's answer to a start or a stop: success, or the text of the failure exactly as Chrome raised it.
  */
 export type DocumentReply = { readonly error: string; readonly ok: false } | { readonly ok: true };
+
+/**
+ * The document's answer to the capability question, which the worker hands back to the host unchanged: the answer, or the text of the failure exactly as Chrome
+ * raised it. It is a type of its own rather than a third member of DocumentReply, so each reply's ok tag tells exactly two outcomes apart.
+ */
+export type SupportReply = { readonly error: string; readonly ok: false } | { readonly ok: true; readonly support: HardwareSupport };
 
 /**
  * The functions the service worker publishes on its global scope, which the host reaches through Puppeteer's evaluate on the worker.
@@ -88,6 +156,9 @@ export interface CaptureWorker {
 
   // Creates the offscreen document, once, pointed at the host's server.
   connectHost(host: HostAddress): Promise<void>;
+
+  // Asks the offscreen document whether WebCodecs can encode a capture, and with what kind of encoder, answering with the document's reply.
+  hardwareSupport(query: HardwareSupportQuery): Promise<SupportReply>;
 
   // Starts a recording: asks Chrome for the tab's stream id, and has the offscreen document record that stream.
   startCapture(settings: RecordingSettings): Promise<void>;

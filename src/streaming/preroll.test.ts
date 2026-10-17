@@ -24,9 +24,9 @@ import assert from "node:assert/strict";
 // The reference instant every row in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
 const BASE_TIME_MS = 1700000000000;
 
-// The variant keys the rows read the empty cache with: the baseline at the default preset's surface, and HEVC at another surface.
-const H264_KEY: PrerollVariantKey = { codec: "h264", height: 720, width: 1280 };
-const HEVC_KEY: PrerollVariantKey = { codec: "hevc", height: 1080, width: 1920 };
+// The variant keys the rows read the empty cache with: the baseline at the default preset's surface, and HEVC at another surface, each at a cadence and a level.
+const H264_KEY: PrerollVariantKey = { cadence: 2, codec: "h264", height: 720, level: "3.2", width: 1280 };
+const HEVC_KEY: PrerollVariantKey = { cadence: 2, codec: "hevc", height: 1080, level: "4.1", width: 1920 };
 
 // The generation deadline's own window, mirrored from preroll.ts so the deadline row advances exactly the bound the module arms by default.
 const PREROLL_GENERATION_TIMEOUT_MS = 60000;
@@ -235,12 +235,12 @@ describe("buildPrerollEntries", () => {
     });
 
     assert.equal(entries.length, 3, "entries from index 1, 2, 3");
-    assert.equal(entries[0]?.url, "http://example.test:5589/preroll/h264/1280x720/segment1.m4s");
-    assert.equal(entries[1]?.url, "http://example.test:5589/preroll/h264/1280x720/segment2.m4s");
-    assert.equal(entries[2]?.url, "http://example.test:5589/preroll/h264/1280x720/segment3.m4s");
+    assert.equal(entries[0]?.url, "http://example.test:5589/preroll/h264/1280x720/2/3.2/segment1.m4s");
+    assert.equal(entries[1]?.url, "http://example.test:5589/preroll/h264/1280x720/2/3.2/segment2.m4s");
+    assert.equal(entries[2]?.url, "http://example.test:5589/preroll/h264/1280x720/2/3.2/segment3.m4s");
   });
 
-  test("uses the variant's codec and surface in the URL path", () => {
+  test("uses the variant's codec, surface, cadence and level in the URL path", () => {
 
     const entries = buildPrerollEntries({
 
@@ -251,7 +251,7 @@ describe("buildPrerollEntries", () => {
       variant: HEVC_KEY
     });
 
-    assert.equal(entries[0]?.url, "http://example.test:5589/preroll/hevc/1920x1080/segment0.m4s");
+    assert.equal(entries[0]?.url, "http://example.test:5589/preroll/hevc/1920x1080/2/4.1/segment0.m4s");
   });
 
   test("each entry carries the segment duration from the cache (or 2s fallback)", () => {
@@ -384,7 +384,7 @@ describe("generatePrerollPlaylist", () => {
 
 describe("setupPrerollRoutes", () => {
 
-  test("registers GET /preroll/:codec/:surface/init.mp4 and GET /preroll/:codec/:surface/:segment on the Express app", () => {
+  test("registers GET /preroll/:codec/:surface/:cadence/:level/init.mp4 and GET /preroll/:codec/:surface/:cadence/:level/:segment on the Express app", () => {
 
     /* The route registration is the structural contract: the preroll subsystem owns these two URL spaces and nothing else. A regression that renamed or moved
      * a route would surface here as a missing entry in the captured calls list. We assert both routes were registered as GETs at exactly the documented paths.
@@ -393,8 +393,8 @@ describe("setupPrerollRoutes", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const initRoute = stub.calls.find((c) => (c.path === "/preroll/:codec/:surface/init.mp4"));
-    const segmentRoute = stub.calls.find((c) => (c.path === "/preroll/:codec/:surface/:segment"));
+    const initRoute = stub.calls.find((c) => (c.path === "/preroll/:codec/:surface/:cadence/:level/init.mp4"));
+    const segmentRoute = stub.calls.find((c) => (c.path === "/preroll/:codec/:surface/:cadence/:level/:segment"));
 
     assert.ok(initRoute, "init.mp4 route registered");
     assert.equal(initRoute.method, "get", "init.mp4 served via GET");
@@ -411,11 +411,11 @@ describe("setupPrerollRoutes", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const initRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/init.mp4"));
+    const initRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/:cadence/:level/init.mp4"));
 
     assert.ok(initRoute, "init.mp4 handler captured");
 
-    const { req, res, send, status } = makeReqRes({ params: { codec: "av1", surface: "1280x720" } });
+    const { req, res, send, status } = makeReqRes({ params: { cadence: "2", codec: "av1", level: "3.2", surface: "1280x720" } });
 
     void initRoute.handler(req, res);
 
@@ -432,11 +432,11 @@ describe("setupPrerollRoutes", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const initRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/init.mp4"));
+    const initRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/:cadence/:level/init.mp4"));
 
     assert.ok(initRoute, "init.mp4 handler captured");
 
-    const { req, res, send, status } = makeReqRes({ params: { codec: "h264", surface: "1280x720" } });
+    const { req, res, send, status } = makeReqRes({ params: { cadence: "2", codec: "h264", level: "3.2", surface: "1280x720" } });
 
     void initRoute.handler(req, res);
 
@@ -451,11 +451,11 @@ describe("setupPrerollRoutes", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const segmentRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/:segment"));
+    const segmentRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/:cadence/:level/:segment"));
 
     assert.ok(segmentRoute, "segment handler captured");
 
-    const { req, res, send, status } = makeReqRes({ params: { codec: "vp9", segment: "segment0.m4s", surface: "1280x720" } });
+    const { req, res, send, status } = makeReqRes({ params: { cadence: "2", codec: "vp9", level: "3.2", segment: "segment0.m4s", surface: "1280x720" } });
 
     void segmentRoute.handler(req, res);
 
@@ -470,11 +470,11 @@ describe("setupPrerollRoutes", () => {
 
     setupPrerollRoutes(stub.app as Express);
 
-    const segmentRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/:segment"));
+    const segmentRoute = stub.routes.find((r) => (r.path === "/preroll/:codec/:surface/:cadence/:level/:segment"));
 
     assert.ok(segmentRoute, "segment handler captured");
 
-    const { req, res, send, status } = makeReqRes({ params: { codec: "h264", segment: "segment0.m4s", surface: "1280x720" } });
+    const { req, res, send, status } = makeReqRes({ params: { cadence: "2", codec: "h264", level: "3.2", segment: "segment0.m4s", surface: "1280x720" } });
 
     void segmentRoute.handler(req, res);
 

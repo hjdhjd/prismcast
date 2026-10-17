@@ -79,8 +79,8 @@ export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): 
     });
   });
 
-  // Stream termination endpoint. Uses the authoritative terminateStream() function for consistent cleanup of all resources (segmenter, capture stream, FFmpeg,
-  // channel mapping, client tracking, SSE events).
+  // Stream termination endpoint. Uses the authoritative terminateStream() function for consistent cleanup of all resources (segmenter, capture stream, channel
+  // mapping, client tracking, SSE events).
   app.delete("/streams/:id", (req: Request, res: Response): void => {
 
     const streamIdParam = parseInt((req.params as { id: string }).id);

@@ -5,8 +5,9 @@
  * capture is: the page it opened is released and the gate goes on to its next attempt. The rows drive the gate against a stub browser whose pages reject the
  * emulation, on a virtual clock that carries the wait between attempts, so no Chrome is involved and no real time passes.
  *
- * The options every attempt acquires with are composed by probeCaptureOptions, which the attempt calls with the surface its page declared, so their row reads
- * the composition directly: the baseline codec's MIME type whatever the GPU and the allowlist would decide for a stream, and the track held to that surface.
+ * The options every attempt acquires with are composed by probeCaptureOptions, which the attempt calls with the surface its page declared, so their rows read
+ * the composition directly: the baseline codec's string whatever the GPU and the allowlist would decide for a stream, the probe's own constant frame rate,
+ * keyframe interval and bitrates whatever the running configuration holds, and the track held to that surface.
  */
 import type { Browser, Page } from "puppeteer-core";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
@@ -68,11 +69,11 @@ describe("verifyCaptureSystem", () => {
 
 describe("probeCaptureOptions", () => {
 
-  test("acquires at the baseline codec's MIME type while a stream would decide HEVC, with the track held to the declared surface", () => {
+  test("acquires at the baseline codec's string while a stream would decide HEVC, with the track held to the declared surface", () => {
 
     /* HEVC encodes in hardware here and the allowlist names it, so a stream registering under them would decide HEVC; the probe is no stream, and its options
-     * keep the baseline's MIME type. The expected options are spelled out whole, so a member added, dropped or changed fails the row. The capabilities take no reset,
-     * and node:test runs each file in a fresh process, so no other suite sees them.
+     * keep the baseline's codec string, H.264 High at the level its surface, frame rate and bitrate derive. The expected options are spelled out whole, so a
+     * member added, dropped or changed fails the row. The capabilities take no reset, and node:test runs each file in a fresh process, so no other suite sees them.
      */
     const originalCodecs = CONFIG.streaming.captureCodecs;
 
@@ -85,14 +86,39 @@ describe("probeCaptureOptions", () => {
       assert.equal(getEffectiveCaptureCodec(CONFIG.streaming.captureCodecs), "hevc", "precondition: a stream registering under this GPU and allowlist would decide HEVC");
       assert.deepEqual(probeCaptureOptions({ height: 576, width: 1024 }), {
 
-        audio: true,
-        mimeType: "video/x-matroska;codecs=h264,opus",
-        video: true,
+        audioBitsPerSecond: 128000,
+        codec: "avc1.64001F",
+        frameRate: 30,
+        keyFrameIntervalUs: 1000000,
+        shedBoundFrames: 15,
+        videoBitsPerSecond: 3000000,
         videoConstraints: { mandatory: { maxFrameRate: 30, maxHeight: 576, maxWidth: 1024, minFrameRate: 30, minHeight: 576, minWidth: 1024 } }
       });
     } finally {
 
       CONFIG.streaming.captureCodecs = originalCodecs;
+    }
+  });
+
+  test("encodes at the probe's own constant bitrates while the running configuration holds others", () => {
+
+    // A readiness probe encodes a layout surface for a few seconds and no stream's settings apply to it, so its bitrates are its own constants. The running
+    // configuration is assigned other rates as the negative control, so an option that read the configuration differs from the probe's.
+    const original = { audio: CONFIG.streaming.audioBitsPerSecond, video: CONFIG.streaming.videoBitsPerSecond };
+
+    CONFIG.streaming.audioBitsPerSecond = 192000;
+    CONFIG.streaming.videoBitsPerSecond = 20000000;
+
+    try {
+
+      const options = probeCaptureOptions({ height: 1080, width: 1920 });
+
+      assert.equal(options.videoBitsPerSecond, 3000000, "the video bitrate is the probe's own");
+      assert.equal(options.audioBitsPerSecond, 128000, "and so is the audio bitrate");
+    } finally {
+
+      CONFIG.streaming.audioBitsPerSecond = original.audio;
+      CONFIG.streaming.videoBitsPerSecond = original.video;
     }
   });
 });

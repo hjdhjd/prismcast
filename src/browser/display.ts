@@ -21,7 +21,7 @@ import type { Nullable } from "../types/index.ts";
  */
 
 /**
- * GPU capabilities detected from the browser at startup via CDP SystemInfo, WebGL renderer identification, and MediaRecorder probing.
+ * GPU capabilities detected from the browser at startup via CDP SystemInfo, WebGL renderer identification, and the capture extension's WebCodecs encoder.
  */
 export interface GpuCapabilities {
 
@@ -62,7 +62,7 @@ export function noteChromeVersion(version: string): void {
 
 /**
  * Sets the GPU capabilities detected from the browser, stored under the version the launch noted. Called by browser initialization after probing CDP SystemInfo,
- * WebGL, and MediaRecorder.
+ * WebGL, and the capture extension's WebCodecs encoder.
  * @param capabilities - The detected GPU capabilities.
  */
 export function setGpuCapabilities(capabilities: GpuCapabilities): void {

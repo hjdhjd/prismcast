@@ -246,13 +246,13 @@ describe("generateApiReferenceContent", () => {
 
   test("includes the example health response JSON block", () => {
 
-    // The Example: Health Check Response section embeds a literal JSON sample inside <pre>. The fields documented include browser, captureMode, chrome, etc.
+    // The Example: Health Check Response section embeds a literal JSON sample inside <pre>. The fields documented include browser, chrome, clients, etc.
     const html = generateApiReferenceContent();
 
     assert.match(html, /Example: Health Check Response/);
     assert.match(html, /<pre>\{/);
     assert.match(html, /"browser":/);
-    assert.match(html, /"captureMode":/);
+    assert.match(html, /"chrome":/);
   });
 
   test("does not produce template-literal artifacts", () => {

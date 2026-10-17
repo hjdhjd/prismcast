@@ -43,7 +43,7 @@ const STREAM_START_TIME = 1700000000000;
  */
 function makeSetupOptions(): Parameters<typeof setupStream>[0] {
 
-  return { codec: "h264", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME,
+  return { codecString: "avc1.64002A", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME,
     streamId: "capture-impairment-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL };
 }
 
@@ -66,7 +66,7 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
   return {
 
     acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { stop: async (): Promise<void> => undefined, stopped: Promise.resolve() }),
+      { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.resolve() }),
 
     // The refusal lands at the browser accessor, before any capture is attempted, so no verdict is ever asked for; the stub answers with none.
     awaitCaptureVerdict: async (): Promise<null> => null,
@@ -84,8 +84,6 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
       throw new Error("No page is opened at all when the browser accessor refuses.");
     },
     reaffirmCaptureSurface: async (): Promise<void> => { /* No surface is ever acquired to re-affirm. */ },
-    resolveFFmpegPath: async (): Promise<never> => { throw new Error("No FFmpeg is resolved at all when the browser accessor refuses."); },
-    spawnFFmpeg: (): never => { throw new Error("No FFmpeg is spawned at all when the browser accessor refuses."); },
     startOverlayHandling: async (): Promise<void> => { /* No page is ever created to poll. */ },
     syncWindowVisibility: async (): Promise<void> => { /* Window presentation is not what this path measures. */ }
   };

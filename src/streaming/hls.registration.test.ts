@@ -30,6 +30,7 @@ import { getLearnedSize, recordDeliveredSize } from "../config/health.ts";
 import { getServiceSelections, resolveChannelAuthDomain, setServiceSelections } from "../config/services.ts";
 import { makeGatedPrerollEncoder, makeSyntheticFmp4, makeSyntheticPrerollEncoder } from "./preroll.helpers.ts";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureCodec } from "./codec.ts";
 import type { DeliveredSizeEvent } from "./recovery.ts";
 import { LOG } from "../utils/index.ts";
 import type { PrerollVariantKey } from "./preroll.ts";
@@ -42,6 +43,7 @@ import { getPresetViewport } from "../config/presets.ts";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
 import { setGpuCapabilities } from "../browser/display.ts";
+import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // The predefined channel every channel row registers, and the host its stubbed request names.
@@ -102,6 +104,18 @@ function register(): StreamRegistryEntry {
  * Releases what a registration armed and registered: the preroll timer, the registry entry, and the channel's stream mapping.
  * @param entry - The registered entry.
  */
+/**
+ * Returns the key of a codec's variant at a surface under the running configuration's settings, the settings a pending entry registers with, so the cadence and
+ * the level are the ones the registration's own key carries.
+ * @param surface - The surface the variant is encoded at.
+ * @param codec - The capture codec.
+ * @returns The variant's key.
+ */
+function keyAt(surface: PixelSize, codec: CaptureCodec): PrerollVariantKey {
+
+  return prerollKeyFor({ codec, settings: snapshotStreamSettings(CONFIG), surface });
+}
+
 function unwind(entry: StreamRegistryEntry): void {
 
   cancelPrerollTimer(entry.hls);
@@ -124,7 +138,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     // The variants every row reads: the baseline at the preset's surface and at the delivered size, and HEVC at the delivered size.
     const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4(FRAGMENT_DURATIONS) });
 
-    for(const key of [ prerollKeyFor(presetSurface(), "h264"), prerollKeyFor(DELIVERED, "h264"), prerollKeyFor(DELIVERED, "hevc") ]) {
+    for(const key of [ keyAt(presetSurface(), "h264"), keyAt(DELIVERED, "h264"), keyAt(DELIVERED, "hevc") ]) {
 
       // Sequential by definition: each variant is readied before the rows read the cache.
       // eslint-disable-next-line no-await-in-loop
@@ -155,8 +169,8 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
 
     try {
 
-      const expected = prerollKeyFor(DELIVERED, "h264");
-      const presetKey = prerollKeyFor(presetSurface(), "h264");
+      const expected = keyAt(DELIVERED, "h264");
+      const presetKey = keyAt(presetSurface(), "h264");
 
       assert.deepEqual(entry.surface, { ...DELIVERED, reason: "fitted" }, "the entry carries the surface fitted to the learned size");
       assert.equal(entry.codec, "h264", "and the codec the allowlist decides");
@@ -181,7 +195,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     try {
 
       assert.equal(entry.codec, "hevc", "an allowlist holding HEVC on a GPU that encodes it decides HEVC");
-      assert.deepEqual(entry.hls.prerollVariant, prerollKeyFor(DELIVERED, "hevc"), "and the stream serves the HEVC variant at its surface");
+      assert.deepEqual(entry.hls.prerollVariant, keyAt(DELIVERED, "hevc"), "and the stream serves the HEVC variant at its surface");
     } finally {
 
       unwind(entry);
@@ -195,7 +209,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     try {
 
       assert.deepEqual(entry.surface, { ...presetSurface(), reason: "preset" }, "the entry carries the preset's surface");
-      assert.deepEqual(entry.hls.prerollVariant, prerollKeyFor(presetSurface(), "h264"), "and serves the preset's variant");
+      assert.deepEqual(entry.hls.prerollVariant, keyAt(presetSurface(), "h264"), "and serves the preset's variant");
     } finally {
 
       unwind(entry);
@@ -212,7 +226,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     try {
 
       assert.deepEqual(entry.surface, { ...presetSurface(), reason: "forced" }, "the entry carries the preset's surface, forced by the setting");
-      assert.deepEqual(entry.hls.prerollVariant, prerollKeyFor(presetSurface(), "h264"), "and serves the preset's variant");
+      assert.deepEqual(entry.hls.prerollVariant, keyAt(presetSurface(), "h264"), "and serves the preset's variant");
     } finally {
 
       unwind(entry);
@@ -228,7 +242,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
      * still be in flight then, waiting on the scheduler, so the row's own ask would join it and the gated encoder would run nothing.
      */
     const learned: PixelSize = { height: 540, width: 960 };
-    const exact = prerollKeyFor(learned, "h264");
+    const exact = keyAt(learned, "h264");
     const encoder = makeGatedPrerollEncoder(makeSyntheticFmp4(FRAGMENT_DURATIONS));
 
     recordDeliveredSize(CHANNEL_KEY, channelDomain(), learned);
@@ -238,7 +252,7 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
     try {
 
       assert.deepEqual(entry.surface, { ...learned, reason: "fitted" }, "precondition: the entry carries the fitted 960x540 surface");
-      assert.deepEqual(entry.hls.prerollVariant, prerollKeyFor(DELIVERED, "h264"), "the stream serves the nearest ready variant of its codec");
+      assert.deepEqual(entry.hls.prerollVariant, keyAt(DELIVERED, "h264"), "the stream serves the nearest ready variant of its codec");
     } finally {
 
       unwind(entry);

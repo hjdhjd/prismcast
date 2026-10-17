@@ -22,12 +22,10 @@ import { beforeEach, describe, test } from "node:test";
 import { BrowserCaptureImpairedError } from "../browser/index.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
-import type { FFmpegProcess } from "../utils/index.ts";
 import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
-import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 
@@ -85,7 +83,7 @@ const deps: CreatePageWithCaptureDeps = {
       throw failure;
     }
 
-    return Object.assign(new PassThrough(), { stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
+    return Object.assign(new PassThrough(), { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
   },
   awaitCaptureVerdict: (): Promise<Nullable<CaptureProbeOutcome>> => {
 
@@ -116,8 +114,6 @@ const deps: CreatePageWithCaptureDeps = {
     return makeStubPage();
   },
   reaffirmCaptureSurface: async (): Promise<void> => { /* No compositor to re-affirm against. */ },
-  resolveFFmpegPath: async (): Promise<string> => "ffmpeg",
-  spawnFFmpeg: (): FFmpegProcess => makeFakeFFmpeg(),
   startOverlayHandling: async (): Promise<void> => { /* No overlays on a stub page. */ },
   syncWindowVisibility: async (): Promise<void> => { /* Window presentation is not what these rows measure. */ }
 };
@@ -129,7 +125,7 @@ const deps: CreatePageWithCaptureDeps = {
  */
 function makeOptions(): Parameters<typeof createPageWithCapture>[0] {
 
-  return { codec: "h264", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(), skipManifestInterception: true, streamId: "refusal-test",
+  return { codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(), skipManifestInterception: true,
     surface: { height: 1080, width: 1920 }, url: "https://static.example/page" };
 }
 

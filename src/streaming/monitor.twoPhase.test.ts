@@ -1260,7 +1260,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     const swapped = makeSwappedSession();
     const asked: CaptureCodec[] = [];
 
-    entry = { ...makeEntry(9310), codec: "hevc", identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
+    entry = { ...makeEntry(9310), codec: "hevc", codecString: "hvc1.1.6.L123.B0", identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
     registerStream(entry);
 
     const fake = makeFakePage({ clock });
@@ -1292,7 +1292,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     assert.equal(relay.stops(), 1, "the relay is released exactly once");
     assert.equal(entry.identity.mode, "capture", "the stream is capturing");
     assert.equal((entry.identity as { captureSession: unknown }).captureSession, swapped, "on the pipeline the handler installed, untouched by the refresh");
-    assert.equal(entry.identity.captureCodec, "HEVC", "with the codec the entry carries, not the manifest label it used to carry");
+    assert.equal(entry.identity.captureCodec, "hvc1.1.6.L123.B0", "with the codec string the entry carries, not the manifest label it used to carry");
     assert.equal((entry.identity as { hardwareAccelerated: boolean }).hardwareAccelerated, true, "and the acceleration answer for that codec");
     assert.deepEqual(asked, ["hevc"], "the acceleration was asked once, for the entry's codec");
   });

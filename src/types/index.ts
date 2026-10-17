@@ -2,7 +2,7 @@
  *
  * index.ts: Barrel re-export for PrismCast type definitions.
  */
-export type { BrowserConfig, CaptureMode, ChannelsConfig, Config, HdhrConfig, HLSConfig, LoggingConfig, PathsConfig, PlaybackConfig, ProcessFieldReactivity,
+export type { BrowserConfig, ChannelsConfig, Config, HdhrConfig, HLSConfig, LoggingConfig, PathsConfig, PlaybackConfig, ProcessFieldReactivity,
   ReactivityClass, RecoveryConfig, ServerConfig, StreamingConfig } from "./config.ts";
 export { HTTP_LOG_LEVELS } from "./config.ts";
 export type { CanonicalChannel, Channel, ChannelDefinition, ChannelDelta, ChannelIdentity, ChannelListingEntry, ChannelMap, ChannelServiceBinding,

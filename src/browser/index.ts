@@ -4,7 +4,8 @@
  */
 import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
-import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
+import { CONFIG, getCustomCaptureCodecAllowlist } from "../config/index.ts";
+import type { CaptureBrowser, CaptureExtension, HardwareSupport, HardwareSupportQuery, LaunchPort } from "../capture/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, isProcessRunning, listProcesses, setChromeUserAgent, startTimer,
@@ -13,10 +14,11 @@ import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
 import { getCachedTabId, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab } from "./tabSelection.ts";
+import { getCaptureExtension, launchWithCaptureExtension, readHardwareSupport } from "../capture/index.ts";
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
 import { getGpuCapabilities, noteChromeVersion, setGpuCapabilities } from "./display.ts";
 import { minimizeWindow, unminimizeWindow, withCDPSession } from "./cdp.ts";
-import { CONFIG } from "../config/index.ts";
+import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
@@ -29,9 +31,9 @@ import { createWindowVisibilitySync } from "./windowSync.ts";
 import { emitSystemStatusChanged } from "../streaming/statusEmitter.ts";
 import { evaluateStalePages } from "./pageStaleness.ts";
 import fs from "node:fs";
+import { getCaptureCodecString } from "../streaming/codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { launch } from "puppeteer-core";
-import { launchWithCaptureExtension } from "../capture/index.ts";
 import path from "node:path";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
 
@@ -1619,9 +1621,107 @@ function formatGpuSuffix(gpu: GpuCapabilities): string {
   return " (software rendering)";
 }
 
+// The codecs the hardware-encoding question is asked about: the capture codecs, and AV1, which the GPU may encode though no capture codec table carries it yet.
+export type HardwareCodec = "av1" | "h264" | "hevc";
+
+/* The capture the hardware-encoding question is asked at: one fixed reference capture, 1080p at 60 frames a second and 15 Mb/s, so the answer cached under the
+ * Chrome version holds across preset changes. The AV1 codec string beside it is Main profile, level 4.0, Main tier, 8-bit, because AV1 is not a capture codec
+ * and no codec table states one.
+ */
+const HARDWARE_REFERENCE_CAPTURE = { bitrate: 15000000, frameRate: 60, height: 1080, width: 1920 } as const;
+const AV1_REFERENCE_CODEC = "av01.0.08M.08";
+
+/**
+ * What CDP SystemInfo reports about the GPU's video encoding: the platform's hardware encoding feature flag, and which codecs the hardware encoding profile list
+ * names. The list is populated through VA-API on Linux and DXVA on Windows and is empty on macOS, where VideoToolbox does not enumerate through it.
+ */
+export interface EncoderFacts {
+
+  readonly av1FromProfiles: boolean;
+  readonly h264FromProfiles: boolean;
+  readonly hevcFromProfiles: boolean;
+  readonly profilesReported: boolean;
+  readonly videoEncodeEnabled: boolean;
+}
+
+/**
+ * The capture extension's answers to the hardware-encoding question, by codec: absent for a codec it was not asked about, and null for one whose relay call
+ * failed, which reads as not reported.
+ */
+export type HardwareAnswers = Partial<Record<HardwareCodec, HardwareSupport | null>>;
+
+/**
+ * Returns the hardware-encoding questions the capture extension is asked at a launch, each at the reference capture. The HEVC and AV1 questions are asked when
+ * the platform's hardware encoding is enabled and the profile list does not already name both, and the H.264 question only when the profile list is empty and
+ * the feature flag is not enabled, the one case where CDP says nothing about H.264.
+ * @param facts - What CDP SystemInfo reported.
+ * @returns Each question, its codec beside the query asked of the extension.
+ */
+export function hardwareSupportQueries(facts: EncoderFacts): { codec: HardwareCodec; query: HardwareSupportQuery }[] {
+
+  const queries: { codec: HardwareCodec; query: HardwareSupportQuery }[] = [];
+
+  if(!facts.videoEncodeEnabled && !facts.profilesReported) {
+
+    queries.push({ codec: "h264", query: { ...HARDWARE_REFERENCE_CAPTURE, codec: getCaptureCodecString("h264", HARDWARE_REFERENCE_CAPTURE) } });
+  }
+
+  if(facts.videoEncodeEnabled && (!facts.hevcFromProfiles || !facts.av1FromProfiles)) {
+
+    queries.push({ codec: "hevc", query: { ...HARDWARE_REFERENCE_CAPTURE, codec: getCaptureCodecString("hevc", HARDWARE_REFERENCE_CAPTURE) } },
+      { codec: "av1", query: { ...HARDWARE_REFERENCE_CAPTURE, codec: AV1_REFERENCE_CODEC } });
+  }
+
+  return queries;
+}
+
+/**
+ * Decides which codecs the GPU encodes in hardware from what CDP reported and what the capture extension answered. A codec the profile list names is hardware
+ * whatever the extension says, so the extension's answer can add a codec and never remove one; H.264 is hardware wherever the platform's feature flag is enabled.
+ * @param facts - What CDP SystemInfo reported.
+ * @param answers - The capture extension's answers.
+ * @returns Each codec's hardware-encoding answer.
+ */
+export function decideHardwareEncoding(facts: EncoderFacts, answers: HardwareAnswers): Readonly<Record<HardwareCodec, boolean>> {
+
+  return {
+
+    av1: facts.av1FromProfiles || (answers.av1?.hardware === true),
+    h264: facts.videoEncodeEnabled || facts.h264FromProfiles || (answers.h264?.hardware === true),
+    hevc: facts.hevcFromProfiles || (answers.hevc?.hardware === true)
+  };
+}
+
+/**
+ * Returns each codec a user's own capture codec allowlist names that this Chrome does not encode in hardware, with the reason, so the launch can say why streams capture
+ * in the baseline codec instead. The baseline itself is never named, because every capture can fall back to it. The reason is the capture extension's answer where it was
+ * asked - Chrome can encode the codec only in software, or cannot encode it at all - and otherwise that Chrome's encoder profiles do not report it.
+ * @param options - The allowlist, the extension's answers and the hardware decision.
+ * @param options.allowlist - The user's own capture codec allowlist, as getCustomCaptureCodecAllowlist() answers it.
+ * @param options.answers - The capture extension's answers.
+ * @param options.hardware - Each codec's hardware-encoding answer.
+ * @returns Each named codec with its reason, such as "HEVC (Chrome can encode it only in software)", or none.
+ */
+export function describeAllowlistWithoutHardware({ allowlist, answers, hardware }: { allowlist: readonly string[]; answers: HardwareAnswers;
+  hardware: Readonly<Record<HardwareCodec, boolean>>; }): string[] {
+
+  const isHardwareCodec = (codec: string): codec is HardwareCodec => Object.hasOwn(hardware, codec);
+
+  return allowlist.filter((codec): codec is HardwareCodec => isHardwareCodec(codec) && (codec !== CAPTURE_BASELINE_CODEC) && !hardware[codec]).map((codec) => {
+
+    const answer = answers[codec];
+    const reason = !answer ? "Chrome's encoder profiles do not report it" :
+      (answer.supported ? "Chrome can encode it only in software" : "Chrome cannot encode it at all");
+
+    return codec.toUpperCase() + " (" + reason + ")";
+  });
+}
+
 /**
  * Probes the browser's GPU hardware-encoding capabilities. It queries CDP SystemInfo.getInfo for renderer identity and H.264/HEVC/AV1 hardware encoding support,
- * falls back to a MediaRecorder capability probe where the CDP data is incomplete, and caches the result for codec selection to read.
+ * asks the capture extension's WebCodecs encoder for the hardware answer where the CDP data is incomplete, caches the result for codec selection to read, and
+ * warns once when a user's own allowlist names a codec the GPU does not encode. The decisions live in hardwareSupportQueries(), decideHardwareEncoding() and
+ * describeAllowlistWithoutHardware(), which the unit suite drives without Chrome.
  *
  * The probe runs against an existing page where one is open, and a temporary page otherwise.
  * @param browser - The browser instance to use for detection.
@@ -1707,49 +1807,54 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
           renderer = deviceName;
         }
 
-        // Determine hardware encoding capability. Two paths:
-        // 1. featureStatus.video_encode === "enabled" - authoritative Chrome-level flag indicating the platform's hardware encoding framework is active
-        //    (VideoToolbox on macOS, VA-API on Linux, DXVA on Windows). When enabled, H.264 hardware encoding is always available.
-        // 2. videoEncoding profile array - lists specific hardware-accelerated codec profiles (e.g., "H264 Main", "HEVC Main"). Populated on Linux/Windows
-        //    via VA-API/DXVA but empty on macOS where VideoToolbox doesn't enumerate through this interface.
-        const videoEncodeEnabled = sysInfo.gpu.featureStatus?.["video_encode"] === "enabled";
-        const h264FromProfiles = sysInfo.gpu.videoEncoding.some((e) => e.profile.startsWith("H264"));
-        const hevcFromProfiles = sysInfo.gpu.videoEncoding.some((e) => e.profile.startsWith("HEVC"));
-        const av1FromProfiles = sysInfo.gpu.videoEncoding.some((e) => e.profile.startsWith("AV1"));
+        /* Determine hardware encoding capability from what CDP reports: featureStatus.video_encode === "enabled" is the authoritative Chrome-level flag that the
+         * platform's hardware encoding framework is active (VideoToolbox on macOS, VA-API on Linux, DXVA on Windows), and the videoEncoding profile array lists
+         * the hardware-accelerated codec profiles (e.g., "H264 Main", "HEVC Main") where the platform enumerates them. Where that leaves a codec unanswered, the
+         * capture extension's offscreen document answers for its own WebCodecs encoder, the encoder the capture will run, which a page cannot ask because
+         * WebCodecs needs a secure context.
+         */
+        const facts: EncoderFacts = {
 
-        // H.264 hardware encoding is available when either the feature flag or the profile list confirms it.
-        const h264Hardware = videoEncodeEnabled || h264FromProfiles;
+          av1FromProfiles: sysInfo.gpu.videoEncoding.some((e) => e.profile.startsWith("AV1")),
+          h264FromProfiles: sysInfo.gpu.videoEncoding.some((e) => e.profile.startsWith("H264")),
+          hevcFromProfiles: sysInfo.gpu.videoEncoding.some((e) => e.profile.startsWith("HEVC")),
+          profilesReported: sysInfo.gpu.videoEncoding.length > 0,
+          videoEncodeEnabled: sysInfo.gpu.featureStatus?.["video_encode"] === "enabled"
+        };
+        const answers: HardwareAnswers = {};
 
-        // HEVC and AV1 hardware encoding: check the profile list first (authoritative on Linux/Windows). On macOS (empty profile list), probe via MediaRecorder
-        // in the page context - MediaRecorder.isTypeSupported works in non-secure contexts unlike VideoEncoder.
-        let hevcHardware = hevcFromProfiles;
-        let av1Hardware = av1FromProfiles;
+        for(const { codec, query } of hardwareSupportQueries(facts)) {
 
-        if(videoEncodeEnabled && (!hevcHardware || !av1Hardware)) {
+          try {
 
-          const [ hevcSupported, av1Supported ] = await evaluateWithAbort(targetPage, (): [boolean, boolean] => {
+            // Sequential by definition: the questions share one offscreen document, and each answer is a few milliseconds.
+            // eslint-disable-next-line no-await-in-loop
+            answers[codec] = await readHardwareSupport({ ...query, extension: getCaptureExtension(browser).extension });
+          } catch(error) {
 
-            if(typeof MediaRecorder === "undefined") {
-
-              return [ false, false ];
-            }
-
-            return [
-
-              MediaRecorder.isTypeSupported("video/mp4;codecs=hvc1.1.6.L93.B0"),
-              MediaRecorder.isTypeSupported("video/mp4;codecs=av01.0.08M.08")
-            ];
-          });
-
-          hevcHardware ||= hevcSupported;
-          av1Hardware ||= av1Supported;
+            LOG.debug("browser:lifecycle", "The capture extension did not answer the hardware encoding question for %s: %s.", query.codec, formatError(error));
+            answers[codec] = null;
+          }
         }
 
-        setGpuCapabilities({ av1HardwareEncoding: av1Hardware, h264HardwareEncoding: h264Hardware, hevcHardwareEncoding: hevcHardware, renderer });
+        const hardware = decideHardwareEncoding(facts, answers);
 
-        LOG.debug("browser:lifecycle", "GPU detection: device=%s, renderer=%s, H.264=%s, HEVC=%s, AV1=%s, video_encode=%s, encoding profiles=%s.",
-          deviceName, renderer, h264Hardware, hevcHardware, av1Hardware, sysInfo.gpu.featureStatus?.["video_encode"] ?? "unknown",
-          sysInfo.gpu.videoEncoding.map((e) => e.profile).join(", ") || "none");
+        setGpuCapabilities({ av1HardwareEncoding: hardware.av1, h264HardwareEncoding: hardware.h264, hevcHardwareEncoding: hardware.hevc, renderer });
+
+        LOG.debug("browser:lifecycle",
+          "GPU detection: device=%s, renderer=%s, H.264=%s, HEVC=%s, AV1=%s, video_encode=%s, encoding profiles=%s, encoder answers=%s.",
+          deviceName, renderer, hardware.h264, hardware.hevc, hardware.av1, sysInfo.gpu.featureStatus?.["video_encode"] ?? "unknown",
+          sysInfo.gpu.videoEncoding.map((e) => e.profile).join(", ") || "none", JSON.stringify(answers));
+
+        // Only a user's own allowlist draws the warning, so the log tracks the user's customization rather than restating the default.
+        const allowlist = getCustomCaptureCodecAllowlist();
+        const withoutHardware = allowlist ? describeAllowlistWithoutHardware({ allowlist, answers, hardware }) : [];
+
+        if(withoutHardware.length > 0) {
+
+          LOG.warn("The capture codec allowlist names codecs this Chrome does not encode in hardware, so streams capture in %s in their place: %s.",
+            CAPTURE_BASELINE_CODEC.toUpperCase(), withoutHardware.join(", "));
+        }
 
       } finally {
 

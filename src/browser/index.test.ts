@@ -37,17 +37,22 @@
  *     relaunch has, the closed reader's install site, the late-disconnect race, the instance metadata on each readiness-loss path, the refusal to launch once
  *     shutdown has begun, the stream termination a readiness loss runs, and the teardown of the Chrome a failed launch started)
  *   - the facades with no adapter installed, and installBrowserAdapter's refusal of a second adapter
+ *   - hardwareSupportQueries / decideHardwareEncoding / describeAllowlistWithoutHardware (the pure capability decisions detectBrowserCapabilities calls: which
+ *     codecs the capture extension is asked about at the reference capture, the hardware answer from the CDP facts and its replies, and the allowlist warning)
  *
  * Importing this module starts nothing: the capture extension's WebSocket server starts only when a launch asks for it, and every launch a row drives goes through
  * a recording launch port, so the file exits on its own once its last test settles.
  */
 import type { Browser, LaunchOptions, Page } from "puppeteer-core";
-import type { BrowserAdapter, BrowserAdapterPorts } from "./index.ts";
+import type { BrowserAdapter, BrowserAdapterPorts, EncoderFacts } from "./index.ts";
+import { CONFIG, getCustomCaptureCodecAllowlist } from "../config/index.ts";
 import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
 import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, cleanupStalePages, closeBrowser,
-  composeSystemStatus, confirmSharedWindowPlacement, createBrowserAdapter, createDiscoveryPage, decideRestartQuietPeriod, defaultBrowserAdapterPorts,
+  composeSystemStatus, confirmSharedWindowPlacement, createBrowserAdapter, createDiscoveryPage, decideHardwareEncoding, decideRestartQuietPeriod,
+  defaultBrowserAdapterPorts, describeAllowlistWithoutHardware,
   emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
-  getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, healActivatedCaptureTab, installActivationHeal, installBrowserAdapter,
+  getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, healActivatedCaptureTab, installActivationHeal,
+  installBrowserAdapter,
   isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteSharedWindow,
   observeCaptureExtensionClosed, pickCarrierPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, restartBrowserIfImpairedAndIdle,
   seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
@@ -61,10 +66,10 @@ import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "../streaming/registry.ts";
 import { BrowserUnavailableError } from "./browserSupervisor.ts";
-import { CONFIG } from "../config/index.ts";
 import type { CaptureBrowserDouble } from "../testing.helpers.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigChange } from "../config/reactivity.ts";
+import { DEFAULTS } from "../config/userConfig.ts";
 import type { GpuCapabilities } from "./display.ts";
 import { LOG } from "../utils/index.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
@@ -2774,6 +2779,100 @@ describe("installBrowserAdapter", () => {
 
     assert.throws(() => { installBrowserAdapter(second.adapter); }, /A browser adapter is already installed/, "the second install is refused by name");
     assert.equal(getBrowserInstance(), null, "and the installed adapter, which has launched nothing, answers for the facades");
+  });
+});
+
+describe("the hardware encoding decision", () => {
+
+  // The facts of a platform whose hardware encoding is enabled and whose profile list is empty, as macOS reports them.
+  const ENABLED_NO_PROFILES: EncoderFacts = { av1FromProfiles: false, h264FromProfiles: false, hevcFromProfiles: false, profilesReported: false,
+    videoEncodeEnabled: true };
+
+  // The reference capture every question is asked at, 1080p at 60 frames a second and 15 Mb/s.
+  const REFERENCE = { bitrate: 15000000, frameRate: 60, height: 1080, width: 1920 };
+
+  test("asks the capture extension about HEVC and AV1 at the reference capture where the feature is enabled and the profile list names neither", () => {
+
+    assert.deepEqual(hardwareSupportQueries(ENABLED_NO_PROFILES), [ { codec: "hevc", query: { ...REFERENCE, codec: "hvc1.1.6.L123.B0" } },
+      { codec: "av1", query: { ...REFERENCE, codec: "av01.0.08M.08" } } ], "HEVC Main at its derived level and the AV1 reference string");
+  });
+
+  test("asks about H.264 only where the profile list is empty and the feature is not enabled, and asks nothing where CDP answers every codec", () => {
+
+    const disabled = { ...ENABLED_NO_PROFILES, videoEncodeEnabled: false };
+    const reported = { av1FromProfiles: true, h264FromProfiles: true, hevcFromProfiles: true, profilesReported: true, videoEncodeEnabled: true };
+
+    assert.deepEqual(hardwareSupportQueries(disabled), [{ codec: "h264", query: { ...REFERENCE, codec: "avc1.64002A" } }], "H.264 High at its derived level");
+    assert.deepEqual(hardwareSupportQueries(reported), [], "a profile list naming every codec leaves nothing to ask");
+  });
+
+  test("reads each codec's hardware answer from the extension where it was asked, a failed ask reading as not reported", () => {
+
+    const hardware = decideHardwareEncoding(ENABLED_NO_PROFILES, { av1: { hardware: false, supported: true }, hevc: { hardware: true, supported: true } });
+
+    assert.deepEqual(hardware, { av1: false, h264: true, hevc: true }, "HEVC in hardware, AV1 in software only, H.264 from the feature flag");
+    assert.equal(decideHardwareEncoding(ENABLED_NO_PROFILES, { hevc: null }).hevc, false, "a failed ask is no hardware answer");
+    assert.equal(decideHardwareEncoding({ ...ENABLED_NO_PROFILES, videoEncodeEnabled: false }, { h264: { hardware: true, supported: true } }).h264, true,
+      "with the feature not enabled and no profiles, H.264 takes the extension's answer");
+  });
+
+  test("joins the extension's answers to a populated profile list, so an answer can add a codec and never remove one", () => {
+
+    const facts = { ...ENABLED_NO_PROFILES, hevcFromProfiles: true, profilesReported: true };
+    const hardware = decideHardwareEncoding(facts, { av1: { hardware: true, supported: true }, hevc: { hardware: false, supported: false } });
+
+    assert.equal(hardware.hevc, true, "the profile list's HEVC stands against the extension's no");
+    assert.equal(hardware.av1, true, "and the extension's AV1 joins it");
+  });
+
+  test("keeps a profile-reported AV1 against the extension's no", () => {
+
+    const facts = { ...ENABLED_NO_PROFILES, av1FromProfiles: true, profilesReported: true };
+
+    assert.equal(decideHardwareEncoding(facts, { av1: { hardware: false, supported: true } }).av1, true, "the profile list's AV1 stands");
+  });
+
+  test("keeps a profile-reported H.264 against the extension's no where the feature flag is not enabled", () => {
+
+    // The feature flag alone would mark H.264 as hardware, so it is off here and the profile list is the only source that names H.264.
+    const facts = { ...ENABLED_NO_PROFILES, h264FromProfiles: true, profilesReported: true, videoEncodeEnabled: false };
+
+    assert.equal(decideHardwareEncoding(facts, { h264: { hardware: false, supported: true } }).h264, true, "the profile list's H.264 stands");
+  });
+
+  test("names each allowlisted codec the detection did not mark as hardware, with the reason, for an allowlist of the user's own", () => {
+
+    const hardware = { av1: false, h264: true, hevc: false };
+    const named = (answers: Parameters<typeof describeAllowlistWithoutHardware>[0]["answers"]): string[] => describeAllowlistWithoutHardware({ allowlist: ["hevc"],
+      answers, hardware });
+
+    assert.notDeepEqual(["hevc"], DEFAULTS.streaming.captureCodecs, "precondition: the allowlist differs from the default");
+    assert.deepEqual(named({ hevc: { hardware: false, supported: true } }), ["HEVC (Chrome can encode it only in software)"], "a software-only answer");
+    assert.deepEqual(named({ hevc: { hardware: false, supported: false } }), ["HEVC (Chrome cannot encode it at all)"], "an answer of no encoder at all");
+    assert.deepEqual(named({}), ["HEVC (Chrome's encoder profiles do not report it)"], "and no answer where the extension was not asked");
+    assert.deepEqual(named({ hevc: null }), ["HEVC (Chrome's encoder profiles do not report it)"], "or where its ask failed");
+  });
+
+  test("names nothing under the default allowlist in any order, and nothing when every allowlisted codec reads hardware", () => {
+
+    const original = CONFIG.streaming.captureCodecs;
+
+    try {
+
+      CONFIG.streaming.captureCodecs = [...DEFAULTS.streaming.captureCodecs].reverse();
+
+      assert.equal(getCustomCaptureCodecAllowlist(), null, "a reordered default is no choice of the user's");
+
+      CONFIG.streaming.captureCodecs = ["hevc"];
+
+      assert.deepEqual(getCustomCaptureCodecAllowlist(), ["hevc"], "and an allowlist of the user's own is answered");
+    } finally {
+
+      CONFIG.streaming.captureCodecs = original;
+    }
+
+    assert.deepEqual(describeAllowlistWithoutHardware({ allowlist: ["hevc"], answers: {}, hardware: { av1: false, h264: true, hevc: true } }), [],
+      "an allowlist the GPU encodes whole draws nothing");
   });
 });
 

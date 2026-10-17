@@ -5,20 +5,20 @@
  * 1. probeFFmpegPath - the pure path-resolution algorithm. Tested by passing inline FFmpegContext literals that fake the platform, filesystem, home directory,
  *    probe results, and the bundled FFmpeg path. No real spawn, no real fs, no real platform check.
  *
- * 2. buildSpawnFFmpegArgs / buildMpegTsRemuxerArgs - pure argv builders. Tested by inspecting the returned arrays for the exact flag positions and values
- *    that production callers depend on.
+ * 2. buildMpegTsRemuxerArgs - the pure argv builder. Tested by inspecting the returned array for the exact flag positions and values the MPEG-TS path
+ *    depends on.
  *
  * 3. probePrerollFFmpegPath - the preroll-specific resolution order (bundled, then system PATH, never Channels DVR), same context-injection style.
  *
  * 4. classifyFfmpegExit - the pure exit-code and signal classifier. Tested by calling it directly with synthetic (code, signal, label) combinations.
  *
- * The two spawner functions (spawnFFmpeg, spawnMpegTsRemuxer) drive real subprocesses and are not exercised here - they are thin wrappers around the spawn()
- * primitive plus the arg builders above. Their integration with the real FFmpeg binary belongs in e2e coverage.
+ * The spawner, spawnMpegTsRemuxer, drives a real subprocess and is not exercised here - it is a thin wrapper around the spawn() primitive plus the arg builder
+ * above. Their integration with the real FFmpeg binary belongs in e2e coverage.
  *
  * resolveFFmpegPath, resolvePrerollFFmpegPath, and isFFmpegAvailable are the production-cached singletons that probe the real filesystem; they offer no way for
  * tests to substitute their dependencies and take no parameters because their caching contract is intentionally sealed.
  */
-import { buildMpegTsRemuxerArgs, buildSpawnFFmpegArgs, classifyFfmpegExit, probeFFmpegPath, probePrerollFFmpegPath } from "./ffmpeg.ts";
+import { buildMpegTsRemuxerArgs, classifyFfmpegExit, probeFFmpegPath, probePrerollFFmpegPath } from "./ffmpeg.ts";
 import { describe, test } from "node:test";
 import type { FFmpegContext } from "./ffmpeg.ts";
 import assert from "node:assert/strict";
@@ -402,15 +402,14 @@ describe("classifyFfmpegExit", () => {
   });
 });
 
-describe("buildSpawnFFmpegArgs", () => {
+describe("buildMpegTsRemuxerArgs", () => {
 
-  /* The argv builder is pure. We assert the exact flag positions and values that production FFmpeg invocations depend on; if any of these shift, the tests catch it
-   * before the spawn happens at runtime. The aac_at vs aac selection is platform-conditional and is documented separately.
+  /* The MPEG-TS remuxer's argv is fully static; we just verify the canonical flag positions and ATSC-conventional output flags that Plex's transcoder relies on.
    */
 
   test("includes the canonical FFmpeg input flags at the start of argv", () => {
 
-    const args = buildSpawnFFmpegArgs(256000);
+    const args = buildMpegTsRemuxerArgs();
 
     // The input flags suppress banners and per-frame stats, restrict logging to warnings and errors, tolerate corrupt input frames, and cap input probing at 16KB.
     assert.ok(args.includes("-hide_banner"));
@@ -420,130 +419,6 @@ describe("buildSpawnFFmpegArgs", () => {
     assert.deepEqual(args.slice(args.indexOf("-err_detect"), args.indexOf("-err_detect") + 2), [ "-err_detect", "ignore_err" ]);
     assert.deepEqual(args.slice(args.indexOf("-probesize"), args.indexOf("-probesize") + 2), [ "-probesize", "16384" ]);
   });
-
-  test("reads Matroska from stdin (-i pipe:0)", () => {
-
-    const args = buildSpawnFFmpegArgs(256000);
-    const inputIndex = args.indexOf("-i");
-
-    assert.equal(args[inputIndex + 1], "pipe:0");
-  });
-
-  test("copies the video stream unchanged (-c:v copy)", () => {
-
-    const args = buildSpawnFFmpegArgs(256000);
-    const videoIndex = args.indexOf("-c:v");
-
-    assert.equal(args[videoIndex + 1], "copy");
-  });
-
-  test("transcodes audio with the supplied bitrate", () => {
-
-    const args = buildSpawnFFmpegArgs(192000);
-    const bitrateIndex = args.indexOf("-b:a");
-
-    assert.equal(args[bitrateIndex + 1], "192000");
-  });
-
-  test("uses Apple's AudioToolbox AAC encoder when platform is 'darwin'", () => {
-
-    const args = buildSpawnFFmpegArgs(256000, { platform: "darwin" });
-    const encoderIndex = args.indexOf("-c:a");
-
-    assert.equal(args[encoderIndex + 1], "aac_at");
-  });
-
-  test("uses FFmpeg's software AAC encoder on Linux", () => {
-
-    const args = buildSpawnFFmpegArgs(256000, { platform: "linux" });
-    const encoderIndex = args.indexOf("-c:a");
-
-    assert.equal(args[encoderIndex + 1], "aac");
-  });
-
-  test("uses FFmpeg's software AAC encoder on Windows (any non-darwin platform)", () => {
-
-    const args = buildSpawnFFmpegArgs(256000, { platform: "win32" });
-    const encoderIndex = args.indexOf("-c:a");
-
-    assert.equal(args[encoderIndex + 1], "aac");
-  });
-
-  test("defaults the platform to process.platform when no override is supplied", () => {
-
-    // Without an explicit platform option, the function reads process.platform. This lets production callers stay terse while tests assert both branches.
-    const args = buildSpawnFFmpegArgs(256000);
-    const encoderIndex = args.indexOf("-c:a");
-    const expected = process.platform === "darwin" ? "aac_at" : "aac";
-
-    assert.equal(args[encoderIndex + 1], expected, "default platform matches the host's process.platform");
-  });
-
-  test("emits fragmented MP4 with the streaming-friendly movflags", () => {
-
-    const args = buildSpawnFFmpegArgs(256000);
-    const formatIndex = args.indexOf("-f");
-
-    assert.equal(args[formatIndex + 1], "mp4");
-
-    const movflagsIndex = args.indexOf("-movflags");
-
-    assert.equal(args[movflagsIndex + 1], "frag_keyframe+empty_moov+default_base_moof+skip_sidx+skip_trailer");
-  });
-
-  test("flushes packets immediately to minimize segmentation latency", () => {
-
-    const args = buildSpawnFFmpegArgs(256000);
-    const flushIndex = args.indexOf("-flush_packets");
-
-    assert.equal(args[flushIndex + 1], "1");
-  });
-
-  test("ends with pipe:1 so output goes to stdout", () => {
-
-    const args = buildSpawnFFmpegArgs(256000);
-
-    assert.equal(args.at(-1), "pipe:1");
-  });
-
-  test("omits the metadata flag when no comment is supplied", () => {
-
-    const args = buildSpawnFFmpegArgs(256000);
-
-    assert.equal(args.indexOf("-metadata"), -1);
-  });
-
-  test("includes a 'PrismCast - <comment>' metadata flag when a comment is supplied", () => {
-
-    const args = buildSpawnFFmpegArgs(256000, { comment: "ABC East" });
-    const metaIndex = args.indexOf("-metadata");
-
-    assert.notEqual(metaIndex, -1, "metadata flag is present");
-    assert.equal(args[metaIndex + 1], "comment=PrismCast - ABC East");
-  });
-
-  test("places the metadata flag before pipe:1 so the metadata applies to output", () => {
-
-    // Order matters: -metadata before pipe:1 attaches the metadata to the output stream. Asserting this here so a future refactor can't reorder them silently.
-    const args = buildSpawnFFmpegArgs(256000, { comment: "test" });
-
-    assert.ok(args.indexOf("-metadata") < args.indexOf("pipe:1"));
-  });
-
-  test("comment and platform options compose independently", () => {
-
-    // The two options are independent - exercising both at once verifies neither overrides the other's behavior.
-    const args = buildSpawnFFmpegArgs(256000, { comment: "channel", platform: "darwin" });
-
-    assert.equal(args[args.indexOf("-c:a") + 1], "aac_at", "platform option still drives encoder choice");
-    assert.equal(args[args.indexOf("-metadata") + 1], "comment=PrismCast - channel", "comment option still emits the metadata flag");
-  });
-});
-
-describe("buildMpegTsRemuxerArgs", () => {
-
-  /* The MPEG-TS remuxer's argv is fully static; we just verify the canonical flag positions and ATSC-conventional output flags that Plex's transcoder relies on.
-   */
 
   test("reads fragmented MP4 from stdin", () => {
 

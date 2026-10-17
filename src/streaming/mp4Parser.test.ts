@@ -191,7 +191,7 @@ describe("createMP4BoxParser", () => {
 
   test("does not park toward an impossibly large declared box size; resyncs to the next valid box", () => {
 
-    /* A corrupt header that declares a box larger than the sane ceiling (64 MB) must not make the parser buffer incoming chunks indefinitely waiting
+    /* A corrupt header that declares a box larger than the sane ceiling (128 MB) must not make the parser buffer incoming chunks indefinitely waiting
      * for a payload that never arrives. The parser must treat the framing as lost and resync one byte at a time. We prove this is observable: a valid ftyp box that
      * follows the corrupt header emits immediately - it could only do so if the parser refused to wait for the impossible box and resynced past it. The corrupt
      * header's four type bytes are zero so the resync walks cleanly (each zero is a size-0 marker the parser skips one byte at a time) straight onto the ftyp.
@@ -199,7 +199,7 @@ describe("createMP4BoxParser", () => {
     const seen: string[] = [];
     const parser = createMP4BoxParser((box) => seen.push(box.type));
 
-    // 8-byte header declaring a 256 MB box (0x10000000), well past the 64 MB ceiling, with zero type bytes, followed by a real ftyp box.
+    // 8-byte header declaring a 256 MB box (0x10000000), well past the 128 MB ceiling, with zero type bytes, followed by a real ftyp box.
     const corrupt = Buffer.alloc(8);
 
     corrupt.writeUInt32BE(0x10000000, 0);
@@ -212,11 +212,11 @@ describe("createMP4BoxParser", () => {
   test("emits a legitimately large box whose declared size sits at the ceiling", () => {
 
     // Boundary symmetric with the rejection test above: a box declaring exactly the ceiling size is valid framing and must still be emitted once its bytes arrive.
-    // This guards against an off-by-one that would wrongly reject the largest permitted box. We allocate the full ceiling-sized buffer (64 MB) with a header
+    // This guards against an off-by-one that would wrongly reject the largest permitted box. We allocate the full ceiling-sized buffer (128 MB) with a header
     // declaring exactly the ceiling, then push it so the box completes and must be emitted.
     const seen: string[] = [];
     const parser = createMP4BoxParser((box) => seen.push(box.type));
-    const ceiling = 64 * 1024 * 1024;
+    const ceiling = 128 * 1024 * 1024;
     const box = Buffer.alloc(ceiling);
 
     box.writeUInt32BE(ceiling, 0);
@@ -237,7 +237,7 @@ describe("createMP4BoxParser", () => {
     const seen: string[] = [];
     const parser = createMP4BoxParser((box) => seen.push(box.type));
 
-    // An 8-byte header declaring a 1 GB box (0x40000000), far past the 64 MB ceiling, with zero type bytes so the resync walks cleanly to the box that follows. On
+    // An 8-byte header declaring a 1 GB box (0x40000000), far past the 128 MB ceiling, with zero type bytes so the resync walks cleanly to the box that follows. On
     // its own this is exactly the framing that would otherwise grow the buffer without bound as more chunks arrive.
     const oversized = Buffer.alloc(8);
 

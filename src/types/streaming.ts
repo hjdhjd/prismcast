@@ -17,8 +17,8 @@ export const RECOGNIZED_CODECS = [ "h264", "hevc" ] as const;
 export type CaptureCodec = typeof RECOGNIZED_CODECS[number];
 
 /**
- * The codec every capture can use without GPU encoding, Chrome's MediaRecorder baseline. Its literal type is kept and checked against CaptureCodec, so a type can
- * exclude it by name. It lives beside the recognized list so the configuration and streaming layers read it without an import cycle.
+ * The codec every capture can use without GPU encoding, the one the software encoder every Chrome carries encodes. Its literal type is kept and checked against
+ * CaptureCodec, so a type can exclude it by name. It lives beside the recognized list so the configuration and streaming layers read it without an import cycle.
  */
 export const CAPTURE_BASELINE_CODEC = "h264" satisfies CaptureCodec;
 
@@ -153,9 +153,6 @@ export interface HealthStatus {
     pageCount: number;
   };
 
-  // The media capture mode in effect, which the configuration holds at "ffmpeg".
-  captureMode: string;
-
   // Chrome browser version string (e.g., "Chrome/144.0.7559.110"), or null if the browser is not connected.
   chrome: Nullable<string>;
 
@@ -169,7 +166,7 @@ export interface HealthStatus {
     total: number;
   };
 
-  // Whether FFmpeg is available on the system, which every capture needs.
+  // Whether FFmpeg is available on the system, which the startup picture and every MPEG-TS stream need.
   ffmpegAvailable: boolean;
 
   // Node.js memory usage statistics in bytes.

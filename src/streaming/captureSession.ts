@@ -2,55 +2,51 @@
  *
  * captureSession.ts: The capture-pipeline composite for PrismCast.
  *
- * A capture-mode stream is fed by an ordered pipeline of resources: the raw Matroska stream from the tab capture, the FFmpeg child that remuxes it to fMP4, and
- * the fMP4 segmenter that consumes the pipeline output. These resources require a specific teardown order that is not simply construction reversed, which is
- * why a flat LIFO stack cannot express it. CaptureSession encapsulates that order behind a single Disposable so every owner that tears a capture pipeline down
- * does so identically, and no owner ever has to know the internal order.
+ * A capture-mode stream is fed by an ordered pipeline of resources: the capture stream, the fragmented MP4 the capture module muxes from the samples the capture
+ * extension's encoders send, and the fMP4 segmenter that consumes it. These resources require a specific teardown order, which is why CaptureSession
+ * encapsulates it behind a single Disposable, so every owner that tears a capture pipeline down does so identically and no owner ever has to know the order.
  *
  * Data flow:
  *
- *   rawCaptureStream (Matroska)  --pipeline-->  ffmpeg.stdin ... ffmpeg.stdout (fMP4)  --pipe-->  segmenter
+ *   rawCaptureStream (fMP4)  --pipe-->  segmenter
  *
- * Teardown order is kill -> destroy -> stop. Step 1 must precede step 2 for correctness:
+ * Teardown order is destroy -> stop:
  *
- *   1. Kill FFmpeg FIRST. kill() sets FFmpeg's internal shuttingDown flag unconditionally, so its exit handler treats whatever follows as an expected exit and
- *      never misfires the onError callback. This must precede step 2 because destroying the capture stream carries an EOF down the pipeline to FFmpeg's stdin, and
- *      an FFmpeg flush that exits non-zero would otherwise look like a spurious error. Asserting kill-first here is correctness-by-construction, not a fix for an
- *      active misfire: kill() always runs ahead of the capture stream's destroy, so shuttingDown is set before FFmpeg's inherently asynchronous exit event can run
- *      its handler, whatever the exit code. Because that guarantee comes from the fixed step order rather than from destroy and kill happening in the same
- *      synchronous frame, an await inserted between the steps would remain safe - the flush-triggered non-zero exit can never look like a spurious error.
- *   2. Destroy the raw capture stream. destroy() schedules the stream's close emission; the capture's own close handler then sends the recording's stop to the
+ *   1. Destroy the capture stream. destroy() schedules the stream's close emission; the capture's own close handler then sends the recording's stop to the
  *      capture extension on a later tick, provided the browser is still connected. That "still connected" guarantee is owned by the CALLER (which must not tear
  *      the browser down before disposing), not by disposal ordering. Without the stop, Chrome's tabCapture state lingers and a later capture acquisition fails with
- *      "Cannot capture a tab with an active stream." Destroying the stream also carries EOF to FFmpeg's stdin, draining the pipeline.
- *   3. Stop the segmenter. Its input is the pipeline output, FFmpeg's stdout, which has now ended; stop() detaches its listeners and flushes the parser.
+ *      "Cannot capture a tab with an active stream."
+ *   2. Stop the segmenter. Its input, the capture stream, has now been destroyed; stop() detaches its listeners and flushes the parser.
  *
- * Every underlying operation is safe to call more than once (FFmpeg.kill() guards its SIGTERM send on ffmpeg.killed, Readable.destroy() guards on destroyed,
- * segmenter.stop() guards on stopped), and the session adds its own disposed flag so a double dispose is a cheap no-op. Every teardown operation is synchronous, so the
- * composite is a synchronous Disposable: the asynchronous aftermath (SIGTERM delivery, the recording's stop, the capture pipeline settling) is fire-and-forget by
- * design; no caller needs to await it. Keeping disposal synchronous keeps terminateStream() synchronous and the recovery hot path allocation-free.
+ * Every underlying operation is safe to call more than once (Readable.destroy() guards on destroyed, segmenter.stop() guards on stopped), and the session adds its
+ * own disposed flag so a double dispose is a cheap no-op. Every teardown operation is synchronous, so the composite is a synchronous Disposable: the asynchronous
+ * aftermath (the recording's stop, the capture settling) is fire-and-forget by design; no caller needs to await it. Keeping disposal synchronous keeps
+ * terminateStream() synchronous and the recovery hot path allocation-free.
  *
- * The raw stream ending on its own is a dead recording rather than a teardown. The recording's socket closing is the only path that ends that stream - a lost
- * offscreen document or tab closes it - and disposal destroys the stream, which emits no end. So the session records an end that arrives while it stands as
- * ended, and the monitor answers it on its next tick the way it answers a stalled pipeline.
+ * A recording that finishes on its own is a dead recording rather than a teardown, and the session reads it from the recording's own signals, not the stream's end,
+ * which a stream nobody reads - a replacement before its swap - never emits. The first is the recording's own completion, CaptureStream.stopped, resolving while
+ * the session stands: a lost offscreen document, a closed tab or an encoder failure closes the recording's socket, and disposal is the only other path that
+ * completes it. The second is the stream's error, a muxer refusal, which ends the recording whatever the session's state. Either sets ended, and the monitor
+ * answers it on its next tick the way it answers a stalled pipeline. A refusal is logged here only while no segmenter is attached; once one is, the segmenter's
+ * own error handling is the one line and the termination, so every refusal logs once.
  *
  * Scope: the composite owns ONLY the pipeline's resources. It deliberately does NOT own the browser page or the managed-page registration - those are the stream owner's
  * concern and remain caller-owned steps (unregisterManagedPage, page.close) that must still bracket dispose() at each teardown site. Window presentation is not a
  * teardown step at all: it follows from whether any stream is still capturing, which terminateStream settles once the registry entry is gone. dispose() is the
  * FULL-teardown entry point: tab replacement disposes the old session and constructs a fresh one rather than mutating a live session in place.
  */
-import type { FFmpegProcess } from "../utils/index.ts";
+import { LOG, formatError } from "../utils/index.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { CaptureStream } from "../browser/index.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
-import { LOG } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
-import type { Readable } from "node:stream";
 
 // Types.
 
 /**
  * The composite handle owning a capture-mode stream's pipeline resources. Implements the project's dispose() convention and TC39 Symbol.dispose so owners may tear
  * the pipeline down explicitly (terminateStream, tab replacement, the native upgrade) or via a scope-bound "using" declaration during setup. The segmenter is
- * attached after construction because it is created one phase later than the capture stream and FFmpeg child (see attachSegmenter).
+ * attached after construction because it is created one phase later than the capture stream (see attachSegmenter).
  */
 export interface CaptureSession extends Disposable {
 
@@ -62,11 +58,11 @@ export interface CaptureSession extends Disposable {
   // Whether the session has been disposed. Once true, dispose() is a no-op and attachSegmenter() stops its argument rather than wiring it.
   readonly disposed: boolean;
 
-  // Tears the pipeline down in the kill -> destroy -> stop order. Safe to call more than once and from any teardown path. Aliased to [Symbol.dispose].
+  // Tears the pipeline down in the destroy -> stop order. Safe to call more than once and from any teardown path. Aliased to [Symbol.dispose].
   readonly dispose: () => void;
 
-  // Whether the raw capture stream emitted its end while the session had not been disposed, which means the recording died under the stream. The monitor reads
-  // it as a dead pipeline.
+  // Whether the recording completed while the session stood, or the capture stream failed, either of which means the recording died under the stream. The
+  // monitor reads it as a dead pipeline, and a tab replacement discards a replacement that reads it before its swap.
   readonly ended: boolean;
 
   // The attached fMP4 segmenter, or null before attachSegmenter() has run. Exposed read-only so the registry, monitor, and shutdown resume-state collector can
@@ -84,35 +80,55 @@ export interface CaptureSession extends Disposable {
  */
 export interface CreateCaptureSessionOptions {
 
-  // The FFmpeg child remuxing the Matroska capture to fMP4, whose stdout is the pipeline output the segmenter consumes.
-  readonly ffmpegProcess: FFmpegProcess;
-
-  // The raw stream from the tab capture. Destroyed during disposal to release Chrome's tabCapture state while the browser is still connected.
-  readonly rawCaptureStream: Readable;
+  // The capture stream from the tab capture, the fragmented MP4 the segmenter consumes. Destroyed during disposal to release Chrome's tabCapture state while the
+  // browser is still connected.
+  readonly rawCaptureStream: CaptureStream;
 }
 
 // Factory.
 
 /**
- * Creates a CaptureSession over an already-acquired capture stream and the FFmpeg child remuxing it. The pipeline output - the stream the segmenter will consume -
- * is FFmpeg's stdout.
- * @param options - The capture stream and the FFmpeg child to own.
+ * Creates a CaptureSession over an already-acquired capture stream, which is the pipeline output the segmenter will consume.
+ * @param options - The capture stream to own.
  * @returns A CaptureSession handle.
  */
 export function createCaptureSession(options: CreateCaptureSessionOptions): CaptureSession {
 
-  const { ffmpegProcess, rawCaptureStream } = options;
-
-  // The pipeline output the segmenter consumes is FFmpeg's fMP4 stdout, read once because the handle is stable for the session's lifetime.
-  const outputStream: Readable = ffmpegProcess.stdout;
+  const { rawCaptureStream } = options;
 
   let disposed = false;
   let ended = false;
   let segmenter: Nullable<FMP4SegmenterResult> = null;
 
-  // The one listener the session puts on the raw stream. An end that arrives while the session stands is the recording dying under its stream; disposal destroys
-  // the stream rather than ending it, so the disposed term only keeps a teardown from ever reading as a dead recording.
-  rawCaptureStream.once("end", () => { ended = !disposed; });
+  // The recording completing while the session stands is the recording dying under its stream. Disposal completes it too, through the stop the stream's close
+  // sends, so the disposed term keeps a teardown from ever reading as a dead recording.
+  void rawCaptureStream.stopped.then(() => {
+
+    if(!disposed) {
+
+      ended = true;
+    }
+  });
+
+  /* A failed stream is a dead recording whatever the session's state. The listener is bound to the context the session was created in, because the stream emits
+   * from its socket's callbacks, outside any stream's context, and the line belongs to this stream. The recording's own listener already keeps the event from
+   * ever going unhandled, so this one only reads it.
+   */
+  rawCaptureStream.on("error", AsyncLocalStorage.bind((error: Error): void => {
+
+    ended = true;
+
+    if(!segmenter) {
+
+      LOG.error("The capture stream failed: %s.", formatError(error));
+    }
+  }));
+
+  // The startup skew the capture extension measured, logged once per recording so the gap between the two tracks' first captures stays observable.
+  void rawCaptureStream.startSkewMs.then((skewMs: number) => {
+
+    LOG.debug("streaming:setup", "Capture start skew between the audio and video tracks: %d ms.", skewMs);
+  });
 
   const attachSegmenter = (incoming: FMP4SegmenterResult): void => {
 
@@ -128,8 +144,8 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
 
     segmenter = incoming;
 
-    // Pipe the pipeline output into the segmenter. The segmenter attaches its own data/end/error listeners to the output stream.
-    incoming.pipe(outputStream);
+    // Pipe the capture stream into the segmenter. The segmenter attaches its own data/end/error listeners to the stream.
+    incoming.pipe(rawCaptureStream);
   };
 
   const dispose = (): void => {
@@ -141,16 +157,13 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
 
     disposed = true;
 
-    // Step 1: kill FFmpeg first so its shuttingDown flag is set before the capture stream's EOF can reach its stdin. See the module header for why the order matters.
-    ffmpegProcess.kill();
-
-    // Step 2: destroy the raw capture stream to send the recording's stop while the browser is still connected and to carry EOF down the pipeline.
+    // Step 1: destroy the capture stream to send the recording's stop while the browser is still connected.
     if(!rawCaptureStream.destroyed) {
 
       rawCaptureStream.destroy();
     }
 
-    // Step 3: stop the segmenter, whose input pipeline has now ended.
+    // Step 2: stop the segmenter, whose input has now been destroyed.
     segmenter?.stop();
   };
 

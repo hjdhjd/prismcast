@@ -86,7 +86,7 @@ export const defaultTabCaptureDeps: TabCaptureDeps = { getCaptureExtension, iden
 // Acquisition.
 
 /**
- * Acquires a tab capture for a page: one started recording, its chunks arriving as a readable stream, and the two controls that end it.
+ * Acquires a tab capture for a page: one started recording, its fragmented MP4 arriving as a readable stream, and the controls that end it.
  *
  * Exactly one start is made, for the page's own tab by id. A start Chrome refuses with "Could not start video source" is logged once with the window's reported
  * state, so the refusal explains itself, and then fails the acquisition unchanged; whether that refusal is the browser's fault and what should follow are the

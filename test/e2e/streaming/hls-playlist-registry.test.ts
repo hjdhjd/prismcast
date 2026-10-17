@@ -207,7 +207,7 @@ describe("HLS playlist served from registry-backed state", () => {
     // preset's surface, and a 1920x1080 one on the same encoder for the stream to carry. The carried surface is not the default preset's, so a route that
     // regenerated the playlist from the preset's key in place of the carried one would serve other URLs.
     const encoder = makeSyntheticPrerollEncoder({ output: makeSyntheticFmp4([ 2, 2, 2, 2, 2, 2 ]) });
-    const prerollVariant: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
+    const prerollVariant: PrerollVariantKey = { cadence: 2, codec: "h264", height: 1080, level: "4.2", width: 1920 };
 
     await generatePreroll(snapshotStreamSettings(CONFIG), encoder);
     await ensurePrerollVariant(prerollVariant, encoder);

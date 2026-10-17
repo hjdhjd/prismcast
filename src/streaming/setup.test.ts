@@ -3,7 +3,7 @@
  * setup.test.ts: Unit tests for the synchronous, testable surface of the stream setup module - StreamSetupError, classifyCaptureProbeFailure, generateStreamId,
  * validateStreamUrl, and withSignInGuidance - all of which earn full coverage here, plus verifyManifestSelection, which is async only because its one await is a
  * caller-supplied promise: it touches no browser, so it is covered here rather than deferred. The Chrome-entangled async exports (createPageWithCapture,
- * reestablishChannelManifest, setupStream, verifyCaptureSystem) drive a real Chrome browser via Puppeteer and FFmpeg subprocess; their happy paths require
+ * reestablishChannelManifest, setupStream, verifyCaptureSystem) drive a real Chrome browser and its capture extension via Puppeteer; their happy paths require
  * integration fixtures and are deferred to e2e - for the re-establishment that means its step bounds, its conditional log-context wrap, and its settlement-
  * attached re-mute are diff-read facts, with the consequences a caller can observe asserted in native/index.refresh.test.ts. We cover every throw reachable from
  * the synchronous surface (StreamSetupError construction and validateStreamUrl rejections).

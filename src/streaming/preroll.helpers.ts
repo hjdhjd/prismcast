@@ -12,22 +12,26 @@ import { CONFIG } from "../config/index.ts";
 import type { CaptureCodec } from "./codec.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
-import { getPresetViewport } from "../config/presets.ts";
+import type { StreamSettings } from "../config/streamSettings.ts";
+import { getPresetViewportFor } from "../config/presets.ts";
 import { makeBox } from "../testing.helpers.ts";
+import { snapshotStreamSettings } from "../config/streamSettings.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 // The path the synthetic encoder's resolver answers, standing in for a resolved FFmpeg binary that nothing ever executes.
 export const SYNTHETIC_FFMPEG_PATH = "/synthetic/ffmpeg";
 
 /**
- * Returns the key of a codec's variant at the running configuration's preset surface, the variant a boot over the running configuration generates. The suites
- * that expect a preset-sized variant read the preset through this one helper rather than each spelling the read.
+ * Returns the key of a codec's variant at a settings' preset surface, at the cadence and level those settings derive: by default the running configuration's,
+ * the variant a boot over the running configuration generates. The suites that expect a preset-sized variant read the preset through this one helper rather
+ * than each spelling the read.
  * @param codec - The capture codec.
+ * @param settings - The settings whose preset, segment duration, frame rate and video bitrate the key is for. Defaults to a copy of the running configuration's.
  * @returns The key of the codec's preset-sized variant.
  */
-export function presetVariantKey(codec: CaptureCodec): PrerollVariantKey {
+export function presetVariantKey(codec: CaptureCodec, settings: StreamSettings = snapshotStreamSettings(CONFIG)): PrerollVariantKey {
 
-  return prerollKeyFor(getPresetViewport(CONFIG), codec);
+  return prerollKeyFor({ codec, settings, surface: getPresetViewportFor(settings.qualityPreset) });
 }
 
 // The capture codec each video encoder argument encodes, so the gated encoder reads the codec an encode was asked for back from its arguments.
@@ -181,21 +185,25 @@ export interface GatedPrerollEncoder extends PrerollEncoder {
 }
 
 /**
- * Reads the variant an encode was asked for back from its arguments: the surface from the lavfi color source's size and the codec from the video encoder argument.
+ * Reads the variant an encode was asked for back from its arguments: the surface and the source rate from the lavfi color source, the codec from the video encoder
+ * argument, the cadence from the group of pictures over that rate, and the level as the profile arguments declare it - -level for H.264, the level-idc of
+ * -x265-params for HEVC.
  * @param args - The encode's FFmpeg arguments.
  * @returns The variant's key.
  */
 function readEncodeKey(args: readonly string[]): PrerollVariantKey {
 
-  const size = args.map((arg) => /^color=black:size=(\d+)x(\d+):/.exec(arg)).find((match) => match !== null);
+  const source = args.map((arg) => /^color=black:size=(\d+)x(\d+):rate=(\d+):/.exec(arg)).find((match) => match !== null);
   const codec = ENCODER_CODECS[args[args.indexOf("-c:v") + 1] ?? ""];
+  const gop = Number(args[args.indexOf("-g") + 1]);
+  const level = (codec === "hevc") ? /^level-idc=(\d\.\d):high-tier=0$/.exec(args[args.indexOf("-x265-params") + 1] ?? "")?.[1] : args[args.indexOf("-level") + 1];
 
-  if(!size || !codec) {
+  if(!source || !codec || !Number.isInteger(gop) || !level) {
 
-    throw new Error("The encode's arguments name no lavfi size or no recognized video encoder.");
+    throw new Error("The encode's arguments name no lavfi source, no recognized video encoder, no group of pictures or no level.");
   }
 
-  return { codec, height: Number(size[2]), width: Number(size[1]) };
+  return { cadence: gop / Number(source[3]), codec, height: Number(source[2]), level, width: Number(source[1]) };
 }
 
 /**

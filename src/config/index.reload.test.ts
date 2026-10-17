@@ -567,9 +567,8 @@ describe("the boot warning and the outcome line", () => {
 describe("the boot's capture correction and the saves after it", () => {
 
   const BASELINE_WARNING = "The configured capture codecs (%s) omit the H.264 baseline, so it is restored and %s is in use.";
-  const MODE_WARNING = "The configured capture mode '%s' is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg is in use.";
   const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.";
-  const CAPTURE_WARNINGS = new Set<unknown>([ BASELINE_WARNING, MODE_WARNING, UNRECOGNIZED_WARNING ]);
+  const CAPTURE_WARNINGS = new Set<unknown>([ BASELINE_WARNING, UNRECOGNIZED_WARNING ]);
   const ORIGINAL_ENV = { ...process.env };
 
   /**
@@ -600,41 +599,40 @@ describe("the boot's capture correction and the saves after it", () => {
 
     assert.deepEqual(paths(opening.applied), ["playback.stallThreshold"], "precondition: a save reports the setting it changed");
 
-    store.file = { streaming: { captureMode: "native" } };
+    store.file = { streaming: { captureCodecs: [ "h264", "av1" ] } };
     await indexModule.initializeConfiguration(undefined, store);
 
     const loaded = indexModule.getLoadedConfiguration();
 
-    assert.equal(indexModule.CONFIG.streaming.captureMode, "ffmpeg");
-    assert.deepEqual([ loaded.streaming.captureMode, loaded.streaming.captureCodecs ],
-      [ indexModule.CONFIG.streaming.captureMode, indexModule.CONFIG.streaming.captureCodecs ], "the loaded snapshot holds the capture values CONFIG holds");
+    assert.deepEqual(indexModule.CONFIG.streaming.captureCodecs, ["h264"]);
+    assert.deepEqual(loaded.streaming.captureCodecs, indexModule.CONFIG.streaming.captureCodecs, "the loaded snapshot holds the capture values CONFIG holds");
 
     const result = await save(() => { /* A save that changes nothing. */ });
 
     assert.deepEqual(result, { applied: [], deferred: [], nextStream: [], rejected: [] });
   });
 
-  test("a save of native capture mode commits FFmpeg capture with one warning, stores no capture mode, and reports nothing rejected", async (t) => {
+  test("a save of a codec list with an unrecognized codec commits the list in effect with one warning, stores it, and reports nothing rejected", async (t) => {
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
-    const result = await save((current) => { current.streaming = { captureMode: "native" }; });
+    const result = await save((current) => { current.streaming = { captureCodecs: [ "h264", "av1" ] }; });
 
-    assert.equal(indexModule.CONFIG.streaming.captureMode, "ffmpeg", "the running configuration holds FFmpeg capture");
-    assert.equal(indexModule.getLoadedConfiguration().streaming.captureMode, "ffmpeg", "the loaded snapshot holds FFmpeg capture");
-    assert.deepEqual(captureWarningsIn(warn.mock.calls), [MODE_WARNING], "the correction warns once");
-    assert.equal(store.file.streaming?.captureMode, undefined, "the file holds no capture mode, because the corrected mode is the default");
+    assert.deepEqual(indexModule.CONFIG.streaming.captureCodecs, ["h264"], "the running configuration holds the list in effect");
+    assert.deepEqual(indexModule.getLoadedConfiguration().streaming.captureCodecs, ["h264"], "the loaded snapshot holds the list in effect");
+    assert.deepEqual(captureWarningsIn(warn.mock.calls), [UNRECOGNIZED_WARNING], "the correction warns once");
+    assert.deepEqual(store.file.streaming?.captureCodecs, ["h264"], "the file holds the list in effect, which differs from the default");
     assert.deepEqual(result.rejected, [], "nothing is rejected");
   });
 
-  test("a save after a boot that corrected the stored capture mode logs no capture warning", async (t) => {
+  test("a save after a boot that corrected the stored codec list logs no capture warning", async (t) => {
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
 
-    store.file = { streaming: { captureMode: "native" } };
+    store.file = { streaming: { captureCodecs: [ "h264", "av1" ] } };
     await indexModule.initializeConfiguration(undefined, store);
 
-    assert.deepEqual(captureWarningsIn(warn.mock.calls), [MODE_WARNING], "precondition: the boot corrected the stored mode with one warning");
-    assert.equal(store.file.streaming?.captureMode, undefined, "precondition: the boot's write stored the correction");
+    assert.deepEqual(captureWarningsIn(warn.mock.calls), [UNRECOGNIZED_WARNING], "precondition: the boot corrected the stored list with one warning");
+    assert.deepEqual(store.file.streaming?.captureCodecs, ["h264"], "precondition: the boot's write stored the correction");
 
     warn.mock.resetCalls();
 
@@ -643,31 +641,27 @@ describe("the boot's capture correction and the saves after it", () => {
     assert.deepEqual(captureWarningsIn(warn.mock.calls), [], "the save builds its candidate from a file that needs no correction");
   });
 
-  test("a save while the environment supplies a native mode and a list with an unrecognized codec warns once per correction and writes neither value",
+  test("a save while the environment supplies a list with an unrecognized codec and no baseline warns once per correction and writes no list",
     async (t) => {
 
-      process.env["CAPTURE_MODE"] = "native";
-
-      // The list's correction, ["h264"], differs from the default and would survive filterDefaults, so a leak of the environment's list into the file shows
-      // here, where the mode cannot show one because its one correction is the default.
-      process.env["CAPTURE_CODECS"] = "h264,av1";
+      // The list's correction, ["h264"], differs from the default and would survive filterDefaults, so a leak of the environment's list into the file shows here.
+      process.env["CAPTURE_CODECS"] = "av1";
       await indexModule.initializeConfiguration(undefined, store);
 
       const warn = t.mock.method(LOG, "warn", () => undefined);
 
       await save((current) => { current.playback = { stallThreshold: 0.2 }; });
 
-      assert.deepEqual(captureWarningsIn(warn.mock.calls), [ MODE_WARNING, UNRECOGNIZED_WARNING ],
+      assert.deepEqual(captureWarningsIn(warn.mock.calls), [ UNRECOGNIZED_WARNING, BASELINE_WARNING ],
         "the save's candidate re-applies the environment, so each correction warns again, once");
-      assert.equal(store.file.streaming?.captureMode, undefined, "the environment's mode is never written");
       assert.equal(store.file.streaming?.captureCodecs, undefined, "the environment's codec list is never written");
     });
 
-  test("a save the hard-error check refuses beside a stored native capture mode logs no capture warning", async (t) => {
+  test("a save the hard-error check refuses beside a stored unrecognized codec logs no capture warning", async (t) => {
 
-    // The environment's list and the stored mode each need a correction in the save's candidate, so a warning logged before the validation shows here.
+    // The environment's list and the stored list each need a correction in the save's candidate, so a warning logged before the validation shows here.
     process.env["CAPTURE_CODECS"] = "hevc";
-    store.file = { streaming: { captureMode: "native" } };
+    store.file = { streaming: { captureCodecs: [ "h264", "av1" ] } };
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
 
@@ -687,11 +681,11 @@ describe("the boot's capture correction and the saves after it", () => {
     assert.deepEqual(captureWarningsIn(warn.mock.calls), [BASELINE_WARNING], "a landed save announces its candidate's correction once");
   });
 
-  test("a save the store refuses at the write beside a stored native capture mode logs no capture warning", async (t) => {
+  test("a save the store refuses at the write beside a stored unrecognized codec logs no capture warning", async (t) => {
 
     // The store refuses once the save's callback has run and its validation has passed, so a warning logged inside the callback shows here.
     process.env["CAPTURE_CODECS"] = "hevc";
-    store.file = { streaming: { captureMode: "native" } };
+    store.file = { streaming: { captureCodecs: [ "h264", "av1" ] } };
     store.armedFailure = "write";
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
@@ -699,7 +693,7 @@ describe("the boot's capture correction and the saves after it", () => {
     await assert.rejects(save((current) => { current.playback = { stallThreshold: 0.2 }; }), { message: WRITE_FAILURE_MESSAGE });
 
     assert.deepEqual(captureWarningsIn(warn.mock.calls), [], "a save the store refuses announces none of its candidate's corrections");
-    assert.equal(store.file.streaming?.captureMode, "native", "the file keeps its stored mode, because the refused write kept nothing");
+    assert.deepEqual(store.file.streaming?.captureCodecs, [ "h264", "av1" ], "the file keeps its stored list, because the refused write kept nothing");
   });
 });
 
@@ -819,7 +813,7 @@ describe("writeProcessFields - the process write", () => {
 
   const REFUSED_WRITE = "The configuration file refused a process write of %s (%s), so the new value applies to the running configuration alone.";
   const HANDLER_REFUSED = "A configuration handler refused %s (%s), so the running configuration keeps the value regardless.";
-  const MODE_WARNING = "The configured capture mode '%s' is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg is in use.";
+  const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.";
 
   /**
    * Writes process leaves through the store double.
@@ -1016,16 +1010,16 @@ describe("writeProcessFields - the process write", () => {
 
   test("a process write logs no reconcile outcome line and no correction warning", async (t) => {
 
-    // The stored native capture mode is one a candidate's build would correct with a warning, and the process write builds no candidate.
+    // The stored unrecognized codec is one a candidate's build would correct with a warning, and the process write builds no candidate.
     const info = t.mock.method(LOG, "info", () => undefined);
     const warn = t.mock.method(LOG, "warn", () => undefined);
 
-    store.file = { ...store.file, streaming: { captureMode: "native" } };
+    store.file = { ...store.file, streaming: { captureCodecs: [ "h264", "av1" ] } };
 
     await write(() => ({ "channels.channelSortField": "channelNumber" }));
 
     assert.equal(countOf(info.mock.calls, OUTCOME_LINE), 0, "no reconcile outcome line");
-    assert.equal(countOf(warn.mock.calls, MODE_WARNING), 0, "no correction warning");
+    assert.equal(countOf(warn.mock.calls, UNRECOGNIZED_WARNING), 0, "no correction warning");
   });
 
   test("a follow-up that rejects once the write has landed rejects the call with its error and takes no refused-write path", async (t) => {

@@ -11,12 +11,14 @@
  * instead, to reach the shared reference position computeTimelinePosition converts the counters to: a row whose counters name the declared tracks, so every track
  * anchors to that one position, and a row whose counters name no declared track, so the conversion finds nothing and the reference stays unset. A preroll row
  * declares them too, for a segmenter behind a readied preroll variant: the reference is that variant's total duration, so the first real tfdts land where the
- * preroll ended. Every box is written through the testing barrel's makeBox, and the builders of the particular boxes on top of it are this file's own.
+ * preroll ended. A resume row continues counters a stored initialization counted in other timescales, so the counters are rescaled to the live moov's before
+ * the reference is taken. Every box is written through the testing barrel's makeBox, and the builders of the particular boxes on top of it are this file's own.
  */
 import { afterEach, before, beforeEach, describe, mock, test } from "node:test";
 import { ensurePrerollVariant, getPrerollTotalDurationSec, isPrerollReady } from "./preroll.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "./preroll.helpers.ts";
 import { registerStream, unregisterStream } from "./registry.ts";
+import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
 import type { PrerollVariantKey } from "./preroll.ts";
 import assert from "node:assert/strict";
@@ -154,11 +156,11 @@ const VIDEO_TIMESCALE = 90000;
 const AUDIO_TIMESCALE = 48000;
 
 /* makeTrackMoov builds a moov declaring the video and audio tracks the trafs below carry, so parseMoovTrackInfo fills trackTimescales and a continued segmenter
- * reaches the shared reference position.
+ * reaches the shared reference position. The video timescale defaults to the live one, and a resume row hands another for the stored initialization.
  */
-function makeTrackMoov(): Buffer {
+function makeTrackMoov(videoTimescale = VIDEO_TIMESCALE): Buffer {
 
-  return makeBox("moov", Buffer.concat([ makeTrak(makeTkhd(1), makeMdia(makeMdhd(VIDEO_TIMESCALE), makeHdlr("vide"))),
+  return makeBox("moov", Buffer.concat([ makeTrak(makeTkhd(1), makeMdia(makeMdhd(videoTimescale), makeHdlr("vide"))),
     makeTrak(makeTkhd(2), makeMdia(makeMdhd(AUDIO_TIMESCALE), makeHdlr("soun"))) ]));
 }
 
@@ -341,7 +343,7 @@ describe("fMP4 segmenter per-track offset application", () => {
 describe("fMP4 segmenter shared reference position", () => {
 
   // The variant the preroll row carries, at a surface other than the preset's, and the fragment durations it is readied from.
-  const PREROLL_VARIANT: PrerollVariantKey = { codec: "h264", height: 1080, width: 1920 };
+  const PREROLL_VARIANT: PrerollVariantKey = { cadence: 2, codec: "h264", height: 1080, level: "4.2", width: 1920 };
   const PREROLL_FRAGMENT_DURATIONS = [ 2, 2, 1.5, 2 ];
 
   let streamId: number;
@@ -368,14 +370,15 @@ describe("fMP4 segmenter shared reference position", () => {
    * Continues a segmenter on the track-declaring moov from the given counters, feeds it one moof carrying the video track at a tfdt of 1000 and the audio track
    * at 500, cuts that moof as the first segment with a second moof, and reads the first segment's tfdts back.
    * @param initialTrackTimestamps - The counters the segmenter continues from.
+   * @param previousInitSegment - The initialization the counters were counted under, when the row continues one.
    * @returns Each track's tfdt in the first segment.
    */
-  async function firstSegmentTfdts(initialTrackTimestamps: Map<number, bigint>): Promise<Map<number, bigint>> {
+  async function firstSegmentTfdts(initialTrackTimestamps: Map<number, bigint>, previousInitSegment?: Buffer): Promise<Map<number, bigint>> {
 
     const onError = mock.fn();
     const segmenter = createFMP4Segmenter({
 
-      continuity: { initialTrackTimestamps },
+      continuity: { initialTrackTimestamps, previousInitSegment },
       onError,
       onStop: mock.fn(),
       prerollVariant: null,
@@ -413,6 +416,24 @@ describe("fMP4 segmenter shared reference position", () => {
 
     assert.equal(tfdts.get(1), BigInt(Math.round(positionSec * VIDEO_TIMESCALE)), "the video tfdt is the shared position in the video timescale");
     assert.equal(tfdts.get(2), BigInt(Math.round(positionSec * AUDIO_TIMESCALE)), "the audio tfdt is the shared position in the audio timescale");
+  });
+
+  test("rescales a resume's counters from its stored initialization's timescales to the live moov's before anchoring every track", async (t) => {
+
+    /* The stored initialization counted the video at 16000 where the live moov reads 90000, so the video counter of 120.5 seconds is 1928000 in the stored scale.
+     * Rescaled to 90000 it is the same 120.5 seconds the first row continues from, so the tracks anchor to the same 123.5-second position; converted at the
+     * live scale without the rescale, the video counter would read 21.4 seconds and pull the shared position far back.
+     */
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const storedInit = Buffer.concat([ makeFtyp(), makeTrackMoov(16000) ]);
+    const positionSec = ((10845000 / VIDEO_TIMESCALE) + (6072000 / AUDIO_TIMESCALE)) / 2;
+    const tfdts = await firstSegmentTfdts(new Map([ [ 1, 1928000n ], [ 2, 6072000n ] ]), storedInit);
+    const rescaleLines = debug.mock.calls.filter((call) => String(call.arguments[1]).startsWith("Rescaled the continued track counters"));
+
+    assert.equal(tfdts.get(1), BigInt(Math.round(positionSec * VIDEO_TIMESCALE)), "the video tfdt is the shared position in the video timescale");
+    assert.equal(tfdts.get(2), BigInt(Math.round(positionSec * AUDIO_TIMESCALE)), "the audio tfdt is the shared position in the audio timescale");
+    assert.equal(rescaleLines.length, 1, "one debug line names the two timescale sets");
+    assert.deepEqual(rescaleLines[0]?.arguments.slice(2), [ "track 1=16000, track 2=48000", "track 1=90000, track 2=48000" ]);
   });
 
   test("leaves the reference unset when no counter names a declared track, so each track keeps its own tfdt", async () => {

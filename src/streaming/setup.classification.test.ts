@@ -23,14 +23,12 @@ import { CONFIG } from "../config/index.ts";
 import { CaptureLaunchError } from "../browser/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
-import type { FFmpegProcess } from "../utils/index.ts";
 import { LOG } from "../utils/index.ts";
 import type { PixelSize } from "../types/index.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { Readable } from "node:stream";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
-import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
@@ -95,7 +93,7 @@ const deps: CreatePageWithCaptureDeps = {
     }
 
     return Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
+      { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
   },
 
   // What these rows read is the status code each phase's failure produces and whether it was handed off, so the verdict counts the call and answers with none,
@@ -119,8 +117,6 @@ const deps: CreatePageWithCaptureDeps = {
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
   openSharedWindowTab: async (): Promise<Page> => makeStubPage(),
   reaffirmCaptureSurface: async (): Promise<void> => { /* A failing establishment never reaches the re-affirmation. */ },
-  resolveFFmpegPath: async (): Promise<string> => "ffmpeg",
-  spawnFFmpeg: (): FFmpegProcess => makeFakeFFmpeg(),
   startOverlayHandling: async (): Promise<void> => { /* No overlay poll matters on a failing establishment. */ },
   syncWindowVisibility: async (): Promise<void> => { /* Window presentation is not what this path measures. */ }
 };
@@ -133,7 +129,7 @@ async function runFailingTune(): Promise<StreamSetupError> {
 
   try {
 
-    await setupStream({ codec: "h264", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME,
+    await setupStream({ codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME,
       staticCapture: true, streamId: "classification-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL },
     (): void => { /* No circuit break on these paths. */ }, deps);
   } catch(error) {

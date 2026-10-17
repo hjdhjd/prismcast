@@ -44,12 +44,13 @@ async function assertBootAwaitsEachVariant(options: { firstReleased: CaptureCode
 
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
 
-    const baseline = prerollKeyFor(getPresetViewportFor(options.preset), "h264");
-    const effective = prerollKeyFor(getPresetViewportFor(options.preset), "hevc");
+    const baseline = prerollKeyFor({ codec: "h264", settings, surface: getPresetViewportFor(options.preset) });
+    const effective = prerollKeyFor({ codec: "hevc", settings, surface: getPresetViewportFor(options.preset) });
     const [ first, last ] = (options.firstReleased === "h264") ? [ baseline, effective ] : [ effective, baseline ];
 
     assert.equal(getEffectiveCaptureCodec(settings.captureCodecs), "hevc", "precondition: HEVC is the effective capture codec");
-    assert.deepEqual(baseline, { codec: "h264", ...options.surface }, "precondition: the baseline variant is at the preset's surface");
+    assert.deepEqual({ codec: baseline.codec, height: baseline.height, width: baseline.width }, { codec: "h264", ...options.surface },
+      "precondition: the baseline variant is at the preset's surface");
     assert.ok(!isPrerollReady(baseline) && !isPrerollReady(effective), "precondition: neither of the boot's variants is ready");
 
     let resolved = false;

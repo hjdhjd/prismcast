@@ -356,7 +356,7 @@ export function monitorPlaybackHealth(
   const recoveryGracePeriods: readonly [number, number, number, number] = [ 0, 3000, 10000, 10000 ];
 
   // Segment stall timeout (10 seconds). After L2/L3 recovery completes, if no new segments are produced within this window, the capture pipeline is considered
-  // dead and we escalate directly to tab replacement. This catches the case where recovery reports success but the MediaRecorder/FFmpeg pipeline has silently died.
+  // dead and we escalate directly to tab replacement. This catches the case where recovery reports success but the capture's encoders have silently died.
   const SEGMENT_STALL_TIMEOUT = 10000;
 
   /* Tiny segment detection. A dead capture pipeline keeps emitting segments while the video element looks healthy - a few bytes each when capture has died
@@ -381,8 +381,9 @@ export function monitorPlaybackHealth(
   });
 
   // Segment staleness timeout. When no new segments have been produced for this duration, the capture pipeline is considered dead even though the video element may
-  // appear healthy. This catches the case where Chrome's MediaRecorder silently stops emitting data without raising an error - the input stream stays "open" but no
-  // data events fire. The 20-second threshold is 4x the maximum expected moof delivery interval (5 seconds) to avoid false positives during normal bursty delivery.
+  // appear healthy. This catches the case where the capture's encoders silently stop emitting data without raising an error - the input stream stays "open" but no
+  // data events fire. A fragment arrives once per keyframe interval, which is the segment duration, so the 20-second threshold is twice the longest interval the
+  // segment duration setting admits, which keeps normal delivery from reading as stale.
   const SEGMENT_STALENESS_TIMEOUT = 20000;
 
   // Resolution degradation detection. When the video element's intrinsic resolution falls well below the best the stream has delivered, the service's ABR is stuck
@@ -873,7 +874,7 @@ export function monitorPlaybackHealth(
          */
         if(isCaptureIdentity(entry)) {
 
-          entry.identity = { ...entry.identity, captureCodec: entry.codec.toUpperCase(), hardwareAccelerated: deps.isCaptureHardwareAccelerated(entry.codec) };
+          entry.identity = { ...entry.identity, captureCodec: entry.codecString, hardwareAccelerated: deps.isCaptureHardwareAccelerated(entry.codec) };
         }
 
         LOG.info("Switched to capture mode for %s: native streaming failed.", entry.info.storeKey);
@@ -1684,7 +1685,7 @@ export function monitorPlaybackHealth(
    * Monitors segment production health. Performs two independent checks:
    *
    * 1. Post-recovery verification: After L2/L3 recovery completes and the grace period ends, verifies that segments are actually being produced. This catches the case
-   *    where recovery reports success but the MediaRecorder/FFmpeg pipeline has silently died.
+   *    where recovery reports success but the capture's encoders have silently died.
    *
    * 2. Continuous size monitoring: Watches segment sizes on every tick to detect spontaneous capture pipeline death. Dead pipelines produce tiny segments (18 bytes
    *    observed) while the video element appears healthy. Also detects segment staleness when no new segments have been produced for SEGMENT_STALENESS_TIMEOUT,
@@ -1790,8 +1791,8 @@ export function monitorPlaybackHealth(
     } else if(sizeCheckEntry && !withinRecoveryGrace && (recordingEnded || ((segmentState.lastCheckedIndex > 0) &&
       ((now - segmentState.lastSegmentAdvanceTime) > SEGMENT_STALENESS_TIMEOUT)))) {
 
-      /* Segment staleness detection. The segment index has not advanced for longer than SEGMENT_STALENESS_TIMEOUT. This catches the case where Chrome's
-       * MediaRecorder silently stops emitting data - the input Readable stream stays "open" (no end/error events) but no data events fire. The segmenter
+      /* Segment staleness detection. The segment index has not advanced for longer than SEGMENT_STALENESS_TIMEOUT. This catches the case where the
+       * capture's encoders silently stop emitting data - the input Readable stream stays "open" (no end/error events) but no data events fire. The segmenter
        * receives nothing, produces no new segments, and the playlist freezes at the last known sequence number. The video element on the page continues
        * playing normally (currentTime advances, no errors), so all video health checks pass. Without this check, the stale playlist persists indefinitely.
        *

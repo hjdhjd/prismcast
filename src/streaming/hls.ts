@@ -22,12 +22,11 @@ import { emitCurrentSystemStatus, isLoginModeActive, unregisterManagedPage } fro
 import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
+import { getCaptureCodecString, getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
 import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
-import { getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
 import { getResolvedChannel, getServiceTagForChannel, isChannelAvailableByService, resolveChannelAuthDomain, resolveServiceKey } from "../config/services.ts";
 import { markChannelFailure, markChannelSuccess, raiseDeliveredSize, recordDeliveredSize } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureCodec } from "./codec.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
 import type { Page } from "puppeteer-core";
@@ -43,9 +42,9 @@ import { suppressPageAudio } from "../browser/video.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { triggerShowNameUpdate } from "./showInfo.ts";
 
-/* This module handles HLS (HTTP Live Streaming) output using fMP4 (fragmented MP4) segments. HLS mode captures Matroska (the stream's capture codec plus Opus)
- * from the tab capture, which an FFmpeg child remuxes to fMP4 (transcoding the audio to AAC) before the fMP4 segmenter cuts it. The stream initialization flow
- * has these phases:
+/* This module handles HLS (HTTP Live Streaming) output using fMP4 (fragmented MP4) segments. HLS mode captures the tab through the capture extension's
+ * encoders (the stream's capture codec and AAC audio), whose samples the capture module muxes to fMP4 before the fMP4 segmenter cuts it. The stream
+ * initialization flow has these phases:
  *
  * Phase 1 - Registration (synchronous, in the request handler):
  *   The client requests a playlist. If no stream exists and preroll is available, a pending registry entry is registered immediately with a deferred preroll timer.
@@ -54,15 +53,15 @@ import { triggerShowNameUpdate } from "./showInfo.ts";
  *   stream setup completes (fallback path).
  *
  * Phase 2 - Browser setup (async, fire-and-forget from the request handler):
- *   setupStream() creates the browser page, emulates the capture surface, acquires the capture and its FFmpeg remux, then navigates to the URL and initializes
- *   playback. This produces the StreamSetupResult with the capture session, page, profile, and monitor. The pending registry entry is filled in with these
- *   references.
+ *   setupStream() creates the browser page, emulates the capture surface, acquires the capture and the session over its fragmented MP4, then navigates to the URL
+ *   and initializes playback. This produces the StreamSetupResult with the capture session, page, profile, and monitor. The pending registry entry is filled in
+ *   with these references.
  *
  * Phase 3 - Streaming pipeline (async, after browser setup):
  *   If the service's manifest is interceptable, native HLS streaming is attempted via startNativeProxy(). If native is viable, the capture pipeline is stopped and
- *   the proxy takes over. Otherwise, createCaptureSegmenter() creates the fMP4 segmenter and attaches it to the capture session, which pipes the FFmpeg remux's
- *   output into it. When the first real playlist arrives (from either the segmenter or native proxy), the preroll timer is cancelled and the client receives live
- *   content on the next poll.
+ *   the proxy takes over. Otherwise, createCaptureSegmenter() creates the fMP4 segmenter and attaches it to the capture session, which pipes the capture's
+ *   fragmented MP4 into it. When the first real playlist arrives (from either the segmenter or native proxy), the preroll timer is cancelled and the client
+ *   receives live content on the next poll.
  *
  * Shared streams: If multiple clients request the same channel (or the same ad-hoc URL with the same profile, selector, clickToPlay, and clickSelector), they share
  * one stream. The first client triggers stream creation, and subsequent clients get the existing playlist and segments. Ad-hoc streams are identified by a
@@ -788,23 +787,23 @@ export function formatNativeQuality(bandwidth: number, codec: Nullable<string>, 
  *
  * Exported for unit-test coverage of the label, which completeStreamSetup() composes for a capture stream only behind a real browser.
  * @param options - The stream's capture decisions.
- * @param options.codec - The capture codec the stream encodes in.
+ * @param options.codecString - The codec string the stream encodes in, its profile and derived level.
  * @param options.hardwareAccelerated - Whether the GPU encodes that codec in hardware.
  * @param options.surface - The capture surface the stream encodes at, with the reason it has that size.
- * @returns The label, such as "FFmpeg [HEVC] at 1080p (matched to the channel)".
+ * @returns The label, such as "Capture [hvc1.1.6.L123.B0] at 1080p (matched to the channel)".
  */
-export function formatCapturePipelineLabel({ codec, hardwareAccelerated, surface }: { codec: CaptureCodec; hardwareAccelerated: boolean;
+export function formatCapturePipelineLabel({ codecString, hardwareAccelerated, surface }: { codecString: string; hardwareAccelerated: boolean;
   surface: CaptureSurface; }): string {
 
-  const codecLabel = hardwareAccelerated ? ("\u26A1 " + codec.toUpperCase()) : codec.toUpperCase();
+  const codecLabel = hardwareAccelerated ? ("\u26A1 " + codecString) : codecString;
   const sizeLabel = formatResolutionLabel(formatResolution(surface.width, surface.height));
 
-  return "FFmpeg [" + codecLabel + "] at " + sizeLabel + " (" + CAPTURE_SURFACE_REASON_LABELS[surface.reason] + ")";
+  return "Capture [" + codecLabel + "] at " + sizeLabel + " (" + CAPTURE_SURFACE_REASON_LABELS[surface.reason] + ")";
 }
 
 /* The collaborators the tab replacement reaches the establishment boundary through, injected as a default parameter in the same shape createPageWithCapture and
- * the health monitor use for theirs. Substituting them is what lets a test drive the real handler - the attempt phase, the pre-swap discard, the swap's own
- * ordering - without a Chrome to establish against.
+ * the health monitor use for theirs. Substituting them is what lets a test drive the real handler - the pre-swap discard of a replacement whose recording ended,
+ * the swap's own ordering - without a Chrome to establish against.
  */
 export interface TabReplacementDeps {
 
@@ -857,10 +856,9 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
 
   const { captureResult, deps, entry, oldCaptureCodec, oldHardwareAccelerated, oldPage } = options;
 
-  // Read the outgoing segmenter's continuity at the last possible instant, then tear its pipeline down. The CaptureSession kills the FFmpeg child first (which
-  // silences that pipeline's stream listeners for good), then destroys the capture stream - which MUST happen before the old page closes, so chrome.tabCapture
-  // releases and a later acquisition does not fail with "Cannot capture a tab with an active stream" - then stops the segmenter. The session is null on the
-  // capture-pending identity a native fallback arrives with, which is why the read is guarded.
+  // Read the outgoing segmenter's continuity at the last possible instant, then tear its pipeline down. The CaptureSession destroys the capture stream first -
+  // which MUST happen before the old page closes, so chrome.tabCapture releases and a later acquisition does not fail with "Cannot capture a tab with an active
+  // stream" - then stops the segmenter. The session is null on the capture-pending identity a native fallback arrives with, which is why the read is guarded.
   const oldSession = (entry.identity.mode === "capture") ? entry.identity.captureSession : null;
   const continuity = oldSession?.segmenter?.getContinuitySnapshot();
 
@@ -928,10 +926,8 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
  * @param streamId - The stream's string ID for logging.
  * @param url - The URL to navigate to.
  * @param profile - The site profile for video handling.
- * @param metadataComment - Optional comment to embed in FFmpeg output metadata.
- * @param onCircuitBreak - The stream's circuit-breaker callback, which the replacement pipeline's FFmpeg error handler reaches only after the swap has committed.
- * @param deps - The injected establishment collaborators; defaults to defaultTabReplacementDeps. Threaded so a test drives the real handler - its phase tracking,
- *               its discard path, and the swap itself - against a substituted establishment rather than a live Chrome.
+ * @param deps - The injected establishment collaborators; defaults to defaultTabReplacementDeps. Threaded so a test drives the real handler - its discard of a
+ *               replacement whose recording ended, and the swap itself - against a substituted establishment rather than a live Chrome.
  * @returns A handler that performs the replacement and resolves to the new page and context, or to null when the stream is gone or the attempt was abandoned
  *          before the swap.
  */
@@ -940,8 +936,6 @@ export function createTabReplacementHandler(
   streamId: string,
   url: string,
   profile: ResolvedSiteProfile,
-  metadataComment: string | undefined,
-  onCircuitBreak: () => void,
   deps: TabReplacementDeps = defaultTabReplacementDeps
 ): () => Promise<Nullable<TabReplacementResult>> {
 
@@ -966,17 +960,6 @@ export function createTabReplacementHandler(
     const oldCaptureCodec = isCaptureIdentity(stream) ? stream.identity.captureCodec : null;
     const oldHardwareAccelerated = isCaptureIdentity(stream) && stream.identity.hardwareAccelerated;
 
-    /* Where this attempt stands, from the perspective of the fresh pipeline's own FFmpeg error callback. One tri-state rather than a pair of flags, so "failed
-     * and committed at once" is not something the code can express. It is held on a small record because the callback and the frame awaiting establishment both
-     * have to see the same value across an await, which a captured local does not give the reader or the compiler.
-     *
-     * The phase is local to a single attempt, moves at most once, and is never reset: the monitor's retry runs this function again and gets a fresh one. While
-     * the attempt is pending, an FFmpeg fault belongs to a pipeline that is not the stream yet, so it must not reach the circuit breaker - the stream it would
-     * terminate is the one still running happily on the old page. Once the swap has committed, the new pipeline IS the stream and a fault reaches the circuit
-     * breaker.
-     */
-    const attempt: { phase: "committed" | "failed" | "pending" } = { phase: "pending" };
-
     // Create the replacement page and acquire its capture, with the existing pipeline still producing throughout.
     let captureResult;
 
@@ -984,24 +967,9 @@ export function createTabReplacementHandler(
 
       captureResult = await deps.createPageWithCapture({
 
-        codec: stream.codec,
-        comment: metadataComment,
-        onFFmpegError: (error) => {
-
-          if(attempt.phase !== "committed") {
-
-            LOG.warn("The replacement capture's FFmpeg failed before it took over: %s. The existing capture continues.", formatError(error));
-            attempt.phase = "failed";
-
-            return;
-          }
-
-          LOG.error("FFmpeg error during tab replacement recovery: %s.", formatError(error));
-          onCircuitBreak();
-        },
+        codecString: stream.codecString,
         profile,
         settings: stream.settings,
-        streamId,
         surface: stream.surface,
         tabReplacement: true,
         url
@@ -1016,14 +984,21 @@ export function createTabReplacementHandler(
     LOG.debug("timing:tab", "New page with capture created. (+%sms)", tabElapsed());
 
     /* Re-check before committing. The awaited establishment above yields the event loop for the length of a tune, so two things can have happened meanwhile: the
-     * stream can have terminated - in which case termination found exactly one pipeline in the registry, the old one, and disposed it - or the fresh pipeline's
-     * own FFmpeg can have failed, which the swap-aware callback recorded. Either way the fresh page and capture are discarded in the teardown order every other
-     * site uses (dispose the session first so chrome.tabCapture releases cleanly, then unregister the managed page, then close it) and the stream is left exactly
-     * as it was. A discarded session's FFmpeg is killed by that dispose, which is what keeps the discard silent.
+     * stream can have terminated - in which case termination found exactly one pipeline in the registry, the old one, and disposed it - or the fresh recording
+     * can have died, which its session reads as ended from the recording's own completion or the stream's error, neither of which waits on anything reading the
+     * stream. Until the swap the fresh capture is not the stream yet, so its death must not reach the circuit breaker - the stream it would terminate is the one
+     * still running on the old page. Either way the fresh page and capture are discarded in the teardown order every other site uses (dispose the session first
+     * so chrome.tabCapture releases cleanly, then unregister the managed page, then close it) and the stream is left exactly as it was. Once the swap has
+     * committed, the fresh capture IS the stream, and its death reaches the stream through its segmenter like any capture's.
      */
     const entry = getStream(numericStreamId);
 
-    if(!entry || (attempt.phase === "failed")) {
+    if(!entry || captureResult.captureSession.ended) {
+
+      if(entry) {
+
+        LOG.warn("The replacement capture ended before it took over. The existing capture continues.");
+      }
 
       captureResult.captureSession.dispose();
       deps.unregisterManagedPage(captureResult.page);
@@ -1041,10 +1016,7 @@ export function createTabReplacementHandler(
       return null;
     }
 
-    // The swap, and the commit that follows it in the same synchronous frame. Nothing separates the two, so the error callback can never observe a stream whose
-    // registry entry has moved on while the attempt still reads as pending.
     spliceReplacementCapture({ captureResult, deps, entry, oldCaptureCodec, oldHardwareAccelerated, oldPage: entry.page });
-    attempt.phase = "committed";
 
     LOG.info("Tab replacement complete. New capture started with segment continuity.");
 
@@ -1274,7 +1246,7 @@ export function registerPendingStream(options: RegisterPendingStreamOptions): St
   // Register the pending entry, which decides the stream's surface and codec, then choose the preroll variant from them. The registration and the stamp below run
   // in one synchronous frame, so no request can read the entry between them.
   const entry = createPendingEntry({ channel, channelName, clientAddress, hls, numericStreamId, preTuned: false, streamIdStr, url: channel.url });
-  const variant = choosePrerollVariant(prerollKeyFor(entry.surface, entry.codec));
+  const variant = choosePrerollVariant(prerollKeyFor({ codec: entry.codec, settings: entry.settings, surface: entry.surface }));
 
   if(variant) {
 
@@ -1361,12 +1333,19 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
    * reaches the streams registered after it and never this one. An ad-hoc stream has no channel to have learned a size for, so it captures at the preset.
    */
   const surface = resolveChannelCaptureSurface({ channelKey: channel ? channelName : null, settings });
+  const codec = getEffectiveCaptureCodec(settings.captureCodecs);
+
+  // The codec string names the codec's profile and the level the stream's surface, frame rate and bitrate derive, computed once here so every capture the stream
+  // establishes, its tab replacements included, encodes at the one string its status shows.
+  const codecString = getCaptureCodecString(codec, { bitrate: settings.videoBitsPerSecond, frameRate: settings.frameRate, height: surface.height,
+    width: surface.width });
 
   const entry: StreamRegistryEntry = {
 
     channelName: channel?.name ?? null,
     clientAddress: options.clientAddress ?? null,
-    codec: getEffectiveCaptureCodec(settings.captureCodecs),
+    codec,
+    codecString,
     hls,
     id: numericStreamId,
     identity: makePendingCaptureIdentity(),
@@ -1561,7 +1540,7 @@ async function startNativeProxy(options: NativeProxyOptions): Promise<Nullable<N
   }
 
   // Dispose the capture pipeline - native streaming replaces it entirely. No segmenter has been attached yet (native is attempted before createCaptureSegmenter), so
-  // disposal kills the FFmpeg child and destroys the capture stream.
+  // disposal destroys the capture stream, which sends the recording's stop.
   setup.captureSession.dispose();
 
   // Consume the persisted capture-mode resume data for this channel. Resume data seeds an fMP4 segmenter's starting sequence and init segment for capture continuity
@@ -1783,7 +1762,7 @@ interface CompleteStreamSetupOptions extends InitializeStreamOptions {
 }
 
 /**
- * Completes the async portion of stream initialization. Creates the browser page, emulates the capture surface, acquires the capture and its FFmpeg remux, then
+ * Completes the async portion of stream initialization. Creates the browser page, emulates the capture surface, acquires the capture and its session, then
  * navigates to the URL and initializes playback, creates the segmenter, and fills in the pending registry entry. If the pending entry was terminated during setup
  * (e.g., idle timeout) before this function reaches it, it releases the now-orphaned setup resources via setup.cleanup() and returns null. On a thrown error, it
  * does not clean up the pending entry itself - callers reach handleSetupFailure(), which terminates the pending entry via terminateStream().
@@ -1798,7 +1777,7 @@ interface CompleteStreamSetupOptions extends InitializeStreamOptions {
 async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise<Nullable<number>> {
 
   const { channel, channelName, channelSelector, clickSelector, clickToPlay, mpegTsClient, profileOverride, url } = options;
-  const { codec, id: numericStreamId, settings, streamIdStr, surface } = options.entry;
+  const { codec, codecString, id: numericStreamId, settings, streamIdStr, surface } = options.entry;
 
   /* Build the probe-cache identity once, here, and hand it onward as a value. This is the only frame that holds both halves of it on every entry path: the true
    * per-stream key (channelName is the route key for a predefined tune, the binding hash for an ad-hoc /play, the channel id for a pretune) and the binding
@@ -1821,8 +1800,8 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
    * breaker's verdict belongs to the stream whose monitor reached it.
    *
    * The registry-presence guard is what makes a repeated or late invocation silent. terminateStream's own guard covers only a termination already underway - its
-   * tracking entry is removed when that termination completes - so a second call from an independent site (an FFmpeg error handler firing after the monitor
-   * already terminated the stream) would otherwise log a second termination summary and re-emit the stream-removed event for a stream long gone.
+   * tracking entry is removed when that termination completes - so a late call (a monitor recovery step settling after the stream was already terminated
+   * elsewhere) would otherwise log a second termination summary and re-emit the stream-removed event for a stream long gone.
    */
   const onCircuitBreak = (): void => {
 
@@ -1834,9 +1813,9 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
   };
 
   // Factory to create the tab replacement handler. Called by setupStream after resolving the profile, allowing the handler to be created with access to all context.
-  const tabReplacementFactory: TabReplacementHandlerFactory = (_, streamId, profile, metadataComment) => {
+  const tabReplacementFactory: TabReplacementHandlerFactory = (_, streamId, profile) => {
 
-    return createTabReplacementHandler(numericStreamId, streamId, url, profile, metadataComment, onCircuitBreak);
+    return createTabReplacementHandler(numericStreamId, streamId, url, profile);
   };
 
   /* A channel stream's auth domain, resolved once here for the stream's whole life: the success mark below and every delivered size the stream's monitor records
@@ -1867,7 +1846,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       channelSelector: channel ? undefined : channelSelector,
       clickSelector: channel ? undefined : clickSelector,
       clickToPlay: channel ? undefined : clickToPlay,
-      codec,
+      codecString,
       numericStreamId,
       onDeliveredSize,
       onTabReplacementFactory: tabReplacementFactory,
@@ -1944,7 +1923,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
 
       const captureHwAccel = isCaptureHardwareAccelerated(codec);
       const pipelineLabel = (streamingMode === "native") ? ("native HLS" + nativeQuality) :
-        formatCapturePipelineLabel({ codec, hardwareAccelerated: captureHwAccel, surface });
+        formatCapturePipelineLabel({ codecString, hardwareAccelerated: captureHwAccel, surface });
       const displayName = channel?.name ?? url;
 
       const tuneTime = ((now - options.entry.startTime) / 1000).toFixed(1);
@@ -1967,7 +1946,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       // Record the codec and hardware acceleration this stream settled on, then emit the stream added event for the dashboard. The registry write is capture-only:
       // a native upgrade already wrote its manifest-derived codec into the native identity, and hardware acceleration is a capture fact the status projection
       // answers false for on a native stream. The two DTO values below are computed for both modes because the wire shape stays flat.
-      const streamCodec = (streamingMode === "native") ? nativeCodec : codec.toUpperCase();
+      const streamCodec = (streamingMode === "native") ? nativeCodec : codecString;
       const hwAccelerated = (streamingMode !== "native") && captureHwAccel;
       const currentEntry = getStream(numericStreamId);
 

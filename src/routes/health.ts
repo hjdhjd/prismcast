@@ -146,7 +146,6 @@ export function setupHealthEndpoint(app: Express, deps: HealthDeps = defaultHeal
         connected: browserConnected,
         pageCount: pageCount
       },
-      captureMode: CONFIG.streaming.captureMode,
       chrome: deps.getChromeVersion(),
       clients: {
 

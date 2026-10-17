@@ -1,8 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * ffmpeg.ts: FFmpeg process management for PrismCast. The path-resolution algorithm is a pure function over an FFmpegContext; the spawn-args builders are pure
- * functions over their own explicit parameters (audioBitrate/options, or none). The default I/O wiring for the FFmpegContext lives in ffmpeg.context.ts. Tests
- * construct context literals inline to exercise the resolution algorithm against synthetic filesystem scenarios without spawning real probe processes.
+ * ffmpeg.ts: FFmpeg process management for PrismCast: the binary's resolution, the MPEG-TS remuxer's spawn, and the classification of an FFmpeg exit. A capture
+ * reaches the segmenter without FFmpeg, so the remuxer that turns the segmenter's fMP4 into MPEG-TS is the one FFmpeg child a stream runs, and it runs through
+ * the shared spawn helper and the exit classifier here. The path-resolution algorithm is a pure function over an FFmpegContext, and the remuxer's args builder is
+ * a pure function with no inputs. The default I/O wiring for the FFmpegContext lives in ffmpeg.context.ts. Tests construct context literals inline to exercise
+ * the resolution algorithm against synthetic filesystem scenarios without spawning real probe processes.
  */
 import type { Readable, Writable } from "node:stream";
 import type { ChildProcess } from "node:child_process";
@@ -74,7 +76,7 @@ async function probeSystemFFmpeg(ctx: FFmpegContext): Promise<string | undefined
   return undefined;
 }
 
-// Common input-side flags shared by every FFmpeg spawner. They silence the banner and per-frame stats, restrict logging to warnings and errors, tolerate corrupt
+// The input-side flags the spawned FFmpeg reads with. They silence the banner and per-frame stats, restrict logging to warnings and errors, tolerate corrupt
 // input frames rather than aborting on read errors, and cap input probing at 16KB so the encoder begins emitting output as soon as the first segment lands.
 const FFMPEG_INPUT_FLAGS: readonly string[] = [
   "-hide_banner",
@@ -255,7 +257,7 @@ export type FfmpegExitOutcome = { outcome: "error"; message: string } | { outcom
  * only produces its own message when the code was null.
  * @param code - The process exit code, or null if the process was terminated by a signal.
  * @param signal - The signal that terminated the process, or null if it exited via a normal code.
- * @param label - Descriptive label for the error message (e.g., "FFmpeg", "MPEG-TS remuxer").
+ * @param label - Descriptive label for the error message (e.g., "MPEG-TS remuxer").
  * @returns The classified outcome: normal, or error with a formatted message.
  */
 export function classifyFfmpegExit(code: number | null, signal: NodeJS.Signals | null, label: string): FfmpegExitOutcome {
@@ -286,7 +288,7 @@ export function classifyFfmpegExit(code: number | null, signal: NodeJS.Signals |
  * FFmpeg use cases. Callers provide the binary path, the FFmpeg arguments, and a descriptive label; this helper handles everything else.
  * @param options.args - FFmpeg command-line arguments.
  * @param options.ffmpegBin - The absolute path to the FFmpeg binary (or "ffmpeg" to defer to PATH lookup at spawn time).
- * @param options.label - Descriptive label for log messages and error strings (e.g., "FFmpeg", "MPEG-TS remuxer").
+ * @param options.label - Descriptive label for log messages and error strings (e.g., "MPEG-TS remuxer").
  * @param options.onError - Callback invoked when FFmpeg exits unexpectedly or encounters an error.
  * @param options.streamId - Optional stream identifier for log prefixing.
  * @returns FFmpeg process wrapper with stdin, stdout, a kill function, and the teardown-requested read its stream listeners gate on.
@@ -374,71 +376,8 @@ function spawnFFmpegProcess({ args, ffmpegBin, label, onError, streamId }: {
   };
 }
 
-// Public FFmpeg arg builders. Pure functions whose output is the exact argv array spawnFFmpeg / spawnMpegTsRemuxer pass to spawn(). Extracted so tests can
-// verify the FFmpeg command-line shape without launching real subprocesses; spawnFFmpeg / spawnMpegTsRemuxer are thin spawn() wrappers around these builders
-// plus the shared lifecycle helper.
-
-/**
- * Options for buildSpawnFFmpegArgs. Keeping the platform as an injected option (defaulting to process.platform) lets tests verify both the macOS and non-macOS
- * branches independently rather than re-asserting whatever branch the host happens to take.
- */
-export interface SpawnFFmpegOptions {
-
-  // Optional comment metadata (channel name or domain) to embed in the output's metadata. Omitted -> no -metadata flag emitted.
-  readonly comment?: string;
-
-  // The platform to build the args for. Defaults to process.platform. Tests pass an explicit value to exercise both branches of the AAC encoder selection.
-  readonly platform?: NodeJS.Platform;
-}
-
-/**
- * Builds the argv for an FFmpeg invocation that remuxes Matroska to fMP4. Pure: depends only on the supplied audioBitrate and options. The platform-conditional
- * choice between Apple's AudioToolbox AAC encoder and FFmpeg's software encoder is parameterized via options.platform (defaulting to process.platform), so tests
- * can verify both branches without depending on the host.
- *
- * Chrome's MediaRecorder outputs a Matroska container with video (H264 or HEVC depending on hardware capabilities) and Opus audio. HLS clients need fMP4 with
- * AAC audio. The args copy video unchanged (no quality loss, minimal CPU), transcode audio from Opus to AAC, and rewrite the container as fragmented MP4 with
- * streaming-friendly flags suitable for incremental segmentation.
- *
- * @param audioBitrate - Audio bitrate in bits per second (e.g., 256000 for 256 kbps).
- * @param options - Optional comment metadata and platform override.
- * @returns The FFmpeg argv array (excluding the binary itself).
- */
-export function buildSpawnFFmpegArgs(audioBitrate: number, options: SpawnFFmpegOptions = {}): string[] {
-
-  const platform = options.platform ?? process.platform;
-  const comment = options.comment;
-
-  // Use Apple's AudioToolbox AAC encoder on macOS for better quality and performance. Fall back to FFmpeg's builtin AAC encoder on other platforms.
-  const aacEncoder = platform === "darwin" ? "aac_at" : "aac";
-
-  const ffmpegArgs = [
-    ...FFMPEG_INPUT_FLAGS,
-    // Read Matroska from stdin.
-    "-i", "pipe:0",
-    // Pass video through unchanged (codec copy) and transcode audio to AAC at the requested bitrate. macOS uses Apple's hardware AAC encoder; other platforms fall
-    // back to FFmpeg's software encoder.
-    "-c:v", "copy",
-    "-c:a", aacEncoder,
-    "-b:a", String(audioBitrate),
-    // Emit fragmented MP4 with a moov-less header so HLS segmenters can consume the stream incrementally. skip_sidx and skip_trailer keep init-segment overhead low.
-    "-f", "mp4",
-    "-movflags", "frag_keyframe+empty_moov+default_base_moof+skip_sidx+skip_trailer",
-    // Flush each packet immediately to minimize the latency between MediaRecorder output and downstream segmentation.
-    "-flush_packets", "1"
-  ];
-
-  // Add metadata comment if provided. This embeds "PrismCast - <channel>" in the output for identification.
-  if(comment) {
-
-    ffmpegArgs.push("-metadata", "comment=PrismCast - " + comment);
-  }
-
-  // Write output to stdout. This must come last so any preceding flags (including optional metadata) take effect on the output stream.
-  ffmpegArgs.push("pipe:1");
-
-  return ffmpegArgs;
-}
+// Public FFmpeg arg builder. A pure function whose output is the exact argv array spawnMpegTsRemuxer passes to spawn(), extracted so tests can verify the FFmpeg
+// command-line shape without launching a real subprocess; spawnMpegTsRemuxer is a thin spawn() wrapper around it plus the shared lifecycle helper.
 
 /**
  * Builds the argv for an FFmpeg invocation that remuxes fMP4 input to MPEG-TS output with codec copy (no transcoding). Pure: takes no inputs and depends on no
@@ -464,29 +403,6 @@ export function buildMpegTsRemuxerArgs(): string[] {
 }
 
 // Public FFmpeg Spawners.
-
-/**
- * Spawns an FFmpeg process configured to remux Matroska to fMP4. The process reads from stdin and writes to stdout, allowing integration into a Node.js stream
- * pipeline. Callers provide the resolved FFmpeg binary path; resolution is the caller's responsibility (typically via resolveFFmpegPath() at startup or stream
- * setup) so this function stays a thin spawn() wrapper.
- * @param ffmpegBin - The absolute path to the FFmpeg binary (typically the result of resolveFFmpegPath()).
- * @param audioBitrate - Audio bitrate in bits per second (e.g., 256000 for 256 kbps).
- * @param onError - Callback invoked when FFmpeg exits unexpectedly or encounters an error.
- * @param streamId - Stream identifier for logging.
- * @param comment - Optional comment metadata (channel name or domain) to embed in the output.
- * @returns FFmpeg process wrapper with stdin, stdout, and kill function.
- */
-export function spawnFFmpeg(ffmpegBin: string, audioBitrate: number, onError: (error: Error) => void, streamId?: string, comment?: string): FFmpegProcess {
-
-  return spawnFFmpegProcess({
-
-    args: buildSpawnFFmpegArgs(audioBitrate, { comment }),
-    ffmpegBin,
-    label: "FFmpeg",
-    onError,
-    streamId
-  });
-}
 
 /**
  * Spawns an FFmpeg process configured to remux fMP4 input to MPEG-TS output with codec copy. The process reads a continuous fMP4 stream (init segment followed by

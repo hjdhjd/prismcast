@@ -11,29 +11,28 @@ import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllSt
   unregisterStream, updateLastAccess } from "./registry.ts";
 import { beforeEach, describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
+import type { CaptureStream } from "../browser/index.ts";
 import { EventEmitter } from "node:events";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
-import type { Readable } from "node:stream";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
-import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 
 // The bits-per-second the native quality-refresh rows hand the registry and then read back off the entry's identity.
 const REFRESHED_BANDWIDTH = 6000000;
 
 /* entryWithSegmenter builds a registry entry whose capture session exposes the given (partial) segmenter, so the getLastSegment* getters can be exercised through
- * the production read path (the registry's own segmenter reader). The capture stream is an event emitter carrying its destroy members, because the session
- * listens once for that stream's end. A no-op pipe is supplied because attachSegmenter pipes the segmenter to the session's capture output; the test doubles
- * only implement the one getter under assertion.
+ * the production read path (the registry's own segmenter reader). The capture stream is an event emitter carrying its destroy members and a recording completion and
+ * start skew that never settle, because the session listens for the stream's error and reads both promises. A no-op pipe is supplied because attachSegmenter pipes the
+ * segmenter to the session's capture output; the test doubles only implement the one getter under assertion.
  */
 function entryWithSegmenter(segmenter: Record<string, unknown>): StreamRegistryEntry {
 
-  const session = createCaptureSession({ ffmpegProcess: makeFakeFFmpeg(),
-    rawCaptureStream: Object.assign(new EventEmitter(), { destroy: (): void => { /* inert */ }, destroyed: false }) as unknown as Readable });
+  const session = createCaptureSession({ rawCaptureStream: Object.assign(new EventEmitter(), { destroy: (): void => { /* inert */ }, destroyed: false,
+    startSkewMs: Promise.withResolvers<number>().promise, stopped: Promise.withResolvers<undefined>().promise }) as unknown as CaptureStream });
 
   session.attachSegmenter({ pipe: (): void => { /* inert */ }, ...segmenter } as unknown as FMP4SegmenterResult);
 

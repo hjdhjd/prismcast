@@ -414,7 +414,9 @@ describe("the next-stream read-site census", () => {
     /* Each role is found by its shape rather than by a count of calls: the registering function as the one function holding a call that resolves to
      * registerStream, the boot's call as an argument of generatePreroll, the learned-size ask's call inside ensureLearnedPrerollVariants, and the handler's call
      * inside the function createPrerollSettingsHandler returns. A refactor of any of them moves the row's subject with it, and a call that plays no role - a
-     * second copy of the running configuration in a stream module, say - fails the row.
+     * second copy of the running configuration in a stream module, say - fails the row. The boot role is played at two sites by design: the browser's ready
+     * observer asks on every launch, so a relaunch onto a changed codec re-encodes the startup pictures, and the startup's awaited ask gates the HTTP listen on
+     * the preset's variants being ready; a third boot-role call would fail the row as any other extra call does.
      */
     const registering = new Set<ts.Node | undefined>();
     const calls: { call: BuilderCall; site: string }[] = [];
@@ -439,8 +441,8 @@ describe("the next-stream read-site census", () => {
 
     assert.equal(registering.size, 1, "Exactly one production function registers a stream's entry.");
     assert.deepEqual(roles.filter(({ role }) => role === null).map(({ site }) => site), [], "Every production call to the builder plays one of its roles.");
-    assert.deepEqual(roles.map(({ role }) => role).toSorted(), [ "boot", "handler", "learn", "registration" ],
-      "Each role is played by one call, at: " + roles.map(({ role, site }) => String(role) + " " + site).join(", ") + ".");
+    assert.deepEqual(roles.map(({ role }) => role).toSorted(), [ "boot", "boot", "handler", "learn", "registration" ],
+      "Each role is played by one call, the boot's by its two, at: " + roles.map(({ role, site }) => String(role) + " " + site).join(", ") + ".");
   });
 
   test("the collector resolves every read form and builder call in the fixture, and nothing else", () => {

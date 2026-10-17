@@ -8,13 +8,14 @@ import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailable
   reaffirmCaptureSurface, registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
 import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSelectionProfile } from "../types/index.ts";
 import { CaptureAbandonedError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
-import type { CaptureCodec, Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
-import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController,
-  resolveFFmpegPath, retryOperation, runWithStreamContext, spawnFFmpeg, startTimer, timeoutSignal, toError, waitWithTimeout } from "../utils/index.ts";
+import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController, retryOperation, runWithStreamContext,
+  startTimer, timeoutSignal, waitWithTimeout } from "../utils/index.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
+import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
+import { getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
 import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
 import { getServiceDisplayName, resolveChannelAuthDomain } from "../config/services.ts";
@@ -29,14 +30,12 @@ import type { StreamSettings } from "../config/streamSettings.ts";
 import { createCaptureSession } from "./captureSession.ts";
 import { getBuiltinProfile } from "../config/sites.ts";
 import { getCachedEncryption } from "../native/probe.ts";
-import { getCaptureMimeType } from "./codec.ts";
 import { getDomainAuthState } from "../config/health.ts";
 import { getUserProfiles } from "../config/userProfiles.ts";
 import { isCaptureInfrastructureError } from "./recovery.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
 import { mutateChannels } from "../config/userChannels.ts";
 import { openSharedWindowTab } from "../browser/tabSelection.ts";
-import { pipeline } from "node:stream/promises";
 import { startOverlayHandling } from "../browser/consent.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -57,7 +56,7 @@ import { systemClock } from "homebridge-plugin-utils";
  *
  * createPageWithCapture() handles:
  * - Browser page creation with CSP bypass
- * - Media stream initialization (a Matroska capture that FFmpeg remuxes to fMP4)
+ * - Media stream initialization (the capture extension's encoded samples, muxed to fMP4)
  * - Navigation with retry
  * - Video element detection and playback setup
  *
@@ -82,7 +81,7 @@ const CAPTURE_WEDGE_MARGIN_MS = 5000;
 const captureLock = createCaptureLock({ clock: systemClock, wedgeFloorMs: CAPTURE_WEDGE_FLOOR_MS, wedgeMarginMs: CAPTURE_WEDGE_MARGIN_MS });
 
 // The bound on how long the capture extension may take to confirm a recording stopped, after a raw capture stream is destroyed and before the owning page is
-// closed. Destroying the stream sends the stop request; the extension answers by closing its socket once the recorder has stopped, its tracks have stopped, and
+// closed. Destroying the stream sends the stop request; the extension answers by closing its socket once its encoders have closed, its tracks have stopped, and
 // its pending sends have drained, and that answer is what CaptureStream.stopped carries. The stop has to land while the browser is still connected, or Chrome's
 // tabCapture state lingers and the next acquisition draws "Cannot capture a tab with an active stream". The ceiling bounds the case where the answer can never
 // arrive - a browser that is already gone - so a page close is never held hostage to it.
@@ -118,7 +117,7 @@ export const CAPTURE_PROBE_TIMEOUT_MESSAGE = "Capture probe timed out.";
  * Retires a raw capture stream: destroys it so the stop request goes out while the browser is still connected, then waits for the extension to confirm the
  * recording stopped before the caller closes the page. This is the destroy-and-confirm core shared by the mid-life probe's success teardown and every path that
  * must retire a capture stream produced after its caller had already abandoned the turn. It is the async sibling of captureSession.ts's disposer, which tears the
- * composed FFmpeg pipeline down synchronously: this helper awaits the confirmation because a page close follows it directly, and unlike the composed disposer it
+ * composed capture pipeline down synchronously: this helper awaits the confirmation because a page close follows it directly, and unlike the composed disposer it
  * is used on abandoned paths where the page may already be closed, so the stop side is then best-effort.
  *
  * It never throws. A confirmation that does not arrive inside the ceiling is warned about and then stepped past, because holding a page open for a browser that
@@ -178,6 +177,15 @@ export const MAX_PAGE_CLOSED_RETRIES = 3;
 // mid-life re-verification, so both tiers exercise the capture path with the same bound.
 const CAPTURE_PROBE_TIMEOUT_MS = 5000;
 
+// The capture probe's own encoding: a fixed frame rate and constant bitrates, because a probe encodes a layout surface for a few seconds and no stream's
+// settings apply to it.
+const PROBE_AUDIO_BITS_PER_SECOND = 128000;
+const PROBE_FRAME_RATE = 30;
+const PROBE_VIDEO_BITS_PER_SECOND = 3000000;
+
+// Microseconds in a second, the unit a capture's keyframe interval is carried in.
+const MICROSECONDS_PER_SECOND = 1000000;
+
 // Types.
 
 /**
@@ -187,8 +195,7 @@ const CAPTURE_PROBE_TIMEOUT_MS = 5000;
 export type TabReplacementHandlerFactory = (
   numericStreamId: number,
   streamId: string,
-  profile: ResolvedSiteProfile,
-  metadataComment: string | undefined
+  profile: ResolvedSiteProfile
 ) => () => Promise<Nullable<TabReplacementResult>>;
 
 /**
@@ -212,8 +219,8 @@ export interface StreamSetupOptions {
   // Whether to click an element to start playback. Only used for ad-hoc streams. For predefined channels, this comes from the profile definition.
   clickToPlay?: boolean;
 
-  // The stream's capture codec, as its pending registry entry carries it.
-  codec: CaptureCodec;
+  // The stream's capture codec string, as its pending registry entry carries it.
+  codecString: string;
 
   // The pending registry entry's numeric id, so the abort controller, health monitor, and other internal state reference the stream the registry holds.
   numericStreamId: number;
@@ -258,8 +265,8 @@ export interface StreamSetupOptions {
  */
 export interface StreamSetupResult {
 
-  // The capture-pipeline composite owning the raw capture stream and the FFmpeg child that remuxes it. The caller attaches the fMP4 segmenter via
-  // captureSession.attachSegmenter() once it is created, installs the session on the registry entry, and owns its disposal thereafter.
+  // The capture-pipeline composite owning the capture stream. The caller attaches the fMP4 segmenter via captureSession.attachSegmenter() once it is created,
+  // installs the session on the registry entry, and owns its disposal thereafter.
   captureSession: CaptureSession;
 
   // The channel display name if streaming a named channel.
@@ -358,15 +365,9 @@ export function withSignInGuidance(userMessage: string, channelKey: Nullable<str
  */
 export interface CreatePageWithCaptureOptions {
 
-  // The stream's capture codec, the decision its registry entry carries. The capture's MIME type is this codec's, so every capture a stream establishes, its tab
-  // replacements included, encodes in the codec the stream started with.
-  codec: CaptureCodec;
-
-  // Comment to embed in FFmpeg output metadata (channel name or domain).
-  comment?: string;
-
-  // Callback invoked on an error in the FFmpeg pipeline: the FFmpeg process, its stdout, or the capture stream's pipe into its stdin.
-  onFFmpegError?: (error: Error) => void;
+  // The stream's capture codec string, the one its registry entry carries, so every capture a stream establishes, its tab replacements included, encodes in the
+  // codec, profile and level the stream started with.
+  codecString: string;
 
   // Forwarded to initializePlayback() and ultimately selectChannel(). Persists a category-selector resolution (e.g., Fox "FOXD2C" -> "WFLD") to the user's channel
   // store so subsequent tunes start with the concrete selector. Construction belongs to the streaming setup or recovery layer where the channel key and service tag
@@ -376,7 +377,7 @@ export interface CreatePageWithCaptureOptions {
   // The resolved site profile for video handling.
   profile: ResolvedSiteProfile;
 
-  // The stream's settings. The capture's bitrates, its frame-rate bounds, and the FFmpeg audio rate read them, so every capture a stream establishes, its tab
+  // The stream's settings. The capture's bitrates, its frame-rate bounds, and its keyframe interval read them, so every capture a stream establishes, its tab
   // replacements included, runs at the values the stream started with.
   settings: StreamSettings;
 
@@ -388,9 +389,6 @@ export interface CreatePageWithCaptureOptions {
   // When true, skips CDP manifest interception. Set for a channel locked to screen capture (forceCapture) and when the probe cache already has a "drm" result
   // for this channel, avoiding a CDP observer that can produce nothing a DRM stream could use.
   skipManifestInterception?: boolean;
-
-  // The stream ID string for logging (e.g., "cnn-5jecl6").
-  streamId: string;
 
   // The stream's capture surface, the one its registry entry carries. The page is emulated at it and the encoder constraints are held to it, so every capture a
   // stream establishes, its tab replacements included, renders at the surface the stream started with.
@@ -417,8 +415,8 @@ export interface CreatePageWithCaptureOptions {
  */
 export interface CreatePageWithCaptureResult {
 
-  // The capture-pipeline composite owning the raw capture recording and the FFmpeg child that remuxes it. The caller attaches the fMP4 segmenter via
-  // captureSession.attachSegmenter() and owns its disposal thereafter.
+  // The capture-pipeline composite owning the capture recording. The caller attaches the fMP4 segmenter via captureSession.attachSegmenter() and owns its
+  // disposal thereafter.
   captureSession: CaptureSession;
 
   // The video context (page or frame containing the video element).
@@ -555,8 +553,7 @@ function disposePage(page: Page): void {
  * has to observe it landing there. So are the surface re-affirmation steps - the activation heal installed before acquisition and the re-issue that closes the
  * establishment - which reach the page through the same boundary rather than being called on it directly, so a test's hand-built page double stays as small as the
  * pipeline it drives. So is the page creation itself, which is a queued turn on the tab-selection executor rather than a bare browser call, so a test observes
- * that the capture page is asked for through that primitive rather than opened wherever Chrome would put it. So is the FFmpeg binary's resolution, which probes
- * the host's FFmpeg candidates by running them, so a test replaces it beside the spawn rather than probing the host. The managed-page registration
+ * that the capture page is asked for through that primitive rather than opened wherever Chrome would put it. The managed-page registration
  * (registerManagedPage, unregisterManagedPage) stays a direct import because it mutates an in-process page set and needs no substitution; the remaining direct
  * calls are reached through the page double itself or are not exercised on the paths the tests drive. This is the collaborator-injection form of the library's
  * Clock port.
@@ -574,27 +571,18 @@ export interface CreatePageWithCaptureDeps {
   readonly installActivationHeal: typeof installActivationHeal;
   readonly openSharedWindowTab: typeof openSharedWindowTab;
   readonly reaffirmCaptureSurface: typeof reaffirmCaptureSurface;
-
-  // The FFmpeg binary's resolution probes the host's FFmpeg candidates and runs each it tries with -version, so it is injected beside the spawn for a test to
-  // replace as it replaces the spawn.
-  readonly resolveFFmpegPath: typeof resolveFFmpegPath;
-
-  // The FFmpeg spawn, injected for the same reason the capture acquisition is: the error wiring this function attaches to the child's streams decides when a fault
-  // reaches the caller, and proving both directions of that decision needs a child whose teardown state and stream events a test can drive.
-  readonly spawnFFmpeg: typeof spawnFFmpeg;
   readonly startOverlayHandling: typeof startOverlayHandling;
   readonly syncWindowVisibility: typeof syncWindowVisibility;
 }
 
 const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCaptureStream, awaitCaptureVerdict: noteClassifiedCaptureFailure,
-  emulateCaptureSurface, getCurrentBrowser, installActivationHeal, openSharedWindowTab, reaffirmCaptureSurface, resolveFFmpegPath, spawnFFmpeg,
-  startOverlayHandling, syncWindowVisibility };
+  emulateCaptureSurface, getCurrentBrowser, installActivationHeal, openSharedWindowTab, reaffirmCaptureSurface, startOverlayHandling, syncWindowVisibility };
 
 /**
  * Creates a browser page with media capture and navigates to the URL. This is the reusable core function used by both initial stream setup and tab replacement
  * recovery. It handles:
  * - Creating a new browser page with CSP bypass
- * - Initializing media capture (a Matroska capture that FFmpeg remuxes to fMP4)
+ * - Initializing media capture (the capture extension's encoded samples, muxed to fMP4)
  * - Navigating to the URL with retry
  * - Setting up video playback via navigateToPage() + initializePlayback()
  * - Re-entering itself once, on a fresh page through a freshly acquired browser, when Chrome refuses the capture start and the mid-life probe's verdict says a
@@ -610,7 +598,7 @@ const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCap
  * @param options - Options for page and capture creation.
  * @param deps - The injected browser-boundary collaborators (see CreatePageWithCaptureDeps); defaults to defaultCreatePageWithCaptureDeps, so a test can drive this
  * function without a live Chrome.
- * @returns The page, context, and capture session (which owns the raw capture stream and its FFmpeg child).
+ * @returns The page, context, and capture session (which owns the capture stream).
  * @throws DirectUrlEstablishmentError when a resolved direct watch URL failed on evidence against it (the hint is already evicted); the browser supervisor's own
  *   refusal errors from the browser accessor unchanged; a plain Error when Chrome crashed during capture initialization more times than the retry cap allows;
  *   otherwise the page-creation, capture-initialization, or navigation failure as it was raised.
@@ -619,7 +607,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<CreatePageWithCaptureResult> {
 
   const captureElapsed = startTimer();
-  const { codec, comment, onFFmpegError, profile, settings, streamId, surface, url } = options;
+  const { codecString, profile, settings, surface, url } = options;
 
   // Acquire every resource on a DisposableStack so that any throw - in capture initialization, navigation, or playback setup - disposes them structurally as the
   // function unwinds, in last-acquired-first order (capture session before page, so the capture stream is destroyed and the recording's stop goes out while the
@@ -655,29 +643,21 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   // whichever way this tab becomes the selected one, the capture's composition moves back to the emulated surface about a second later.
   await deps.installActivationHeal(page);
 
-  // The capture's Matroska MIME type carries the stream's codec, the decision its registry entry took once, when it registered, so a replacement capture encodes in
-  // the codec the stream started with.
-  const captureMimeType = getCaptureMimeType(codec);
-
-  // Resolve the FFmpeg binary path up front, before the raw capture stream is acquired below. resolveFFmpegPath is a memoized resolver that can sticky-reject; if its
-  // await sat between acquiring the raw capture stream and wrapping it in a CaptureSession, a rejection would strand the stream undestroyed (the recording's stop never
-  // goes out, leaving chrome.tabCapture active). Resolving it here keeps any rejection on a path with no capture resource yet acquired, so the CaptureSession remains
-  // the single owner from the instant the stream exists. Falls back to "ffmpeg" so spawn() defers to PATH lookup.
-  const ffmpegBin = (await deps.resolveFFmpegPath()) ?? "ffmpeg";
-
-  // The capture-pipeline composite, assigned once the raw capture stream and its FFmpeg child exist and registered on the DisposableStack the moment it is built.
+  // The capture-pipeline composite, assigned once the capture stream exists and registered on the DisposableStack the moment it is built.
   let captureSession: CaptureSession;
 
   // Initialize media stream capture. The whole capture-init phase runs inside one try so a browser crash detected at turn grant drives the closed-page recursion,
   // while every other failure unwinds through the DisposableStack.
   try {
 
+    // The keyframe interval is the stream's segment duration in media time, so each segment the segmenter cuts holds one group of pictures.
     const streamOptions: CaptureStreamOptions = {
 
-      audio: true,
       audioBitsPerSecond: settings.audioBitsPerSecond,
-      mimeType: captureMimeType,
-      video: true,
+      codec: codecString,
+      frameRate: settings.frameRate,
+      keyFrameIntervalUs: keyFrameIntervalSecondsFor(settings.segmentDuration) * MICROSECONDS_PER_SECOND,
+      shedBoundFrames: shedBoundFramesFor(settings.frameRate),
       videoBitsPerSecond: settings.videoBitsPerSecond,
 
       /* The dimension bounds hold the track to exactly the surface emulateCaptureSurface declared on this page, the one the stream carries, so the encoder is
@@ -685,8 +665,8 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
        *
        * Both frame-rate bounds hold the stream's frame rate, so the track is held to exactly the rate the stream started with, on its first capture and on every
        * tab replacement alike. The configuration load keeps that rate inside the range the setting's metadata declares, 60 being the live-TV ceiling and 30 the
-       * floor below which motion judders. The readiness probe's options live in probeCaptureOptions, which holds both frame-rate bounds at a fixed 30 because
-       * the probe's acquisition fails or succeeds at the tabCapture API level before encoding matters, so a representative-but-minimal constraint set suffices there.
+       * floor below which motion judders. The readiness probe's options live in probeCaptureOptions, which holds both frame-rate bounds at a fixed 30 and takes
+       * constant bitrates of its own, because a probe encodes a layout surface for a few seconds and no stream's settings apply to it.
        */
       videoConstraints: {
 
@@ -745,75 +725,8 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
       turnWaitMs: CONFIG.streaming.navigationTimeout
     });
 
-    // Spawn FFmpeg to remux the Matroska capture to fMP4: it copies the captured video and transcodes the Opus audio to AAC. The binary path was resolved up front
-    // (above) so no throwable await sits between acquiring the raw capture stream and wrapping it in the CaptureSession that owns it. The spawn and pipeline wiring
-    // below are synchronous, so the stream is owned the instant it exists.
-    const ffmpeg = deps.spawnFFmpeg(ffmpegBin, settings.audioBitsPerSecond, (error) => {
-
-      LOG.error("FFmpeg process error: %s.", formatError(error));
-
-      if(onFFmpegError) {
-
-        onFFmpegError(error);
-      }
-    }, streamId, comment);
-
-    /* A disposed pipeline must never fire its error callback. The listeners below sit on the process's own streams rather than inside the spawn wrapper, so
-     * they are the places a post-kill teardown event can still reach a caller, and each gates on the same teardown flag the wrapper's own handlers use.
-     *
-     * The gate is what keeps a tab replacement's discard silent. A replacement disposes the outgoing pipeline in the same synchronous frame it installs the
-     * incoming one, so a stray event from the killed FFmpeg lands a tick later - against a registry that already holds a healthy new pipeline - and this
-     * closure's callback would break the circuit on the very stream the replacement just saved. String filters cannot cover that: they name the errors
-     * teardown is known to produce, and the point here is every error a killed pipeline produces.
-     */
-    const isTornDown = (): boolean => ffmpeg.isShuttingDown();
-
-    // Handle pipe errors on stdout. Stdin errors are handled by pipeline() below.
-    ffmpeg.stdout.on("error", (error) => {
-
-      const errorMessage = formatError(error);
-
-      if(errorMessage.includes("EPIPE") || isTornDown()) {
-
-        LOG.debug("streaming:ffmpeg", "FFmpeg stdout pipe closed: %s.", errorMessage);
-      } else {
-
-        LOG.error("FFmpeg stdout pipe error: %s.", errorMessage);
-        ffmpeg.kill();
-
-        if(onFFmpegError) {
-
-          onFFmpegError(error);
-        }
-      }
-    });
-
-    // Pipe the Matroska capture stream to FFmpeg's stdin using pipeline() for proper cleanup. When FFmpeg is killed during tab replacement, pipeline() automatically
-    // destroys the source stream, preventing "write after end" errors that would occur with .pipe().
-    pipeline(stream, ffmpeg.stdin).catch((error: unknown) => {
-
-      const errorMessage = formatError(error);
-
-      // EPIPE, "write after end", and "Premature close" errors are expected during cleanup when FFmpeg is killed or the capture stream is destroyed, and a
-      // pipeline whose FFmpeg is being torn down produces whatever it produces.
-      if(errorMessage.includes("EPIPE") || errorMessage.includes("write after end") || errorMessage.includes("Premature close") || isTornDown()) {
-
-        return;
-      }
-
-      // Unexpected pipeline errors require cleanup.
-      LOG.error("Capture pipeline error: %s.", errorMessage);
-      ffmpeg.kill();
-
-      if(onFFmpegError) {
-
-        onFFmpegError(toError(error));
-      }
-    });
-
-    // Wrap the raw capture stream and its FFmpeg child as one self-disposing pipeline unit, and register it for structural teardown. The session feeds the segmenter
-    // from FFmpeg's fMP4 stdout; the caller attaches the segmenter once it is created.
-    captureSession = createCaptureSession({ ffmpegProcess: ffmpeg, rawCaptureStream: stream });
+    // Wrap the capture stream as one self-disposing pipeline unit, and register it for structural teardown. The caller attaches the segmenter once it is created.
+    captureSession = createCaptureSession({ rawCaptureStream: stream });
     resources.use(captureSession);
   } catch(error) {
 
@@ -1253,7 +1166,7 @@ export async function adjudicateChannelSelection(handle: ManifestInterceptorHand
 export async function setupStream(options: StreamSetupOptions, onCircuitBreak: () => void,
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<StreamSetupResult> {
 
-  const { channel, channelName, channelSelector, clickSelector, clickToPlay, codec, numericStreamId, onDeliveredSize, onTabReplacementFactory, probeIdentity,
+  const { channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, numericStreamId, onDeliveredSize, onTabReplacementFactory, probeIdentity,
     profileOverride, settings, staticCapture, streamId, surface, url } = options;
 
   // The stream's start instant is its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
@@ -1345,14 +1258,14 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
       profile = { ...profile, clickToPlay: true, ...(clickSelector ? { clickSelector } : {}) };
     }
 
-    // Compute the metadata comment for FFmpeg. Prefer the friendly channel name, fall back to the channel key, or extract the domain from the URL.
-    const metadataComment = channel?.name ?? channelName ?? extractDomain(url);
+    // The stream's name for log lines: the friendly channel name, then the channel key, then the URL's domain.
+    const streamLabel = channel?.name ?? channelName ?? extractDomain(url);
 
     // Compute the friendly service display name once for use in both the monitor and the setup result.
     const serviceName = getServiceDisplayName(url);
 
     // Create the tab replacement handler if a factory was provided. This is done after profile resolution so the handler has access to the final profile.
-    const onTabReplacement = onTabReplacementFactory ? onTabReplacementFactory(numericStreamId, streamId, profile, metadataComment) : undefined;
+    const onTabReplacement = onTabReplacementFactory ? onTabReplacementFactory(numericStreamId, streamId, profile) : undefined;
 
     // Validate URL.
     const validation = validateStreamUrl(url);
@@ -1374,7 +1287,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
     // already received a preroll playlist. reserveStreamSlot is the single source of truth for the capacity decision; setupStream's sole caller (completeStreamSetup)
     // always reserves before reaching here.
 
-    // Create page and start capture using the shared function. This handles browser page creation, capture initialization, FFmpeg spawning, and navigation with retry.
+    // Create page and start capture using the shared function. This handles browser page creation, capture initialization, and navigation with retry.
     let captureResult: CreatePageWithCaptureResult;
 
     try {
@@ -1396,14 +1309,11 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
 
       const attemptOptions: CreatePageWithCaptureOptions = {
 
-        codec,
-        comment: metadataComment,
-        onFFmpegError: onCircuitBreak,
+        codecString,
         persistResolution,
         profile,
         settings,
         skipManifestInterception: skipInterception,
-        streamId,
         surface,
         url
       };
@@ -1430,7 +1340,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
             throw error;
           }
 
-          LOG.warn("The direct watch URL for %s did not establish playback. Retrying once through the provider's guide.", metadataComment);
+          LOG.warn("The direct watch URL for %s did not establish playback. Retrying once through the provider's guide.", streamLabel);
 
           return await createPageWithCapture({ ...attemptOptions, skipDirectUrl: true }, deps);
         }
@@ -1459,7 +1369,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
           "using it. Please retry shortly.", { cause: error });
       }
 
-      // createPageWithCapture disposes everything it acquired on failure (the capture session with its FFmpeg child, the interceptor, and the page), so nothing is
+      // createPageWithCapture disposes everything it acquired on failure (the capture session, the interceptor, and the page), so nothing is
       // left here to clean up.
       const errorMessage = formatError(error);
       const lowerMessage = errorMessage.toLowerCase();
@@ -1539,8 +1449,8 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
 
     // Cleanup function. Releases all resources associated with the stream. Safe to call more than once. completeStreamSetup uses it as the fallback teardown
     // when the pending entry is terminated before the capture session is installed on it; once installed, terminateStream disposes the same session (safe to
-    // call disposal more than once). Disposes the capture session (kill -> destroy -> stop) before closing the page so the recording's stop goes out while the browser is
-    // connected.
+    // call disposal more than once). Disposes the capture session (destroy -> stop) before closing the page so the recording's stop goes out while the browser
+    // is connected.
     let cleanupCompleted = false;
 
     const cleanup = async (): Promise<void> => {
@@ -1787,10 +1697,11 @@ export async function verifyCaptureSystem(browser: Browser, clock: Clock = syste
 type CaptureProbeMode = { boundMs: number; kind: "gate" } | { boundMs: number; kind: "midlife"; signal: AbortSignal };
 
 /**
- * Returns the options the capture probe acquires with. The probe acquires at the baseline codec's MIME type, whatever the codec allowlist says. The stale state
- * error occurs at the tabCapture API level, so an acquisition fails or succeeds before encoding matters, and the probe is no stream with a codec decision of its
- * own. The constraints are held to the dimensions the probe page's layout declaration returned, so the probe holds its track to the surface the page actually
- * carries rather than to a second read of the preset.
+ * Returns the options the capture probe acquires with. The probe encodes at the baseline codec's string, whatever the codec allowlist says, because the probe is
+ * no stream with a codec decision of its own, and its start resolves only once the encoder has produced a keyframe, so a probe that passes has proved encoding
+ * rather than acceptance. It runs at a fixed 30 frames a second, a keyframe a second and constant bitrates of its own, because it encodes a layout surface for a
+ * few seconds and no stream's settings apply to it. The constraints are held to the dimensions the probe page's layout declaration returned, so the probe holds
+ * its track to the surface the page actually carries rather than to a second read of the preset.
  *
  * Exported for unit-test coverage of the options, which attemptCaptureProbe() acquires with only behind a real browser.
  * @param surface - The surface the probe page's layout declaration returned.
@@ -1800,17 +1711,21 @@ export function probeCaptureOptions(surface: PixelSize): CaptureStreamOptions {
 
   return {
 
-    audio: true,
-    mimeType: getCaptureMimeType(CAPTURE_BASELINE_CODEC),
-    video: true,
+    audioBitsPerSecond: PROBE_AUDIO_BITS_PER_SECOND,
+    codec: getCaptureCodecString(CAPTURE_BASELINE_CODEC, { bitrate: PROBE_VIDEO_BITS_PER_SECOND, frameRate: PROBE_FRAME_RATE, height: surface.height,
+      width: surface.width }),
+    frameRate: PROBE_FRAME_RATE,
+    keyFrameIntervalUs: MICROSECONDS_PER_SECOND,
+    shedBoundFrames: shedBoundFramesFor(PROBE_FRAME_RATE),
+    videoBitsPerSecond: PROBE_VIDEO_BITS_PER_SECOND,
     videoConstraints: {
 
       mandatory: {
 
-        maxFrameRate: 30,
+        maxFrameRate: PROBE_FRAME_RATE,
         maxHeight: surface.height,
         maxWidth: surface.width,
-        minFrameRate: 30,
+        minFrameRate: PROBE_FRAME_RATE,
         minHeight: surface.height,
         minWidth: surface.width
       }

@@ -197,18 +197,19 @@ export interface StreamInfo {
  */
 export interface CaptureStreamIdentity {
 
-  // Video codec label for this stream (e.g., "H264", "HEVC"), determined by the GPU's capabilities and the user's allowlist. Null until setup completes.
+  // The codec string this stream captures in (e.g., "avc1.64002A", "hvc1.1.6.L123.B0"), the entry's codecString: its codec decided by the GPU's capabilities
+  // and the user's allowlist, its profile and level by the capture. Null until setup completes.
   readonly captureCodec: Nullable<string>;
 
-  /* The capture-pipeline composite: the raw capture recording, the optional Matroska-to-fMP4 FFmpeg child, and the fMP4 segmenter, owned as one
-   * self-disposing unit with the correct kill-then-destroy-then-stop teardown order. The attached segmenter (read via captureSession.segmenter) is itself null
+  /* The capture-pipeline composite: the capture recording, whose fragmented MP4 the capture module muxes, and the fMP4 segmenter, owned as one
+   * self-disposing unit with the destroy-then-stop teardown order. The attached segmenter (read via captureSession.segmenter) is itself null
    * until createCaptureSegmenter wires it.
    *
    * Null IS the pending state - an entry registered before its async setup produced a pipeline.
    */
   readonly captureSession: Nullable<CaptureSession>;
 
-  // Whether this stream is using hardware-accelerated video encoding on the local GPU. True when Chrome's MediaRecorder is using hardware encoding.
+  // Whether this stream is using hardware-accelerated video encoding on the local GPU. True when the GPU encodes the stream's codec in hardware.
   readonly hardwareAccelerated: boolean;
 
   // The member that marks this identity as capture mode.
@@ -274,6 +275,10 @@ export interface StreamRegistryEntry {
   // The capture codec the stream encodes in, decided once from the stream's settings when this entry was created, beside them. Every capture the stream
   // establishes, its preroll variant and its status read this one decision, so a save or a GPU change mid-stream cannot split them.
   readonly codec: CaptureCodec;
+
+  // The WebCodecs codec string the stream's captures encode in, the profile its codec states and the level its surface, frame rate and bitrate derive, computed
+  // once beside the codec when this entry was created. Every capture the stream establishes reads it, and the status display and the stream's log line show it.
+  readonly codecString: string;
 
   // HLS segment storage including init segment, media segments, and playlist.
   hls: HLSState;

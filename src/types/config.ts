@@ -285,16 +285,6 @@ export interface ServerConfig {
 }
 
 /**
- * The capture mode setting. Every stream captures through FFmpeg, so the setting names the capture mode in effect and no capture path branches on it.
- * - "ffmpeg": The capture mode every stream uses, which captures Matroska (the stream's capture codec plus Opus) and uses FFmpeg to transcode audio to AAC.
- * - "native": Names Chrome's direct fMP4 (H264+AAC) recording, which no capture path implements and which every configuration corrects to "ffmpeg".
- *
- * Chrome's native fMP4 MediaRecorder produces corrupt output after 20-30 minutes of recording, so every configuration the server builds corrects "native" to
- * "ffmpeg", the warning is logged at startup and by a save whose write lands, and every write of the configuration file stores the corrected value.
- */
-export type CaptureMode = "ffmpeg" | "native";
-
-/**
  * Media streaming configuration controlling video capture quality, timeouts, and concurrency limits.
  */
 export interface StreamingConfig {
@@ -310,12 +300,6 @@ export interface StreamingConfig {
   // Codecs allowed for browser capture. H.264 is always available as the universal baseline. HEVC provides better compression at the same bitrate when GPU hardware
   // encoding is available. The system selects the highest-priority allowed codec that the GPU supports.
   captureCodecs: string[];
-
-  // The capture mode in effect. "ffmpeg", the capture mode every stream uses, captures Matroska (the stream's capture codec plus Opus) and uses FFmpeg to
-  // transcode audio to AAC. "native" names Chrome's direct fMP4 (H264+AAC) recording, which no capture path implements. Every configuration built corrects
-  // any other value to "ffmpeg", and the warning is logged at startup and by a save whose write lands, because Chrome's native fMP4 MediaRecorder corrupts output
-  // after 20-30 minutes of recording.
-  captureMode: CaptureMode;
 
   // Target frame rate for video capture. Higher frame rates produce smoother video but require more CPU and bandwidth. 60fps is ideal for sports content; 30fps
   // is sufficient for most television content. The browser may deliver fewer frames if the source content has a lower frame rate.
@@ -337,9 +321,9 @@ export interface StreamingConfig {
   // preset, as does every channel when captureAtPreset is on. Bitrate and frame rate can be customized separately.
   qualityPreset: string;
 
-  // Video bitrate in bits per second for browser capture. This controls the quality of the stream PrismCast's capture extension records. For HLS output, FFmpeg copies
-  // the video stream directly without re-encoding, preserving this quality. 8Mbps is suitable for 720p content; 15-20Mbps is recommended for 1080p. The actual
-  // bitrate may vary based on content complexity.
+  // Video bitrate in bits per second for browser capture, the rate the capture extension's video encoder runs at. HLS output serves the encoded stream as it is,
+  // without re-encoding, preserving this quality. 8Mbps is suitable for 720p content; 15-20Mbps is recommended for 1080p. The actual bitrate may vary based on
+  // content complexity.
   videoBitsPerSecond: number;
 
   // Timeout in milliseconds for waiting for a video element to become ready. After navigating to a page, we wait for a video element with sufficient readyState.

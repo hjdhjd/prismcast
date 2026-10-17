@@ -20,6 +20,7 @@ import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.
 import type { Nullable } from "../types/index.ts";
 import { declareKeysOf } from "../testing.helpers.ts";
 import { generateStreamId } from "./setup.ts";
+import { getCaptureCodecString } from "./codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 
@@ -38,6 +39,7 @@ export const STREAM_REGISTRY_ENTRY_KEYS = declareKeysOf<StreamRegistryEntry>()([
   "channelName",
   "clientAddress",
   "codec",
+  "codecString",
   "hls",
   "id",
   "identity",
@@ -87,10 +89,10 @@ export function makeNativeIdentity(overrides: Partial<NativeStreamIdentity> = {}
 }
 
 /**
- * Constructs a StreamRegistryEntry with sensible defaults for tests. Defaults are deliberately neutral - empty/null/zero for every nullable field, a fresh
- * HLSState, a fresh id from getNextStreamId, a stable test URL, the pending capture identity a real stream is born with, the snapshot of the default
- * settings, the default preset's surface with reason preset, and the baseline codec. A test that wants native mode overrides the identity whole, exactly as
- * production does. Tests override the subset of fields their scenario cares about via the overrides parameter.
+ * Constructs a StreamRegistryEntry with sensible defaults for tests. Defaults are deliberately neutral - empty/null/zero for every nullable field, a fresh HLSState, a
+ * fresh id from getNextStreamId, a stable test URL, the pending capture identity a real stream is born with, the snapshot of the default settings, the default preset's
+ * surface with reason preset, and the baseline codec with the codec string those settings and that surface derive. A test that wants native mode overrides the identity
+ * whole, exactly as production does. Tests override the subset of fields their scenario cares about via the overrides parameter.
  *
  * The id default comes from getNextStreamId() so registry-keyed assertions stay deterministic relative to the order of registry usage in a test file: every
  * call returns a unique id. Tests that need a specific id should set it explicitly via overrides.id.
@@ -108,12 +110,15 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
   const channelName = overrides.channelName ?? null;
   const url = overrides.url ?? "https://example.test/stream";
   const streamIdStr = overrides.streamIdStr ?? generateStreamId(channelName ?? undefined, url);
+  const settings = makeStreamSettings();
+  const viewport = getPresetViewport(DEFAULTS);
 
   return {
 
     channelName,
     clientAddress: null,
     codec: CAPTURE_BASELINE_CODEC,
+    codecString: getCaptureCodecString(CAPTURE_BASELINE_CODEC, { bitrate: settings.videoBitsPerSecond, frameRate: settings.frameRate, ...viewport }),
     hls: createHLSState(),
     id,
     identity: makePendingCaptureIdentity(),
@@ -124,10 +129,10 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
     preTuned: false,
     probeIdentity: null,
     profile: null,
-    settings: makeStreamSettings(),
+    settings,
     startTime: Date.now(),
     streamIdStr,
-    surface: { ...getPresetViewport(DEFAULTS), reason: "preset" },
+    surface: { ...viewport, reason: "preset" },
     url,
     ...overrides
   };

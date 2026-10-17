@@ -2,21 +2,24 @@
  *
  * recording.ts: One recording of one tab, from the host's side: started through the extension's worker, delivered on its own socket, and ended by a stop.
  *
- * A recording has an index of its own, a stream its chunks land in, and a route on the launch's server registered BEFORE the worker is asked to start, so the
- * socket the offscreen document opens is never one nobody was listening for. The start resolves only once both halves are in hand - the worker's answer and the
- * recording's socket - because the two travel on different channels and either can arrive first, and a started recording has to hold its socket: its stop
- * waits on that socket's close, which is the document's signal that the recorder stopped, the tracks stopped and every chunk was sent.
+ * A recording has an index of its own, a muxer its sample frames are fed to, and a route on the launch's server registered BEFORE the worker is asked to start,
+ * so the socket the offscreen document opens is never one nobody was listening for. The start resolves only once both halves are in hand - the worker's answer
+ * and the recording's socket - because the two travel on different channels and either can arrive first, and a started recording has to hold its socket: its
+ * stop waits on that socket's close, which is the document's signal that the encoders stopped, the tracks stopped and every frame was sent.
  *
- * The chunks arrive as they are sent, one binary message per recorder chunk, written in order into a stream sized for a keyframe's burst. Nothing pushes back on
- * the socket, which is the recorder's own pace and the one the capture pipeline downstream was tuned against.
+ * The frames arrive as they are sent, one binary message per sample frame, written in order into the muxer, whose readable side is the stream an owner reads:
+ * the init once, then one fragment per group of pictures. Nothing pushes back on the socket, which is the encoders' own pace. The module logs nothing, having
+ * no logger and no stream to name, but it holds one silent error listener on the muxer from its creation: a muxer refusal during the start rejects the start,
+ * which unwinds it like any other failed start, and one after the start is reported by the owner's own listener while this one keeps the event from ever going
+ * unhandled.
  */
 import type { CaptureWorker, RecordingSettings } from "./protocol.ts";
 import type { RawData, WebSocket } from "ws";
 import type { Browser } from "puppeteer-core";
 import type { CaptureExtension } from "./launch/launcher.ts";
 import type { CaptureServer } from "./launch/server.ts";
-import { PassThrough } from "node:stream";
 import type { Readable } from "node:stream";
+import { createSampleMuxer } from "./mux/muxer.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
 
 /* The worker publishes these names on its global scope, and they exist only there. Declaring them at module scope keeps them spellable in the one file whose
@@ -25,19 +28,24 @@ import { waitWithSignal } from "homebridge-plugin-utils";
 declare const startCapture: CaptureWorker["startCapture"];
 declare const stopCapture: CaptureWorker["stopCapture"];
 
-// The recording stream's buffer ceiling. Chrome delivers bursty multi-megabyte chunks on keyframes, so the buffer is sized to absorb a burst without the socket's
-// writes backing up into the recorder.
+// The recording stream's buffer ceiling. The muxer hands its reader a whole group of pictures at a time, multi-megabyte at the higher bitrates, so the buffer is
+// sized to hold a fragment or more before a reader that has not attached yet is behind.
 export const CAPTURE_STREAM_HIGH_WATER_MARK = 8 * 1024 * 1024;
 
 /**
- * A live recording: the readable stream of its chunks, plus the two members that let an owner end it and know when the ending is complete.
+ * A live recording: the readable stream of its fragmented MP4, plus the members that let an owner end it, know when the ending is complete, and read the startup
+ * skew the document measured.
  */
 export interface CaptureStream extends Readable {
+
+  // Settles with the startup skew the offscreen document measured on its own clock, the audio track's first data less the video track's first frame in
+  // milliseconds. A recording that ends before the document sent it leaves the promise unsettled.
+  readonly startSkewMs: Promise<number>;
 
   // Asks the extension to stop the recording. Safe to call more than once - the request goes out once and every call resolves to the same stopped promise below.
   stop(): Promise<void>;
 
-  // Resolves once the recording has finished: the document closed its socket after the recorder stopped, its tracks stopped and its sends drained. It never
+  // Resolves once the recording has finished: the document closed its socket after the encoders stopped, its tracks stopped and its sends drained. It never
   // rejects, so a caller bounds it rather than catching it.
   readonly stopped: Promise<void>;
 }
@@ -63,34 +71,45 @@ let nextIndex = 0;
  * Starts a recording of a tab and answers it once its socket is in hand.
  * @param options - The browser, extension, server, settings and signal the recording starts with.
  * @returns The started recording.
- * @throws Chrome's own refusal, unchanged, or the signal's reason when it aborts first. Nothing of a start that failed outlives the call.
+ * @throws Chrome's own refusal, unchanged, the muxer's refusal of a frame that arrived during the start, or the signal's reason when it aborts first. Nothing of a
+ * start that failed outlives the call.
  */
 export async function startTabCapture(options: StartTabCaptureOptions): Promise<CaptureStream> {
 
   const { browser, extension, server, settings, signal } = options;
   const index = nextIndex++;
-  const stream = new PassThrough({ highWaterMark: CAPTURE_STREAM_HIGH_WATER_MARK });
+  const { maxHeight: height, maxWidth: width } = settings.videoConstraints.mandatory;
+  const muxer = createSampleMuxer({ audioBitsPerSecond: settings.audioBitsPerSecond, codec: settings.codec, height, highWaterMark: CAPTURE_STREAM_HIGH_WATER_MARK,
+    width });
   const arrived = Promise.withResolvers<WebSocket>();
+  const refused = Promise.withResolvers<never>();
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
   const stopped = Promise.withResolvers<void>();
+
+  /* The muxer's silent listener, held for the stream's life. The document sends its first frames before the worker's answer reaches the host, so a refusal can
+   * land while the start is still waiting, and the start's race below turns it into the start's rejection. Once the start has resolved the race is gone, the
+   * refusal's promise is observed here and settles nothing, and the owner's own listener is the one that reports it.
+   */
+  void refused.promise.catch(() => { /* Observed so a refusal after the start is never an unhandled rejection. */ });
+  muxer.on("error", (error: Error) => { refused.reject(error); });
 
   const withdraw = server.routeRecording(index, (connected: WebSocket): void => {
 
     connected.on("message", (data: RawData) => {
 
-      if(!stream.destroyed && !stream.writableEnded) {
+      if(!muxer.destroyed && !muxer.writableEnded) {
 
-        stream.write(data);
+        muxer.write(data);
       }
     });
 
-    // The document closes its socket only after the recorder stopped and its sends drained, so this close is the completion an owner waits on before it closes
-    // the tab out from under the recording.
+    // The document closes its socket only after the encoders stopped and its sends drained, so this close is the completion an owner waits on before it closes
+    // the tab out from under the recording. Ending the muxer's writable side writes the fragments it still holds.
     connected.on("close", () => {
 
-      if(!stream.destroyed && !stream.writableEnded) {
+      if(!muxer.destroyed && !muxer.writableEnded) {
 
-        stream.end();
+        muxer.end();
       }
 
       stopped.resolve();
@@ -101,7 +120,8 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
 
   try {
 
-    const started = Promise.all([ extension.evaluate((recording: RecordingSettings) => startCapture(recording), { ...settings, index }), arrived.promise ]);
+    const started = Promise.race([ Promise.all([ extension.evaluate((recording: RecordingSettings) => startCapture(recording), { ...settings, index }),
+      arrived.promise ]), refused.promise ]);
 
     await (signal ? waitWithSignal(started, signal) : started);
   } catch(error) {
@@ -111,7 +131,7 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
      */
     withdraw();
     void arrived.promise.then((connected: WebSocket) => { connected.close(); });
-    stream.destroy();
+    muxer.destroy();
 
     throw error;
   }
@@ -151,5 +171,5 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
     return stopped.promise;
   };
 
-  return Object.assign(stream, { stop, stopped: stopped.promise });
+  return Object.assign(muxer, { stop, stopped: stopped.promise });
 }

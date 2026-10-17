@@ -739,14 +739,14 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
     }
   }
 
-  // Check FFmpeg availability on every boot, because FFmpeg capture is always in effect: the configuration corrects any other capture mode as it is built. This
-  // must be after file logger initialization so the log message is captured.
+  // Check FFmpeg availability on every boot, because the startup picture is encoded with FFmpeg and every MPEG-TS stream is remuxed through it. This must be
+  // after file logger initialization so the log message is captured.
   const ffmpegPath = await resolveFFmpegPath();
 
   if(!ffmpegPath) {
 
-    LOG.error("FFmpeg is not available. FFmpeg capture mode requires FFmpeg to be installed and in the system PATH.");
-    LOG.error("Install FFmpeg and start PrismCast again.");
+    LOG.error("FFmpeg is not available. PrismCast needs FFmpeg to encode the startup picture and to serve MPEG-TS streams.");
+    LOG.error("Install FFmpeg in the system PATH and start PrismCast again.");
 
     process.exit(1);
   }

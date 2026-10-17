@@ -23,7 +23,7 @@
  *      seeds two synthetic streams with multi-type client summaries and asserts the aggregated counts AND the alphabetic byType ordering the production
  *      contract emits via toSorted().
  *
- *   4. Response shape. The shape tests (Content-Type, top-level keys, memory/uptime/version/timestamp/streams/clients/ffmpegAvailable/captureMode) are
+ *   4. Response shape. The shape tests (Content-Type, top-level keys, memory/uptime/version/timestamp/streams/clients/ffmpegAvailable) are
  *      preserved verbatim from the prior fixture. Their assertions still hold against the mocked dependencies because mockState defaults reproduce the
  *      "browser disconnected, no streams" environment those tests previously assumed.
  */
@@ -66,7 +66,6 @@ interface MockState {
 interface HealthBody {
 
   browser: { captureImpaired: boolean; connected: boolean; pageCount: number };
-  captureMode: string;
   chrome: Nullable<string>;
   clients: { byType: { count: number; type: string }[]; total: number };
   ffmpegAvailable: boolean;
@@ -252,7 +251,7 @@ describe("setupHealthEndpoint - GET /health response shape", () => {
     const keys = Object.keys(body).sort();
 
     // Locks the surface area of the response. Adding a key here should be a deliberate change accompanied by a documentation update.
-    const expectedRequired = [ "browser", "captureMode", "chrome", "clients", "ffmpegAvailable", "memory", "status", "streams", "timestamp", "uptime", "version" ];
+    const expectedRequired = [ "browser", "chrome", "clients", "ffmpegAvailable", "memory", "status", "streams", "timestamp", "uptime", "version" ];
 
     for(const required of expectedRequired) {
 
@@ -330,15 +329,6 @@ describe("setupHealthEndpoint - GET /health response shape", () => {
     const body = await res.json() as HealthBody;
 
     assert.equal(typeof body.ffmpegAvailable, "boolean");
-  });
-
-  test("captureMode is one of the documented values from CONFIG", async () => {
-
-    const res = await fetch(urlFor("/health"));
-    const body = await res.json() as HealthBody;
-
-    assert.equal(typeof body.captureMode, "string");
-    assert.ok(body.captureMode.length > 0);
   });
 });
 

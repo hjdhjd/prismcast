@@ -61,8 +61,8 @@ export interface PlaylistOptions {
   // #EXT-X-MEDIA-SEQUENCE starting value for this playlist window.
   mediaSequence: number;
 
-  // Floor value for #EXT-X-TARGETDURATION computation. The builder takes the maximum of this value and the maximum entry duration, then applies Math.ceil to produce
-  // the integer required by RFC 8216. When omitted, the builder computes purely from entry durations. The capture path passes its stream's segment duration as the
+  // Floor value for #EXT-X-TARGETDURATION computation. The builder takes the maximum of this value, rounded up, and each entry's duration rounded to the nearest
+  // integer, the integer RFC 8216 requires. When omitted, the builder computes purely from entry durations. The capture path passes its stream's segment duration as the
   // floor to avoid under-declaring when all segments are short.
   targetDuration?: number;
 
@@ -85,21 +85,21 @@ export interface PlaylistOptions {
  */
 export function buildPlaylist(options: PlaylistOptions, entries: PlaylistSegmentEntry[]): string {
 
-  // Compute TARGETDURATION as the maximum of the provided floor value and the maximum entry duration, rounded up to the nearest integer per RFC 8216 Section 4.3.3.1.
-  let maxDuration = options.targetDuration ?? 0;
+  /* Compute TARGETDURATION as the larger of the floor and each entry's EXTINF rounded to the nearest integer, the bound RFC 8216 Section 4.3.3.1 holds a segment
+   * to. A capture segment holds one group of pictures and runs a frame and an audio sample past the configured duration, so rounding up would declare that
+   * duration plus one. The entry's duration is rounded as the playlist writes it, so the target bounds exactly what a client reads.
+   */
+  let targetDuration = Math.ceil(options.targetDuration ?? 0);
 
   for(const entry of entries) {
 
-    if(entry.duration > maxDuration) {
-
-      maxDuration = entry.duration;
-    }
+    targetDuration = Math.max(targetDuration, Math.round(Number(entry.duration.toFixed(3))));
   }
 
   const lines: string[] = [
     "#EXTM3U",
     "#EXT-X-VERSION:" + String(options.version),
-    "#EXT-X-TARGETDURATION:" + String(Math.ceil(maxDuration)),
+    "#EXT-X-TARGETDURATION:" + String(targetDuration),
     "#EXT-X-MEDIA-SEQUENCE:" + String(options.mediaSequence)
   ];
 

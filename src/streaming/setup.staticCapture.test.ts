@@ -2,30 +2,28 @@
  *
  * setup.staticCapture.test.ts: Unit tests asserting contracts of createPageWithCapture: that it launches a bounded staticCapture overlay poll for static-capture
  * profiles and only for those; that it brings the browser window on screen, emulates the capture surface, and installs the activation heal before it acquires
- * capture, re-affirming that surface once the capture is acquired; and that the capture it acquires runs at the stream's settings, its bitrates and its
- * frame rate on both bounds, whatever the running configuration holds.
+ * capture, re-affirming that surface once the capture is acquired; and that the capture it acquires runs at the stream's settings, its bitrates, its frame
+ * rate on both bounds, its keyframe interval and its shed bound, whatever the running configuration holds.
  * createPageWithCapture composes on the browser boundary through its CreatePageWithCaptureDeps collaborators, so the test drives it with a stub browser (no Chrome
  * launch), a recording acquisition answering with a PassThrough capture stream (no capture extension), a recording overlay poll, a recording window sync, a
  * recording surface emulation, and recording surface re-affirmation steps, while the real pipeline runs everything else. The stub page is shaped so the static
- * branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op here), and createCaptureSession merely wraps the injected PassThrough and the
- * FFmpeg double. The injected FFmpeg resolver and spawn keep the FFmpeg pipeline off the host, and skipManifestInterception avoids the CDP interceptor, leaving
- * the static branch (page.goto then the staticCapture poll) as the only pipeline the call exercises. The remaining browser calls (registerManagedPage,
- * unregisterManagedPage) run real: they mutate an in-process page set, so they are inert against the stub.
+ * branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op here), createCaptureSession merely wraps the injected PassThrough, and
+ * skipManifestInterception avoids the CDP interceptor, leaving the static branch (page.goto then the staticCapture poll) as the only pipeline the call
+ * exercises. The remaining browser calls (registerManagedPage, unregisterManagedPage) run real: they mutate an in-process page set, so they are inert against
+ * the stub.
  */
 import type { Browser, CDPSession, Page } from "puppeteer-core";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/tabCapture.ts";
 import { beforeEach, describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
-import type { FFmpegProcess } from "../utils/index.ts";
 import type { OpenSharedWindowTabContext } from "../browser/tabSelection.ts";
 import { PassThrough } from "node:stream";
 import type { PixelSize } from "../types/index.ts";
 import type { StartOverlayHandlingOptions } from "../browser/consent.ts";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
-import { getCaptureMimeType } from "./codec.ts";
-import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
+import { getCaptureCodecString } from "./codec.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 
@@ -101,7 +99,7 @@ const deps: CreatePageWithCaptureDeps = {
     depsCalls.push("acquireCaptureStream");
     acquiredOptions.push(options);
 
-    return Object.assign(new PassThrough(), { stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
+    return Object.assign(new PassThrough(), { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
   },
 
   // The acquisition these rows record always succeeds, so no verdict is ever asked for; the stub answers with none.
@@ -138,8 +136,6 @@ const deps: CreatePageWithCaptureDeps = {
     depsCalls.push("reaffirmCaptureSurface");
     reaffirmPages.push(page);
   },
-  resolveFFmpegPath: async (): Promise<string> => "ffmpeg",
-  spawnFFmpeg: (): FFmpegProcess => makeFakeFFmpeg(),
   startOverlayHandling: async (_page: Page, _profile: unknown, options: StartOverlayHandlingOptions): Promise<void> => { overlayCalls.push(options); },
   syncWindowVisibility: async (page?: Page): Promise<void> => {
 
@@ -172,7 +168,7 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
      */
     const profile = makeProfile({ staticCapture: true });
 
-    const result = await createPageWithCapture({ codec: "h264", profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "static-test",
+    const result = await createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), skipManifestInterception: true,
       surface: SURFACE, url: "https://static.example/page" }, deps);
 
     // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
@@ -198,7 +194,7 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
     // all: a failure before it would also leave the static poll unlaunched, and would satisfy the last assertion for the wrong reason.
     const profile = makeProfile({ staticCapture: false });
 
-    await assert.rejects(createPageWithCapture({ codec: "h264", profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "tune-test",
+    await assert.rejects(createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), skipManifestInterception: true,
       surface: SURFACE, url: "https://tune.example/live" }, deps), (error: unknown): boolean => error instanceof Error, "the tune path fails against the stub page");
 
     assert.deepEqual(pageGotos, ["https://tune.example/live"], "the tune path reached its navigation of the requested URL");
@@ -223,7 +219,7 @@ describe("createPageWithCapture - window visibility ordering", () => {
      */
     const profile = makeProfile({ staticCapture: true });
 
-    const result = await createPageWithCapture({ codec: "h264", profile, settings: makeStreamSettings(), skipManifestInterception: true, streamId: "order-test",
+    const result = await createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), skipManifestInterception: true,
       surface: SURFACE, url: "https://static.example/page" }, deps);
 
     // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
@@ -261,8 +257,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codec: "h264", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
-        streamId: "frame-rate-test", surface: SURFACE, url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
+        surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -293,8 +289,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codec: "h264", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
-        streamId: "rates-test", surface: SURFACE, url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
+        surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -314,13 +310,47 @@ describe("createPageWithCapture - the stream's capture settings", () => {
     }
   });
 
+  test("derives the capture's keyframe interval from the stream's segment duration and its shed bound from the stream's frame rate", async () => {
+
+    /* The encoder marks a keyframe once per segment duration of media time and sheds frames past half a second of queue depth, both read from the stream's own
+     * settings. The running configuration holds values apart from the stream's as the negative control, the stream's six seconds are not the readiness probe's
+     * one, and 45 frames a second puts half a second between two whole frames, so an option read elsewhere or a fixed bound differs.
+     */
+    const settings = makeStreamSettings({ frameRate: 45, segmentDuration: 6 });
+    const original = { frameRate: CONFIG.streaming.frameRate, segmentDuration: CONFIG.hls.segmentDuration };
+
+    CONFIG.streaming.frameRate = 60;
+    CONFIG.hls.segmentDuration = 2;
+
+    try {
+
+      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
+        surface: SURFACE, url: "https://static.example/page" }, deps);
+
+      // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
+      result.captureSession.dispose();
+
+      const options = acquiredOptions[0];
+
+      assert.ok(options, "the acquisition received its options");
+      assert.equal(options.keyFrameIntervalUs, 6000000, "the keyframe interval is the stream's segment duration in microseconds");
+      assert.equal(options.shedBoundFrames, 23, "the shed bound is half the stream's frame rate, rounded");
+    } finally {
+
+      CONFIG.streaming.frameRate = original.frameRate;
+      CONFIG.hls.segmentDuration = original.segmentDuration;
+    }
+  });
+
   test("declares the stream's surface, holds the track to it, and acquires at the stream's codec while the running configuration holds others", async () => {
 
     /* The surface and the codec are the stream's own, decided when it registered, so a capture - its first or a tab replacement's - is declared, constrained and
      * encoded at them. The surface is a fitted size no preset has and the running preset is 4K, the codec is hevc while the allowlist holds the baseline alone,
-     * so a declaration, a bound or a MIME type that read the running configuration differs from the stream's.
+     * so a declaration, a bound or a codec string that read the running configuration differs from the stream's.
      */
     const surface: PixelSize = { height: 576, width: 1024 };
+    const settings = makeStreamSettings();
+    const codecString = getCaptureCodecString("hevc", { ...surface, bitrate: settings.videoBitsPerSecond, frameRate: settings.frameRate });
     const original = { codecs: CONFIG.streaming.captureCodecs, preset: CONFIG.streaming.qualityPreset };
 
     CONFIG.streaming.captureCodecs = ["h264"];
@@ -328,8 +358,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codec: "hevc", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(),
-        skipManifestInterception: true, streamId: "surface-test", surface, url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ codecString, profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true, surface,
+        url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -338,7 +368,7 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
       assert.deepEqual(declaredSurfaces, [surface], "the page is declared once, at the stream's surface");
       assert.ok(options, "the acquisition received its options");
-      assert.equal(options.mimeType, getCaptureMimeType("hevc"), "the capture is acquired at the stream's codec");
+      assert.equal(options.codec, codecString, "the capture is acquired at the stream's codec");
       assert.deepEqual([ options.videoConstraints.mandatory.minWidth, options.videoConstraints.mandatory.maxWidth ], [ 1024, 1024 ], "the width is held to the surface");
       assert.deepEqual([ options.videoConstraints.mandatory.minHeight, options.videoConstraints.mandatory.maxHeight ], [ 576, 576 ], "and so is the height");
     } finally {

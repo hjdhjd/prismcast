@@ -25,10 +25,11 @@ import { subscribeToLogs } from "../utils/logEmitter.ts";
 // The capture options every row asks for. The constraint numbers are incidental here - what matters is that they arrive at the start unchanged.
 const OPTIONS: CaptureStreamOptions = {
 
-  audio: true,
   audioBitsPerSecond: 128000,
-  mimeType: "video/x-matroska;codecs=h264,opus",
-  video: true,
+  codec: "avc1.64002A",
+  frameRate: 60,
+  keyFrameIntervalUs: 2000000,
+  shedBoundFrames: 30,
   videoBitsPerSecond: 8000000,
   videoConstraints: {
 
@@ -89,7 +90,7 @@ function makeFakeRecording(fake: FakeCapture): CaptureStream {
     return stopped.promise;
   };
 
-  return Object.assign(new PassThrough(), { stop, stopped: stopped.promise });
+  return Object.assign(new PassThrough(), { startSkewMs: Promise.resolve(0), stop, stopped: stopped.promise });
 }
 
 /**

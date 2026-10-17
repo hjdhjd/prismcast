@@ -316,10 +316,9 @@ describe("validateConfiguration", () => {
  */
 describe("initializeConfiguration - the boot's capture correction", () => {
 
-  const MODE_WARNING = "The configured capture mode '%s' is unavailable because of a Chrome fMP4 MediaRecorder defect, so FFmpeg is in use.";
   const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.";
   const BASELINE_WARNING = "The configured capture codecs (%s) omit the H.264 baseline, so it is restored and %s is in use.";
-  const CAPTURE_WARNINGS = new Set<unknown>([ BASELINE_WARNING, MODE_WARNING, UNRECOGNIZED_WARNING ]);
+  const CAPTURE_WARNINGS = new Set<unknown>([ BASELINE_WARNING, UNRECOGNIZED_WARNING ]);
   const CORRECTION_LINE = "The configuration file is written with its capture values corrected (%s).";
   const CORRECTION_LINES = new Set<unknown>([CORRECTION_LINE]);
   const DEVICE_ID_GENERATED = "An HDHomeRun DeviceID was generated: %s.";
@@ -369,19 +368,6 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     await initializeConfiguration(undefined, store);
   });
 
-  test("a stored native mode boots with FFmpeg capture and one warning, and one write stores no capture mode", async (t) => {
-
-    const warn = t.mock.method(LOG, "warn", () => undefined);
-
-    store.file = { streaming: { captureMode: "native" } };
-    await initializeConfiguration(undefined, store);
-
-    assert.equal(CONFIG.streaming.captureMode, "ffmpeg");
-    assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [[ MODE_WARNING, "native" ]]);
-    assert.equal(store.writes, 1, "the boot wrote the file once");
-    assert.equal(store.file.streaming?.captureMode, undefined, "the held file stores no capture mode");
-  });
-
   test("a stored list with an unrecognized codec boots without it and one warning, and one write stores the list in effect", async (t) => {
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
@@ -415,16 +401,17 @@ describe("initializeConfiguration - the boot's capture correction", () => {
       const info = t.mock.method(LOG, "info", () => undefined);
 
       // The write a startup migration makes before the boot reads the file passes the store's write hook like every other write.
-      store.file = { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureMode: "native" } };
+      store.file = { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureCodecs: [ "h264", "av1" ] } };
       await store.mutateConfigThen(() => {
 
         // A migration's write, which changes nothing the capture correction reads, and whose follow-up resolves at once.
         return async (): Promise<void> => Promise.resolve();
       });
 
-      assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, "mode" ]],
+      assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, "unrecognizedCodecs" ]],
         "precondition: the write before the boot stored the correction and logged it");
-      assert.deepEqual(store.file, { hdhr: { deviceId: SEEDED_DEVICE_ID } }, "precondition: the held file needs no further correction");
+      assert.deepEqual(store.file, { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureCodecs: ["h264"] } },
+        "precondition: the held file needs no further correction");
 
       info.mock.resetCalls();
       store.writes = 0;
@@ -475,42 +462,42 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     assert.equal(store.writes, 0, "a value the environment supplies is never written");
   });
 
-  test("an environment codec list beside a stored native mode leaves one write that stores neither, and the info line names the mode alone", async (t) => {
+  test("an environment codec list beside a stored unrecognized codec leaves one write that stores the stored list in effect, and the info line names the " +
+    "stored correction alone", async (t) => {
 
     t.mock.method(LOG, "warn", () => undefined);
 
     const info = t.mock.method(LOG, "info", () => undefined);
 
     process.env["CAPTURE_CODECS"] = "hevc";
-    store.file = { streaming: { captureMode: "native" } };
+    store.file = { streaming: { captureCodecs: [ "h264", "av1" ] } };
     await initializeConfiguration(undefined, store);
 
-    assert.equal(store.writes, 1, "the stored mode asks for one write");
-    assert.equal(store.file.streaming?.captureMode, undefined, "the held file stores no capture mode");
-    assert.equal(store.file.streaming?.captureCodecs, undefined, "the held file stores no codec list, because the environment's is never written");
-    assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, "mode" ]],
+    assert.equal(store.writes, 1, "the stored list asks for one write");
+    assert.deepEqual(store.file.streaming?.captureCodecs, ["h264"], "the held file stores the stored list in effect, because the environment's is never written");
+    assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, "unrecognizedCodecs" ]],
       "the info line names the stored correction and nothing the environment supplied");
   });
 
   test("a file storing capture values the server can capture with causes no write", async () => {
 
-    store.file = { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureCodecs: ["h264"], captureMode: "ffmpeg" } };
+    store.file = { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureCodecs: ["h264"] } };
     await initializeConfiguration(undefined, store);
 
     assert.equal(store.writes, 0);
-    assert.deepEqual(store.file, { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureCodecs: ["h264"], captureMode: "ffmpeg" } }, "the held file is as stored");
+    assert.deepEqual(store.file, { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureCodecs: ["h264"] } }, "the held file is as stored");
   });
 
-  test("a stored native mode beside a hard error causes no write, because the boot never writes a configuration it will refuse", async (t) => {
+  test("a stored unrecognized codec beside a hard error causes no write, because the boot never writes a configuration it will refuse", async (t) => {
 
     t.mock.method(LOG, "warn", () => undefined);
 
-    store.file = { paths: { logFile: "relative/prismcast.log" }, streaming: { captureMode: "native" } };
+    store.file = { paths: { logFile: "relative/prismcast.log" }, streaming: { captureCodecs: [ "h264", "av1" ] } };
     await initializeConfiguration(undefined, store);
 
     assert.throws(() => { validateConfiguration(); }, /paths\.logFile must be an absolute path/, "precondition: the configuration carries a hard error");
     assert.equal(store.writes, 0, "nothing was written");
-    assert.equal(store.file.streaming?.captureMode, "native", "the stored mode waits for the next write");
+    assert.deepEqual(store.file.streaming?.captureCodecs, [ "h264", "av1" ], "the stored list waits for the next write");
   });
 
   test("a stored DeviceID that fails its checksum boots with a valid id in its place, one write storing it, and the warning once", async (t) => {
@@ -562,35 +549,37 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     assert.deepEqual(callsNaming([ ...warn.mock.calls, ...info.mock.calls ], DEVICE_ID_LINES), [], "no DeviceID line");
   });
 
-  test("a stored native mode beside a stored DeviceID that fails its checksum leaves one write carrying the capture and the DeviceID corrections", async (t) => {
+  test("a stored unrecognized codec beside a stored DeviceID that fails its checksum leaves one write carrying the capture and the DeviceID corrections",
+    async (t) => {
 
-    t.mock.method(LOG, "warn", () => undefined);
-    t.mock.method(LOG, "info", () => undefined);
+      t.mock.method(LOG, "warn", () => undefined);
+      t.mock.method(LOG, "info", () => undefined);
 
-    store.file = { hdhr: { deviceId: "10000000" }, streaming: { captureMode: "native" } };
-    await initializeConfiguration(undefined, store);
+      store.file = { hdhr: { deviceId: "10000000" }, streaming: { captureCodecs: [ "h264", "av1" ] } };
+      await initializeConfiguration(undefined, store);
 
-    assert.equal(store.writes, 1, "one write");
-    assert.equal(store.file.streaming?.captureMode, undefined, "the held file stores no capture mode");
-    assert.ok(validateDeviceId(CONFIG.hdhr.deviceId), "the running DeviceID passes its checksum");
-    assert.equal(store.file.hdhr?.deviceId, CONFIG.hdhr.deviceId, "the held file carries the running DeviceID");
-  });
+      assert.equal(store.writes, 1, "one write");
+      assert.deepEqual(store.file.streaming?.captureCodecs, ["h264"], "the held file stores the list in effect");
+      assert.ok(validateDeviceId(CONFIG.hdhr.deviceId), "the running DeviceID passes its checksum");
+      assert.equal(store.file.hdhr?.deviceId, CONFIG.hdhr.deviceId, "the held file carries the running DeviceID");
+    });
 
-  test("a stored native mode beside a DeviceID that passes its checksum leaves one write, which stores no capture mode and keeps the stored id", async (t) => {
+  test("a stored unrecognized codec beside a DeviceID that passes its checksum leaves one write, which stores the list in effect and keeps the stored id",
+    async (t) => {
 
-    // The emulation is enabled by default, so a file holding no valid id asks for the boot write through its DeviceID correction as well. The stored id here
-    // passes its checksum, so the stored capture mode alone asks for the write.
-    const warn = t.mock.method(LOG, "warn", () => undefined);
-    const info = t.mock.method(LOG, "info", () => undefined);
+      // The emulation is enabled by default, so a file holding no valid id asks for the boot write through its DeviceID correction as well. The stored id here
+      // passes its checksum, so the stored codec list alone asks for the write.
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const info = t.mock.method(LOG, "info", () => undefined);
 
-    store.file = { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureMode: "native" } };
-    await initializeConfiguration(undefined, store);
+      store.file = { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureCodecs: [ "h264", "av1" ] } };
+      await initializeConfiguration(undefined, store);
 
-    assert.deepEqual(callsNaming([ ...warn.mock.calls, ...info.mock.calls ], DEVICE_ID_LINES), [], "precondition: the stored DeviceID needs no correction");
-    assert.equal(store.writes, 1, "the boot wrote the file once");
-    assert.equal(store.file.streaming?.captureMode, undefined, "the held file stores no capture mode");
-    assert.equal(store.file.hdhr?.deviceId, SEEDED_DEVICE_ID, "the held file keeps the stored DeviceID");
-  });
+      assert.deepEqual(callsNaming([ ...warn.mock.calls, ...info.mock.calls ], DEVICE_ID_LINES), [], "precondition: the stored DeviceID needs no correction");
+      assert.equal(store.writes, 1, "the boot wrote the file once");
+      assert.deepEqual(store.file.streaming?.captureCodecs, ["h264"], "the held file stores the list in effect");
+      assert.equal(store.file.hdhr?.deviceId, SEEDED_DEVICE_ID, "the held file keeps the stored DeviceID");
+    });
 
   test("a stored DeviceID that fails its checksum beside a hard error causes no write and runs a valid id", async (t) => {
 
