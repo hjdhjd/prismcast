@@ -32,7 +32,7 @@ import { cleanupIdleStreams, handleHLSSegment } from "../../../src/streaming/hls
 import { deleteResumeData, getResumePosition, loadResumeState, saveResumeState } from "../../../src/streaming/hlsResume.ts";
 import { describe, test } from "node:test";
 import { endLoginMode, setLoginDeps, startLoginMode } from "../../../src/browser/login.ts";
-import { ensurePrerollVariant, generatePreroll, isPrerollReady } from "../../../src/streaming/preroll.ts";
+import { ensurePrerollVariant, generatePreroll, isPrerollReady, prerollVariantId } from "../../../src/streaming/preroll.ts";
 import { getBrowserInstance, syncWindowVisibility } from "../../../src/browser/index.ts";
 import { getStream, registerStream } from "../../../src/streaming/registry.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "../../../src/streaming/preroll.helpers.ts";
@@ -259,8 +259,8 @@ describe("HLS playlist served from registry-backed state", () => {
       "the served playlist's DISCONTINUITY-SEQUENCE must equal the saved discontinuity count");
     assert.ok(firstEntryIndex > 0, "the served playlist lists preroll entries");
     assert.equal(lines[firstEntryIndex - 1], "#EXT-X-DISCONTINUITY", "the first preroll entry opens the resumed stream's new timeline with a discontinuity");
-    assert.equal(lines[firstEntryIndex + 1], baseUrl + "/preroll/h264/1920x1080/segment0.m4s",
-      "and it is the first preroll segment, at the carried variant's codec and surface");
+    assert.equal(lines[firstEntryIndex + 1], baseUrl + "/preroll/" + prerollVariantId(prerollVariant) + "/segment0.m4s",
+      "and it is the first preroll segment, at the carried variant's codec, surface, cadence and level");
   });
 });
 
