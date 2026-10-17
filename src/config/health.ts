@@ -729,23 +729,33 @@ export function getDomainAuthState(domain: string): Nullable<DomainAuthEntry> {
  * DELIVERED_SIZE_HISTORY is dropped, and a flush is armed. Records learned on another domain are replaced rather than appended to, because a channel whose domain
  * moved is a different source. A size that is not a positive whole number of pixels in each dimension records nothing, so the verb accepts only what the next load
  * keeps. Emits no health event and leaves the channel's tune status untouched.
+ *
+ * The verb reports whether the size is news: true when the channel holds no record on this domain or its newest record there differs from the size in width or
+ * height, and false when the newest record is the same size or the size is refused. The comparison reads the newest record rather than the learned size, because
+ * the learned size is the largest of the records and stands still while a channel alternates between a larger size and a smaller one, where the newest record
+ * follows every stream.
  * @param channelKey - The canonical channel key.
  * @param domain - The auth domain the stream was delivered from.
  * @param size - The size the stream delivered.
+ * @returns True when the size is news to the channel's records on this domain, false when it repeats the newest record or is refused.
  */
-export function recordDeliveredSize(channelKey: string, domain: string, size: PixelSize): void {
+export function recordDeliveredSize(channelKey: string, domain: string, size: PixelSize): boolean {
 
   if(!isDeliveredSize(size)) {
 
-    return;
+    return false;
   }
 
   const entry = deliveredSizes.get(channelKey);
   const kept = (entry?.domain === domain) ? entry.sizes : [];
+  const newest = kept.at(-1);
 
   deliveredSizes.set(channelKey, { domain, sizes: [ ...kept, copySize(size) ].slice(-DELIVERED_SIZE_HISTORY) });
 
   flushHealthState();
+
+  // With no record on this domain the chain reads undefined, which no size's width equals, so the first record on a domain is news.
+  return (newest?.width !== size.width) || (newest.height !== size.height);
 }
 
 /**

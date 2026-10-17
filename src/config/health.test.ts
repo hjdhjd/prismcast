@@ -1046,6 +1046,26 @@ describe("delivered-size records", () => {
     assert.deepEqual(await persistedEntry("switch"), { domain: "after.com", sizes: [SIZE_480] });
   });
 
+  test("a record reports whether the size is news against the channel's newest record on the domain, whatever its learned size", async () => {
+
+    /* The second size is smaller than the first, so the learned size stays at the first while the newest record moves to the second, and a report read against
+     * the learned size would answer the repeat of the second as news. The repeat is recorded all the same, because every healthy stream adds to the history. Each
+     * size after it differs from the newest record in one dimension alone, so a report that reads only the width or only the height misses one of them.
+     */
+    const smaller = { height: 576, width: 1024 };
+    const narrower = { height: 576, width: 768 };
+    const shorter = { height: 432, width: 768 };
+
+    assert.equal(recordDeliveredSize("news", "news.com", SIZE_720), true, "the first record on the domain is news");
+    assert.equal(recordDeliveredSize("news", "news.com", smaller), true, "a size other than the newest record's is news");
+    assert.equal(recordDeliveredSize("news", "news.com", smaller), false, "a repeat of the newest record is not");
+    assert.deepEqual(await persistedEntry("news"), { domain: "news.com", sizes: [ SIZE_720, smaller, smaller ] }, "and the repeat is recorded all the same");
+    assert.equal(recordDeliveredSize("news", "news.com", narrower), true, "a size that differs from the newest record in width alone is news");
+    assert.equal(recordDeliveredSize("news", "news.com", shorter), true, "and so is one that differs in height alone");
+    assert.equal(recordDeliveredSize("news", "moved.com", shorter), true, "on another domain the size is news again, whatever the newest record on news.com");
+    assert.equal(recordDeliveredSize("news", "moved.com", { height: 0, width: 1280 }), false, "and a size the store refuses is not news");
+  });
+
   test("a read with no entry answers null, and a read on another domain deletes the entry", async () => {
 
     assert.equal(getLearnedSize("absent", "absent.com"), null, "no entry answers null");

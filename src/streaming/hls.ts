@@ -1080,6 +1080,9 @@ interface DeliveredSizeRecorderOptions {
  * can move the surface the channel's next stream captures at and that stream should find its variant ready. The ask is not awaited, since an encode never
  * holds up the monitor's tick.
  *
+ * A learned size is logged at info only when the store reports it as news, so a channel that delivers one size on every stream notes it once and a repeat goes
+ * to the recovery:resolution debug category. Each line names the size by its standard label where it has one, as the dashboard and the Streaming line do.
+ *
  * Exported so the recording and the ask are unit-tested through an injected ask, as createTabReplacementHandler is through its injected establishment; the
  * production ask is the scheduler's.
  * @param options - The stream's channel, its domain, and the ask.
@@ -1089,15 +1092,19 @@ export function createDeliveredSizeRecorder({ ask, channelName, domain }: Delive
 
   return (event: DeliveredSizeEvent): void => {
 
-    const size = formatResolution(event.size.width, event.size.height);
+    const label = formatResolutionLabel(formatResolution(event.size.width, event.size.height));
 
     switch(event.kind) {
 
       case "learned": {
 
-        recordDeliveredSize(channelName, domain, event.size);
+        if(recordDeliveredSize(channelName, domain, event.size)) {
 
-        LOG.info("Learned that this channel delivers %s.", size);
+          LOG.info("Learned that this channel delivers %s.", label);
+        } else {
+
+          LOG.debug("recovery:resolution", "The channel still delivers %s.", label);
+        }
 
         break;
       }
@@ -1106,7 +1113,7 @@ export function createDeliveredSizeRecorder({ ask, channelName, domain }: Delive
 
         raiseDeliveredSize(channelName, domain, event.size);
 
-        LOG.debug("recovery:resolution", "Raised the size %s delivers to %s.", channelName, size);
+        LOG.debug("recovery:resolution", "Raised the size %s delivers to %s.", channelName, label);
 
         break;
       }
