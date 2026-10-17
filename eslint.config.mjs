@@ -3,6 +3,7 @@
  * eslint.config.mjs: Linting configuration for PrismCast.
  */
 import hbPluginUtils from "homebridge-plugin-utils/eslint";
+import { isBuiltin } from "node:module";
 import path from "node:path";
 
 /* Project-local ESLint rules. Each rule enforces a convention specific to this codebase that has caused regressions in the past:
@@ -27,6 +28,16 @@ import path from "node:path";
  *   and an assignment, an update or a delete on a member chain rooted at CONFIG are each a write that goes around those operations. The test, helper, and
  *   client-script files are exempt by path, the same list the clock-port rule reads, because a test seeds a file through the store directly.
  *
+ * - capture-entry-only: the capture module under src/capture/ is reached through its entry alone, so a file outside the module imports, re-exports, dynamically
+ *   imports or names in an import type nothing under src/capture/ but src/capture/index.ts. The import source is resolved against the linted file's directory,
+ *   so every relative spelling of an internal path is caught, and a dynamic import whose source is not a string literal is not read.
+ *
+ * - capture-imports-inward: the capture module imports nothing of PrismCast's, so it can stand on its own with changes to its imports alone. A file under
+ *   src/capture/ reads only a relative path that resolves under src/capture/, a Node builtin with or without its node: prefix, or a package whose root is
+ *   homebridge-plugin-utils, puppeteer-core or ws, type-only imports held the same; a file under src/capture/extension/ runs in Chrome and reads only relative
+ *   paths under src/capture/. The rule reads import declarations, re-exports with a source, dynamic imports and import types, and refuses a dynamic import whose
+ *   source is not a string literal, because a source it cannot read is one it cannot prove inward.
+ *
  * - log-format-arguments: a non-debug log line is one sentence with its values in its prose, so every argument an info, warn or error call hands the project
  *   logger after its message is consumed by a format specifier in that message, and the count of those specifiers equals the count of those arguments. An
  *   argument no specifier consumes renders outside the sentence, and a specifier with no argument renders as itself. The rule is syntactic: it reads a message
@@ -38,8 +49,140 @@ import path from "node:path";
  * export of this file is the full flat config; the named `rules` export is just the rule definitions, decoupled from homebridge-plugin-utils for
  * testability.
  */
+// The capture module's directory a path sits under, read as the path through its first src/capture segment, or null for a path outside the module. Each boundary
+// rule reads a file's place and an import's target through this one reading.
+const captureRootOf = (file) => (/^(.*?\/src\/capture)(?:\/|$)/).exec(file.split(path.sep).join("/"))?.[1] ?? null;
+
+// The listeners an import source travels through, each handing its node and the node holding the source to one callback: an import declaration, a re-export
+// that names a source, a dynamic import, and an import type in a type position.
+const importSourceListeners = (onSource) => ({
+
+  ExportAllDeclaration: (node) => { onSource(node, node.source); },
+  ExportNamedDeclaration: (node) => {
+
+    if(node.source) {
+
+      onSource(node, node.source);
+    }
+  },
+  ImportDeclaration: (node) => { onSource(node, node.source); },
+  ImportExpression: (node) => { onSource(node, node.source); },
+  TSImportType: (node) => { onSource(node, node.source); }
+});
+
+// A source the boundary rules can read: a string literal, which is every static import's form and the form a dynamic import takes when its target is fixed.
+const literalSource = (source) => ((source?.type === "Literal") && (typeof source.value === "string")) ? source.value : null;
+
 export const rules = {
 
+  "capture-entry-only": {
+
+    create(context) {
+
+      // The module's own files reach each other freely, so the rule reads only the files outside it.
+      if(captureRootOf(context.filename) !== null) {
+
+        return {};
+      }
+
+      return importSourceListeners((node, sourceNode) => {
+
+        const source = literalSource(sourceNode);
+
+        if((source === null) || !source.startsWith(".")) {
+
+          return;
+        }
+
+        // The source is resolved against the linted file's directory, so every relative spelling of a path under the module is caught, a bare directory among them.
+        const resolved = path.resolve(path.dirname(context.filename), source).split(path.sep).join("/");
+        const root = captureRootOf(resolved);
+
+        if((root !== null) && (resolved !== (root + "/index.ts"))) {
+
+          context.report({ data: { source }, messageId: "internalImport", node });
+        }
+      });
+    },
+    meta: {
+
+      docs: {
+
+        description: "The capture module is reached through src/capture/index.ts alone, so nothing outside it imports any other file under src/capture/."
+      },
+      messages: {
+
+        internalImport: "Reach the capture module through src/capture/index.ts, its entry, never through '{{source}}'."
+      },
+      schema: [],
+      type: "problem"
+    }
+  },
+  "capture-imports-inward": {
+
+    create(context) {
+
+      const filename = context.filename.split(path.sep).join("/");
+      const root = captureRootOf(filename);
+
+      if(root === null) {
+
+        return {};
+      }
+
+      // The extension's sources run in Chrome, where a package or a Node builtin does not exist, so they read only the module's own files.
+      const inExtension = filename.startsWith(root + "/extension/");
+      const packages = new Set([ "homebridge-plugin-utils", "puppeteer-core", "ws" ]);
+
+      // A package's root: the scope and name of a scoped package, and the first segment of any other, so a subpath export of an admitted package is admitted too.
+      const packageRoot = (source) => source.split("/").slice(0, source.startsWith("@") ? 2 : 1).join("/");
+
+      const admitted = (source) => {
+
+        if(source.startsWith(".")) {
+
+          const resolved = path.resolve(path.dirname(context.filename), source).split(path.sep).join("/");
+
+          return (resolved === root) || resolved.startsWith(root + "/");
+        }
+
+        return !inExtension && (isBuiltin(source) || packages.has(packageRoot(source)));
+      };
+
+      return importSourceListeners((node, sourceNode) => {
+
+        const source = literalSource(sourceNode);
+
+        if(source === null) {
+
+          context.report({ messageId: "computedSource", node });
+
+          return;
+        }
+
+        if(!admitted(source)) {
+
+          context.report({ data: { source }, messageId: inExtension ? "extensionImport" : "outsideImport", node });
+        }
+      });
+    },
+    meta: {
+
+      docs: {
+
+        description: "The capture module imports only its own files, Node builtins, homebridge-plugin-utils, puppeteer-core and ws, and its extension sources only " +
+          "its own files, so the module stands on its own with changes to its imports alone."
+      },
+      messages: {
+
+        computedSource: "A file under src/capture/ imports only from a source written as a string literal, which is the one form this boundary can read.",
+        extensionImport: "A file under src/capture/extension/ runs in Chrome and imports only a relative path under src/capture/, never '{{source}}'.",
+        outsideImport: "A file under src/capture/ imports only from src/capture/, a Node builtin, homebridge-plugin-utils, puppeteer-core or ws, never '{{source}}'."
+      },
+      schema: [],
+      type: "problem"
+    }
+  },
   "clock-port": {
 
     create(context) {
@@ -478,10 +621,11 @@ export const rules = {
 
 const prismcastPlugin = { rules };
 
-// The files the Node-runtime rules skip: the test suites and their helpers, the testing infrastructure, and the landing page's content and client scripts,
-// which carry code the browser runs. The clock-port, config-write-entry and log-format-arguments blocks read this one list.
-const nodeRuntimeIgnores = [ "src/**/*.helpers.ts", "src/**/*.test.ts", "src/routes/root/content.ts", "src/routes/root/scripts/**/*.ts", "src/testing/**/*.ts",
-  "src/testing.helpers.ts" ];
+// The files the Node-runtime rules skip: the test suites and their helpers, the testing infrastructure, the landing page's content and client scripts, which
+// carry code the browser runs, and the capture extension's sources, which Chrome runs. The clock-port, config-write-entry and log-format-arguments blocks read
+// this one list.
+const nodeRuntimeIgnores = [ "src/**/*.helpers.ts", "src/**/*.test.ts", "src/capture/extension/**", "src/routes/root/content.ts", "src/routes/root/scripts/**/*.ts",
+  "src/testing/**/*.ts", "src/testing.helpers.ts" ];
 
 export default hbPluginUtils({
 
@@ -494,8 +638,8 @@ export default hbPluginUtils({
    * reading out fixture-shaped data (no-non-null-assertion). The block scoped to the src types directory enforces the project-local helper-location rule
    * against everything under it. The block scoped to the src and test TypeScript sources, excluding the testing helpers' own implementation directory,
    * enforces barrel-only imports for the testing helpers, since that directory is itself the barrel's implementation and must import from its own submodules.
-   * The block with the same scope, excluding the capture adapter, refuses an import of puppeteer-stream anywhere but that adapter, because evaluating the
-   * package starts the capture extension's WebSocket server and the adapter is what holds that start until Chrome launches. The block scoped to the src
+   * The block with the same scope enforces the capture module's boundary rules, so the module imports nothing of PrismCast's and PrismCast reaches it through
+   * its entry alone; each rule reads its own scope from the linted file's path, so one block serves them all. The block scoped to the src
    * TypeScript sources less the Node-runtime ignore list enforces the clock-port rule, so every time read and timer in server code goes through the Clock port.
    * The block with the same scope and the same ignore list enforces the config-write-entry rule, so every configuration write in server code goes through
    * config/index.ts. The block with the same scope and the same ignore list enforces the log-format-arguments rule, so every non-debug log line in server code
@@ -542,15 +686,11 @@ export default hbPluginUtils({
     {
 
       files: [ "src/**/*.ts", "test/**/*.ts" ],
-      ignores: ["src/browser/puppeteerStream.ts"],
+      plugins: { prismcast: prismcastPlugin },
       rules: {
 
-        "no-restricted-imports": [ "error", { paths: [{
-
-          message: "Reach puppeteer-stream through src/browser/puppeteerStream.ts, the one module that imports it, so the capture extension's WebSocket " +
-            "server starts when Chrome launches rather than when a module is loaded.",
-          name: "puppeteer-stream"
-        }] } ]
+        "prismcast/capture-entry-only": "error",
+        "prismcast/capture-imports-inward": "error"
       }
     },
     {

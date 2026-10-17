@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+
+    "declaration": false,
+
+    "lib": [
+
+      "DOM",
+      "ES2024"
+    ],
+
+    "outDir": "../../../dist/capture",
+    "rootDir": "..",
+    "types": ["chrome"]
+  },
+
+  "exclude": [],
+  "extends": "../../../tsconfig.json",
+  "include": [ "offscreen.ts", "worker.ts", "../protocol.ts" ]
+}

@@ -20,9 +20,11 @@
  *   - pickCarrierPage / isCarrierPage (the one rule for a page whose session may carry a command aimed at the shared window)
  *   - noteSharedWindow / resolveSharedWindowCarrier / confirmSharedWindowPlacement (the shared window's recorded identity, and the two topology answers the
  *     tab-selection executor is given so an opener-anchored tab can be placed and confirmed)
+ *   - CaptureLaunchError (the launch failure whose message composes its cause chain, so the launch failure's log line names the cause)
  *   - createDiscoveryPage (the guide page opened as a shared-window tab and presented, driven through a recording opener)
  *   - makeFocusReaffirmCallback (the pure factory behind the tab-activation heal, driven with an injected re-issue and an injected clock)
  *   - healActivatedCaptureTab (the heal's report-side trigger, driven against pages enrolled through installActivationHeal with injected collaborators)
+ *   - observeCaptureExtensionClosed (the capture extension's closed reader, driven against connected and disconnected browser doubles with an injected mark)
  *   - getExecutablePath (the env-var-or-search executable resolver)
  *   - emitCurrentSystemStatus (the status emitter wrapper - we drain the resulting SSE event)
  *   - composeSystemStatus (the pure status composition the emitter wrapper calls, driven with a connected browser double)
@@ -31,22 +33,23 @@
  *   - decideRestartQuietPeriod (the pure maintenance quiet-period decision the restart check's tick carries out)
  *   - applyStalePageCleanupChanges (a saved cleanup interval re-arming the running sweep on the clock its start received, and arming nothing while it is stopped)
  *
- * Importing this module starts nothing: the capture adapter loads puppeteer-stream, and with it the capture extension's WebSocket server, only when a launch asks
- * for it, and no row here launches, so the file exits on its own once its last test settles.
+ * Importing this module starts nothing: the capture extension's WebSocket server starts only when a launch asks for it, and no row here launches, so the file
+ * exits on its own once its last test settles.
  */
 import type { Browser, Page } from "puppeteer-core";
-import type { Config, Nullable, StreamingMode } from "../types/index.ts";
-import { SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, composeSystemStatus, confirmSharedWindowPlacement,
-  createDiscoveryPage, decideRestartQuietPeriod, emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory,
+import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, composeSystemStatus,
+  confirmSharedWindowPlacement, createDiscoveryPage, decideRestartQuietPeriod, emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory,
   findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance, getCaptureImpairment, getChromeVersion, getExecutablePath, healActivatedCaptureTab,
   installActivationHeal, isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, noteSharedWindow,
-  pickCarrierPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, seedProfilePreferences, setGracefulShutdown,
-  startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, unregisterManagedPage } from "./index.ts";
+  observeCaptureExtensionClosed, pickCarrierPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, seedProfilePreferences,
+  setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup, unregisterManagedPage } from "./index.ts";
+import type { Config, Nullable, StreamingMode } from "../types/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureExtension } from "../capture/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigChange } from "../config/reactivity.ts";
 import { LOG } from "../utils/index.ts";
@@ -616,10 +619,9 @@ describe("buildLaunchOptions", () => {
 
   test("declares no launch viewport at all, as an explicit null", () => {
 
-    /* The null disables two derivations at once. Puppeteer reads an absent option as its own 800x600 default and applies that override to every page it creates,
-     * so a page would carry an emulation nothing asked for; and puppeteer-stream reads a sized default to push Chrome's --window-size and
-     * --ozone-override-screen-size flags, where the window-size flag is what stops Chrome restoring the placement it persisted. Undefined would silently be a
-     * viewport, so the assertion is on the null itself rather than on the key's absence.
+    /* The null is what keeps an emulation off every page: Puppeteer reads an absent option as its own 800x600 default and applies that override to every page it
+     * creates, so a page would carry an emulation nothing asked for. Undefined would silently be a viewport, so the assertion is on the null itself rather than on
+     * the key's absence.
      */
     assert.equal(buildLaunchOptions().defaultViewport, null, "no page-wide emulation and no window-dimension flags are derived from the launch");
   });
@@ -666,17 +668,23 @@ describe("buildLaunchOptions", () => {
     assert.equal(args.filter((a) => a.startsWith("--window-size=")).length, 0, "no window-size arg assembled here");
   });
 
-  test("excludes Puppeteer default args that would interfere with streaming (extensions, automation flag, mute)", () => {
+  test("excludes exactly the Puppeteer default args that would interfere with streaming", () => {
 
-    // The ignoreDefaultArgs list must include the three critical entries. Locks the documented choices.
-    const ignored = buildLaunchOptions().ignoreDefaultArgs ?? [];
+    /* The list holds the defaults Puppeteer really adds and nothing else: the automation flag sites detect, and the default-apps and component-extension switches.
+     * The extension and audio switches are absent on purpose - the capture module's launch turns extensions on, which keeps Puppeteer's --disable-extensions out,
+     * and Puppeteer adds --mute-audio only to a headless launch - so an entry for either would be dead configuration.
+     */
+    assert.deepEqual(buildLaunchOptions().ignoreDefaultArgs, [ "--disable-component-extensions-with-background-pages", "--disable-default-apps", "--enable-automation" ],
+      "the ignored defaults are the interfering ones Puppeteer adds");
+  });
 
-    assert.ok(Array.isArray(ignored), "ignoreDefaultArgs is an array");
+  test("leaves the capture extension's own launch arguments to the capture module", () => {
 
-    for(const expected of [ "--disable-extensions", "--enable-automation", "--mute-audio" ]) {
+    // The capture module composes the extension's allowlist flag into the launch it performs, so the flag assembled here would be a second copy of a value the
+    // module owns.
+    const args = buildLaunchOptions().args ?? [];
 
-      assert.ok(ignored.includes(expected), "ignoreDefaultArgs includes " + expected);
-    }
+    assert.equal(args.filter((arg) => arg.startsWith("--allowlisted-extension-id=")).length, 0, "no allowlist flag assembled here");
   });
 });
 
@@ -1068,8 +1076,8 @@ describe("pickCarrierPage", () => {
 
   test("takes the first open page", () => {
 
-    // The common case, and the reason the order matters: the browser reports its pages oldest first, so the first qualifying one is the extension's options page
-    // or the blank tab the launch left behind, rather than a page some later feature happened to open.
+    // The common case, and the reason the order matters: the browser reports its pages oldest first, so the first qualifying one is a tab the launch left behind
+    // rather than a page some later feature happened to open.
     const first = makeWindowPage().page;
     const second = makeWindowPage().page;
 
@@ -1105,7 +1113,7 @@ describe("pickCarrierPage", () => {
  */
 describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowPlacement", () => {
 
-  test("takes the first plain-origin page of the recorded window, passing over closed and other-window pages", async () => {
+  test("takes the first open page of the recorded window, passing over closed and other-window pages", async () => {
 
     /* The resolver's whole rule in one row. The open is evaluated on whichever page this answers with, so a page that has since moved to another window would
      * anchor the tab to that window - the exact placement the identity exists to prevent.
@@ -1118,30 +1126,23 @@ describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowP
 
     await noteSharedWindow(browser, resting.page);
 
-    assert.equal(await resolveSharedWindowCarrier(browser), carrier.page, "the first open, shared-window, plain-origin page is the carrier");
+    assert.equal(await resolveSharedWindowCarrier(browser), carrier.page, "the first open, shared-window page is the carrier");
     assert.equal(closed.windowLookups, 0, "a closed page is never even asked which window that is");
     assert.equal(elsewhere.windowLookups, 1, "the page in another window was asked, and passed over on the answer");
   });
 
-  test("prefers a plain-origin page and takes the capture extension's own options page only when there is no other", async () => {
+  test("ranks no page by its origin, taking the candidates in the order the browser reports them", async () => {
 
-    /* An open evaluated on the extension's options page is territory nothing has measured, so it is the carrier of last resort rather than the first candidate -
-     * and it would be the first candidate otherwise, because the library opens it at launch and the browser reports its pages oldest first.
+    /* The capture extension runs in a worker and an offscreen document, neither of which the browser reports among its pages, so no page of the browser's is the
+     * extension's and the resolver holds no ranking for one: the first open page of the recorded window is the carrier, whatever its URL.
      */
-    const optionsPage = makeWindowPage({ url: "chrome-extension://jjndjgheafjngoipoacpjgeicjeomjli/options.html" });
-    const plain = makeWindowPage();
-    const withPlain = makeTopologyBrowser([ optionsPage, plain ]);
+    const first = makeWindowPage({ url: "https://example.test/first" });
+    const second = makeWindowPage();
+    const browser = makeTopologyBrowser([ first, second ]);
 
-    await noteSharedWindow(withPlain, plain.page);
+    await noteSharedWindow(browser, second.page);
 
-    assert.equal(await resolveSharedWindowCarrier(withPlain), plain.page, "the plain-origin page wins even though the options page came first");
-
-    const lonely = makeWindowPage({ url: "chrome-extension://jjndjgheafjngoipoacpjgeicjeomjli/options.html" });
-    const withoutPlain = makeTopologyBrowser([lonely]);
-
-    await noteSharedWindow(withoutPlain, lonely.page);
-
-    assert.equal(await resolveSharedWindowCarrier(withoutPlain), lonely.page, "and it is still a carrier when it is the only page there is");
+    assert.equal(await resolveSharedWindowCarrier(browser), first.page, "the page the browser reported first is the carrier");
   });
 
   test("reports no carrier when every page is closed or sits in another window", async () => {
@@ -1219,6 +1220,32 @@ describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowP
 
     assert.equal(await confirmSharedWindowPlacement(elsewhere.page), true, "with nothing recorded the confirmation stays advisory");
     assert.equal(await resolveSharedWindowCarrier(browser), unreadable.page, "and the resolver takes the first qualifying page");
+  });
+});
+
+describe("CaptureLaunchError", () => {
+
+  test("composes a cause into its message as the message less its period, a colon, the cause chain and a period", () => {
+
+    // The launch failure's log line prints the message alone, so the cause has to travel inside it. The chain is formatErrorChain's, a named link included.
+    const thrown = new Error("connectHost is not defined");
+
+    thrown.name = "ReferenceError";
+
+    const cause = new Error("The capture extension's handshake failed.", { cause: thrown });
+    const error = new CaptureLaunchError("The capture extension did not connect within 3000 ms.", { cause });
+
+    assert.equal(error.message, "The capture extension did not connect within 3000 ms: The capture extension's handshake failed: ReferenceError: connectHost is " +
+      "not defined.");
+    assert.equal(error.cause, cause, "the cause itself is kept");
+    assert.equal(error.name, "CaptureLaunchError", "and the type the setup layer answers with a back-off is unchanged");
+  });
+
+  test("keeps a message with no cause as given", () => {
+
+    assert.equal(new CaptureLaunchError("Capture system verification failed after 3 attempts.").message, "Capture system verification failed after 3 attempts.");
+    assert.equal(new CaptureLaunchError("The capture extension could not be installed.", {}).message, "The capture extension could not be installed.",
+      "options that carry no cause leave the message alone as well");
   });
 });
 
@@ -1680,6 +1707,75 @@ describe("healActivatedCaptureTab", () => {
     assert.equal(first.shots.length, 5, "without adding anything to the first page's");
     assert.ok(first.shots.every((target) => target === first.page) && second.shots.every((target) => target === second.page),
       "each ladder's shots went to its own page");
+  });
+});
+
+describe("observeCaptureExtensionClosed", () => {
+
+  // The reader's world: the browser and extension doubles, the close a row triggers, the injected mark, and the marks it received.
+  interface ClosedWorld {
+
+    browser: Browser;
+    close: () => void;
+    deps: { markImpaired: (browser: Browser, reason: string) => Promise<void> };
+    extension: CaptureExtension;
+    marks: { browser: Browser; reason: string }[];
+  }
+
+  /**
+   * Builds the reader's world: a capture extension whose recording context closes when the row says so, a browser whose connection the row sets, and the marks
+   * the injected impairment received.
+   * @param connected - Whether the browser reads as connected when the recording context closes.
+   * @returns The world.
+   */
+  function makeClosedWorld(connected: boolean): ClosedWorld {
+
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const closed = Promise.withResolvers<void>();
+    const marks: { browser: Browser; reason: string }[] = [];
+
+    return {
+
+      browser: { connected } as unknown as Browser,
+      close: (): void => { closed.resolve(); },
+      deps: { markImpaired: async (browser: Browser, reason: string): Promise<void> => { marks.push({ browser, reason }); } },
+      extension: { closed: closed.promise } as unknown as CaptureExtension,
+      marks
+    };
+  }
+
+  test("marks a connected browser impaired once its recording context closes, and not before", async () => {
+
+    // The offscreen document holds every recording, so a document that has gone leaves a browser that can start no capture; the mark is what runs the relaunch.
+    const world = makeClosedWorld(true);
+
+    observeCaptureExtensionClosed(world.browser, world.extension, world.deps);
+
+    await immediate();
+
+    assert.equal(world.marks.length, 0, "nothing is marked while the recording context stands");
+
+    world.close();
+
+    await immediate();
+
+    assert.equal(world.marks.length, 1, "the close marks the browser, once");
+    assert.equal(world.marks[0]?.browser, world.browser, "the browser marked is the one whose extension closed");
+    assert.equal(world.marks[0].reason, "the capture extension's recording context closed", "with the reason the impairment alarm carries");
+  });
+
+  test("marks nothing when the browser has disconnected by the time its recording context closes", async () => {
+
+    // Negative test: a browser that has gone is the disconnect handler's to relinquish, and its server closing settles the context's close as well, so the reader
+    // has to leave that browser alone rather than mark it on the way out.
+    const world = makeClosedWorld(false);
+
+    observeCaptureExtensionClosed(world.browser, world.extension, world.deps);
+    world.close();
+
+    await immediate();
+
+    assert.equal(world.marks.length, 0, "a disconnected browser is never marked");
   });
 });
 
@@ -2176,7 +2272,8 @@ describe("decideRestartQuietPeriod", () => {
 
 /* Not exercised by any automated suite, because each path below requires Puppeteer/Chrome integration and the integration tier under test/ never launches Chrome:
  *
- * - getCurrentBrowser, launchReadyBrowser, detectBrowserCapabilities (every step here drives Puppeteer or executes JS in a real browser context).
+ * - getCurrentBrowser, launchReadyBrowser, detectBrowserCapabilities (every step here drives Puppeteer or executes JS in a real browser context). The closed
+ *   reader launchReadyBrowser installs after the handshake is covered through observeCaptureExtensionClosed.
  *
  * - closeBrowser (sends SIGTERM/SIGKILL to a real Chrome ChildProcess and waits for the exit event).
  *

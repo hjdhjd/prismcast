@@ -23,9 +23,9 @@ export interface BrowserConfig {
   // useful in containerized environments or when multiple browser versions are installed.
   executablePath: Nullable<string>;
 
-  // Maximum time in milliseconds to wait after browser launch for the puppeteer-stream extension to initialize. The extension injects recording APIs into the
-  // browser context, and attempting to capture streams before initialization completes causes silent failures. The system polls for readiness and proceeds early
-  // once the extension is ready, so this is a ceiling rather than a fixed delay. Increase this value if streams start with blank frames.
+  // Maximum time in milliseconds to wait after browser launch for PrismCast's capture extension to connect: its worker found, its offscreen document created,
+  // and that document's hello received on the launch's server. A capture attempted before the extension connects has nowhere to record to. The launch proceeds
+  // as soon as the extension connects, so this is a ceiling rather than a fixed delay. Increase this value if streams start with blank frames.
   initTimeout: number;
 }
 
@@ -337,7 +337,7 @@ export interface StreamingConfig {
   // preset, as does every channel when captureAtPreset is on. Bitrate and frame rate can be customized separately.
   qualityPreset: string;
 
-  // Video bitrate in bits per second for browser capture. This controls the quality of the stream captured by puppeteer-stream. For HLS output, FFmpeg copies
+  // Video bitrate in bits per second for browser capture. This controls the quality of the stream PrismCast's capture extension records. For HLS output, FFmpeg copies
   // the video stream directly without re-encoding, preserving this quality. 8Mbps is suitable for 720p content; 15-20Mbps is recommended for 1080p. The actual
   // bitrate may vary based on content complexity.
   videoBitsPerSecond: number;

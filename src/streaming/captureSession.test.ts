@@ -5,9 +5,11 @@
  * correctness-critical first step (FFmpeg is killed, setting its shuttingDown flag, before the capture stream is destroyed and carries EOF to FFmpeg's stdin), the
  * repeated-dispose safety, the segmenter-less (setup-phase / native-upgrade) shape, the "using" scope-bound path, and the orphaned-segmenter fold where attaching
  * a segmenter to an already-disposed session stops it instead of wiring it. The composite is pure orchestration over the handles' own operations that are
- * already safe to call twice, so synthetic doubles fully exercise it without a real browser capture, FFmpeg child, or fMP4 feed.
+ * already safe to call twice, so synthetic doubles fully exercise it without a real browser capture, FFmpeg child, or fMP4 feed. The ended flag is read the same
+ * way: the capture stream double can emit its end, so a row tells a recording that died under its session from a teardown's own end.
  */
 import { describe, test } from "node:test";
+import { EventEmitter } from "node:events";
 import type { FFmpegProcess } from "../utils/index.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { Nullable } from "../types/index.ts";
@@ -25,10 +27,11 @@ interface RigCalls {
   stopCount: number;
 }
 
-// A rig bundles the three synthetic resources plus the shared call record and a reader for the segmenter's pipe target.
+// A rig bundles the synthetic resources plus the shared call record, a reader for the segmenter's pipe target, and the capture stream's end.
 interface Rig {
 
   calls: RigCalls;
+  emitEnd: () => void;
   ffmpegProcess: FFmpegProcess;
   pipedTo: () => Nullable<Readable>;
   rawCaptureStream: Readable;
@@ -65,6 +68,9 @@ function createRig(options: { startDestroyed?: boolean } = {}): Rig {
     stdout
   } as unknown as FFmpegProcess;
 
+  // The capture stream's end, which the session listens for once. The double emits it only when a row asks, the way a recording's socket closing would.
+  const ends = new EventEmitter();
+
   const rawCaptureStream = {
 
     destroy: (): void => {
@@ -78,7 +84,9 @@ function createRig(options: { startDestroyed?: boolean } = {}): Rig {
     get destroyed(): boolean {
 
       return destroyed;
-    }
+    },
+
+    once: (event: string, listener: () => void): unknown => ends.once(event, listener)
   } as unknown as Readable;
 
   const segmenter = {
@@ -94,7 +102,7 @@ function createRig(options: { startDestroyed?: boolean } = {}): Rig {
     }
   } as unknown as FMP4SegmenterResult;
 
-  return { calls, ffmpegProcess, pipedTo: (): Nullable<Readable> => pipedTo, rawCaptureStream, segmenter, stdout };
+  return { calls, emitEnd: (): void => { ends.emit("end"); }, ffmpegProcess, pipedTo: (): Nullable<Readable> => pipedTo, rawCaptureStream, segmenter, stdout };
 }
 
 describe("createCaptureSession - teardown order", () => {
@@ -241,5 +249,42 @@ describe("createCaptureSession - segmenter wiring", () => {
     session.dispose();
 
     assert.equal(session.segmenter, rig.segmenter);
+  });
+});
+
+describe("createCaptureSession - the recording's end", () => {
+
+  test("reads ended once the capture stream ends while the session stands", () => {
+
+    // The recording's socket closing is the only path that ends the capture stream, so an end under a standing session is a recording that died under its stream,
+    // which the monitor answers as a dead pipeline.
+    const rig = createRig();
+    const session = createCaptureSession({ ffmpegProcess: rig.ffmpegProcess, rawCaptureStream: rig.rawCaptureStream });
+
+    session.attachSegmenter(rig.segmenter);
+
+    assert.equal(session.ended, false, "a recording still running has not ended");
+
+    rig.emitEnd();
+
+    assert.equal(session.ended, true, "the stream's end under a standing session reads as ended");
+    assert.equal(session.disposed, false, "and the session is still standing, its teardown left to its owner");
+  });
+
+  test("reads not ended after a dispose, even when the stream's end arrives behind it", () => {
+
+    // Disposal destroys the stream, which emits no end, so a disposed session never reads ended - and an end that does arrive behind a teardown is the teardown's
+    // own, not a recording that died.
+    const rig = createRig();
+    const session = createCaptureSession({ ffmpegProcess: rig.ffmpegProcess, rawCaptureStream: rig.rawCaptureStream });
+
+    session.attachSegmenter(rig.segmenter);
+    session.dispose();
+
+    assert.equal(session.ended, false, "a disposed session has not ended");
+
+    rig.emitEnd();
+
+    assert.equal(session.ended, false, "and an end behind the teardown does not read as a dead recording");
   });
 });

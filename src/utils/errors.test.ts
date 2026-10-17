@@ -1,12 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * errors.test.ts: Unit tests for the error formatting helpers in errors.ts. Every export in this module is a pure function; the tests cover the
- * input-shape branches in formatError (Error instance, duck-typed message, fallback to String()), the pass-through and the cause toError keeps, the documented
- * unrecoverable patterns in isSessionClosedError, and the exact-phrase matching in isPageDeathError - including the errors carrying a page-death word in an
- * unrelated sense, which are what prove the phrase matching is not a word search.
+ * input-shape branches in formatError (Error instance, duck-typed message, fallback to String()), the cause chain formatErrorChain joins (its named links, its
+ * skipped empty links and a cause that is no Error), the pass-through and the cause toError keeps, the documented unrecoverable patterns in
+ * isSessionClosedError, and the exact-phrase matching in isPageDeathError - including the errors carrying a page-death word in an unrelated sense, which are
+ * what prove the phrase matching is not a word search.
  */
 import { describe, test } from "node:test";
-import { formatError, isPageDeathError, isSessionClosedError, toError } from "./errors.ts";
+import { formatError, formatErrorChain, isPageDeathError, isSessionClosedError, toError } from "./errors.ts";
 import { EvaluateTimeoutError } from "./evaluate.ts";
 import assert from "node:assert/strict";
 
@@ -89,6 +90,49 @@ describe("formatError", () => {
   test("returns the empty string for the empty string input", () => {
 
     assert.equal(formatError(""), "");
+  });
+});
+
+describe("formatErrorChain", () => {
+
+  test("joins the texts of an error and each cause behind it, in order, with their trailing punctuation dropped", () => {
+
+    const chain = new Error("The capture extension did not connect.", { cause: new Error("The handshake failed.", { cause: new Error("The worker stopped.") }) });
+
+    assert.equal(formatErrorChain(chain), "The capture extension did not connect: The handshake failed: The worker stopped");
+  });
+
+  test("writes a link that is an Error named anything but Error as its name ahead of its text", () => {
+
+    // Puppeteer names an exception thrown in the browser after its own class, which is the part of the text that says what kind of failure it was.
+    const thrown = new Error("connectHost is not defined");
+
+    thrown.name = "ReferenceError";
+
+    assert.equal(formatErrorChain(new Error("The handshake failed.", { cause: thrown })), "The handshake failed: ReferenceError: connectHost is not defined");
+    assert.equal(formatErrorChain(thrown), "ReferenceError: connectHost is not defined", "the error handed over is named the same way as a cause");
+  });
+
+  test("skips a link whose text is empty", () => {
+
+    // Puppeteer's closed-target error carries a cause with no message, which would otherwise leave the chain ending in a separator with nothing after it.
+    const closed = new Error("Protocol error (Extensions.uninstall): Target closed", { cause: new Error("") });
+
+    assert.equal(formatErrorChain(new Error("The capture extension could not be installed.", { cause: closed })),
+      "The capture extension could not be installed: Protocol error (Extensions.uninstall): Target closed");
+  });
+
+  test("reads a cause that is no Error by its formatError text, and follows no cause behind it", () => {
+
+    const carrier = { cause: new Error("A cause behind a carrier that is no Error."), message: "The extension refused." };
+
+    assert.equal(formatErrorChain(new Error("The launch failed.", { cause: carrier })), "The launch failed: The extension refused");
+    assert.equal(formatErrorChain(new Error("The launch failed.", { cause: "capture failed" })), "The launch failed: capture failed");
+  });
+
+  test("reads an error with no cause as its own text", () => {
+
+    assert.equal(formatErrorChain(new Error("The capture extension did not connect.")), "The capture extension did not connect");
   });
 });
 

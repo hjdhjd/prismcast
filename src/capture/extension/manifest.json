@@ -1,0 +1,9 @@
+{
+  "background": { "service_worker": "worker.js", "type": "module" },
+  "description": "Records a tab for PrismCast and sends the recording to PrismCast's own server on this machine.",
+  "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEPs+0tTUFsyY3bv+eTyQABK768g8yntF9RrzULslXf8CeaX87gHtsrZDzhyj13J8vM2jPJl0xTVrSLkAVV7TYQ==",
+  "manifest_version": 3,
+  "name": "PrismCast Capture",
+  "permissions": [ "offscreen", "tabCapture", "tabs" ],
+  "version": "1.0.0"
+}

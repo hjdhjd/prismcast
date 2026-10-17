@@ -4,10 +4,11 @@
  */
 import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
+import type { CaptureBrowser, CaptureExtension } from "../capture/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
-import { LOG, boundedWait, evaluateWithAbort, formatError, isProcessRunning, listProcesses, setChromeUserAgent, startTimer } from "../utils/index.ts";
-import { PUPPETEER_STREAM_EXTENSION_ID, getExtensionPage, launchWithCapture } from "./puppeteerStream.ts";
+import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, isProcessRunning, listProcesses, setChromeUserAgent, startTimer,
+  timeoutSignal } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
@@ -17,7 +18,6 @@ import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import { minimizeWindow, unminimizeWindow, withCDPSession } from "./cdp.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import { EXTENSION_READY_EXPRESSION } from "./tabCapture.ts";
 import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
 import type { ProcessInfo } from "../utils/index.ts";
@@ -30,6 +30,8 @@ import { emitSystemStatusChanged } from "../streaming/statusEmitter.ts";
 import { evaluateStalePages } from "./pageStaleness.ts";
 import fs from "node:fs";
 import { getPresetViewport } from "../config/presets.ts";
+import { launch } from "puppeteer-core";
+import { launchWithCaptureExtension } from "../capture/index.ts";
 import path from "node:path";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
 
@@ -370,10 +372,6 @@ const sharedWindowIds = new WeakMap<Browser, number>();
  */
 const pageWindowIds = new WeakMap<Page, number>();
 
-// The URL prefix the capture extension's own pages carry. The resolver reads it to prefer a plain-origin carrier, since an open evaluated on the extension's
-// options page is territory nothing has measured.
-const EXTENSION_PAGE_PREFIX = "chrome-extension://";
-
 /**
  * Reads the window a page sits in, answering from the cache once the page has been read.
  * @param page - The page to locate.
@@ -423,20 +421,16 @@ export async function noteSharedWindow(browser: Browser, page: Page): Promise<vo
 /**
  * Picks the page an opener-anchored tab should be opened from: one the browser has open and confirmed to sit in the window this process recorded.
  *
- * A plain-origin page is preferred over the capture extension's own options page, which is the carrier of last resort. The options page is recognized by the URL
- * prefix its own pages carry rather than through the library's resolver, whose wait for a missing extension would spend thirty seconds inside a caller's turn.
- * When no identity was ever recorded the confirmation has nothing to test against, and the first qualifying page is the answer: an anchor to some window of the
- * browser's is still better than letting Chrome choose one.
+ * The candidates are taken in the order the browser reports them. When no identity was ever recorded the confirmation has nothing to test against, and the
+ * first qualifying page is the answer: an anchor to some window of the browser's is still better than letting Chrome choose one.
  * @param browser - The browser to resolve a carrier in.
  * @returns The page to evaluate the open on, or null when none of the browser's pages qualifies.
  */
 export async function resolveSharedWindowCarrier(browser: Browser): Promise<Nullable<Page>> {
 
   const sharedWindowId = sharedWindowIds.get(browser);
-  const candidates = (await browser.pages()).filter(isCarrierPage);
 
-  for(const page of [ ...candidates.filter((candidate) => !candidate.url().startsWith(EXTENSION_PAGE_PREFIX)),
-    ...candidates.filter((candidate) => candidate.url().startsWith(EXTENSION_PAGE_PREFIX)) ]) {
+  for(const page of (await browser.pages()).filter(isCarrierPage)) {
 
     if(sharedWindowId === undefined) {
 
@@ -497,12 +491,15 @@ export type { BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
 /**
  * Thrown when the browser launched but its capture system failed a launch gate: the capture extension never became ready, or the capture probe found no
  * working capture across its attempts. setupStream answers it as a capture-infrastructure failure by its type, so its message is free to state what happened.
+ *
+ * A cause, when one is given, is composed into the message: the message less its closing period, a colon, the cause chain formatErrorChain writes and a
+ * period, because a launch failure's log line prints the message alone and the cause is what says why the launch failed. A message with no cause stays as given.
  */
 export class CaptureLaunchError extends Error {
 
   constructor(message: string, options?: ErrorOptions) {
 
-    super(message, options);
+    super((options?.cause === undefined) ? message : (message.replace(/\.$/, "") + ": " + formatErrorChain(options.cause) + "."), options);
 
     this.name = "CaptureLaunchError";
   }
@@ -832,8 +829,8 @@ async function purgeLegacyArtifacts(): Promise<void> {
  * - Crash recovery: The browser can crash or disconnect unexpectedly. When this happens, we clean up all active streams (they cannot continue without a browser)
  *   and reset state so the next stream request will launch a fresh browser.
  *
- * - Extension initialization: The puppeteer-stream extension needs time after browser launch to inject its recording APIs. We wait for this initialization before
- *   attempting to capture streams.
+ * - Extension initialization: The capture extension needs time after browser launch to connect to PrismCast. We wait for its handshake before attempting to
+ *   capture streams.
  */
 
 /**
@@ -1216,7 +1213,7 @@ const NATIVE_DENSITY = 0;
  * Assembles the configuration options for launching Chrome with Puppeteer. These options are critical for reliable streaming:
  *
  * - Chrome flags configure the browser for unattended video playback without user interaction
- * - Ignored default args prevent Puppeteer from disabling features we need (extensions, audio, component updates)
+ * - Ignored default args keep Puppeteer from adding the defaults that would interfere (the automation flag, the default-apps and component-extension switches)
  * - A persistent user data directory retains cookies and login state across restarts
  * - Pipe mode provides a faster, more reliable connection than WebSocket
  * @returns Puppeteer launch options.
@@ -1229,13 +1226,6 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
      *
      * --allow-running-insecure-content: Some streaming sites serve mixed HTTP/HTTPS content. Without this flag, the browser blocks HTTP resources on HTTPS
      *   pages, which can break video players that load some assets over HTTP.
-     *
-     * --allowlisted-extension-id=<extension-id>: Restores Chrome's global allowlist for puppeteer-stream's capture extension. puppeteer-stream's own launch()
-     *   call already re-adds this exact flag (see the addToArgs call for extensionId in node_modules/puppeteer-stream/dist/PuppeteerStream.js), so this entry
-     *   is a defensive duplicate: if a future puppeteer-stream release drops the flag again in favor of granting activeTab via a synthetic keystroke,
-     *   CDP-synthesized keystrokes do not satisfy chrome.commands under automation (the renderer sees the event but the browser-process accelerator dispatcher
-     *   does not), so capture would be denied at the API level (see github.com/Flam3rboy/puppeteer-stream/issues/206) without this fallback in place. Confirm
-     *   whether this duplicate is still warranted whenever the locked puppeteer-stream version changes.
      *
      * --autoplay-policy=no-user-gesture-required: Allows video and audio to play without requiring a user click first. Essential for automated streaming
      *   since we cannot simulate genuine user interaction for autoplay policy purposes.
@@ -1267,7 +1257,6 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
     args: [
 
       "--allow-running-insecure-content",
-      "--allowlisted-extension-id=" + PUPPETEER_STREAM_EXTENSION_ID,
       "--autoplay-policy=no-user-gesture-required",
       "--disable-background-media-suspend",
       "--disable-background-networking",
@@ -1281,11 +1270,10 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
     ],
 
     /* No launch-wide viewport, stated as an explicit null because an omitted option is not the same thing: Puppeteer reads an absent defaultViewport as its own
-     * 800x600 default and applies that override to every page it creates, while a null leaves each page carrying no override at all. Two consequences follow, and
-     * both are the point. A page renders at whatever surface PrismCast declares on it and nothing else - the capture surface on a capture page, the preset-sized
-     * layout on the discovery and capture-probe pages - so no page inherits an emulation it never asked for. And puppeteer-stream derives Chrome's --window-size
-     * and --ozone-override-screen-size flags from a sized default, where a --window-size flag stops Chrome restoring the placement it persisted in the profile, so
-     * with no default the window's size and placement are Chrome's and the user's.
+     * 800x600 default and applies that override to every page it creates, while a null leaves each page carrying no override at all. A page then renders at
+     * whatever surface PrismCast declares on it and nothing else - the capture surface on a capture page, the preset-sized layout on the discovery and
+     * capture-probe pages - so no page inherits an emulation it never asked for, and with nothing sized at launch the window's size and placement are Chrome's and
+     * the user's.
      *
      * The return type names the null so the key cannot be dropped as dead configuration without a compile error, since its absence is silently a viewport rather
      * than none.
@@ -1305,36 +1293,28 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
     handleSIGINT: false,
     handleSIGTERM: false,
 
-    // Run Chrome in headed (visible) mode, not headless. The puppeteer-stream extension captures the compositor's output for a real window, which a headless
+    // Run Chrome in headed (visible) mode, not headless. The capture extension records the compositor's output for a real window, which a headless
     // browser does not have. The window is on screen while a login session is active, and minimized otherwise.
     headless: false,
 
     /* Prevent Puppeteer from adding certain default arguments that would interfere with streaming:
      *
-     * --disable-component-extensions-with-background-pages: We need extension background pages for puppeteer-stream to function.
-     *
-     * --disable-component-update: We want component updates for codec support and security patches.
+     * --disable-component-extensions-with-background-pages: We keep Chrome's own component extensions running as a normal Chrome runs them. The capture extension
+     *   is an unpacked extension, which this switch does not touch.
      *
      * --disable-default-apps: Default apps don't interfere, but we keep them for consistency with normal Chrome behavior.
-     *
-     * --disable-extensions: We absolutely need extensions enabled for puppeteer-stream to work. This is the most critical override.
      *
      * --enable-automation: This sets navigator.webdriver=true, which some sites use to detect and block automated browsers. We disable this detection by
      *   not setting this flag (and using --disable-blink-features=AutomationControlled above).
      *
-     * --enable-blink-features=IdleDetection: Idle detection can interfere with background playback by triggering "user idle" events.
-     *
-     * --mute-audio: We need audio capture, so audio must not be muted. The puppeteer-stream extension captures both video and audio.
+     * The extension and audio switches need no entry here: the capture module's launch turns extensions on, which keeps Puppeteer's --disable-extensions out, and
+     * Puppeteer adds --mute-audio only to a headless launch.
      */
     ignoreDefaultArgs: [
 
       "--disable-component-extensions-with-background-pages",
-      "--disable-component-update",
       "--disable-default-apps",
-      "--disable-extensions",
-      "--enable-automation",
-      "--enable-blink-features=IdleDetection",
-      "--mute-audio"
+      "--enable-automation"
     ],
 
     // Use pipe mode for browser communication instead of WebSocket. Pipe mode is faster and more reliable, especially under load. It runs the DevTools Protocol
@@ -1595,7 +1575,7 @@ const defaultActivationHealDeps: ActivationHealDeps = { clock: systemClock, reaf
  *
  * The heal has two triggers and one ladder between them. The exposed binding is fired by a focus listener inside the page, which covers the activation that
  * arrives with a user's click focusing the browser window. The enrollment in activationHeals is fired by the selection primitive's activation report, which
- * covers every activation PrismCast performs for itself - the give-back returning a user to a capture tab, the selection step, a re-assert - and a captured page
+ * covers every activation PrismCast performs for itself - the give-back returning a user to a capture tab, the selection step - and a captured page
  * hears none of those: capture holds it visible and the extension's update moves no operating-system focus, so no page event fires at all (measured 2026-08-30).
  * Both triggers hold the same callback instance, which is what lets them share its generation counter instead of running two schedules against one page.
  *
@@ -1965,6 +1945,30 @@ export async function noteBrowserCaptureImpaired(browser: Browser, reason: strin
 }
 
 /**
+ * Marks a browser impaired once its capture extension's recording context closes. The offscreen document holds every recording, so a document that has gone took
+ * them all with it and no later capture can start on this browser; the relaunch the impairment mark runs is the recovery, and there is nothing to re-arm.
+ *
+ * The reader logs nothing of its own and marks only a browser that is still connected. The supervisor's alarm logs a mark that lands and refuses one outside the
+ * ready state, which is what keeps an intentional teardown silent: every teardown leaves the ready state before Chrome is signalled, so the socket closing as
+ * Chrome exits marks nothing. On a Chrome crash the document's socket can close before the disconnect event, so the alarm may log ahead of the disconnect line,
+ * and the disconnect handler then supersedes the mark.
+ * @param browser - The browser whose capture extension is watched.
+ * @param extension - That browser's capture extension.
+ * @param deps - The impairment mark the reader calls. Defaults to the production one.
+ */
+export function observeCaptureExtensionClosed(browser: Browser, extension: CaptureExtension,
+  deps: { readonly markImpaired: typeof noteBrowserCaptureImpaired } = { markImpaired: noteBrowserCaptureImpaired }): void {
+
+  void extension.closed.then(() => {
+
+    if(browser.connected) {
+
+      void deps.markImpaired(browser, "the capture extension's recording context closed");
+    }
+  });
+}
+
+/**
  * Provides access to the capture-ready browser, launching one if needed. This is the single gated entry point for all browser access: it delegates to the
  * supervisor's acquire(), which returns the ready browser, joins an in-flight launch (single-flight, so concurrent callers never contend on Chrome's profile lock),
  * lazily launches when absent, or - while the relaunch governor is cooling after repeated failures - rejects fast with a BrowserUnavailableError WITHOUT spawning
@@ -1999,12 +2003,41 @@ async function launchReadyBrowser(): Promise<Browser> {
   // this is the one function every launch passes through, so it is also the only place that runs before the first-ever launch on a fresh install.
   seedProfilePreferences(getChromeDataDir(CONFIG));
 
-  // The launch goes through puppeteerStream.ts, the one module that imports puppeteer-stream: the package's launch wraps a standard Puppeteer launch to inject the
-  // streaming extension, and the adapter starts the extension's WebSocket server before it, for the reason stated beside that wait. This happens on first stream
-  // request, after a browser crash, during server warmup, or during a governed relaunch.
-  const browser = await launchWithCapture(buildLaunchOptions());
+  /* The Chrome this launch started, recorded by the launch port itself. The capture module's launcher installs the extension after Chrome is up and throws without
+   * a browser when that install fails, so this record is what lets a failure at any step after Chrome started tear that Chrome down on the same path a gate
+   * failure takes.
+   */
+  const started: { browser: Nullable<Browser> } = { browser: null };
 
   try {
+
+    let capture: CaptureBrowser;
+
+    /* The launch goes through the capture module's launcher with puppeteer-core's own launch as its port: the launcher starts the launch's server, starts Chrome
+     * through the port with what the extension needs added to these options, and installs the extension. This happens on first stream request, after a browser
+     * crash, during server warmup, or during a governed relaunch.
+     */
+    try {
+
+      capture = await launchWithCaptureExtension(async (options: LaunchOptions): Promise<Browser> => {
+
+        started.browser = await launch(options);
+
+        return started.browser;
+      }, buildLaunchOptions());
+    } catch(error) {
+
+      // A launch that never started Chrome fails as Chrome's own failure. One whose Chrome started and could not take the extension is a capture-infrastructure
+      // fault, typed so the setup layer answers it with a back-off.
+      if(!started.browser) {
+
+        throw error;
+      }
+
+      throw new CaptureLaunchError("The capture extension could not be installed.", { cause: error });
+    }
+
+    const { browser, extension } = capture;
 
     LOG.debug("timing:browser", "Chrome process spawned. (+%sms)", browserElapsed());
 
@@ -2012,42 +2045,40 @@ async function launchReadyBrowser(): Promise<Browser> {
     // at the next launch.
     const initTimeout = CONFIG.browser.initTimeout;
 
-    /* Readiness gate, handshake tier (cheap, on-suspicion). Poll for the puppeteer-stream extension to finish initializing - it injects a START_RECORDING function
-     * into its options page context, so its presence is the extension's own readiness signal. We poll rather than fixed-delay so the browser is ready as soon as
-     * the extension loads (typically 200-500ms). On failure this THROWS rather than warning-and-proceeding: an unregistered extension means chrome.tabs is undefined
-     * and every capture acquisition would hang, so the instance is not capture-ready and must not be published.
+    /* Readiness gate, handshake tier (cheap, on-suspicion). The capture extension is connected once its worker has been found, its offscreen document created with
+     * this launch's server address and token, and the document's hello received on that server - which proves the extension reached the server its recordings
+     * will arrive on, rather than merely that some part of it loaded. One deadline, the init timeout, bounds the whole sequence, and a browser that disconnects
+     * ends it at once. On failure this THROWS rather than warning-and-proceeding: an extension that never connected means every capture acquisition would fail, so
+     * the instance is not capture-ready and must not be published.
      *
-     * Each step throws a CaptureLaunchError whose message states what that step saw, with the underlying error as its cause. The type, not the wording, is what
-     * earns the 503 back-off at the setup layer (the same answer the capability-tier probe failure gets), rather than a 500 the client would not back off from - an
-     * unregistered extension is a capture-infrastructure fault, and a fresh relaunch usually clears it.
+     * The failure is a CaptureLaunchError with the underlying error as its cause. The type, not the wording, is what earns the 503 back-off at the setup layer
+     * (the same answer the capability-tier probe failure gets), rather than a 500 the client would not back off from - an extension that never connected is a
+     * capture-infrastructure fault, and a fresh relaunch usually clears it.
      */
-    let extensionPage: Page;
+    const handshakeElapsed = startTimer();
+    const handshakeBound = timeoutSignal(initTimeout, { reason: new Error("The capture extension's handshake ran past " + String(initTimeout) + " ms.") });
 
     try {
 
-      extensionPage = await getExtensionPage(browser);
+      await extension.connected(handshakeBound.signal);
     } catch(error) {
 
-      throw new CaptureLaunchError("The capture extension page did not open.", { cause: error });
+      throw new CaptureLaunchError("The capture extension did not connect within " + String(initTimeout) + " ms.", { cause: error });
+    } finally {
+
+      handshakeBound.cancel();
     }
 
-    try {
+    LOG.debug("timing:browser", "Capture extension connected in %dms. (+%sms)", handshakeElapsed(), browserElapsed());
 
-      await extensionPage.waitForFunction(EXTENSION_READY_EXPRESSION, { timeout: initTimeout });
-    } catch(error) {
+    // From the handshake on, a recording context that closes marks this browser impaired. A document lost before the browser is published marks nothing, because
+    // the supervisor takes a mark only in the ready state, and the first capture's classify-and-probe path is what covers it.
+    observeCaptureExtensionClosed(browser, extension);
 
-      throw new CaptureLaunchError("The capture extension did not become ready within " + String(initTimeout) + " ms.", { cause: error });
-    }
-
-    LOG.debug("timing:browser", "Extension initialized. (+%sms)", browserElapsed());
-
-    /* The tab the window rests on. It is created once and selected by construction because nothing asks otherwise, so whatever the window shows when nothing has
-     * asked for a tab is a blank page rather than the capture extension's own options page - which the library opens selected at launch. It is left unmanaged, as
-     * stale page cleanup judges only the pages stream setup and discovery create; it carries no correctness duty, so it needs no re-validation, and a user
-     * closing it costs nothing.
-     *
-     * It is also the page the shared window's identity is read from. This tab is in that window by construction, and reading it here - before the capture probe,
-     * the capability detection, or any stream - is what lets every later capture tab be anchored to the window rather than placed by Chrome.
+    /* The tab the shared window's identity is read from. It is created once, so it sits in that window by construction, and reading it here - before the capture
+     * probe, the capability detection, or any stream - is what lets every later capture tab be anchored to the window rather than placed by Chrome. It is left
+     * unmanaged, as stale page cleanup judges only the pages stream setup and discovery create; it carries no correctness duty beyond that read, so it needs no
+     * re-validation, and a user closing it costs nothing.
      */
     const restingTab = await browser.newPage();
 
@@ -2114,7 +2145,7 @@ async function launchReadyBrowser(): Promise<Browser> {
     installStrayOpenTabReaper(browser);
 
     // Arm the disconnect handler only now, as the very last step before the supervisor publishes this browser as ready. It is deliberately NOT armed earlier: during
-    // the gate/init window above, a Chrome crash surfaces as a thrown init step (CDP and waitForFunction reject on a dead browser), which the supervisor counts as a
+    // the gate/init window above, a Chrome crash surfaces as a thrown init step (CDP calls and the handshake reject on a dead browser), which the supervisor counts as a
     // launch failure and feeds to the governor - keeping the relaunch loop bounded even if Chrome dies repeatedly during init. Arming the handler earlier would let
     // its noteReadinessLost() bump the supervisor's launch generation and the launch would be treated as superseded (uncounted), defeating the loop bound. There is
     // no gap: every statement from the last await to this return is synchronous, so a disconnect cannot be delivered between this registration and publication.
@@ -2122,6 +2153,12 @@ async function launchReadyBrowser(): Promise<Browser> {
 
     return browser;
   } catch(error) {
+
+    // A launch that never started Chrome has no instance to tear down, and its failure travels as it is.
+    if(!started.browser) {
+
+      throw error;
+    }
 
     LOG.error("Failed to launch browser: %s.", formatError(error));
 
@@ -2132,7 +2169,7 @@ async function launchReadyBrowser(): Promise<Browser> {
     currentChromeVersion = null;
     setChromeUserAgent(null);
 
-    await closeBrowserInstance(browser);
+    await closeBrowserInstance(started.browser);
 
     throw error;
   }
@@ -2212,8 +2249,7 @@ export async function getBrowserPages(): Promise<Page[]> {
  *
  * Chrome termination uses Puppeteer's ChildProcess handle and its `exit` event for detection:
  *
- * - browser.close() first runs puppeteer-stream's pass that closes every page but the extension's capture page and queries the extension's tabs, then sends CDP
- *   Browser.close and waits for Chrome's process to exit, with no bound of its own on that wait.
+ * - browser.close() sends CDP Browser.close and waits for Chrome's process to exit, with no bound of its own on that wait.
  * - browser.disconnect() drops the DevTools connection instantly but orphans Chrome as a Node child process, creating a zombie that process.kill(pid, 0) cannot detect.
  * - Synchronous polling (Atomics.wait) blocks the event loop, preventing Node from processing SIGCHLD to reap the child - Chrome becomes a zombie regardless
  *   of how SIGTERM was sent.
@@ -2866,9 +2902,9 @@ export function stopBrowserRestartChecking(): void {
   restartTimers = null;
 }
 
-/* Re-export the capture acquisition for the streaming module. The browser directory owns every conversation with puppeteer-stream - puppeteerStream.ts is the
- * one module that imports it, index.ts launches through that adapter and tabCapture.ts speaks its extension's protocol - so no other layer reaches the library,
- * and the streaming layer asks this module for a capture the same way it asks it for a browser.
+/* Re-export the capture acquisition for the streaming module. The browser directory owns every conversation with the capture module - index.ts launches through
+ * its launcher and tabCapture.ts acquires each recording through it - so no other layer needs to reach that module, and the streaming layer asks this module for
+ * a capture the same way it asks it for a browser.
  */
 export { acquireCaptureStream } from "./tabCapture.ts";
 export type { CaptureStream, CaptureStreamOptions } from "./tabCapture.ts";

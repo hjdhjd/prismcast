@@ -1687,7 +1687,8 @@ export function monitorPlaybackHealth(
    *    where recovery reports success but the MediaRecorder/FFmpeg pipeline has silently died.
    *
    * 2. Continuous size monitoring: Watches segment sizes on every tick to detect spontaneous capture pipeline death. Dead pipelines produce tiny segments (18 bytes
-   *    observed) while the video element appears healthy. Also detects segment staleness when no new segments have been produced for SEGMENT_STALENESS_TIMEOUT.
+   *    observed) while the video element appears healthy. Also detects segment staleness when no new segments have been produced for SEGMENT_STALENESS_TIMEOUT,
+   *    and a recording that ended while the stream still held it.
    *
    * @param now - Current timestamp for timing calculations.
    * @param withinRecoveryGrace - Whether the monitor is within the post-recovery grace period.
@@ -1723,6 +1724,9 @@ export function monitorPlaybackHealth(
     // Continuous segment size monitoring. Runs on every healthy interval to detect spontaneous capture pipeline death.
     const sizeCheckEntry = getStream(streamInfo.numericStreamId);
     const currentSegmentIndex = getStreamSegmenter(sizeCheckEntry)?.getSegmentIndex() ?? 0;
+
+    // Whether the tab's recording ended while the stream still held it, read from the same capture session the segmenter is read through.
+    const recordingEnded = (sizeCheckEntry !== undefined) && isCaptureIdentity(sizeCheckEntry) && (sizeCheckEntry.identity.captureSession?.ended === true);
 
     if((currentSegmentIndex > segmentState.lastCheckedIndex) && sizeCheckEntry) {
 
@@ -1783,19 +1787,31 @@ export function monitorPlaybackHealth(
       }
 
       segmentState.lastCheckedIndex = currentSegmentIndex;
-    } else if(sizeCheckEntry && (segmentState.lastCheckedIndex > 0) && !withinRecoveryGrace &&
-      ((now - segmentState.lastSegmentAdvanceTime) > SEGMENT_STALENESS_TIMEOUT)) {
+    } else if(sizeCheckEntry && !withinRecoveryGrace && (recordingEnded || ((segmentState.lastCheckedIndex > 0) &&
+      ((now - segmentState.lastSegmentAdvanceTime) > SEGMENT_STALENESS_TIMEOUT)))) {
 
       /* Segment staleness detection. The segment index has not advanced for longer than SEGMENT_STALENESS_TIMEOUT. This catches the case where Chrome's
        * MediaRecorder silently stops emitting data - the input Readable stream stays "open" (no end/error events) but no data events fire. The segmenter
        * receives nothing, produces no new segments, and the playlist freezes at the last known sequence number. The video element on the page continues
        * playing normally (currentTime advances, no errors), so all video health checks pass. Without this check, the stale playlist persists indefinitely.
        *
+       * The same branch answers a recording that ended under the stream, without waiting out the timeout: its capture session reads ended once the raw stream's
+       * end arrived while the session stood, which is the recording's socket closing, and nothing will feed the segmenter again. It skips the startup guard for
+       * the same reason, since a recording that ended before its first segment is just as dead. A browser crash can end every stream's recording before the
+       * disconnect handler runs, but this branch sits behind the tick's read of the page, which a crashed browser cannot answer, and the disconnect handler stops
+       * the monitor, so the branch does not fire on a crash.
+       *
        * The sizeCheckEntry guard prevents firing on a stream that was terminated mid-tick. The segmentState.lastCheckedIndex > 0 guard ensures we don't trigger
        * during stream startup before the first segment has been produced. The recovery grace guard prevents false triggering during legitimate pauses (e.g.,
        * after tab replacement while the new capture pipeline is initializing).
        */
-      LOG.warn("No new segments produced for %ss - capture pipeline may have stalled.", SEGMENT_STALENESS_TIMEOUT / 1000);
+      if(recordingEnded) {
+
+        LOG.warn("The tab's recording ended while the stream still held it, so the capture pipeline is dead.");
+      } else {
+
+        LOG.warn("No new segments produced for %ss - capture pipeline may have stalled.", SEGMENT_STALENESS_TIMEOUT / 1000);
+      }
 
       if(canReplaceTab() && !recoveryState.inProgress) {
 

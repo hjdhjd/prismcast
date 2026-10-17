@@ -200,7 +200,7 @@ export interface CaptureStreamIdentity {
   // Video codec label for this stream (e.g., "H264", "HEVC"), determined by the GPU's capabilities and the user's allowlist. Null until setup completes.
   readonly captureCodec: Nullable<string>;
 
-  /* The capture-pipeline composite: the raw puppeteer-stream capture, the optional Matroska-to-fMP4 FFmpeg child, and the fMP4 segmenter, owned as one
+  /* The capture-pipeline composite: the raw capture recording, the optional Matroska-to-fMP4 FFmpeg child, and the fMP4 segmenter, owned as one
    * self-disposing unit with the correct kill-then-destroy-then-stop teardown order. The attached segmenter (read via captureSession.segmenter) is itself null
    * until createCaptureSegmenter wires it.
    *

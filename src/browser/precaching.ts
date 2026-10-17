@@ -716,9 +716,9 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
       throw new Error("Discovery aborted before navigation.");
     }
 
-    // Suppress audio on the guide page. Services like Hulu auto-play a default livestream when their guide loads. Since Chrome's --mute-audio is deliberately
-    // disabled (puppeteer-stream needs audio capture for active streams), we intercept play() at the prototype level to mute before any media element can produce
-    // audio. evaluateOnNewDocument runs before site JavaScript, so nothing slips through.
+    // Suppress audio on the guide page. Services like Hulu auto-play a default livestream when their guide loads. Since Chrome runs unmuted (active streams
+    // capture their audio), we intercept play() at the prototype level to mute before any media element can produce audio. evaluateOnNewDocument runs before site
+    // JavaScript, so nothing slips through.
     await page.evaluateOnNewDocument((): void => {
 
       // eslint-disable-next-line @typescript-eslint/unbound-method

@@ -18,7 +18,7 @@ import { buildPlaylist } from "./playlistBuilder.ts";
 import { getStream } from "./registry.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
-/* This module transforms FFmpeg's fMP4 remux of the puppeteer-stream capture into HLS fMP4 segments. The overall flow is: (1) receive fMP4 data from FFmpeg's stdout (the
+/* This module transforms FFmpeg's fMP4 remux of the tab capture into HLS fMP4 segments. The overall flow is: (1) receive fMP4 data from FFmpeg's stdout (the
  * configured capture codec, H.264 or HEVC per codec.ts, paired with AAC audio), (2) parse MP4 box structure to identify ftyp + moov (initialization segment) and
  * moof + mdat pairs (media fragments), (3) store init segment and accumulate media fragments into segments, and (4) generate and update the m3u8 playlist.
  *

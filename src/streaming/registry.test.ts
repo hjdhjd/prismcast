@@ -11,6 +11,7 @@ import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllSt
   unregisterStream, updateLastAccess } from "./registry.ts";
 import { beforeEach, describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
+import { EventEmitter } from "node:events";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
@@ -25,13 +26,14 @@ import { makeFakeFFmpeg } from "../utils/ffmpeg.helpers.ts";
 const REFRESHED_BANDWIDTH = 6000000;
 
 /* entryWithSegmenter builds a registry entry whose capture session exposes the given (partial) segmenter, so the getLastSegment* getters can be exercised through
- * the production read path (the registry's own segmenter reader). A no-op pipe is supplied because attachSegmenter pipes the segmenter to the session's capture
- * output; the test doubles only implement the one getter under assertion.
+ * the production read path (the registry's own segmenter reader). The capture stream is an event emitter carrying its destroy members, because the session
+ * listens once for that stream's end. A no-op pipe is supplied because attachSegmenter pipes the segmenter to the session's capture output; the test doubles
+ * only implement the one getter under assertion.
  */
 function entryWithSegmenter(segmenter: Record<string, unknown>): StreamRegistryEntry {
 
   const session = createCaptureSession({ ffmpegProcess: makeFakeFFmpeg(),
-    rawCaptureStream: { destroy: (): void => { /* inert */ }, destroyed: false } as unknown as Readable });
+    rawCaptureStream: Object.assign(new EventEmitter(), { destroy: (): void => { /* inert */ }, destroyed: false }) as unknown as Readable });
 
   session.attachSegmenter({ pipe: (): void => { /* inert */ }, ...segmenter } as unknown as FMP4SegmenterResult);
 

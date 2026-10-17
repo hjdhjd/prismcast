@@ -2,10 +2,10 @@
  *
  * setup.staticCapture.test.ts: Unit tests asserting contracts of createPageWithCapture: that it launches a bounded staticCapture overlay poll for static-capture
  * profiles and only for those; that it brings the browser window on screen, emulates the capture surface, and installs the activation heal before it acquires
- * capture, re-affirming that surface once acquisition has selected the tab; and that the capture it acquires runs at the stream's settings, its bitrates and its
+ * capture, re-affirming that surface once the capture is acquired; and that the capture it acquires runs at the stream's settings, its bitrates and its
  * frame rate on both bounds, whatever the running configuration holds.
  * createPageWithCapture composes on the browser boundary through its CreatePageWithCaptureDeps collaborators, so the test drives it with a stub browser (no Chrome
- * launch), a recording acquisition answering with a PassThrough capture stream (no puppeteer-stream), a recording overlay poll, a recording window sync, a
+ * launch), a recording acquisition answering with a PassThrough capture stream (no capture extension), a recording overlay poll, a recording window sync, a
  * recording surface emulation, and recording surface re-affirmation steps, while the real pipeline runs everything else. The stub page is shaped so the static
  * branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op here), and createCaptureSession merely wraps the injected PassThrough and the
  * FFmpeg double. The injected FFmpeg resolver and spawn keep the FFmpeg pipeline off the host, and skipManifestInterception avoids the CDP interceptor, leaving
@@ -216,10 +216,10 @@ describe("createPageWithCapture - window visibility ordering", () => {
      * call order is the assertion: moving either step below capture acquisition reorders these entries and fails here. The closing entry is the pass that ends the
      * establishment, which carries the page it just built so the executor can use that tab's CDP session rather than hunting for an open page.
      *
-     * The surface re-affirmation steps bracket capture acquisition for a reason of their own. Acquisition selects the capture's tab - the capture extension targets
-     * whichever tab is active - so the composition it starts from is the window's fitted view of the page; the re-issue that follows moves it to the emulated
-     * surface. The activation heal is installed before all of that, so the page carries its focus listener from its first document onward. The static branch this
-     * test drives reaches both, which is what makes the assertion valid here.
+     * The surface re-affirmation steps bracket capture acquisition for a reason of their own. Whatever the establishment did with the selection - the open's
+     * give-back, a fullscreen sequence on the tune path - the re-issue that follows acquisition is what leaves the capture composing the emulated surface rather
+     * than the window's fitted view of the page. The activation heal is installed before all of that, so the page carries its focus listener from its first
+     * document onward. The static branch this test drives reaches both, which is what makes the assertion valid here.
      */
     const profile = makeProfile({ staticCapture: true });
 

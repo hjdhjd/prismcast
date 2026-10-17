@@ -2,7 +2,7 @@
  *
  * cdp.ts: Chrome DevTools Protocol proxy for PrismCast.
  *
- * PrismCast launches Chrome with --remote-debugging-pipe so puppeteer-stream can load the capture extension, which means Chrome's standard --remote-debugging-port
+ * PrismCast launches Chrome with --remote-debugging-pipe so it can install its capture extension, which means Chrome's standard --remote-debugging-port
  * CDP surface is not available. This module fills the gap by exposing a CDP-compatible HTTP and WebSocket surface at /cdp that translates external CDP traffic
  * into Puppeteer CDPSession calls. The result: chrome://inspect, puppeteer.connect({ browserURL }), and chrome-remote-interface all attach to the running browser
  * as if Chrome had been launched with a debugging port, without disturbing PrismCast's own pipe-based session.

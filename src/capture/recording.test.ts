@@ -1,0 +1,507 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * recording.test.ts: Unit tests for one recording's host side: a route registered on the launch's server before the worker is asked to start, a start that
+ * resolves only once both the worker's answer and the recording's socket are in hand, the chunks delivered in order, and a stop that goes out once and
+ * completes when the document closes its socket.
+ *
+ * Every double is built in this file: a server that records the routes registered on it and hands a socket double to one on demand, a socket double over an
+ * emitter, an extension whose worker evaluate dispatches on the source text of the callback it is handed, and a browser that reports whether it is connected.
+ * The row that reads a worker Chrome stopped between a start and its stop runs the launcher's own extension handle instead, over a browser double whose
+ * service-worker targets the row replaces and worker doubles that answer the start and the stop, so the lookup it reads is the handle's rather than a double's.
+ */
+import type { Browser, Target, WebWorker } from "puppeteer-core";
+import { CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL } from "./launch/extension.ts";
+import { CAPTURE_STREAM_HIGH_WATER_MARK, startTabCapture } from "./recording.ts";
+import type { CaptureBrowser, CaptureExtension, CaptureServer, CaptureStream } from "./index.ts";
+import { describe, test } from "node:test";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { RecordingSettings } from "./protocol.ts";
+import type { WebSocket } from "ws";
+import assert from "node:assert/strict";
+import { setImmediate as immediate } from "node:timers/promises";
+import { launchWithCaptureExtension } from "./index.ts";
+
+// The settings every row starts with, less the index the recording assigns itself. The numbers are incidental - what matters is that they arrive unchanged.
+const SETTINGS: Omit<RecordingSettings, "index"> = {
+
+  audio: true,
+  audioBitsPerSecond: 128000,
+  mimeType: "video/x-matroska;codecs=h264,opus",
+  tabId: 42,
+  video: true,
+  videoBitsPerSecond: 8000000,
+  videoConstraints: { mandatory: { maxFrameRate: 60, maxHeight: 1080, maxWidth: 1920, minFrameRate: 60, minHeight: 1080, minWidth: 1920 } }
+};
+
+// A socket double: the emitter the row drives, and how often the recording closed it.
+interface FakeSocket {
+
+  closes: number;
+  emitClose: () => void;
+  emitMessage: (data: string) => void;
+  socket: WebSocket;
+}
+
+// The world a recording runs in, and the record of what it did there.
+interface World {
+
+  browser: Browser;
+  connect: (index: number) => FakeSocket;
+  disconnect: () => void;
+  extension: CaptureExtension;
+  routes: Map<number, (socket: WebSocket) => void>;
+  server: CaptureServer;
+  starts: RecordingSettings[];
+  stops: number[];
+  timeline: string[];
+}
+
+/**
+ * Builds a socket double.
+ * @returns The double.
+ */
+function makeSocket(): FakeSocket {
+
+  const emitter = new EventEmitter();
+
+  const double: FakeSocket = {
+
+    closes: 0,
+    emitClose: (): void => { emitter.emit("close"); },
+    emitMessage: (data: string): void => { emitter.emit("message", Buffer.from(data)); },
+    socket: {
+
+      close: (): void => { double.closes++; },
+      on: (event: string, listener: (...args: unknown[]) => void): unknown => emitter.on(event, listener)
+    } as unknown as WebSocket
+  };
+
+  return double;
+}
+
+/**
+ * Builds the world a recording runs in.
+ * @param options - The worker's scripted answers.
+ * @param options.onStart - What the worker's start does. Resolves by default.
+ * @param options.onStop - What the worker's stop does. Resolves by default.
+ * @returns The world.
+ */
+function makeWorld(options: { onStart?: () => Promise<void>; onStop?: () => Promise<void> } = {}): World {
+
+  let connected = true;
+
+  const world: World = {
+
+    browser: { get connected(): boolean { return connected; } } as unknown as Browser,
+    connect: (index: number): FakeSocket => {
+
+      const socket = makeSocket();
+      const route = world.routes.get(index);
+
+      // The server claims a route with the first socket for its index and refuses any other, which is what the double does too.
+      world.routes.delete(index);
+      route?.(socket.socket);
+
+      return socket;
+    },
+    disconnect: (): void => { connected = false; },
+    extension: {
+
+      evaluate: async (func: unknown, arg?: unknown): Promise<unknown> => {
+
+        const source = String(func);
+
+        if(source.includes("startCapture")) {
+
+          world.starts.push(arg as RecordingSettings);
+          world.timeline.push("start");
+
+          return options.onStart?.();
+        }
+
+        if(source.includes("stopCapture")) {
+
+          world.stops.push(arg as number);
+          world.timeline.push("stop");
+
+          return options.onStop?.();
+        }
+
+        throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
+      }
+    } as unknown as CaptureExtension,
+    routes: new Map(),
+    server: {
+
+      routeRecording: (index: number, onSocket: (socket: WebSocket) => void): (() => void) => {
+
+        world.routes.set(index, onSocket);
+        world.timeline.push("route");
+
+        return (): void => {
+
+          world.routes.delete(index);
+          world.timeline.push("withdraw");
+        };
+      }
+    } as unknown as CaptureServer,
+    starts: [],
+    stops: [],
+    timeline: []
+  };
+
+  return world;
+}
+
+/**
+ * Starts a recording in a world and delivers its socket once the worker was asked, the way the document's socket arrives in the ordinary case.
+ * @param world - The world.
+ * @returns The recording and the socket it holds.
+ */
+async function startWithSocket(world: World): Promise<{ socket: FakeSocket; stream: CaptureStream }> {
+
+  const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS });
+
+  await immediate();
+
+  const socket = world.connect(world.starts.at(-1)!.index);
+
+  return { socket, stream: await starting };
+}
+
+// A worker double: the indexes it was asked to start and stop, and the session a worker Chrome stopped leaves detached.
+interface WorkerDouble {
+
+  client: { detached: boolean };
+  starts: number[];
+  stops: number[];
+  worker: WebWorker;
+}
+
+/**
+ * Builds a worker double that answers a recording's start and stop.
+ * @param onStop - What the stop does once it is recorded. Resolves by default.
+ * @returns The double.
+ */
+function makeWorker(onStop?: (double: WorkerDouble) => void): WorkerDouble {
+
+  const double: WorkerDouble = { client: { detached: false }, starts: [], stops: [], worker: null as unknown as WebWorker };
+
+  double.worker = {
+
+    client: double.client,
+    evaluate: async (func: unknown, arg: unknown): Promise<void> => {
+
+      if(String(func).includes("startCapture")) {
+
+        double.starts.push((arg as RecordingSettings).index);
+
+        return;
+      }
+
+      double.stops.push(arg as number);
+      onStop?.(double);
+    }
+  } as unknown as WebWorker;
+
+  return double;
+}
+
+/**
+ * Builds the capture extension's service-worker target, answering a worker double.
+ * @param worker - The worker the target answers.
+ * @returns The target.
+ */
+function workerTarget(worker: WorkerDouble): Target {
+
+  return { type: (): string => "service_worker", url: (): string => CAPTURE_WORKER_URL, worker: async (): Promise<WebWorker> => worker.worker } as unknown as Target;
+}
+
+/**
+ * Launches the launcher's own extension handle over a browser double, so a recording's evaluates run through the handle's worker lookup. The launch starts the
+ * real server, which the double's disconnect closes.
+ * @param targets - The service-worker targets a lookup finds, read afresh on every lookup so a row can change what a later one finds.
+ * @returns The launch, the double's disconnect, and how many worker lookups the handle has made.
+ */
+async function launchOverWorkers(targets: () => Target[]): Promise<{ capture: CaptureBrowser; disconnect: () => void; lookups: () => number }> {
+
+  const emitter = new EventEmitter();
+
+  let lookups = 0;
+
+  const browser = {
+
+    connected: true,
+    installExtension: async (): Promise<string> => CAPTURE_EXTENSION_ID,
+    once: (event: string, listener: () => void): unknown => emitter.once(event, listener),
+    uninstallExtension: async (): Promise<void> => { /* The launch's uninstall has nothing to drop on a double. */ },
+    waitForTarget: async (predicate: (target: Target) => boolean): Promise<Target> => {
+
+      lookups++;
+
+      const match = targets().find(predicate);
+
+      if(!match) {
+
+        throw new Error("No service-worker target answers the lookup.");
+      }
+
+      return match;
+    }
+  } as unknown as Browser;
+
+  const capture = await launchWithCaptureExtension(async (): Promise<Browser> => browser, {});
+
+  return { capture, disconnect: (): void => { emitter.emit("disconnected"); }, lookups: (): number => lookups };
+}
+
+describe("startTabCapture", () => {
+
+  test("registers its route before asking the worker to start, and asks with the caller's settings and an index of its own", async () => {
+
+    // The order is the protocol, not a preference: the document's socket can reach the server before the worker's answer reaches the host, so a route
+    // registered afterwards would miss it.
+    const world = makeWorld();
+
+    await startWithSocket(world);
+
+    assert.deepEqual(world.timeline, [ "route", "start" ], "the route is on the server before the worker is asked");
+
+    const [start] = world.starts;
+
+    assert.deepEqual(start, { ...SETTINGS, index: start?.index }, "the worker receives the caller's settings unchanged, with the recording's index");
+  });
+
+  test("resolves only once both the worker's answer and the recording's socket are in hand, whichever arrives first", async () => {
+
+    // The two travel on different channels, so either can come first, and a started recording has to hold its socket: its stop waits on that socket's close.
+    const answered = Promise.withResolvers<undefined>();
+    const world = makeWorld({ onStart: async (): Promise<void> => { await answered.promise; } });
+
+    let started = false;
+
+    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS });
+
+    void starting.then(() => { started = true; });
+
+    await immediate();
+    world.connect(world.starts[0]!.index);
+    await immediate();
+
+    assert.equal(started, false, "a socket alone does not start the recording");
+
+    answered.resolve(undefined);
+    await starting;
+
+    const answerFirst = makeWorld();
+    const pending = startTabCapture({ browser: answerFirst.browser, extension: answerFirst.extension, server: answerFirst.server, settings: SETTINGS });
+
+    let answeredFirst = false;
+
+    void pending.then(() => { answeredFirst = true; });
+
+    await immediate();
+    await immediate();
+
+    assert.equal(answeredFirst, false, "nor does the worker's answer alone");
+
+    answerFirst.connect(answerFirst.starts[0]!.index);
+    await pending;
+  });
+
+  test("delivers the socket's messages in order into a stream sized for a keyframe burst, and ends when the socket closes", async () => {
+
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+    const chunks: string[] = [];
+
+    stream.on("data", (chunk: Buffer) => { chunks.push(chunk.toString()); });
+
+    assert.equal(stream.readableHighWaterMark, CAPTURE_STREAM_HIGH_WATER_MARK, "the stream is sized to absorb Chrome's keyframe bursts");
+
+    socket.emitMessage("first");
+    socket.emitMessage("second");
+
+    await immediate();
+
+    assert.deepEqual(chunks, [ "first", "second" ], "the chunks arrive in the order they were sent");
+
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const ended = Promise.withResolvers<void>();
+
+    stream.once("end", () => { ended.resolve(); });
+    socket.emitClose();
+
+    await Promise.all([ ended.promise, stream.stopped ]);
+
+    assert.equal(stream.readableEnded, true, "the socket's close ended the stream");
+  });
+
+  test("stop() asks the worker once across repeated calls, hands back the same promise, and completes when the document closes the socket", async () => {
+
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+    const first = stream.stop();
+    const second = stream.stop();
+
+    assert.equal(first, second, "every call resolves to the recording's own completion, not to the call's");
+
+    await immediate();
+
+    assert.deepEqual(world.stops, [world.starts[0]?.index], "the stop goes out exactly once, for this recording's index");
+
+    let completed = false;
+
+    void first.then(() => { completed = true; });
+    await immediate();
+
+    assert.equal(completed, false, "the recording is not complete until the document closes its socket");
+
+    socket.emitClose();
+    await first;
+  });
+
+  test("stop() on a browser that has disconnected skips the worker", async () => {
+
+    // Negative test: the request has to reach a browser that is still listening, and a browser that has gone took the recording with it.
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+
+    world.disconnect();
+
+    const stopped = stream.stop();
+
+    await immediate();
+
+    assert.deepEqual(world.stops, [], "no stop is sent to a browser that is gone");
+
+    socket.emitClose();
+    await stopped;
+  });
+
+  test("a stop the worker refuses still completes the way an accepted one does, through the socket's close", async () => {
+
+    const world = makeWorld({ onStop: async (): Promise<void> => { throw new Error("The capture extension's offscreen document did not answer."); } });
+    const { socket, stream } = await startWithSocket(world);
+    const stopped = stream.stop();
+
+    await immediate();
+    socket.emitClose();
+
+    await stopped;
+
+    assert.equal(world.stops.length, 1, "the stop was asked for once");
+  });
+
+  test("a stop whose worker Chrome stopped since the start looks the worker up once more, and its request reaches the worker Chrome started again", async () => {
+
+    /* Chrome stops an idle service worker and starts it again on the next event, so the worker that started a recording can be gone when its stop goes out. The
+     * stop's first evaluate fails with the detached session a stopped worker leaves, on a browser that is still connected, and the handle looks the worker up
+     * once more.
+     */
+    const restarted = makeWorker();
+
+    let targets: Target[] = [];
+
+    const original = makeWorker((double: WorkerDouble): void => {
+
+      double.client.detached = true;
+      targets = [workerTarget(restarted)];
+
+      throw new Error("Session closed. Most likely the worker has been closed.");
+    });
+
+    targets = [workerTarget(original)];
+
+    const { capture, disconnect, lookups } = await launchOverWorkers(() => targets);
+    const world = makeWorld();
+
+    try {
+
+      const starting = startTabCapture({ browser: capture.browser, extension: capture.extension, server: world.server, settings: SETTINGS });
+
+      await immediate();
+
+      const [index] = original.starts;
+      const socket = world.connect(index!);
+      const stream = await starting;
+
+      assert.equal(lookups(), 1, "the start found the worker once");
+
+      const stopped = stream.stop();
+
+      await immediate();
+
+      assert.deepEqual(original.stops, [index], "the stop went first to the worker that started the recording");
+      assert.equal(lookups(), 2, "its detached session earned one more lookup");
+      assert.deepEqual(restarted.stops, [index], "and the stop's request reached the worker Chrome started again");
+
+      socket.emitClose();
+      await stopped;
+    } finally {
+
+      disconnect();
+      await capture.server.close();
+    }
+  });
+
+  test("a refused start passes Chrome's refusal on unchanged and leaves nothing behind", async (t) => {
+
+    /* Nothing of a failed start outlives the call: its route comes off the server, so a socket still on its way is refused there, a socket that already
+     * arrived is closed, which ends the document's recording on it, and the recording's stream is destroyed. The start never hands that stream back, so the row
+     * reads it through a spy on the stream's destroy that keeps the original behavior.
+     */
+    const destroy = t.mock.method(PassThrough.prototype, "destroy");
+    const refusal = new Error("Cannot capture a tab with an active stream.");
+    const world = makeWorld({ onStart: async (): Promise<void> => { throw refusal; } });
+    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS });
+
+    await assert.rejects(starting, (error: unknown) => error === refusal, "Chrome's refusal is the start's own rejection");
+
+    assert.deepEqual(world.timeline, [ "route", "start", "withdraw" ], "the route came off the server");
+    assert.equal(world.routes.size, 0, "and no route remains for a late socket to claim");
+
+    const streams = [...new Set(destroy.mock.calls.map((call) => call.this as PassThrough))];
+    const [stream] = streams;
+
+    assert.equal(streams.length, 1, "one stream was destroyed");
+    assert.equal(stream?.readableHighWaterMark, CAPTURE_STREAM_HIGH_WATER_MARK, "and it is the recording's own");
+    assert.equal(stream.destroyed, true, "the refused start's stream reads destroyed");
+  });
+
+  test("a start the caller's signal ends withdraws its route and closes a socket that already arrived", async () => {
+
+    const answered = Promise.withResolvers<undefined>();
+    const world = makeWorld({ onStart: async (): Promise<void> => { await answered.promise; } });
+    const deadline = new AbortController();
+    const lapse = new Error("The capture start's deadline passed.");
+    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: deadline.signal });
+
+    await immediate();
+
+    const socket = world.connect(world.starts[0]!.index);
+
+    deadline.abort(lapse);
+
+    await assert.rejects(starting, (error: unknown) => error === lapse, "the caller's own reason ends the start");
+    await immediate();
+
+    assert.equal(socket.closes, 1, "the socket that arrived was closed");
+    assert.equal(world.timeline.at(-1), "withdraw", "and the route came off the server");
+
+    answered.resolve(undefined);
+  });
+
+  test("every recording publishes under an index of its own, moving forward", async () => {
+
+    const world = makeWorld();
+
+    await startWithSocket(world);
+    await startWithSocket(world);
+
+    const [ first, second ] = world.starts.map((start) => start.index);
+
+    assert.ok((first !== undefined) && (second !== undefined) && (second > first), "a later recording takes a later index");
+  });
+});

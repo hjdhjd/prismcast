@@ -1,12 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * lint.log-format-arguments.test.ts: The reference rows for the log-format-arguments rule, run through ESLint's RuleTester under the TypeScript parser the
+ * log-format-arguments.test.ts: The reference rows for the log-format-arguments rule, run through ESLint's RuleTester under the TypeScript parser the
  * server sources are linted with, so each fixture is a log call as those sources write it.
  */
 import { describe, test } from "node:test";
 import { RuleTester } from "eslint";
 // @ts-expect-error - eslint.config.mjs has no .d.ts companion, so TS can't infer a type for the named export. RuleTester validates the rule shape at runtime.
-import { rules as eslintRules } from "../eslint.config.mjs";
+import { rules as eslintRules } from "../../eslint.config.mjs";
 import tseslint from "typescript-eslint";
 
 const rules = eslintRules as Record<string, Parameters<RuleTester["run"]>[1]>;

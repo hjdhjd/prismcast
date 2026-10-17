@@ -55,7 +55,7 @@
   },
   "main": "./dist/index.js",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && tsc -p src/capture/extension/tsconfig.json && node scripts/copy-extension-assets.mjs",
     "clean": "node -e \"require('node:fs').rmSync('dist',{force:true,recursive:true})\"",
     "dev": "scripts/dev-prismcast.sh",
     "lint": "eslint --max-warnings=${ESLINT_MAX_WARNINGS:-\"-1\"} eslint.config.mjs src test",
@@ -68,7 +68,7 @@
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/**/*.test.ts\" --test-coverage-exclude=\"src/**/*.helpers.ts\" --test-coverage-lines=80 --test-coverage-branches=89 --test-coverage-functions=84 --test-timeout=120000 \"src/**/*.test.ts\" \"test/**/*.test.ts\"",
     "test:integration": "node --test --test-timeout=120000 \"test/**/*.test.ts\"",
     "test:watch": "node --test --watch \"src/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p src/capture/extension/tsconfig.json --noEmit",
     "watch": "npm run build && nodemon"
   },
   "dependencies": {
@@ -78,7 +78,6 @@
     "homebridge-plugin-utils": "2.4.0",
     "morgan": "1.12.1",
     "puppeteer-core": "24.43.1",
-    "puppeteer-stream": "3.0.23",
     "ws": "8.22.0"
   },
   "devDependencies": {

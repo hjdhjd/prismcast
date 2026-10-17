@@ -13,7 +13,7 @@
  *
  * What is intentionally out of scope:
  *
- *   1. CDP-dependent manifest URL interception. Capturing a service's manifest URL requires a real Chrome via puppeteer-stream and the CDP listener wiring in
+ *   1. CDP-dependent manifest URL interception. Capturing a service's manifest URL requires a real Chrome with the capture extension and the CDP listener wiring in
  *      browser/manifestInterceptor.ts; that is e2e-with-browser territory and is not tested here. The proxy itself does not consume a CDP session - its
  *      NativeProxyOptions surface carries no cdpSession field, and its stop() simply flips lifecycle.stopped and cancels the token-refresh timer.
  *

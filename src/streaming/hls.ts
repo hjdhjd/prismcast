@@ -44,7 +44,7 @@ import { systemClock } from "homebridge-plugin-utils";
 import { triggerShowNameUpdate } from "./showInfo.ts";
 
 /* This module handles HLS (HTTP Live Streaming) output using fMP4 (fragmented MP4) segments. HLS mode captures Matroska (the stream's capture codec plus Opus)
- * from puppeteer-stream, which an FFmpeg child remuxes to fMP4 (transcoding the audio to AAC) before the fMP4 segmenter cuts it. The stream initialization flow
+ * from the tab capture, which an FFmpeg child remuxes to fMP4 (transcoding the audio to AAC) before the fMP4 segmenter cuts it. The stream initialization flow
  * has these phases:
  *
  * Phase 1 - Registration (synchronous, in the request handler):

@@ -551,8 +551,8 @@ export function getIssueCategory(state: VideoState, isStalled: boolean, isBuffer
 
 /* Capture-infrastructure error signatures. These indicate a fault in Chrome's capture pipeline itself - the tabCapture extension, the capture lock's turn wait,
  * or stream initialization - rather than a site- or stream-specific problem. The acquisition's own terminal messages sit here alongside the collision and the
- * timeouts, because a capture Chrome refuses on both attempts, a browser with no loaded extension, and a browser reporting no active tab are all faults of the
- * capture system rather than of the site being tuned. They are the faults that warrant backing a client off (HTTP 503) and,
+ * timeouts, because a capture Chrome refuses on both attempts and a browser with no loaded extension are faults of the capture system rather than of the site
+ * being tuned. They are the faults that warrant backing a client off (HTTP 503) and,
  * for the browser supervisor, treating a setup failure as evidence the browser itself may no longer be capture-ready.
  *
  * The "timed out" entry is deliberately a broad substring rather than one literal string per message: it covers every timeout raised within
@@ -565,8 +565,7 @@ export function getIssueCategory(state: VideoState, isStalled: boolean, isBuffer
  * The refusal Chrome answers a capture start with is read from the shared constant both this classifier and the capture module import, rather than re-typed here,
  * so a wording change in the extension's answer cannot leave the two spellings disagreeing.
  */
-const CAPTURE_INFRASTRUCTURE_PATTERNS = [ "Cannot capture", "Capture queue", CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, "No active tab", "capture extension",
-  "timed out" ] as const;
+const CAPTURE_INFRASTRUCTURE_PATTERNS = [ "Cannot capture", "Capture queue", CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, "capture extension", "timed out" ] as const;
 
 /**
  * Classifies whether an error originates in Chrome's capture infrastructure (the extension, the capture lock, or stream initialization) rather than in a specific

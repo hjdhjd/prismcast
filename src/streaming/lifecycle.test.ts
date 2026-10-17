@@ -11,6 +11,7 @@ import { deleteChannelStreamId, getChannelStreamId, isTerminationInitiated, setC
 import { getNextStreamId, getStream, makePendingCaptureIdentity, registerStream } from "./registry.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import type { CaptureSession } from "./captureSession.ts";
+import { EventEmitter } from "node:events";
 import type { FFmpegProcess } from "../utils/index.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { NativeProxy } from "../native/proxy.ts";
@@ -79,11 +80,13 @@ interface CaptureSessionParts {
 }
 
 /* makeCaptureSession builds a real CaptureSession over synthetic capture handles so the lifecycle tests exercise the production teardown path: terminateStream
- * disposes the session, which kills the FFmpeg child, destroys the capture stream, and stops the segmenter in order. Omitted parts get inert defaults.
+ * disposes the session, which kills the FFmpeg child, destroys the capture stream, and stops the segmenter in order. Omitted parts get inert defaults. The
+ * capture stream is an event emitter carrying its destroy members, because the session listens once for that stream's end.
  */
 function makeCaptureSession(parts: CaptureSessionParts = {}): CaptureSession {
 
-  const rawCaptureStream = (parts.rawStream ?? { destroy: (): void => { /* inert default */ }, destroyed: false }) as unknown as Readable;
+  const rawStream = parts.rawStream ?? { destroy: (): void => { /* inert default */ }, destroyed: false };
+  const rawCaptureStream = Object.assign(new EventEmitter(), rawStream) as unknown as Readable;
   const ffmpegProcess = (parts.ffmpeg ?? makeFakeFFmpeg()) as FFmpegProcess;
   const session = createCaptureSession({ ffmpegProcess, rawCaptureStream });
 
@@ -300,7 +303,7 @@ describe("terminateStream", () => {
 
   test("does NOT call destroy when the raw capture stream is already destroyed", () => {
 
-    // Negative test: avoid double-destroy. The session's destroyed guard prevents re-firing puppeteer-stream's close handler.
+    // Negative test: avoid double-destroy. The session's destroyed guard prevents re-firing the capture stream's close handler.
     let destroyed = false;
     const session = makeCaptureSession({ rawStream: { destroy: () => { destroyed = true; }, destroyed: true } });
     const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession: session } });

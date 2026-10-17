@@ -116,7 +116,7 @@ export function isTerminationInitiated(streamId: number): boolean {
  *
  * The order matters: abort first so pending page.evaluate() calls reject immediately instead of hanging on Puppeteer's 180s protocolTimeout while teardown
  * proceeds; stop the monitor so it no longer reacts to the stream; cancel the preroll timer; dispose the active pipeline (capture and native modes are mutually
- * exclusive - the capture session kills FFmpeg first, then destroys its capture stream, firing STOP_RECORDING while the browser is still connected, then stops
+ * exclusive - the capture session kills FFmpeg first, then destroys its capture stream, sending the recording's stop while the browser is still connected, then stops
  * the segmenter); and close the page last, after that destroy.
  * @param entry - The registry entry whose owned resources to dispose.
  */
@@ -151,8 +151,9 @@ function disposeStreamResources(entry: StreamRegistryEntry): void {
     unregisterManagedPage(entry.page);
   }
 
-  // Close the browser page last - after the capture stream's destroy fired STOP_RECORDING while the browser was still connected. Skip during graceful shutdown
-  // (closeBrowser() closes every page; double-closing yields "Target closed" errors). The page is null for a pending entry whose async setup never created one.
+  // Close the browser page last - after the capture stream's destroy sent the recording's stop while the browser was still connected. Skip during graceful
+  // shutdown: closeBrowser() signals Chrome and its pages die with it, so a close sent page by page meanwhile yields "Target closed" errors. The page is null for a
+  // pending entry whose async setup never created one.
   if(entry.page && !isGracefulShutdown() && !entry.page.isClosed()) {
 
     entry.page.close().catch((error: unknown) => {

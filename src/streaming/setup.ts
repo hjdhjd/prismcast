@@ -422,7 +422,7 @@ export interface CreatePageWithCaptureOptions {
  */
 export interface CreatePageWithCaptureResult {
 
-  // The capture-pipeline composite owning the raw puppeteer-stream capture and the FFmpeg child that remuxes it. The caller attaches the fMP4 segmenter via
+  // The capture-pipeline composite owning the raw capture recording and the FFmpeg child that remuxes it. The caller attaches the fMP4 segmenter via
   // captureSession.attachSegmenter() and owns its disposal thereafter.
   captureSession: CaptureSession;
 
@@ -627,9 +627,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   const { codec, comment, onFFmpegError, profile, settings, streamId, surface, url } = options;
 
   // Acquire every resource on a DisposableStack so that any throw - in capture initialization, navigation, or playback setup - disposes them structurally as the
-  // function unwinds, in last-acquired-first order (capture session before page, so the capture stream is destroyed and STOP_RECORDING fires while the browser is
-  // still connected, before the page closes). On success we move() the stack to disarm it and transfer ownership to the caller. This centralizes teardown that
-  // would otherwise be repeated in each failure path, and keeps the manifest interceptor inside the same teardown on every exit.
+  // function unwinds, in last-acquired-first order (capture session before page, so the capture stream is destroyed and the recording's stop goes out while the
+  // browser is still connected, before the page closes). On success we move() the stack to disarm it and transfer ownership to the caller. This centralizes
+  // teardown that would otherwise be repeated in each failure path, and keeps the manifest interceptor inside the same teardown on every exit.
   using resources = new DisposableStack();
 
   /* Create browser page. The establishment goes on to start a capture, so a browser that can no longer start one refuses here, before a page exists. The page is
@@ -665,8 +665,8 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   const captureMimeType = getCaptureMimeType(codec);
 
   // Resolve the FFmpeg binary path up front, before the raw capture stream is acquired below. resolveFFmpegPath is a memoized resolver that can sticky-reject; if its
-  // await sat between acquiring the raw capture stream and wrapping it in a CaptureSession, a rejection would strand the stream undestroyed (STOP_RECORDING never
-  // fires, leaving chrome.tabCapture active). Resolving it here keeps any rejection on a path with no capture resource yet acquired, so the CaptureSession remains
+  // await sat between acquiring the raw capture stream and wrapping it in a CaptureSession, a rejection would strand the stream undestroyed (the recording's stop never
+  // goes out, leaving chrome.tabCapture active). Resolving it here keeps any rejection on a path with no capture resource yet acquired, so the CaptureSession remains
   // the single owner from the instant the stream exists. Falls back to "ffmpeg" so spawn() defers to PATH lookup.
   const ffmpegBin = (await deps.resolveFFmpegPath()) ?? "ffmpeg";
 
@@ -901,7 +901,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   const manifestInterception = (!options.tabReplacement && !options.skipManifestInterception) ? await installManifestInterceptor(page, interceptionBudgetMs) : null;
 
   // Register the interception on the resource stack after the capture session, so on an unwind it disposes first. Its disposal is a CDP observer detach with no
-  // ordering dependency on the capture session or the page; the only ordered teardown pair is capture-session-before-page (STOP_RECORDING while the browser is
+  // ordering dependency on the capture session or the page; the only ordered teardown pair is capture-session-before-page (the recording's stop while the browser is
   // still connected), which both this stack and the later owned stack preserve.
   if(manifestInterception) {
 
@@ -974,7 +974,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
     // Window presentation is deliberately left alone here. Every failure arrives at the terminate path, which settles the window once the entry is torn down, so a
     // pass here would only duplicate that one.
     // Resource teardown (capture session, interceptor, page) is handled by the DisposableStack as this throw unwinds the function scope; the capture session
-    // disposes first, destroying the capture stream before the page closes, so STOP_RECORDING ordering is preserved.
+    // disposes first, destroying the capture stream before the page closes, so the stop's ordering is preserved.
 
     /* A failure the coordinator blamed on the URL is worth one more attempt down the guide path, so it leaves this function typed for setupStream to act on. An
      * establishment timeout qualifies: the retry is a whole fresh invocation, so there is no abandoned first attempt still driving a page, no one-shot manifest
@@ -1000,10 +1000,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
     throw error;
   }
 
-  /* Both establishment branches join here, which is why the re-affirmation sits at this point: capture acquisition selects this tab for the length of the start
-   * and hands the selection back, and a tune of a fullscreen-activating profile selects it again for its fullscreen sequence and hands it back once more.
-   * Re-issuing the page's own declared metrics is what leaves the capture composing the emulated surface rather than the window's fitted view of it, whatever the
-   * establishment did with the selection.
+  /* Both establishment branches join here, which is why the re-affirmation sits at this point: a tune of a fullscreen-activating profile selects this tab for its
+   * fullscreen sequence and hands the selection back, the one selection the establishment makes once the page is open. Re-issuing the page's own declared metrics
+   * is what leaves the capture composing the emulated surface rather than the window's fitted view of it, whatever the establishment did with the selection.
    */
   await deps.reaffirmCaptureSurface(page);
 
@@ -1497,8 +1496,8 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
     // Hold the page, capture session, and interceptor on a scope guard so a tune-verification failure below disposes them structurally rather than repeating the
     // teardown inline. Push order mirrors the capture-setup resource stack (page, capture session, interception): the interception is registered last so it disposes
     // first, but its disposal is a CDP observer detach with no ordering dependency on either peer; the pair that must stay ordered is capture-session-before-page,
-    // so the capture stream is destroyed and STOP_RECORDING fires while the browser is still connected, ahead of the page close. On success we move() the guard and
-    // hand ownership to the cleanup closure (and, once the session is installed on the registry entry, to terminateStream).
+    // so the capture stream is destroyed and the recording's stop goes out while the browser is still connected, ahead of the page close. On success we move()
+    // the guard and hand ownership to the cleanup closure (and, once the session is installed on the registry entry, to terminateStream).
     using owned = new DisposableStack();
 
     owned.adopt(page, disposePage);
@@ -1545,7 +1544,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
 
     // Cleanup function. Releases all resources associated with the stream. Safe to call more than once. completeStreamSetup uses it as the fallback teardown
     // when the pending entry is terminated before the capture session is installed on it; once installed, terminateStream disposes the same session (safe to
-    // call disposal more than once). Disposes the capture session (kill -> destroy -> stop) before closing the page so STOP_RECORDING fires while the browser is
+    // call disposal more than once). Disposes the capture session (kill -> destroy -> stop) before closing the page so the recording's stop goes out while the browser is
     // connected.
     let cleanupCompleted = false;
 

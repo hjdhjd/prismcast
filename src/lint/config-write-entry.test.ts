@@ -1,12 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * lint.config-write-entry.test.ts: The reference rows for the configuration write-entry rule, run through ESLint's RuleTester under the TypeScript parser, each
+ * config-write-entry.test.ts: The reference rows for the configuration write-entry rule, run through ESLint's RuleTester under the TypeScript parser, each
  * row linted as a named file so the rule's one exempt path and its resolution of import sources against the file's directory are each exercised.
  */
 import { describe, test } from "node:test";
 import { RuleTester } from "eslint";
 // @ts-expect-error - eslint.config.mjs has no .d.ts companion, so TS can't infer a type for the named export. RuleTester validates the rule shape at runtime.
-import { rules as eslintRules } from "../eslint.config.mjs";
+import { rules as eslintRules } from "../../eslint.config.mjs";
 import tseslint from "typescript-eslint";
 
 const rules = eslintRules as Record<string, Parameters<RuleTester["run"]>[1]>;

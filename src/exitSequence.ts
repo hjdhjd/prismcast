@@ -352,7 +352,7 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
   guardStep({ name: "precache stop", step: deps.stopPrecaching });
 
   // Terminate all streams. terminateStream() runs every per-stream cleanup except the page close, which it skips during graceful shutdown because the browser
-  // close below closes every page.
+  // close below signals Chrome, and every page dies with it.
   const streams = deps.getAllStreams();
 
   // Save the capture streams' resume state before termination destroys their segmenters.

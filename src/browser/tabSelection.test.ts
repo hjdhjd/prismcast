@@ -1,16 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * tabSelection.test.ts: Unit tests for the tab-selection primitive in tabSelection.ts. The module's whole world is the capture extension's tabs and windows APIs
- * plus a page it writes a title into, so what is asserted here is that conversation as an ordered timeline: which reads it takes, in what order it takes them, what
- * it updates, what it announces to its activation subscribers, and what it hands back.
+ * tabSelection.test.ts: Unit tests for the tab-selection primitive in tabSelection.ts. The module's whole world is the capture extension's tabs API plus a page it
+ * writes a title into, so what is asserted here is that conversation as an ordered timeline: which reads it takes, in what order it takes them, what it updates,
+ * what it announces to its activation subscribers, and what it hands back.
  *
- * Everything is faked in this file rather than mocked at the loader, in the shape tabCapture.test.ts established: an extension page whose evaluate dispatches on
- * the source text of the callback it is handed, a page double that records the title token it is given and answers with the title it replaced, and a shared
- * timeline every call appends to. A two-window fixture backs the rows that care which window a read was scoped to.
+ * Everything is faked in this file rather than mocked at the loader, in the shape tabCapture.test.ts established: a capture extension whose worker evaluate
+ * dispatches on the source text of the callback it is handed, a page double that records the title token it is given and answers with the title it replaced,
+ * and a shared timeline every call appends to. A two-window fixture backs the rows that care which window a read was scoped to.
  */
 import type { Browser, Page, Target } from "puppeteer-core";
-import type { SelectedTab, SharedWindowTabDeps, TabSelectionDeps } from "./tabSelection.ts";
-import { TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE, getCachedTabId, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab,
+import type { CaptureBrowser, CaptureExtension } from "../capture/index.ts";
+import type { SharedWindowTabDeps, TabSelectionDeps } from "./tabSelection.ts";
+import { TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE, getCachedTabId, identifyTab, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab,
   withTabSelected } from "./tabSelection.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { beforeEach, describe, test } from "node:test";
@@ -31,11 +32,10 @@ interface FakeTab {
   windowId: number;
 }
 
-// The fixture a row drives: the tabs the extension can see, which window Chrome treats as current, and the shared ordering record.
+// The fixture a row drives: the tabs the extension can see and the shared ordering record.
 interface Fixture {
 
-  extension: Page;
-  lastFocusedWindowId: number;
+  extension: CaptureExtension;
   page: Page;
   pageEvaluates: string[];
   tabs: FakeTab[];
@@ -69,20 +69,18 @@ async function captureWarnings(body: () => Promise<void>): Promise<LogEntry[]> {
  * The extension's evaluate dispatches on the source text of the callback it receives, which is how one double serves every call in the protocol without the
  * production code needing a test-only branch. Each call records itself with the argument it carried, so a row can assert both the order and the scoping.
  * @param options - The fixture's starting state.
- * @param options.lastFocusedWindowId - The window Chrome treats as current. Defaults to the window this page's tab is in.
  * @param options.ownTitle - The title the page double reports before the token is written. Defaults to a site-like title.
  * @param options.tabs - The tab table. Defaults to this page's tab alone in window 1, with another tab selected beside it.
  * @returns The fixture.
  */
-function makeFixture(options: { lastFocusedWindowId?: number; ownTitle?: string; tabs?: FakeTab[] } = {}): Fixture {
+function makeFixture(options: { ownTitle?: string; tabs?: FakeTab[] } = {}): Fixture {
 
   const timeline: string[] = [];
   const pageEvaluates: string[] = [];
 
   const fixture: Fixture = {
 
-    extension: null as unknown as Page,
-    lastFocusedWindowId: options.lastFocusedWindowId ?? 1,
+    extension: null as unknown as CaptureExtension,
     page: null as unknown as Page,
     pageEvaluates,
 
@@ -138,14 +136,6 @@ function makeFixture(options: { lastFocusedWindowId?: number; ownTitle?: string;
         return fixture.tabs.map((tab) => ({ active: tab.active, id: tab.id, title: tab.title, url: tab.url, windowId: tab.windowId }));
       }
 
-      if(source.includes("lastFocusedWindow")) {
-
-        timeline.push("query:lastFocused");
-
-        return fixture.tabs.filter((tab) => tab.active && (tab.windowId === fixture.lastFocusedWindowId))
-          .map((tab) => ({ active: tab.active, id: tab.id, url: tab.url, windowId: tab.windowId }));
-      }
-
       if(source.includes("chrome.tabs.query")) {
 
         timeline.push("query:window:" + String(arg));
@@ -183,19 +173,22 @@ function makeFixture(options: { lastFocusedWindowId?: number; ownTitle?: string;
         return {};
       }
 
-      if(source.includes("chrome.windows.update")) {
-
-        timeline.push("focus:" + String(arg));
-        fixture.lastFocusedWindowId = Number(arg);
-
-        return {};
-      }
-
       throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
     }
-  } as unknown as Page;
+  } as unknown as CaptureExtension;
 
   return fixture;
+}
+
+/**
+ * Wraps an extension double the way the capture module's lookup answers for a browser. This module reads the extension alone, so the browser and the server
+ * are left out of the double.
+ * @param extension - The extension double.
+ * @returns The lookup's answer.
+ */
+function asCaptureBrowser(extension: CaptureExtension): CaptureBrowser {
+
+  return { extension } as unknown as CaptureBrowser;
 }
 
 /**
@@ -205,7 +198,7 @@ function makeFixture(options: { lastFocusedWindowId?: number; ownTitle?: string;
  */
 function makeDeps(fixture: Fixture): TabSelectionDeps {
 
-  return { getExtensionPage: async (): Promise<Page> => fixture.extension };
+  return { getCaptureExtension: (): CaptureBrowser => asCaptureBrowser(fixture.extension) };
 }
 
 // A tab an open produced: the page behind it, the URL it wears, the tab that was selected before it arrived, and whether it has been closed.
@@ -587,7 +580,7 @@ function makeOpenDeps(world: OpenWorld): SharedWindowTabDeps {
 
       return world.placements.shift() ?? true;
     },
-    getExtensionPage: async (): Promise<Page> => world.fixture.extension,
+    getCaptureExtension: (): CaptureBrowser => asCaptureBrowser(world.fixture.extension),
 
     resolveCarrier: async (): Promise<Nullable<Page>> => {
 
@@ -613,35 +606,23 @@ describe("withTabSelected", () => {
   test("selects the tab, runs the body, and hands back the tab that was selected before it, in that order", async () => {
 
     /* The whole protocol as one ordered log. The fresh read comes first because the window a tab sits in can change between holds; the previous-tab read is
-     * scoped to that window; the update and its confirmation follow; the focus read decides whether Chrome already treats this window as current; and only after
-     * the body has run does the re-read and the give-back land. An implementation that skipped the confirmation, or gave the tab back before the body, reorders
-     * or shortens this log.
+     * scoped to that window; the update and its confirmation follow; and only after the body has run does the re-read and the give-back land. Nothing in the log
+     * touches a window's focus. An implementation that skipped the confirmation, or gave the tab back before the body, reorders or shortens this log.
      */
     const fixture = makeFixture();
-    const seen: SelectedTab[] = [];
 
-    await withTabSelected(fixture.page, async (selected: SelectedTab): Promise<void> => {
-
-      seen.push(selected);
-      fixture.timeline.push("body");
-    }, { clock, deps: makeDeps(fixture) });
+    await withTabSelected(fixture.page, async (): Promise<void> => { fixture.timeline.push("body"); }, { clock, deps: makeDeps(fixture) });
 
     assert.deepEqual(fixture.timeline,
-      [ "page:title", "query:all", "page:restore", "get:42", "query:window:1", "update:42", "get:42", "query:lastFocused", "body", "get:42", "update:7" ],
-      "identify, read fresh, read the previous tab in that window, select, confirm, check the focus, run, then give the tab back");
-    const selected = seen[0];
-
-    assert.ok(selected, "the body ran exactly once, with a selected tab in hand");
-    assert.equal(selected.id, 42, "the body receives the page's own tab id");
-    assert.equal(selected.url, "https://example.test/live", "and the url that read reported");
-    assert.equal(selected.windowId, 1, "and the window the fresh read named");
+      [ "page:title", "query:all", "page:restore", "get:42", "query:window:1", "update:42", "get:42", "body", "get:42", "update:7" ],
+      "identify, read fresh, read the previous tab in that window, select, confirm, run, then give the tab back");
   });
 
   test("identifies a page once, by a title token it puts back", async () => {
 
-    /* The extension cannot see CDP target ids and a capture page is a fresh about:blank when it is first selected, so a token in the page's own title is the only
-     * thing both sides can see. Two things make it safe: the title is restored, and the answer is cached - a second hold on the same page writes no title at all,
-     * which is what the page's own evaluate log proves.
+    /* The extension cannot see CDP target ids and a capture page is a fresh about:blank when it is first identified, so a token in the page's own title is the
+     * only thing both sides can see. Two things make it safe: the title is restored, and the answer is cached - a second hold on the same page writes no title at
+     * all, which is what the page's own evaluate log proves.
      */
     const fixture = makeFixture();
 
@@ -655,6 +636,21 @@ describe("withTabSelected", () => {
     await withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) });
 
     assert.deepEqual(fixture.pageEvaluates, [], "a second hold on the same page touches its title not at all");
+  });
+
+  test("identifies a page outside any hold, caching its id and selecting nothing", async () => {
+
+    /* A capture start names its tab by id and takes no hold, so the identification it calls has to stand on its own: it names the page's tab, leaves the id
+     * where the activation heal looks it up, and issues no update at all. The timeline is the identification's own steps and nothing after them, which is
+     * what tells an identification from a hold that happened to select the tab on the way.
+     */
+    const fixture = makeFixture();
+
+    assert.equal(getCachedTabId(fixture.page), undefined, "a page never identified has no cached id");
+    assert.equal(await identifyTab(fixture.page, fixture.extension), 42, "the identification names the page's own tab");
+    assert.equal(getCachedTabId(fixture.page), 42, "and the id it named is the one the cache answers with");
+    assert.deepEqual(fixture.timeline, [ "page:title", "query:all", "page:restore" ], "the token goes in, the tab wearing it is found, and the title comes back");
+    assert.equal(fixture.timeline.filter((entry) => entry.startsWith("update:")).length, 0, "with no update issued, so nothing was selected");
   });
 
   test("hands the tab back even when the body throws, and the body's rejection travels unchanged", async () => {
@@ -767,9 +763,10 @@ describe("withTabSelected", () => {
 
   test("rejects with the not-selected message when Chrome does not honor the update, after the give-back has had its say", async () => {
 
-    /* A selection Chrome did not take is a failure to report rather than one to start a capture against: the recorder would point at whatever tab is selected
-     * instead. The give-back still runs on this path, and what it does is the interesting half: it re-reads, sees that this page's tab is not the selected one,
-     * and leaves the selection where it is - which is right, because a selection that never moved has nothing to restore. The user's tab is untouched throughout.
+    /* A selection Chrome did not take is a failure to report rather than one to run a fullscreen request against: Chrome refuses the request on a tab that is not
+     * its window's selected one. The give-back still runs on this path, and what it does is the interesting half: it re-reads, sees that this page's tab is not
+     * the selected one, and leaves the selection where it is - which is right, because a selection that never moved has nothing to restore. The user's tab is
+     * untouched throughout.
      */
     const fixture = makeFixture();
     const evaluate = fixture.extension.evaluate.bind(fixture.extension);
@@ -875,8 +872,6 @@ describe("withTabSelected", () => {
       ]
     });
 
-    fixture.lastFocusedWindowId = 2;
-
     await withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) });
 
     assert.ok(fixture.timeline.includes("query:window:2"), "the previous-tab read is scoped to the window the fresh read reported");
@@ -884,55 +879,10 @@ describe("withTabSelected", () => {
     assert.equal(fixture.tabs.find((tab) => tab.id === 3)?.active, true, "the other window's selection was never touched");
   });
 
-  test("makes its own window current when another window holds the focus, warning once, before the body runs", async () => {
-
-    /* Chrome records the active tab of the LAST-FOCUSED window, so a tab that is merely active in a window Chrome does not consider current is not selected in
-     * the sense a capture start needs - a site popup holding the focus would have its own tab recorded instead. The correction is the one deliberate raise in the
-     * module, so it is reported, and it has to land before the body acts rather than alongside it.
-     */
-    const fixture = makeFixture({
-
-      lastFocusedWindowId: 5,
-      tabs: [
-
-        { active: true, id: 3, url: "https://popup.example.test/", windowId: 5 },
-        { active: true, id: 7, url: "https://example.test/other", windowId: 1 },
-        { active: false, id: 42, url: "https://example.test/live", windowId: 1 }
-      ]
-    });
-
-    const warnings = await captureWarnings(async () => {
-
-      await withTabSelected(fixture.page, async (): Promise<void> => { fixture.timeline.push("body"); }, { clock, deps: makeDeps(fixture) });
-    });
-
-    assert.ok(fixture.timeline.indexOf("focus:1") < fixture.timeline.indexOf("body"), "the window is made current before the body acts");
-    assert.equal(warnings.length, 1, "one report per hold");
-    assert.match(warnings[0]?.message ?? "", /the focused tab was https:\/\/popup\.example\.test\/\./, "naming the tab that held the focus");
-  });
-
-  test("issues no focus and no warning when this page's own window is already the current one, or nothing is", async () => {
-
-    // The negative control for the row above: a single-window install is the ordinary case, and it stays raise-free. A read naming nothing is the same answer.
-    for(const lastFocusedWindowId of [ 1, 99 ]) {
-
-      const fixture = makeFixture({ lastFocusedWindowId });
-
-      // eslint-disable-next-line no-await-in-loop -- Each shape is its own hold and has to settle before the next is set up.
-      const warnings = await captureWarnings(async () => {
-
-        await withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) });
-      });
-
-      assert.equal(fixture.timeline.filter((entry) => entry.startsWith("focus:")).length, 0, "no window was raised");
-      assert.equal(warnings.length, 0, "and nothing was reported");
-    }
-  });
-
   test("gives the tab back at its ceiling and moves the chain on, while the body's own result still reaches its caller", async () => {
 
-    /* A body this module does not own can hang - an extension evaluate has no timeout of its own - and a chain wedged by one body would block every later capture
-     * start and fullscreen request for the life of the process, surviving even a browser relaunch. The ceiling ends the HOLD rather than the body: the selection
+    /* A body this module does not own can hang - an extension evaluate has no timeout of its own - and a chain wedged by one body would block every later open
+     * and fullscreen request for the life of the process, surviving even a browser relaunch. The ceiling ends the HOLD rather than the body: the selection
      * goes back, the next hold begins, and the caller still receives what its own body eventually produced.
      */
     const fixture = makeFixture();
@@ -956,7 +906,7 @@ describe("withTabSelected", () => {
 
     await settle();
     assert.equal((lapsingClock.nextDeadline ?? -1) - lapsingClock.now(), CONFIG.streaming.navigationTimeout,
-      "a bare call uses the deadline a capture start already runs under");
+      "a bare call uses the navigation timeout, the bound every page-side wait runs under");
 
     lapsingClock.advance(CONFIG.streaming.navigationTimeout);
 
@@ -990,69 +940,10 @@ describe("withTabSelected", () => {
     assert.equal(recordingClock.pending, 0, "and the bound was cancelled once the body settled");
   });
 
-  test("re-asserts a selection that was taken away during the hold, and issues nothing when it still holds", async () => {
-
-    /* A login page opening or a user's click can deselect the capture's tab mid-hold, and the next thing the body does would then run against the wrong tab. The
-     * re-assert is what a body calls before each round trip it cares about; when nothing moved, it costs one read and no update.
-     */
-    const fixture = makeFixture();
-
-    await withTabSelected(fixture.page, async (selected: SelectedTab): Promise<void> => {
-
-      await selected.reassert();
-
-      fixture.timeline.push("mark:unchanged");
-
-      for(const tab of fixture.tabs) {
-
-        tab.active = (tab.id === 7);
-      }
-
-      await selected.reassert();
-    }, { clock, deps: makeDeps(fixture) });
-
-    const marker = fixture.timeline.indexOf("mark:unchanged");
-    const before = fixture.timeline.slice(0, marker);
-    const after = fixture.timeline.slice(marker);
-
-    assert.equal(before.filter((entry) => entry === "update:42").length, 1, "the re-assert on a selection that still holds issues no update of its own");
-    assert.equal(after.filter((entry) => entry === "update:42").length, 1, "the re-assert after the deselection takes the tab back");
-  });
-
-  test("re-focuses this page's window when another took the focus mid-hold, and issues nothing when none did", async () => {
-
-    // The same correction the selection step performs, repeated per re-assert: a window that takes the focus between two capture attempts would divert the next
-    // attempt's recording to its own tab.
-    const fixture = makeFixture({
-
-      tabs: [
-
-        { active: true, id: 3, url: "https://popup.example.test/", windowId: 5 },
-        { active: true, id: 7, url: "https://example.test/other", windowId: 1 },
-        { active: false, id: 42, url: "https://example.test/live", windowId: 1 }
-      ]
-    });
-
-    await withTabSelected(fixture.page, async (selected: SelectedTab): Promise<void> => {
-
-      await selected.reassert();
-
-      fixture.timeline.push("mark:focus-taken");
-      fixture.lastFocusedWindowId = 5;
-
-      await selected.reassert();
-    }, { clock, deps: makeDeps(fixture) });
-
-    const marker = fixture.timeline.indexOf("mark:focus-taken");
-
-    assert.equal(fixture.timeline.slice(0, marker).filter((entry) => entry === "focus:1").length, 0, "nothing is raised while this window is already current");
-    assert.equal(fixture.timeline.slice(marker).filter((entry) => entry === "focus:1").length, 1, "and the window is made current again once another took it");
-  });
-
   test("rejects with the not-found message when the fresh read carries no id or no window, before anything is updated", async () => {
 
-    /* SelectedTab's id and windowId are required because the selection cannot be scoped without them, and the narrowing that earns them sits at the read rather
-     * than at the point of use. A read missing either has to fail before an update goes out against a window nobody knows.
+    /* A fresh read's id and window are what the selection is scoped by, and the narrowing that requires them sits at the read rather than at the point of use. A
+     * read missing either has to fail before an update goes out against a window nobody knows.
      */
     for(const missing of [ "id", "windowId" ]) {
 
@@ -1110,8 +1001,7 @@ describe("withTabSelected", () => {
 
     assert.deepEqual(fixture.timeline,
 
-      [ "page:title", "query:all", "page:restore", "get:42", "query:window:1", "update:42", "report:42", "get:42", "query:lastFocused", "body", "get:42",
-        "update:7", "report:7" ],
+      [ "page:title", "query:all", "page:restore", "get:42", "query:window:1", "update:42", "report:42", "get:42", "body", "get:42", "update:7", "report:7" ],
       "each report lands immediately behind the update that earned it, and nowhere else in the protocol");
     assert.deepEqual(reported, [ 42, 7 ], "the selection's activation, then the give-back's");
     assert.equal(getCachedTabId(fixture.page), 42, "and the id the selection reported resolves back to the page it named");
@@ -1198,7 +1088,7 @@ describe("withTabSelected", () => {
 
   test("keeps a failing subscriber away from the hold and from the subscriber beside it", async () => {
 
-    /* A subscriber is somebody else's code, and a hold is the one thing here a caller waits on: a throw reaching the selection step would fail a capture start,
+    /* A subscriber is somebody else's code, and a hold is the one thing here a caller waits on: a throw reaching the selection step would fail a fullscreen request,
      * and one reaching the give-back would leave the user's tab where it was not. The second subscriber is what proves the swallow is per-listener rather than a
      * bail-out that quietly drops the rest of the walk.
      */
@@ -1259,7 +1149,7 @@ describe("openSharedWindowTab", () => {
   test("queues behind a hold, beginning only once the hold has given the selection back", async () => {
 
     /* An open takes the selection too - the tab arrives selected - so an open running beside a hold would be two holders alternating under each other, and a
-     * capture start whose tab was deselected mid-acquisition records whatever tab replaced it. The chain is what makes that unrepresentable rather than unlikely.
+     * fullscreen request whose tab was deselected mid-sequence is refused. The chain is what makes that unrepresentable rather than unlikely.
      */
     const held = makeFixture();
     const world = makeOpenWorld();
@@ -1403,7 +1293,7 @@ describe("openSharedWindowTab", () => {
       const deps: SharedWindowTabDeps = {
 
         ...makeOpenDeps(world),
-        getExtensionPage: async (): Promise<Page> => { throw new Error("The capture extension is not loaded."); }
+        getCaptureExtension: (): CaptureBrowser => { throw new Error("The capture extension is not loaded in this browser."); }
       };
 
       assert.equal(await openSharedWindowTab(world.browser, { deps }), world.createdPages[0], "the plainly created page comes back");

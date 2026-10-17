@@ -197,13 +197,13 @@ describe("isCaptureInfrastructureError", () => {
     assert.equal(isCaptureInfrastructureError(new Error("Stream initialization timed out.")), true);
     assert.equal(isCaptureInfrastructureError(new Error("Could not start video source")), true);
     assert.equal(isCaptureInfrastructureError(new Error("The capture extension is not ready on this browser.")), true);
-    assert.equal(isCaptureInfrastructureError(new Error("No active tab was found for capture.")), true);
   });
 
   test("classifies the tab-selection primitive's own failures as capture infrastructure", () => {
 
-    // Both messages carry the phrase "capture extension", which is the classifier's hook: a capture start that could not select its tab is a browser-side fault,
-    // so it earns the 503 back-off and the browser's capture re-verification rather than a 500 the client would not retry.
+    // Each message carries the phrase "capture extension", which is the classifier's hook: a capture start whose tab the extension could not find, like a
+    // fullscreen hold whose tab it could not select, is a browser-side fault, so it earns the 503 back-off and the browser's capture re-verification rather than a
+    // 500 the client would not retry.
     assert.equal(isCaptureInfrastructureError(new Error(TAB_NOT_FOUND_MESSAGE)), true);
     assert.equal(isCaptureInfrastructureError(new Error(TAB_NOT_SELECTED_MESSAGE)), true);
   });

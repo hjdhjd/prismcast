@@ -20,7 +20,6 @@ import { ensureFullscreen, ensurePlayback } from "./video.ts";
 import { seedVideoSelector, withDocument } from "../testing.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { FullscreenDeps } from "./video.ts";
-import type { SelectedTab } from "./tabSelection.ts";
 import assert from "node:assert/strict";
 
 // The video selector type every row drives. Which strategy it names is immaterial here - it is carried through to the doubles unread.
@@ -144,22 +143,14 @@ function makeDeps(timeline: string[], ceilings: (number | undefined)[], clock: T
   return {
 
     clock,
-    withTabSelected: async <T>(_page: Page, body: (tab: SelectedTab) => Promise<T>, context?: { ceilingMs?: number }): Promise<T> => {
+    withTabSelected: async <T>(_page: Page, body: () => Promise<T>, context?: { ceilingMs?: number }): Promise<T> => {
 
       ceilings.push(context?.ceilingMs);
       timeline.push("select");
 
-      const selected: SelectedTab = {
-
-        id: 42,
-        reassert: async (): Promise<void> => { timeline.push("reassert"); },
-        url: "https://example.test/live",
-        windowId: 1
-      };
-
       try {
 
-        return await body(selected);
+        return await body();
       } finally {
 
         timeline.push("release");
@@ -211,7 +202,7 @@ describe("ensureFullscreen", () => {
 
     assert.deepEqual(timeline, [ "select", "styles", "trigger", "verify", "native", "release" ],
       "the selection brackets the styling, the trigger, and both verifications");
-    assert.deepEqual(ceilings, [6000], "the fullscreen path holds under its own ceiling rather than the capture start's default");
+    assert.deepEqual(ceilings, [6000], "the fullscreen path holds under its own ceiling rather than the hold's default");
 
     /* The windows the ladder asked for, in the order it asked: the queue bound arms before the queued sequence runs, and the sequence's one settle pause
      * follows it. A pause left on real time is simply absent from this ledger.

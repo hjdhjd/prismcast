@@ -117,8 +117,8 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Maximum wait after browser launch for the puppeteer-stream extension to initialize. The system polls for readiness and proceeds " +
-        "early when ready. Increase if streams start with blank frames.",
+      description: "Maximum wait after browser launch for PrismCast's capture extension to connect: its worker starting, its recording document opening, " +
+        "and that document's hello reaching PrismCast. The launch proceeds as soon as the extension connects. Increase if streams start with blank frames.",
       displayDivisor: 1000,
       displayUnit: "seconds",
       envVar: "BROWSER_INIT_TIMEOUT",

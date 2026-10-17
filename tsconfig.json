@@ -31,13 +31,14 @@
     "strict": true,
     "stripInternal": true,
     "target": "ES2024",
+    "types": ["node"],
     "useDefineForClassFields": true,
     "verbatimModuleSyntax": true,
 
     "outDir": "dist"
   },
 
-  "exclude": [ "dist", "node_modules" ],
+  "exclude": [ "dist", "node_modules", "src/capture/extension" ],
   "extends": "./node_modules/homebridge-plugin-utils/build/tsconfig.json",
   "include": [ "eslint.config.mjs", "src", "test" ]
 }

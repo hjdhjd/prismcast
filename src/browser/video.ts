@@ -92,17 +92,18 @@ export async function injectVideoSelector(page: Page): Promise<void> {
   });
 }
 
-/* Fullscreen activation queue. Chrome grants the Fullscreen API to the tab its window has selected, so a sequence has to run with its own tab selected, and two
- * streams activating at once would otherwise take the selection from each other mid-sequence. The queue serializes the sequences of concurrent streams and bounds
- * each at ten seconds; inside a queue entry, the sequence holds the tab selection for its whole run through the selection executor and gives it back when it
- * returns. The wrapper's lapse ends the queue entry, while the sequence's own steps are each bounded and finish the hold.
+/* Fullscreen activation queue. Chrome grants the Fullscreen API only to the tab its window has selected, whether or not that window holds the focus (measured
+ * 2026-10-15), so a sequence has to run with its own tab selected, and two streams activating at once would otherwise take the selection from each other
+ * mid-sequence. The queue serializes the sequences of concurrent streams and bounds each at ten seconds; inside a queue entry, the sequence holds the tab
+ * selection for its whole run through the selection executor and gives it back when it returns. The wrapper's lapse ends the queue entry, while the sequence's
+ * own steps are each bounded and finish the hold.
  */
 let fullscreenQueue: Promise<void> = Promise.resolve();
 
 /* The ceiling on a fullscreen sequence's hold of the tab selection. A sequence is three attempts of roughly 1.2 s - the retry click, the styles, the trigger with
  * its 300 ms settle, the 200 ms verify wait, the 500 ms retry delay - plus the escalation tail, so about 4.4 s on a responsive page. Six seconds leaves that room
- * and still bounds a slow page: past the ceiling the selection goes back and the sequence's remaining steps run deselected into its own escalation and warning,
- * and a capture start queued behind it keeps at least four seconds of its default ten-second deadline.
+ * and still bounds a slow page: past the ceiling the selection goes back and the sequence's remaining steps run deselected into its own escalation and warning.
+ * What queues behind the hold on the selection executor is an open turn, which carries a ceiling of its own and waits at most this long for its turn to begin.
  */
 const FULLSCREEN_SELECTION_CEILING_MS = 6000;
 

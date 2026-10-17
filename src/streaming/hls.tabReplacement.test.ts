@@ -63,6 +63,7 @@ function makeRecordingSession(onAttach?: () => void): RecordingSession {
     disposals: (): number => disposals,
     dispose,
     disposed: false,
+    ended: false,
     segmenter: null,
     [Symbol.dispose]: dispose
   };
