@@ -96,13 +96,13 @@ function buildRelaunchPolicy(): LaunchGovernorPolicy {
 
 /* The one browser capture-readiness supervisor for the process lifetime. It owns the lifecycle state (one discriminated union covering every phase from absent to
  * closing) that unifies the browser reference, launch promise, and launch timestamp, and routes every relaunch through one loop-safe governor. The adapter
- * injects the impure ports: launchReadyBrowser (spawn Chrome and run the readiness gate), closeBrowserInstance (teardown), systemClock.now (time),
- * buildRelaunchPolicy (live config bounds), and onSupervisorStateChange (the loud degraded alarm and the recovery notice). All browser access flows through it:
- * getCurrentBrowser is acquire(); the non-launching reads derive from current() and currentLaunchTime(). The injected ports are hoisted function declarations, so
- * referencing them here is safe even though they are defined further down the module.
+ * injects the impure ports: launchReadyBrowser (spawn Chrome and run the readiness gate), closeBrowserInstance (teardown), the graceful-shutdown flag (no launch
+ * once shutdown has begun), systemClock.now (time), buildRelaunchPolicy (live config bounds), and onSupervisorStateChange (the loud degraded alarm and the
+ * recovery notice). All browser access flows through it: getCurrentBrowser is acquire(); the non-launching reads derive from current() and currentLaunchTime().
+ * The injected ports are hoisted function declarations, so referencing them here is safe even though they are defined further down the module.
  */
-const supervisor = createBrowserSupervisor({ close: closeBrowserInstance, launch: launchReadyBrowser, now: (): number => systemClock.now(),
-  onStateChange: onSupervisorStateChange, policy: buildRelaunchPolicy });
+const supervisor = createBrowserSupervisor({ close: closeBrowserInstance, isShuttingDown: (): boolean => gracefulShutdownInProgress, launch: launchReadyBrowser,
+  now: (): number => systemClock.now(), onStateChange: onSupervisorStateChange, policy: buildRelaunchPolicy });
 
 /**
  * Observes supervisor lifecycle transitions purely for operator-visible signals; it never affects the transition (the supervisor treats it as best-effort, so a
@@ -1978,8 +1978,9 @@ export function observeCaptureExtensionClosed(browser: Browser, extension: Captu
  * operation the browser can no longer perform, while a "page" caller - precaching, the startup warm-up, the relaunch itself - is served as usual.
  * @param purpose - Whether the caller goes on to start a capture or only needs a page to open.
  * @returns The capture-ready browser instance.
- * @throws BrowserUnavailableError while the governor is cooling, BrowserCaptureImpairedError when a capture purpose meets a browser that can no longer start
- *   captures, BrowserSupersededError if an in-flight launch was abandoned by a readiness-loss, or the underlying launch error when a launch attempt fails.
+ * @throws BrowserUnavailableError while the governor is cooling or once shutdown has begun with no browser published, BrowserCaptureImpairedError when a capture
+ *   purpose meets a browser that can no longer start captures, BrowserSupersededError if an in-flight launch was abandoned by a readiness-loss, or the underlying
+ *   launch error when a launch attempt fails.
  */
 export async function getCurrentBrowser(purpose: BrowserPurpose): Promise<Browser> {
 

@@ -70,6 +70,10 @@ export interface BrowserSupervisorPorts {
   // adapter's concern.
   readonly close: (browser: Browser) => Promise<void>;
 
+  // Reports whether the process has begun shutting down. It is read at each launch decision rather than once, so the adapter sources it from the process-wide
+  // shutdown flag and a launch asked for after the flag is set is refused.
+  readonly isShuttingDown: () => boolean;
+
   readonly launch: () => Promise<Browser>;
   readonly now: () => number;
   readonly onStateChange?: (next: BrowserLifecycle, previous: BrowserLifecycle) => void;
@@ -290,6 +294,15 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
       // spawning Chrome (the loop bound).
       case "degraded": {
 
+        /* No Chrome starts into a process that is exiting, so once shutdown has begun this arm and the absent arm refuse on the retryable class the cooldown uses,
+         * before the governor is consulted. A ready browser is still served until the close retires it, and a launch already in flight is joined and then
+         * superseded by that close.
+         */
+        if(ports.isShuttingDown()) {
+
+          throw new BrowserUnavailableError(ports.now());
+        }
+
         if(canAttemptLaunch(governor, ports.now())) {
 
           return beginLaunch("trialing");
@@ -306,6 +319,12 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
       }
 
       case "absent": {
+
+        // The shutdown refusal the degraded arm makes, for the same reason.
+        if(ports.isShuttingDown()) {
+
+          throw new BrowserUnavailableError(ports.now());
+        }
 
         // canAttemptLaunch is true from absent (no cooldown is set), but we consult it for symmetry and future-proofing.
         if(canAttemptLaunch(governor, ports.now())) {

@@ -793,7 +793,11 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
     await getCurrentBrowser("page");
   } catch(error) {
 
-    LOG.error("Failed to initialize browser during startup: %s.", formatError(error));
+    // A refusal once shutdown has begun is the exit sequence's doing, and handleStartupFailure answers it, so only a failure outside shutdown is logged here.
+    if(!isGracefulShutdown()) {
+
+      LOG.error("Failed to initialize browser during startup: %s.", formatError(error));
+    }
 
     throw error;
   }

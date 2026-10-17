@@ -23,21 +23,23 @@ const stubBrowser = {} as unknown as Browser;
 const otherBrowser = {} as unknown as Browser;
 
 /* Test harness: a controllable launch port and clock. `env.launchImpl` is the per-test launch behavior (resolve a stub, reject, or return a deferred promise for
- * single-flight); `env.launchCalls` counts how many times the port was actually invoked - the assertion that proves the loop bound; `env.clock` is the injected now.
- * The governor policy defaults to the fixture above; a test that needs different bounds passes its own rather than building its own ports.
+ * single-flight); `env.launchCalls` counts how many times the port was actually invoked - the assertion that proves the loop bound; `env.clock` is the injected now;
+ * `env.shuttingDown` is what the shutdown port reads at each launch decision. The governor policy defaults to the fixture above; a test that needs different bounds
+ * passes its own rather than building its own ports.
  */
 function makeHarness(policy: LaunchGovernorPolicy = POLICY): {
-  env: { clock: number; closeCalls: number; launchCalls: number; launchImpl: () => Promise<Browser> };
+  env: { clock: number; closeCalls: number; launchCalls: number; launchImpl: () => Promise<Browser>; shuttingDown: boolean };
   sup: ReturnType<typeof createBrowserSupervisor>;
   transitions: string[];
 } {
 
-  const env = { clock: 0, closeCalls: 0, launchCalls: 0, launchImpl: ((): Promise<Browser> => Promise.resolve(stubBrowser)) };
+  const env = { clock: 0, closeCalls: 0, launchCalls: 0, launchImpl: ((): Promise<Browser> => Promise.resolve(stubBrowser)), shuttingDown: false };
   const transitions: string[] = [];
 
   const ports: BrowserSupervisorPorts = {
 
     close: async (): Promise<void> => { env.closeCalls++; },
+    isShuttingDown: (): boolean => env.shuttingDown,
     launch: async (): Promise<Browser> => {
 
       env.launchCalls++;
@@ -621,5 +623,52 @@ describe("browserSupervisor: capture impairment", () => {
     await acquiring;
 
     assert.equal(h.sup.captureImpairment(), null, "the browser the launch published is unmarked");
+  });
+});
+
+describe("browserSupervisor: the shutdown refusal", () => {
+
+  test("refuses a launch from absent once shutdown has begun, starting no Chrome", async () => {
+
+    const h = makeHarness();
+
+    h.env.shuttingDown = true;
+
+    await assert.rejects(h.sup.acquire("page"), BrowserUnavailableError, "the request meets the retryable refusal");
+    assert.equal(h.env.launchCalls, 0, "no Chrome is started into a process that is exiting");
+    assert.equal(h.sup.inspect().kind, "absent", "and the lifecycle stays absent");
+  });
+
+  test("refuses the trial a degraded browser is owed once shutdown has begun, starting no Chrome", async () => {
+
+    const h = makeHarness();
+
+    h.env.launchImpl = failLaunch;
+    await assert.rejects(h.sup.acquire("page"), /extension dead/);
+    await assert.rejects(h.sup.acquire("page"), /extension dead/);
+
+    const degraded = h.sup.inspect();
+
+    assert.equal(degraded.kind, "degraded");
+
+    // The cooldown has elapsed, so the acquire below would run the trial if shutdown had not begun.
+    h.env.clock = degraded.until;
+    h.env.shuttingDown = true;
+
+    await assert.rejects(h.sup.acquire("page"), BrowserUnavailableError, "the request meets the retryable refusal");
+    assert.equal(h.env.launchCalls, 2, "the trial is not started");
+    assert.equal(h.sup.inspect().kind, "degraded", "and the lifecycle stays degraded");
+  });
+
+  test("serves a ready browser for a page once shutdown has begun, since only the close retires it", async () => {
+
+    const h = makeHarness();
+
+    await h.sup.acquire("page");
+
+    h.env.shuttingDown = true;
+
+    assert.equal(await h.sup.acquire("page"), stubBrowser, "the published browser is served");
+    assert.equal(h.env.launchCalls, 1, "and nothing is launched");
   });
 });
