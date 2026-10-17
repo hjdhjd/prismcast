@@ -3,11 +3,11 @@
  * errors.test.ts: Unit tests for the error formatting helpers in errors.ts. Every export in this module is a pure function; the tests cover the
  * input-shape branches in formatError (Error instance, duck-typed message, fallback to String()), the cause chain formatErrorChain joins (its named links, its
  * skipped empty links and a cause that is no Error), the pass-through and the cause toError keeps, the documented unrecoverable patterns in
- * isSessionClosedError, and the exact-phrase matching in isPageDeathError - including the errors carrying a page-death word in an unrelated sense, which are
- * what prove the phrase matching is not a word search.
+ * isSessionClosedError, the exact-phrase matching in isPageDeathError - including the errors carrying a page-death word in an unrelated sense, which are
+ * what prove the phrase matching is not a word search - and the error name isNavigationTimeoutError reads.
  */
 import { describe, test } from "node:test";
-import { formatError, formatErrorChain, isPageDeathError, isSessionClosedError, toError } from "./errors.ts";
+import { formatError, formatErrorChain, isNavigationTimeoutError, isPageDeathError, isSessionClosedError, toError } from "./errors.ts";
 import { EvaluateTimeoutError } from "./evaluate.ts";
 import assert from "node:assert/strict";
 
@@ -277,6 +277,21 @@ describe("isPageDeathError", () => {
     // The predicate takes unknown and delegates message extraction, so a bare string or a duck-typed carrier classifies the same as an Error would.
     assert.equal(isPageDeathError("Execution context was destroyed"), true);
     assert.equal(isPageDeathError({ message: "Frame was detached during evaluation" }), true);
+  });
+});
+
+describe("isNavigationTimeoutError", () => {
+
+  test("reads true for an error named TimeoutError and false for a plain error and for a non-error value", () => {
+
+    // Puppeteer carries a wait's timeout in the error's name rather than its message, so the name decides: the same wording on a plain error is not a timeout,
+    // and neither is a value that only spells the name.
+    assert.equal(isNavigationTimeoutError(Object.assign(new Error("Navigation timeout of 10000 ms exceeded"), { name: "TimeoutError" })), true,
+      "an error named TimeoutError is a navigation timeout");
+    assert.equal(isNavigationTimeoutError(new Error("Navigation timeout of 10000 ms exceeded")), false, "a plain error is not, whatever its message says");
+    assert.equal(isNavigationTimeoutError("TimeoutError"), false, "a string that spells the name is not");
+    assert.equal(isNavigationTimeoutError(null), false, "null is not");
+    assert.equal(isNavigationTimeoutError(undefined), false, "undefined is not");
   });
 });
 

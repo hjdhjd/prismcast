@@ -3,7 +3,7 @@
  * hulu.ts: Hulu Live TV channel selection. Fetch interception for direct tuning, with guide grid fallback (binary search, position-based inference, row caching).
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
-import { LOG, delay, evaluateWithAbort, formatError } from "../../utils/index.ts";
+import { LOG, delay, evaluateWithAbort, formatError, isNavigationTimeoutError } from "../../utils/index.ts";
 import { installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, scrollAndClick } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
@@ -988,7 +988,7 @@ async function enterHuluGuide(page: Page): Promise<void> {
     ]);
   } catch(error) {
 
-    if(error && ((error as Error).name === "TimeoutError")) {
+    if(isNavigationTimeoutError(error)) {
 
       throw new Error("Hulu's home hub did not route to the live guide within " + String(CONFIG.streaming.navigationTimeout) + "ms.", { cause: error });
     }

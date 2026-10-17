@@ -588,6 +588,21 @@ describe("the deferred discovery re-attempt", () => {
     } as unknown as ProviderModule;
   }
 
+  /* Builds a browser whose guide pages never finish loading: each page's goto rejects the way Puppeteer's navigation does when it runs past its timeout, naming
+   * the error TimeoutError rather than saying so only in its message. Everything else on the page is the file's stub, so a provider that leaves its navigation
+   * to the session fails at the guide load and never begins its walk.
+   */
+  function timingOutBrowser(): Browser {
+
+    return {
+
+      newPage: async (): Promise<Page> => Object.assign(makeStubPage(), { goto: async (): Promise<never> => {
+
+        throw Object.assign(new Error("Navigation timeout of 10000 ms exceeded"), { name: "TimeoutError" });
+      } })
+    } as unknown as Browser;
+  }
+
   test("re-attempts only the services the cycle left empty", async () => {
 
     /* The feature in one row: a boot where one provider's lazy content never appeared inside its walk. The service that came back with a lineup is not touched
@@ -820,11 +835,102 @@ describe("the deferred discovery re-attempt", () => {
     hang.resolve([]);
   });
 
+  test("a guide navigation that times out is queued for the re-attempt and counted on the completion line", async (t) => {
+
+    /* A guide page still loading when the navigation timeout ended it says no more about the guide than a walk stopped at its budget does, so the service goes
+     * to the same deferred pass. The row drives the session's own guide load: the provider leaves its navigation to the session, and the page's goto rejects as
+     * Puppeteer's does when it runs past its timeout.
+     */
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    mockProviders = { "deferred-slow": { ...deferredProvider("deferred-slow"), handlesOwnNavigation: false } };
+    stubBrowser = timingOutBrowser();
+    CONFIG.channels.precacheServices = ["deferred-slow"];
+
+    startPrecaching(deps);
+
+    await fire(PRECACHE_DELAY);
+
+    assert.deepEqual(attempts, { "deferred-slow": 1 }, "the cycle attempted the service");
+    assert.deepEqual(walks, {}, "and its walk never began, because the guide page never finished loading");
+
+    const naming = warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow"));
+
+    assert.equal(naming.length, 1, "one warning names the service");
+
+    const timeoutCall = naming[0];
+
+    assert.ok(timeoutCall, "the cycle reported the timeout");
+    assert.ok(String(timeoutCall.arguments[0]).includes("did not finish loading"), "as its own line rather than as a general precache failure");
+    assert.ok(String(timeoutCall.arguments[0]).includes("will be re-attempted"), "promising the re-attempt the service is queued for");
+    assert.deepEqual(timeoutCall.arguments.slice(1), [ "deferred-slow", CONFIG.streaming.navigationTimeout / 1000 ], "and names the service and the timeout in seconds");
+
+    const completionCall = info.mock.calls.find((call) => String(call.arguments[0]).includes("Channel lineup precaching complete"));
+
+    assert.ok(completionCall, "the cycle still reported its completion");
+    assert.ok(completionCall.arguments.map((argument) => String(argument)).join(" ").includes("1 returned no channels or timed out"),
+      "the completion line counts the timed-out walk among the services the cycle could not settle");
+
+    // The service was queued, so the pass minutes later walks it again, and this time its guide loads.
+    stubBrowser = { newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser;
+    walkResults = { "deferred-slow": ONE_CHANNEL };
+
+    await fire(PRECACHE_RETRY_DELAY);
+
+    assert.deepEqual(attempts, { "deferred-slow": 2 }, "the timed-out service was re-attempted");
+    assert.deepEqual(walks, { "deferred-slow": 1 }, "and walked once its guide loaded");
+  });
+
+  test("a guide navigation that times out again in the deferred pass is reported and not re-armed", async (t) => {
+
+    /* The pass is the one more attempt the timeout earned. A guide that still does not load on a settled system has a standing problem another walk will not
+     * solve, so the pass reports it in a line of its own and stops there rather than queuing it again.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    mockProviders = { "deferred-slow": { ...deferredProvider("deferred-slow"), handlesOwnNavigation: false } };
+    stubBrowser = timingOutBrowser();
+    CONFIG.channels.precacheServices = ["deferred-slow"];
+
+    startPrecaching(deps);
+
+    await fire(PRECACHE_DELAY);
+
+    assert.deepEqual(attempts, { "deferred-slow": 1 }, "the cycle attempted the service and queued it");
+
+    // The pass meets the same timeout.
+    await fire(PRECACHE_RETRY_DELAY);
+
+    assert.deepEqual(attempts, { "deferred-slow": 2 }, "the pass attempted the service once more");
+
+    const naming = warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow"));
+
+    assert.equal(naming.length, 2, "the cycle and the pass each name the service once");
+
+    const passCall = naming[1];
+
+    assert.ok(passCall, "the pass reports the timeout");
+    assert.ok(String(passCall.arguments[0]).includes("did not finish loading"), "as the timeout's own line rather than the general re-attempt failure line");
+    assert.ok(String(passCall.arguments[0]).includes("on the re-attempt"), "the re-attempt's line rather than the cycle's");
+    assert.ok(!String(passCall.arguments[0]).includes("will be re-attempted"), "and does not promise another attempt it will never make");
+    assert.deepEqual(passCall.arguments.slice(1), [ "deferred-slow", CONFIG.streaming.navigationTimeout / 1000 ], "naming the service and the timeout in seconds");
+    assert.equal(clock.pending, 0, "the pass armed nothing");
+
+    // Nothing was re-armed, so advancing another full delay walks nothing at all, even with a guide that loads.
+    stubBrowser = { newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser;
+    walkResults = { "deferred-slow": ONE_CHANNEL };
+
+    await fire(PRECACHE_RETRY_DELAY);
+
+    assert.deepEqual(attempts, { "deferred-slow": 2 }, "the timeout ended the schedule rather than restarting it");
+  });
+
   test("a walk that throws is reported once and not queued, and the cycle goes on to walk the next service", async (t) => {
 
-    /* A walk that throws has a standing problem another walk will not solve, unlike one that came back empty or ran past its budget, so the cycle reports it
-     * and moves on rather than queuing it for the re-attempt. The failing service is listed first, so the row also proves the containment: the service after it
-     * is still walked.
+    /* A walk that throws a plain error has a standing problem another walk will not solve, unlike one that came back empty, ran past its budget or timed out
+     * loading its guide page, so the cycle reports it and moves on rather than queuing it for the re-attempt. The failing service is listed first, so the row
+     * also proves the containment: the service after it is still walked.
      */
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 

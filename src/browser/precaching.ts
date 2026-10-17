@@ -4,7 +4,7 @@
  */
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
-import { LOG, extractDomain, formatError, startTimer, timeoutSignal } from "../utils/index.ts";
+import { LOG, extractDomain, formatError, isNavigationTimeoutError, startTimer, timeoutSignal } from "../utils/index.ts";
 import { clearDomainAuthRequirement, getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage, syncWindowVisibility,
   unregisterManagedPage } from "./index.ts";
@@ -48,10 +48,10 @@ const PRECACHE_DELAY = 5000;
 
 /* Delay in milliseconds before the services a cycle could not settle are re-attempted. Five minutes puts the second pass well past the contention a boot creates -
  * the browser launch, the first tunes, the DVR's own channel scan - which is the likeliest reason a provider's lazy content never appeared inside its walk. A
- * service whose walk did not settle - it came back empty, or it was stopped at its budget - gets exactly one such pass: unsettled again on a quiet system, it has
- * a standing problem that another walk will not solve, and a repeating attempt would keep waking the browser for it indefinitely. A service deferred because a
- * login session was on screen is the separate case: its walk never ran, so the pass re-arms itself for it until the session ends rather than spending its one
- * attempt on a window the user is working in.
+ * service whose walk did not settle - it came back empty, it was stopped at its budget, or its guide page did not finish loading within the navigation timeout -
+ * gets exactly one such pass: unsettled again on a quiet system, it has a standing problem that another walk will not solve, and a repeating attempt would keep
+ * waking the browser for it indefinitely. A service deferred because a login session was on screen is the separate case: its walk never ran, so the pass re-arms
+ * itself for it until the session ends rather than spending its one attempt on a window the user is working in.
  */
 const PRECACHE_RETRY_DELAY = 300000;
 
@@ -916,7 +916,8 @@ export async function revalidateDomainAuth(url: string, deps: PrecachingDeps = d
 /**
  * Schedules the deferred re-attempt for the services a pass could not settle. Does nothing when every service came back with a lineup, and nothing during a
  * shutdown, where scheduling work against the browser is precisely what teardown is closing down. This is the one place a re-attempt is scheduled, so every
- * reason a service is still owed a walk - it ran and found nothing, it was stopped at its budget, or it never ran at all - arrives on the same schedule.
+ * reason a service is still owed a walk - it ran and found nothing, it was stopped at its budget, its guide page did not finish loading in time, or it never ran
+ * at all - arrives on the same schedule.
  *
  * A re-attempt already pending takes the new services into its own list and is re-armed for a full delay from the merge, so every service it owes waits the full
  * delay after its last walk rather than inheriting what is left of an earlier one's wait. updateSchedule disposes the timer the merged record replaces.
@@ -1068,12 +1069,17 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
         }
       } catch(error) {
 
-        /* This is the one pass a service gets, so a lapse here is reported and left there. Queuing it again would put a wedged walk on an unbounded loop, waking
-         * the browser for it every few minutes for the life of the process.
+        /* This is the one pass a service gets, so a walk stopped at its budget or a guide page that did not finish loading within the navigation timeout is
+         * reported here and left there. Queuing the service again would put a standing problem on an unbounded loop, waking the browser for it every few minutes
+         * for the life of the process.
          */
         if(error instanceof DiscoveryWalkTimeoutError) {
 
           LOG.warn("%s's discovery walk exceeded its %d second budget and was stopped.", provider.label, DISCOVERY_WALK_TIMEOUT / 1000);
+        } else if(isNavigationTimeoutError(error)) {
+
+          LOG.warn("%s's guide page did not finish loading within the %d second navigation timeout on the re-attempt.", provider.label,
+            CONFIG.streaming.navigationTimeout / 1000);
         } else {
 
           LOG.warn("The deferred channel discovery re-attempt failed for %s: %s.", provider.label, formatError(error));
@@ -1106,8 +1112,8 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
  * Executes one sequential precache cycle over the listed services its scope admits, clearing each service's cache first to ensure a complete walk. The list is
  * read when the cycle fires, so a service removed during the settle delay is never walked, and again at each service's turn, so one removed while the cycle walks
  * an earlier service is skipped. Services the running service filter excludes are skipped as well. Services the cycle could not settle - they walked and found
- * nothing, their walk ran past its budget, or a login session on screen kept them from walking at all - are handed to the deferred re-attempt, minutes later,
- * once whatever contention or user session may have starved them has passed.
+ * nothing, their walk ran past its budget, their guide page did not finish loading within the navigation timeout, or a login session on screen kept them from
+ * walking at all - are handed to the deferred re-attempt, minutes later, once whatever contention or user session may have starved them has passed.
  * @param scope - The services the cycle walks, read from the cycle slot when the cycle fired.
  * @param deps - The injected browser and provider-registry dependencies.
  * @returns A promise that resolves once the cycle completes or stops.
@@ -1151,9 +1157,9 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
 
   const cycleElapsed = startTimer();
 
-  /* The services that walked without settling - they came back with nothing, or the walk ran past its budget and was stopped - named rather than counted, because
-   * the deferred re-attempt below needs to know which ones to come back to. Both readings say the same thing about the service: the guide did not answer this
-   * time, and a second pass on a settled system is worth trying.
+  /* The services that walked without settling - they came back with nothing, the walk ran past its budget and was stopped, or the guide page did not finish
+   * loading within the navigation timeout - named rather than counted, because the deferred re-attempt below needs to know which ones to come back to. Each
+   * reading says the same thing about the service: the guide did not answer this time, and a second pass on a settled system is worth trying.
    */
   const unsettledSlugs: string[] = [];
 
@@ -1241,14 +1247,20 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
         }
       } catch(error) {
 
-        /* A walk stopped at its budget is its own outcome rather than a general failure: the ceiling ended a walk that was still going, which says nothing about
-         * whether the guide would answer on a settled system, so the service joins the deferred re-attempt exactly as an empty walk does. Every other failure
-         * keeps the general warn and is not queued - a provider that threw has a standing problem another walk will not solve.
+        /* A walk that did not settle - it came back empty, it ran past its budget, or its guide page did not finish loading within the navigation timeout - joins
+         * the deferred re-attempt rather than counting as a general failure. The empty walk is read off its result above, and the ceilings are read here: each
+         * ended a walk that was still going, which says nothing about whether the guide would answer on a settled system. Every other failure keeps the general
+         * warn and is not queued - a provider that threw has a standing problem another walk will not solve.
          */
         if(error instanceof DiscoveryWalkTimeoutError) {
 
           LOG.warn("%s's discovery walk exceeded its %d second budget and was stopped; the service will be re-attempted.", provider.label,
             DISCOVERY_WALK_TIMEOUT / 1000);
+          unsettledSlugs.push(slug);
+        } else if(isNavigationTimeoutError(error)) {
+
+          LOG.warn("%s's guide page did not finish loading within the %d second navigation timeout; the service will be re-attempted.", provider.label,
+            CONFIG.streaming.navigationTimeout / 1000);
           unsettledSlugs.push(slug);
         } else {
 

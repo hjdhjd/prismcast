@@ -4,8 +4,8 @@
  */
 
 /* These helpers group the error-handling primitives shared across the application: normalizers that turn an arbitrary thrown value into log-ready text or into
- * an Error, and classifiers of browser-state failures, so a retry loop aborts as soon as the session it was retrying against is gone and a caller can tell a
- * page that died apart from a subject that was never there.
+ * an Error, and classifiers of browser-state failures, so a retry loop aborts as soon as the session it was retrying against is gone, a caller can tell a page
+ * that died apart from a subject that was never there, and a page still loading when its navigation ran out of time reads apart from one that failed outright.
  */
 
 /**
@@ -121,5 +121,20 @@ export function isPageDeathError(error: unknown): boolean {
     "frame got detached", "frame was detached" ];
 
   return contextDeathPatterns.some((pattern) => message.includes(pattern));
+}
+
+/**
+ * Checks whether an error is a navigation wait that ran past its timeout. TimeoutError is the name Puppeteer gives a wait that runs past its timeout, and the waits
+ * this is read at are a page's navigations: a page load, a reload, and the wait for a single-page route to land. The name decides rather than the message, because
+ * the message's wording differs from one wait to the next.
+ *
+ * A timeout there says the page was still loading when the wait gave up on it, not that the page is gone or the address is wrong, which is what lets a caller
+ * tolerate it, name it in its own words, or try again later. Any value is accepted, and one that carries no such name reads false.
+ * @param error - The error to check.
+ * @returns True if the error carries the name Puppeteer gives a wait that ran past its timeout.
+ */
+export function isNavigationTimeoutError(error: unknown): boolean {
+
+  return (error as { readonly name?: unknown } | null | undefined)?.name === "TimeoutError";
 }
 

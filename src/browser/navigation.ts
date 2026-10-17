@@ -3,8 +3,8 @@
  * navigation.ts: Document-load primitives for PrismCast's page navigation.
  */
 import type { HTTPResponse, Page } from "puppeteer-core";
+import { LOG, isNavigationTimeoutError } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
-import { LOG } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
 
 /* Every page navigation in the system runs on the two functions below: putting a page on a URL, and reloading the page it is on. They live in a leaf module so
@@ -49,7 +49,7 @@ export async function loadDocument(page: Page, url: string, options: DocumentLoa
 
       // Timeout errors during navigation are common and often non-fatal - the video may have loaded successfully even if some background requests never
       // completed. We log a warning and continue rather than throwing.
-      if(error && ((error as Error).name === "TimeoutError")) {
+      if(isNavigationTimeoutError(error)) {
 
         LOG.warn("Page navigation timed out after %sms for %s.", CONFIG.streaming.navigationTimeout, url);
 
@@ -82,7 +82,7 @@ export async function reloadDocument(page: Page, options: DocumentLoadOptions): 
     await page.reload({ timeout: CONFIG.streaming.navigationTimeout, waitUntil });
   } catch(error) {
 
-    if(error && ((error as Error).name === "TimeoutError")) {
+    if(isNavigationTimeoutError(error)) {
 
       LOG.warn("Page reload timed out after %sms.", CONFIG.streaming.navigationTimeout);
     } else {
