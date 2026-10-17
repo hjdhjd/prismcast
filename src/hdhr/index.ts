@@ -84,7 +84,8 @@ interface HdhrReconcileResult {
 
 /**
  * The HDHomeRun controller: a reconciler that owns the HTTP and UDP emulation surfaces. reconcile() drives both surfaces to the desired state it is handed and reports
- * what failed to reach it; [Symbol.asyncDispose] is the terminal teardown that brings both down.
+ * what failed to reach it; [Symbol.asyncDispose] is the terminal teardown that brings both down; replaceBindSurface() takes the surfaces down the same way and
+ * moves every later bind to a new bind surface.
  */
 export interface HdhrController extends AsyncDisposable {
 
@@ -92,16 +93,25 @@ export interface HdhrController extends AsyncDisposable {
   // must learn it to send a Discover request.
   readonly udpBoundPort: Nullable<number>;
 
-  // Drives the HTTP and UDP surfaces to the desired HDHomeRun state. The bind host comes from CONFIG.server.host, a restart-class setting that always holds the
-  // running value. Returns what failed to reach the desired state so a caller can refuse the change rather than report it realized.
+  // Drives the HTTP and UDP surfaces to the desired HDHomeRun state. Each socket binds where the controller's bind surface says, and where it says nothing the HTTP
+  // server binds CONFIG.server.host, a restart-class setting that always holds the running value, at the desired port. Returns what failed to reach the desired
+  // state so a caller can refuse the change rather than report it realized.
   reconcile(desired: Readonly<HdhrConfig>): Promise<HdhrReconcileResult>;
+
+  // Installs a new bind surface and brings the HTTP and UDP surfaces down, so the next reconcile binds every socket under the new surface.
+  replaceBindSurface(surface: HdhrControllerOptions): Promise<void>;
 }
 
 /**
- * How a controller binds its LAN discovery responder. Production passes nothing, so the responder binds the protocol's discovery port on every address; a test
- * binds the loopback address on an OS-assigned port, so its responder never answers real discovery on the network.
+ * A controller's bind surface: where its HTTP server and its LAN discovery responder bind. The surface is the controller's own, and a member it leaves unset binds
+ * where production does - the HTTP server on CONFIG.server.host at the desired port, the responder on the protocol's discovery port on every address. Production
+ * sets nothing; a test binds each on the loopback address at an OS-assigned port, so it never holds the machine's HDHomeRun ports or answers real discovery on the
+ * network.
  */
 export interface HdhrControllerOptions {
+
+  // The host and port the HTTP server binds, each in place of CONFIG.server.host and the desired port when set.
+  readonly http?: Partial<Pick<HttpBindRequest, "host" | "port">>;
 
   // The address and port the UDP responder binds, spread into every bind the controller asks of its UDP surface.
   readonly udp?: Pick<UdpSurfaceOptions, "bindAddress" | "port">;
@@ -279,8 +289,9 @@ function createHttpSurface(): HttpSurface {
 /**
  * Creates an HDHomeRun controller. The controller owns the HTTP and UDP surface nodes for its whole lifetime; their sockets cycle internally as reconcile drives
  * them. Failures at any surface are reported up, not thrown - the broader application continues to work even if HDHR emulation cannot bind. The module builds the
- * process's controller with no options, and a test builds its own with a loopback discovery bind.
- * @param options - How the controller binds its LAN discovery responder.
+ * process's controller with no options, the integration harness replaces its bind surface through setHdhrBindSurface, and a test builds its own with a loopback
+ * bind surface.
+ * @param options - The controller's bind surface, until replaceBindSurface installs another.
  * @returns An HdhrController node.
  */
 export function createHdhrController(options: HdhrControllerOptions = {}): HdhrController {
@@ -289,6 +300,9 @@ export function createHdhrController(options: HdhrControllerOptions = {}): HdhrC
   // never reaches into how a surface binds, rebinds, or closes (mechanism).
   const http = createHttpSurface();
   const udp = createUdpSurface();
+
+  // The bind surface, read at each bind rather than captured once, so a surface replaceBindSurface installs governs every bind after it.
+  let bindSurface = options;
 
   async function reconcile(desired: Readonly<HdhrConfig>): Promise<HdhrReconcileResult> {
 
@@ -302,9 +316,12 @@ export function createHdhrController(options: HdhrControllerOptions = {}): HdhrC
       return { httpFailed: false, udpFailure: null };
     }
 
-    // The surface binds with the DeviceID it is handed. The configuration layer corrects that id whenever the boot loads the file or a settings save writes it
-    // while the emulation is enabled, so the id is the one the file holds, and a process write leaves the id as the file holds it.
-    const httpFailed = !(await http.ensureBound({ deviceId: desired.deviceId, host: CONFIG.server.host, port: desired.port }));
+    // The HTTP server binds where the controller's bind surface says, and on CONFIG.server.host at the desired port where it says nothing. A surface port of zero
+    // is realized once the server is bound, so a later reconcile asks for the port the server holds rather than rebinding on another the OS picks. The server
+    // binds with the DeviceID it is handed. The configuration layer corrects that id whenever the boot loads the file or a settings save writes it while the
+    // emulation is enabled, so the id is the one the file holds, and a process write leaves the id as the file holds it.
+    const httpPort = (bindSurface.http?.port === 0) ? (http.boundPort ?? 0) : (bindSurface.http?.port ?? desired.port);
+    const httpFailed = !(await http.ensureBound({ deviceId: desired.deviceId, host: bindSurface.http?.host ?? CONFIG.server.host, port: httpPort }));
 
     // UDP is gated on the HTTP server actually being bound: a discovery responder must never advertise a BaseURL pointing at an HTTP port with no listener, so
     // when HTTP is down we stop UDP regardless of the discoveryEnabled flag. The Discover reply advertises http.boundPort (not the desired port) so it always
@@ -313,7 +330,7 @@ export function createHdhrController(options: HdhrControllerOptions = {}): HdhrC
 
     if(desired.discoveryEnabled && (http.boundPort !== null)) {
 
-      udpFailure = await udp.ensureUp({ ...options.udp, httpPortProvider: () => http.boundPort });
+      udpFailure = await udp.ensureUp({ ...bindSurface.udp, httpPortProvider: () => http.boundPort });
     } else {
 
       await udp.ensureDown();
@@ -330,9 +347,18 @@ export function createHdhrController(options: HdhrControllerOptions = {}): HdhrC
     await http.ensureDown();
   }
 
+  async function replaceBindSurface(surface: HdhrControllerOptions): Promise<void> {
+
+    // The surface is installed before the sockets close, so a reconcile that starts during the teardown cannot bind under the surface being retired.
+    bindSurface = surface;
+
+    await disposeAsync();
+  }
+
   return {
 
     reconcile,
+    replaceBindSurface,
     get udpBoundPort(): Nullable<number> {
 
       return udp.boundPort;
@@ -364,6 +390,17 @@ export async function startHdhrServer(): Promise<void> {
 export async function stopHdhrServer(): Promise<void> {
 
   await hdhrController[Symbol.asyncDispose]();
+}
+
+/**
+ * Replaces the bind surface of the process's HDHomeRun controller, bringing its sockets down so every later bind reads only the new surface. Production never
+ * calls this: the process binds where CONFIG says. The integration harness points the emulator at loopback and OS-assigned ports through it, because a save under
+ * test reconciles the emulator, which would otherwise bind the machine's own HDHomeRun ports.
+ * @param surface - The bind surface every later bind of the process's controller reads.
+ */
+export async function setHdhrBindSurface(surface: HdhrControllerOptions): Promise<void> {
+
+  await hdhrController.replaceBindSurface(surface);
 }
 
 /**

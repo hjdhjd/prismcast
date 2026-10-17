@@ -33,6 +33,7 @@
 import { getDataDir, initializeDataDir } from "../../src/config/paths.ts";
 import { getDefinedChannelKeys, initializeUserChannels } from "../../src/config/userChannels.ts";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { setHdhrBindSurface, stopHdhrServer } from "../../src/hdhr/index.ts";
 import type { AddressInfo } from "node:net";
 import type { Express } from "express";
 import type { Server } from "node:http";
@@ -113,6 +114,12 @@ export async function createIntegrationContext(): Promise<DisposableIntegrationC
   // Point production resolvers at the temp dir before any test code runs. This is structurally necessary for safety - a production module that imports the
   // path resolver and writes to its file (every config module does) would otherwise corrupt the user's real ~/.prismcast directory.
   initializeDataDir(dataDir);
+
+  // A save under test reconciles the HDHomeRun emulator, which would otherwise bind the machine's own HDHomeRun ports, the ones a running PrismCast holds, and
+  // keep the process alive past its last row. The context points the process's controller at loopback and OS-assigned ports and registers its stop as the first
+  // cleanup, which the LIFO drain runs last, after a booted app's listener close has drained any save still in flight.
+  await setHdhrBindSurface({ http: { host: "127.0.0.1", port: 0 }, udp: { bindAddress: "127.0.0.1", port: 0 } });
+  cleanups.push(stopHdhrServer);
 
   return {
 
@@ -277,9 +284,9 @@ export interface BootedApp {
  * that exercise route handlers end-to-end without the full app.ts startup ceremony (signal handlers, intervals, browser launch). The app listens on an
  * OS-assigned port (port 0) so multiple suites can run concurrently without port collisions.
  *
- * Cleanup is automatic via ctx.registerCleanup: the listener is closed at context disposal in LIFO order, before the temp dir is removed. The "trust proxy"
- * Express setting is enabled because the playlist endpoint and others read req.protocol via X-Forwarded-Proto in production behind reverse proxies; tests
- * should see the same resolution path.
+ * Cleanup is automatic via ctx.registerCleanup: the listener is closed at context disposal in LIFO order, before the context's HDHomeRun stop and before the
+ * temp dir is removed. The "trust proxy" Express setting is enabled because the playlist endpoint and others read req.protocol via X-Forwarded-Proto in
+ * production behind reverse proxies; tests should see the same resolution path.
  *
  * @param ctx - The integration context. Persistence must already be initialized (initializePersistence) before calling bootApp because the route handlers
  *   read CONFIG and the in-memory channel state at handler-invocation time.

@@ -7,12 +7,15 @@
  * candidate it is handed and returns only the rejections the surfaces earned, including an enable onto an occupied port, a save to an already-occupied port
  * driven end to end through saveConfiguration and a port change that binds the requested port before it closes the bound one. LAN discovery is driven on
  * controllers of the suite's own, each built by one helper that binds the responder on the loopback address, so no row binds the protocol's discovery port on
- * every address, where it would answer real discovery on the network; every describe that drives the module's own controller keeps discovery off. Each test
- * uses an OS-assigned or freshly reserved port so it never collides with the production HDHR port, and every configuration a row boots or saves goes through an
- * in-memory store double, so nothing reaches the user's real ~/.prismcast directory.
+ * every address, where it would answer real discovery on the network; every describe that drives the module's own controller keeps discovery off. The bind
+ * surface a controller binds on in place of the server host and the desired port is driven on those controllers too: a loopback HTTP surface the controller is
+ * built with, and the surface a bound controller is handed in place of its own. Each test uses an OS-assigned or freshly reserved port so it never collides with
+ * the production HDHR port, and every configuration a row boots or saves goes through an in-memory store double, so nothing reaches the user's real
+ * ~/.prismcast directory.
  */
 import { CONFIG, initializeConfiguration, saveConfiguration } from "../config/index.ts";
 import type { Config, HdhrConfig } from "../types/index.ts";
+import type { HdhrController, HdhrControllerOptions } from "./index.ts";
 import { LOG, generateDeviceId, validateDeviceId } from "../utils/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { applyHdhrConfigChanges, createHdhrConfigHandler, createHdhrController, startHdhrServer, stopHdhrServer } from "./index.ts";
@@ -20,7 +23,6 @@ import { makeDiscoverRequest, readBaseUrl, sendAndReceive } from "./protocol.hel
 import type { ConfigChange } from "../config/reactivity.ts";
 import { HDHR_DISCOVERY_PORT } from "./udp.ts";
 import { HDHR_WILDCARD } from "./protocol.ts";
-import type { HdhrController } from "./index.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import type { MemoryConfigStore } from "../config/index.helpers.ts";
 import type { Server } from "node:http";
@@ -111,6 +113,17 @@ function listeningLines(entries: readonly LogEntry[]): string[] {
   return entries.filter((entry) => entry.message.startsWith("HDHomeRun emulation is now listening on ")).map((entry) => entry.message);
 }
 
+// The host and port each listening line among captured entries names, for a row whose server binds a port it learns only from that line.
+function listeningAddresses(entries: readonly LogEntry[]): { host: string; port: number }[] {
+
+  return listeningLines(entries).map((line) => {
+
+    const match = /^HDHomeRun emulation is now listening on (.+):(\d+) \(DeviceID: /.exec(line);
+
+    return { host: match?.[1] ?? "", port: Number(match?.[2]) };
+  });
+}
+
 // The listening line a server bound on the HDHR host at the given port logs for the given DeviceID.
 function listeningLine(port: number, deviceId: string): string {
 
@@ -137,16 +150,32 @@ async function reserveFreePort(host = "127.0.0.1"): Promise<number> {
 // address, where its responder would answer real LAN discovery.
 const LOOPBACK_DISCOVERY = { udp: { bindAddress: "127.0.0.1", port: 0 } } as const;
 
+// The HTTP bind surface the integration harness hands the process's controller: the loopback address on an OS-assigned port.
+const LOOPBACK_HTTP = { host: "127.0.0.1", port: 0 } as const;
+
 /**
- * Builds a controller for a discovery row, with the desired state the row reconciles: the emulation and LAN discovery turned on over CONFIG's HDHomeRun state, on
- * the HTTP port the row names. The controller's responder binds the loopback address, on an OS-assigned port unless the row names a loopback port it holds so
- * the bind fails. This is the one place the suite builds a controller and the one place it asks for discovery.
- * @param occupiedUdpPort - A loopback UDP port the row holds, for the row whose responder bind must fail.
+ * What a row asks of the controller createLoopbackController builds.
+ */
+interface LoopbackControllerOptions {
+
+  // The HTTP surface the controller is built with. A controller built with none binds its HTTP server on CONFIG.server.host at the desired port.
+  readonly http?: HdhrControllerOptions["http"];
+
+  // A loopback UDP port the row holds, for the row whose responder bind must fail.
+  readonly occupiedUdpPort?: number;
+}
+
+/**
+ * Builds a controller for a row of the suite's own, with the desired state the row reconciles: the emulation and LAN discovery turned on over CONFIG's HDHomeRun
+ * state, on the HTTP port the row names. The controller's responder binds the loopback address, on an OS-assigned port unless the row names a loopback port it
+ * holds so the bind fails, and its HTTP server binds on the HTTP surface the row names. This is the one place the suite builds a controller and the one place it
+ * asks for discovery.
+ * @param options - The row's HTTP surface and the loopback UDP port it holds.
  * @returns The controller and the desired state's builder.
  */
-function createLoopbackController(occupiedUdpPort?: number): { controller: HdhrController; desired: (httpPort: number) => HdhrConfig } {
+function createLoopbackController({ http, occupiedUdpPort }: LoopbackControllerOptions = {}): { controller: HdhrController; desired: (httpPort: number) => HdhrConfig } {
 
-  const options = (occupiedUdpPort === undefined) ? LOOPBACK_DISCOVERY : { udp: { ...LOOPBACK_DISCOVERY.udp, port: occupiedUdpPort } };
+  const options = { http, udp: (occupiedUdpPort === undefined) ? LOOPBACK_DISCOVERY.udp : { ...LOOPBACK_DISCOVERY.udp, port: occupiedUdpPort } };
 
   return {
 
@@ -657,7 +686,7 @@ describe("createHdhrController - LAN discovery under the reconcile", () => {
     });
 
     const occupiedPort = await bound.promise;
-    const { controller, desired } = createLoopbackController(occupiedPort);
+    const { controller, desired } = createLoopbackController({ occupiedUdpPort: occupiedPort });
 
     try {
 
@@ -709,6 +738,82 @@ describe("createHdhrController - LAN discovery under the reconcile", () => {
 
       await controller[Symbol.asyncDispose]();
       await closeServer(blocker.server);
+    }
+  });
+});
+
+/* The bind surface a controller binds on in place of the server host and the desired port, the surface the integration harness hands the process's controller.
+ * Each row builds its controller through createLoopbackController and tears it down in a finally, so no socket outlives the row.
+ */
+describe("createHdhrController - the bind surface", () => {
+
+  beforeEach(async () => {
+
+    await initializeConfiguration(undefined, makeMemoryConfigStore({ hdhr: { deviceId: generateDeviceId(), discoveryEnabled: false, enabled: false } }));
+  });
+
+  test("a controller built with a loopback HTTP surface binds there at a port the OS assigns rather than on the configured host and port, and keeps that port",
+    async () => {
+
+      const { controller, desired } = createLoopbackController({ http: LOOPBACK_HTTP });
+      const configuredPort = await reserveFreePort();
+
+      assert.notEqual(CONFIG.server.host, LOOPBACK_HTTP.host, "precondition: the configured host is not the surface's");
+
+      try {
+
+        const first = await withLogCapture(() => controller.reconcile(desired(configuredPort)));
+        const [bound] = listeningAddresses(first.entries);
+
+        assert.deepEqual(first.result, { httpFailed: false, udpFailure: null }, "the HTTP and UDP surfaces reached the desired state");
+        assert.equal(bound?.host, LOOPBACK_HTTP.host, "the server binds the surface's host rather than the configured one");
+        assert.ok((bound.port > 0) && (bound.port !== configuredPort), "the server binds a port the OS assigned rather than the configured one: " + String(bound.port));
+        assert.equal((await fetch("http://127.0.0.1:" + String(bound.port) + "/discover.json")).status, 200, "the server answers on the port the OS assigned");
+        await assert.rejects(fetch("http://127.0.0.1:" + String(configuredPort) + "/discover.json"), "nothing answers on the configured port");
+
+        // A surface port of zero is realized once the server is bound, so a later reconcile keeps the server it has rather than binding another port.
+        const again = await withLogCapture(() => controller.reconcile(desired(configuredPort)));
+
+        assert.deepEqual(again.result, { httpFailed: false, udpFailure: null }, "the surfaces are still in the desired state");
+        assert.deepEqual(listeningLines(again.entries), [], "a later reconcile binds nothing");
+        assert.equal((await fetch("http://127.0.0.1:" + String(bound.port) + "/discover.json")).status, 200, "the server still answers on the port the OS assigned");
+      } finally {
+
+        await controller[Symbol.asyncDispose]();
+      }
+    });
+
+  test("a bound controller handed a new bind surface brings its HTTP and UDP surfaces down, and the next reconcile binds under the new surface", async () => {
+
+    // The controller starts on the surface production binds, CONFIG.server.host at the desired port, and is handed the loopback surface, the sequence the
+    // integration harness puts the process's controller through.
+    const { controller, desired } = createLoopbackController();
+    const configuredPort = await reserveFreePort();
+
+    try {
+
+      const first = await withLogCapture(() => controller.reconcile(desired(configuredPort)));
+
+      assert.deepEqual(listeningAddresses(first.entries), [{ host: CONFIG.server.host, port: configuredPort }],
+        "precondition: the server binds the configured host and port");
+      assert.notEqual(controller.udpBoundPort, null, "precondition: the responder is bound");
+
+      await controller.replaceBindSurface({ http: LOOPBACK_HTTP, udp: LOOPBACK_DISCOVERY.udp });
+
+      assert.equal(controller.udpBoundPort, null, "the responder is down");
+      await assert.rejects(fetch("http://127.0.0.1:" + String(configuredPort) + "/discover.json"), "the server on the configured port refuses connections");
+
+      const next = await withLogCapture(() => controller.reconcile(desired(configuredPort)));
+      const [bound] = listeningAddresses(next.entries);
+
+      assert.deepEqual(next.result, { httpFailed: false, udpFailure: null }, "the HTTP and UDP surfaces reached the desired state under the new surface");
+      assert.equal(bound?.host, LOOPBACK_HTTP.host, "the next reconcile binds the new surface's host");
+      assert.ok((bound.port > 0) && (bound.port !== configuredPort), "the next reconcile binds a port the OS assigned: " + String(bound.port));
+      assert.equal((await fetch("http://127.0.0.1:" + String(bound.port) + "/discover.json")).status, 200, "the server answers on the new surface");
+      assert.notEqual(controller.udpBoundPort, null, "the responder is back up under the new surface");
+    } finally {
+
+      await controller[Symbol.asyncDispose]();
     }
   });
 });

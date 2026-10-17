@@ -3,7 +3,8 @@
  * integration.helpers.test.ts: Tests for the integration test harness itself. Every integration suite depends on its disposal contract holding correctly,
  * so a regression here cascades into every dependent suite. The tests below assert the language-level guarantees we
  * rely on (Symbol.asyncDispose runs exactly once at scope exit, propagates body errors, surfaces cleanup errors) plus the harness-level guarantees we add on
- * top (LIFO cleanup ordering, AggregateError on multiple cleanup failures, temp dir removed at disposal, production resolvers point at the temp dir).
+ * top (LIFO cleanup ordering, AggregateError on multiple cleanup failures, temp dir removed at disposal, production resolvers point at the temp dir, the
+ * HDHomeRun emulator bound on loopback and OS-assigned ports and stopped after every other cleanup).
  *
  * These tests live under test/ because they exercise the integration tier and need the same runtime as integration tests (the npm run test:integration
  * harness runs with a 120s timeout). They run in the same e2e batch as the suites they support.
@@ -11,8 +12,13 @@
 import { access, readFile, writeFile } from "node:fs/promises";
 import { bootStubServer, createIntegrationContext, pathInDataDir, postJson, readPersistedJson, writePersistedJson } from "./integration.helpers.ts";
 import { describe, test } from "node:test";
+import { CONFIG } from "../../src/config/index.ts";
+import { HDHR_DISCOVERY_PORT } from "../../src/hdhr/udp.ts";
+import type { LogEntry } from "../../src/utils/logEmitter.ts";
 import assert from "node:assert/strict";
 import { getDataDir } from "../../src/config/paths.ts";
+import { startHdhrServer } from "../../src/hdhr/index.ts";
+import { subscribeToLogs } from "../../src/utils/logEmitter.ts";
 
 describe("createIntegrationContext - lifecycle", () => {
 
@@ -59,6 +65,47 @@ describe("createIntegrationContext - lifecycle", () => {
     await using ctx = await createIntegrationContext();
 
     assert.equal(getDataDir(), ctx.dataDir, "production resolver should return the temp dataDir");
+  });
+
+  test("points the process's HDHomeRun controller at loopback and OS-assigned ports, and stops it after every other cleanup", async () => {
+
+    /* Under the defaults the emulation is enabled on the machine's own HDHomeRun ports, and a save under test reconciles the process's controller. The context
+     * hands the controller a loopback surface on OS-assigned ports, so a reconcile inside the scope binds there, and stops it as its first-registered cleanup,
+     * so the emulator still answers while a cleanup the test registers runs and answers nothing once the scope has exited.
+     */
+    const messages: string[] = [];
+    let url = "";
+    let statusDuringCleanup = 0;
+
+    assert.equal(CONFIG.hdhr.enabled, true, "precondition: the emulation is enabled, as the defaults have it");
+
+    {
+
+      await using ctx = await createIntegrationContext();
+      const unsubscribe = subscribeToLogs((entry: LogEntry) => { messages.push(entry.message); });
+
+      try {
+
+        await startHdhrServer();
+      } finally {
+
+        unsubscribe();
+      }
+
+      const httpLine = messages.find((message) => message.startsWith("HDHomeRun emulation is now listening on ")) ?? "";
+      const udpLine = messages.find((message) => message.startsWith("HDHomeRun LAN discovery is now responding on UDP ")) ?? "";
+      const httpPort = Number(/^HDHomeRun emulation is now listening on 127\.0\.0\.1:(\d+) /.exec(httpLine)?.[1]);
+      const udpPort = Number(/^HDHomeRun LAN discovery is now responding on UDP 127\.0\.0\.1:(\d+)\.$/.exec(udpLine)?.[1]);
+
+      assert.ok((httpPort > 0) && (httpPort !== CONFIG.hdhr.port), "the HTTP server binds the loopback address at a port the OS assigned: " + httpLine);
+      assert.ok((udpPort > 0) && (udpPort !== HDHR_DISCOVERY_PORT), "the discovery responder binds the loopback address at a port the OS assigned: " + udpLine);
+
+      url = "http://127.0.0.1:" + String(httpPort) + "/discover.json";
+      ctx.registerCleanup(async () => { statusDuringCleanup = (await fetch(url)).status; });
+    }
+
+    assert.equal(statusDuringCleanup, 200, "the emulator answers while a cleanup the test registered runs");
+    await assert.rejects(fetch(url), "the emulator answers nothing once the scope has exited");
   });
 });
 
