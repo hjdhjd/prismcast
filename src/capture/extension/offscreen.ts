@@ -11,8 +11,8 @@
  * both encoder configurations passed isConfigSupported, both encoders are configured and the first video key chunk has been sent, so a resolved start has proved
  * the encoding rather than its acceptance, and a recording that ends or fails before then rejects the start rather than leaving it waiting. The ending runs the
  * same way whatever ends the recording - the host's stop, the tab closing under the capture, the host closing the socket, or an encoder failing: the track
- * processors stop and both encoders close, every track stops, and the socket closes behind the last frame sent, which is the host's signal that the recording
- * is complete.
+ * processors stop and both encoders close, every track stops, and the socket closes behind the last frame the encoders output, which is the host's signal that
+ * the recording is complete. The encoders close without a flush, so a frame still inside one at the end is dropped.
  */
 import { AUDIO_CODEC, isAudioEncodingSupported, startAudioEncoding } from "./encoder/audio.ts";
 import type { CaptureHost, DocumentReply, DocumentRequest, HardwareSupport, HardwareSupportQuery, Hello, RecordingSettings, SupportReply } from "../protocol.ts";
@@ -168,7 +168,8 @@ async function start(settings: RecordingSettings, streamId: string): Promise<voi
   let videoEncoding: VideoEncoding | null = null;
 
   /* The one ending. A start still waiting is rejected first - a no-op once it resolved - so a recording that ends before its first keyframe never leaves the
-   * host's start waiting on it. Every frame is sent synchronously as its encoder outputs it, so the socket's close is queued behind the last frame sent.
+   * host's start waiting on it. Every frame is sent synchronously as its encoder outputs it, so the socket's close is queued behind the last frame the encoders
+   * output, and a frame still inside an encoder at the end is dropped because the encoders close without a flush.
    */
   const end = (): void => {
 

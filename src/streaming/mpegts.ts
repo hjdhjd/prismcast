@@ -311,8 +311,8 @@ async function serveMpegTsStream(streamId: number, channelName: string, req: Req
   }
 
   // Spawn an FFmpeg process to remux fMP4 to MPEG-TS. The process reads concatenated fMP4 (init segment + media segments) from stdin and outputs a continuous
-  // MPEG-TS stream on stdout. Video (H264) and audio (AAC) are copied without transcoding. We declare cleanup as a let so the error callback can reference it before
-  // connectMpegTsClient assigns the real implementation - all assignments happen synchronously before any async events can fire.
+  // MPEG-TS stream on stdout. The video, H.264 or HEVC as the capture encoded it, and the AAC audio are copied without transcoding. We declare cleanup as a let so the
+  // error callback can reference it before connectMpegTsClient assigns the real implementation - all assignments happen synchronously before any async events can fire.
   let cleanup: () => void = () => { /* No-op until connectMpegTsClient assigns the real cleanup below. */ };
 
   const streamLog = LOG.withStreamId(stream.streamIdStr);

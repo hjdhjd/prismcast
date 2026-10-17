@@ -5,7 +5,8 @@
  * A recording has an index of its own, a muxer its sample frames are fed to, and a route on the launch's server registered BEFORE the worker is asked to start,
  * so the socket the offscreen document opens is never one nobody was listening for. The start resolves only once both halves are in hand - the worker's answer
  * and the recording's socket - because the two travel on different channels and either can arrive first, and a started recording has to hold its socket: its
- * stop waits on that socket's close, which is the document's signal that the encoders stopped, the tracks stopped and every frame was sent.
+ * stop waits on that socket's close, which is the document's signal that the encoders closed, the tracks stopped and every frame the encoders output was sent.
+ * The encoders close without a flush, so a frame still inside one at the stop is dropped.
  *
  * The frames arrive as they are sent, one binary message per sample frame, written in order into the muxer, whose readable side is the stream an owner reads:
  * the init once, then one fragment per group of pictures. Nothing pushes back on the socket, which is the encoders' own pace. The module logs nothing, having

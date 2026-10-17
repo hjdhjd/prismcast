@@ -120,7 +120,7 @@ export function generateOverviewContent(baseUrl: string): string {
     // Video Quality.
     "<div class=\"section\">",
     "<h3>Video Quality</h3>",
-    "<p><strong>PrismCast delivers H.264 video with AAC stereo audio</strong> at configurable quality presets ranging from 480p to 4K. ",
+    "<p><strong>PrismCast delivers H.264 or HEVC video with AAC stereo audio</strong> at configurable quality presets ranging from 480p to 4K. ",
     "Quality presets can be changed in the <a href=\"#config/settings\">Configuration</a> tab.</p>",
     "<p>For screen-captured channels, this is <em>not</em> a replacement for native 4K, HDR, Dolby Vision, or surround sound &mdash; PrismCast ",
     "captures directly from Chrome's media pipeline with <strong>no video transcoding</strong>, which is why tuning is fast and CPU usage stays low. ",
@@ -423,7 +423,7 @@ export function generateHelpContent(): string {
     "<li><strong>Frame rate follows the source.</strong> If the streaming site delivers 30fps, capture will be 30fps regardless of the configured ",
     "frame rate setting.</li>",
     "<li><strong>No closed captions.</strong> Chrome's capture API does not include caption data. Subtitles are not available in PrismCast streams.</li>",
-    "<li><strong>No 4K, HDR, or surround sound for screen-captured channels.</strong> Screen-captured channels deliver H.264 video with AAC stereo audio. ",
+    "<li><strong>No 4K, HDR, or surround sound for screen-captured channels.</strong> Screen-captured channels deliver H.264 or HEVC video with AAC stereo audio. ",
     "Channels using native HLS streaming deliver the service's original stream quality. Neither mode supports Dolby Vision or Dolby Atmos.</li>",
     "<li><strong>Chrome may drop frames after extended use.</strong> The Chrome encoder can degrade after many hours of continuous operation. PrismCast ",
     "automatically restarts Chrome during idle periods to mitigate this.</li>",
