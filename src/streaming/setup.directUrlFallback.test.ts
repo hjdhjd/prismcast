@@ -4,25 +4,29 @@
  * createPageWithCapture's catch asks the coordinator whether the failure was evidence against the URL it navigated to, and throws the typed
  * DirectUrlEstablishmentError only when the answer is yes - a page-death failure, which the retention policy keeps the URL for, rethrows raw. The skipDirectUrl
  * option makes the resolution not happen at all, which is what makes a second typed error structurally impossible on the fallback attempt. And setupStream turns
- * the typed error into exactly one more establishment, down the guide path.
+ * the typed error into exactly one more establishment, down the guide path, unless the stream was terminated while the first attempt ran, and it hands the
+ * establishment the stream's own signal, which ends the capture verdict's wait for a stream terminated while its capture start was pending.
  *
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup.captureLock.test.ts already uses: a stub browser hands back a recording
  * page whose goto rejects with the failure each case wants, and the capture acquisition returns a plain Readable, so no Chrome and no CDP are involved. The direct
  * URL under test comes from the persisted lineup store rather than a live provider cache, which is the cold-boot shape the feature exists for - the store is
  * pointed at a temp data directory so nothing is written outside it.
  */
+import type { AcquireCaptureStreamContext, CaptureStream, CaptureStreamOptions } from "../browser/tabCapture.ts";
 import type { Browser, Page } from "puppeteer-core";
+import type { CaptureProbeOutcome, CreatePageWithCaptureDeps } from "./setup.ts";
 import { DirectUrlEstablishmentError, StreamSetupError, createPageWithCapture, setupStream } from "./setup.ts";
 import type { PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { evictPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
+import { getAbortController, unregisterAbortController } from "../utils/index.ts";
+import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureStream } from "../browser/tabCapture.ts";
-import type { CreatePageWithCaptureDeps } from "./setup.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { Readable } from "node:stream";
 import assert from "node:assert/strict";
 import { getProviderBySlug } from "../browser/channelSelection.ts";
+import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
@@ -42,6 +46,13 @@ const SURFACE: PixelSize = { height: 1080, width: 1920 };
 // attempt an observed behavior rather than a spy count: the first attempt navigates to the hint, the second to the guide.
 let gotoFailure: Error = new Error("navigation refused");
 let gotoUrls: string[] = [];
+
+// What the stub navigation does after recording its target and before it fails. Nothing, except in the row that terminates its stream mid-navigation.
+let onNavigate: () => void = (): void => { /* Most rows only record the target. */ };
+
+// The stream's termination signal the createPageWithCapture rows are handed. None of them terminates its stream, so it never aborts; setupStream registers its
+// own for the rows that drive it.
+const STREAM_SIGNAL = new AbortController().signal;
 
 // How many times a case's establishments handed a failure to the capture verdict.
 let verdictCalls = 0;
@@ -68,6 +79,7 @@ function makeStubPage(): Page {
     goto: async (url: string): Promise<void> => {
 
       gotoUrls.push(url);
+      onNavigate();
 
       throw gotoFailure;
     },
@@ -110,7 +122,7 @@ function makeOptions(overrides: { skipDirectUrl?: boolean } = {}): Parameters<ty
 
   const profile: ResolvedSiteProfile = makeProfile({ channelSelection: { strategy: "hboGrid" }, channelSelector: "HBO" });
 
-  return { codecString: "avc1.64002A", profile, settings: makeStreamSettings(), skipManifestInterception: true, surface: SURFACE,
+  return { codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL, skipManifestInterception: true, surface: SURFACE,
     url: GUIDE_URL, ...overrides };
 }
 
@@ -136,6 +148,7 @@ beforeEach(async () => {
 
   gotoFailure = new Error("navigation refused");
   gotoUrls = [];
+  onNavigate = (): void => { /* Most rows only record the target. */ };
   verdictCalls = 0;
 
   // Reseed the hint each case, because a case that reaches the coordinator's eviction removes it.
@@ -252,5 +265,96 @@ describe("setupStream - the guide fallback", () => {
     isSetupFailure("navigation refused"), "the guide failure surfaces to the caller");
 
     assert.deepEqual(gotoUrls, [GUIDE_URL], "a tune with no hint makes exactly one attempt");
+  });
+
+  test("stops before the guide attempt when the stream is terminated during the first one", async () => {
+
+    /* The stream's signal does not bound the first attempt's navigation, so its typed failure can arrive after the stream was terminated. The termination here
+     * lands mid-navigation, aborting and releasing the stream's controller the way terminateStream does, and the typed failure follows it; the fallback reads the
+     * aborted signal and stops, so the guide is never navigated to and the abort is the tune's failure.
+     */
+    const streamId = "direct-url-fallback-terminated";
+    let termination: AbortSignal | undefined;
+
+    onNavigate = (): void => {
+
+      const controller = getAbortController(streamId);
+
+      termination = controller?.signal;
+      controller?.abort();
+      unregisterAbortController(streamId);
+    };
+
+    await assert.rejects(setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9422, probeIdentity: PROBE_IDENTITY,
+      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
+    (): void => { /* No circuit break here. */ }, deps),
+    (error: unknown) => (error instanceof StreamSetupError) && (termination !== undefined) && (error.cause === termination.reason),
+    "the stream's abort is the tune's failure");
+
+    assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "only the first attempt navigated, and the guide attempt never ran");
+  });
+
+  test("stops at the capture verdict's wait when the stream is terminated while its capture start is pending", async () => {
+
+    /* The establishment carries the stream's own termination signal, and the capture verdict's wait is where a pending start meets it. The start holds until the
+     * row has terminated the stream, aborting and releasing its controller the way terminateStream does, and then Chrome refuses it. The refusal hands its error
+     * to a verdict whose probe is still running, and the wait ends with the stream's abort rather than holding for a verdict that would start a second
+     * establishment. The start itself runs under the capture lock's signal, which no termination reaches, so the abort the tune fails with came through the
+     * signal setupStream handed the establishment.
+     */
+    const streamId = "direct-url-fallback-verdict";
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const entered = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<CaptureStream>();
+    const startSignals: AbortSignal[] = [];
+
+    let verdicts = 0;
+
+    const rowDeps: CreatePageWithCaptureDeps = {
+
+      ...deps,
+
+      // The first start holds for the row; a second, which only a verdict that went on waiting could ask for, is refused at once.
+      acquireCaptureStream: async (_page: Page, _options: CaptureStreamOptions, context: AcquireCaptureStreamContext): Promise<CaptureStream> => {
+
+        startSignals.push(context.signal);
+        entered.resolve();
+
+        return (startSignals.length === 1) ? held.promise : Promise.reject(new Error(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE + "."));
+      },
+
+      // A probe still running when the refusal arrives, whose verdict would retry the start.
+      awaitCaptureVerdict: async (): Promise<CaptureProbeOutcome> => {
+
+        verdicts++;
+
+        await immediate();
+
+        return { kind: "captured" };
+      }
+    };
+
+    const setup = setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9423, probeIdentity: PROBE_IDENTITY,
+      settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL }, (): void => { /* No circuit break here. */ },
+    rowDeps);
+
+    // Observed at once, so the rejection is never an unhandled one; the assertion below reads the same promise.
+    void setup.catch(() => { /* Read by the assertion below. */ });
+
+    await entered.promise;
+
+    const controller = getAbortController(streamId);
+    const termination = controller?.signal;
+
+    controller?.abort();
+    unregisterAbortController(streamId);
+    held.reject(new Error(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE + "."));
+
+    await assert.rejects(setup, (error: unknown) => (error instanceof StreamSetupError) && (termination !== undefined) && (error.cause === termination.reason),
+      "the stream's abort is the tune's failure");
+
+    assert.equal(startSignals.length, 1, "exactly one start, with no second establishment after the verdict");
+    assert.equal(verdicts, 1, "the refusal was handed to the verdict, whose wait the abort ended");
+    assert.equal(startSignals[0]?.aborted, false, "and the start's own signal is the capture lock's, which the termination never reaches");
   });
 });

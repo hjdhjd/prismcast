@@ -137,6 +137,7 @@ export function makeCaptureBrowserDouble(options: CaptureBrowserDoubleOptions = 
   const extensionConnected = Promise.withResolvers<void>();
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
   const controlClosed = Promise.withResolvers<void>();
+  const lifetime = new AbortController();
   const pages: Page[] = [];
   const timeline: string[] = [];
   let connected = true;
@@ -214,7 +215,20 @@ export function makeCaptureBrowserDouble(options: CaptureBrowserDoubleOptions = 
         signal.removeEventListener("abort", onAbort);
       }
     },
-    id: "capture-extension-double"
+
+    // The worker's evaluate, in the handle's shape: the caller's signal first, nothing issued once the caller's signal or the lifetime has aborted, and otherwise
+    // a rejection, because the double has no worker to run a function in.
+    evaluate: async (signal: AbortSignal): Promise<never> => {
+
+      timeline.push("extension.evaluate");
+      AbortSignal.any([ signal, lifetime.signal ]).throwIfAborted();
+
+      throw new Error("The capture extension double runs no worker evaluate.");
+    },
+    id: "capture-extension-double",
+
+    // The launch's lifetime, which the browser's disconnect aborts as the launcher's own does.
+    lifetime: lifetime.signal
   } as unknown as CaptureExtension;
 
   const server = {
@@ -232,6 +246,7 @@ export function makeCaptureBrowserDouble(options: CaptureBrowserDoubleOptions = 
 
     timeline.push("disconnect");
     connected = false;
+    lifetime.abort(new Error("The browser disconnected."));
     emitter.emit("disconnected");
   };
 

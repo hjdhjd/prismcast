@@ -42,7 +42,7 @@ const OPTIONS: CaptureStreamOptions = {
 interface FakeCapture {
 
   capture: CaptureBrowser;
-  identifications: { extension: CaptureExtension; page: Page }[];
+  identifications: { extension: CaptureExtension; page: Page; signal: AbortSignal }[];
   starts: StartTabCaptureOptions[];
   stops: number;
   timeline: string[];
@@ -173,9 +173,9 @@ function makeDeps(fake: FakeCapture,
   return {
 
     getCaptureExtension: (): CaptureBrowser => options.lookup?.() ?? fake.capture,
-    identifyTab: async (page: Page, extension: CaptureExtension): Promise<number> => {
+    identifyTab: async (page: Page, extension: CaptureExtension, signal: AbortSignal): Promise<number> => {
 
-      fake.identifications.push({ extension, page });
+      fake.identifications.push({ extension, page, signal });
       timeline.push("identify");
 
       await options.onIdentify?.();
@@ -194,6 +194,9 @@ function makeDeps(fake: FakeCapture,
   };
 }
 
+// The bound every row hands its acquisition. Nothing aborts it; the first row reads that the identification and the start were each handed it.
+const BOUND = new AbortController().signal;
+
 describe("acquireCaptureStream", () => {
 
   test("identifies the page's tab and makes one start for it by id with the caller's settings", async () => {
@@ -206,7 +209,7 @@ describe("acquireCaptureStream", () => {
     const page = makeFakePage();
     const clock = new TestClock();
 
-    await acquireCaptureStream(page.page, OPTIONS, { clock, deps: makeDeps(fake) });
+    await acquireCaptureStream(page.page, OPTIONS, { clock, deps: makeDeps(fake), signal: BOUND });
 
     assert.deepEqual(fake.timeline, [ "identify", "start" ], "the tab is identified and then started, with nothing else in between or after");
     assert.equal(fake.identifications.length, 1, "one identification is made");
@@ -220,6 +223,8 @@ describe("acquireCaptureStream", () => {
     assert.equal(start.extension, fake.capture.extension, "through that browser's capture extension");
     assert.equal(start.server, fake.capture.server, "with its recordings arriving on that browser's server");
     assert.deepEqual(start.settings, { ...OPTIONS, tabId: 42 }, "the settings are the caller's, carried unchanged, for the tab the identification named");
+    assert.equal(fake.identifications[0].signal, BOUND, "the identification runs under the caller's bound");
+    assert.equal(start.signal, BOUND, "and so does the start");
   });
 
   test("a source-unavailable refusal fails after a single start and logs the window state", async () => {
@@ -247,7 +252,7 @@ describe("acquireCaptureStream", () => {
 
     const warnings = await captureWarnings(async () => {
 
-      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock, deps }),
+      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock, deps, signal: BOUND }),
         (error: unknown) => (error instanceof Error) && error.message.includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE),
         "the bare-string refusal reaches the caller as an Error carrying Chrome's text");
     });
@@ -269,7 +274,7 @@ describe("acquireCaptureStream", () => {
 
     const warnings = await captureWarnings(async () => {
 
-      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock, deps }),
+      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock, deps, signal: BOUND }),
         (error: unknown) => (error instanceof Error) && (error.message === "Cannot capture a tab with an active stream"), "the rejection travels unchanged");
     });
 
@@ -283,7 +288,7 @@ describe("acquireCaptureStream", () => {
     // acquisition's to watch, because the recording knows its tab only by id.
     const destroyFake = makeFakeCapture();
     const destroyPage = makeFakePage();
-    const destroyed = await acquireCaptureStream(destroyPage.page, OPTIONS, { clock: new TestClock(), deps: makeDeps(destroyFake) });
+    const destroyed = await acquireCaptureStream(destroyPage.page, OPTIONS, { clock: new TestClock(), deps: makeDeps(destroyFake), signal: BOUND });
 
     destroyed.destroy();
 
@@ -293,7 +298,7 @@ describe("acquireCaptureStream", () => {
 
     const closeFake = makeFakeCapture();
     const closePage = makeFakePage();
-    const closed = await acquireCaptureStream(closePage.page, OPTIONS, { clock: new TestClock(), deps: makeDeps(closeFake) });
+    const closed = await acquireCaptureStream(closePage.page, OPTIONS, { clock: new TestClock(), deps: makeDeps(closeFake), signal: BOUND });
 
     closePage.emitClose();
 
@@ -311,7 +316,7 @@ describe("acquireCaptureStream", () => {
     const absent = "The capture extension is not loaded in this browser.";
     const deps = makeDeps(fake, { lookup: (): CaptureBrowser => { throw new Error(absent); } });
 
-    await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps }),
+    await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps, signal: BOUND }),
       (error: unknown) => (error instanceof Error) && (error.message === absent), "the lookup's own message is the acquisition's verdict");
 
     assert.deepEqual(fake.timeline, [], "nothing was identified");
@@ -328,7 +333,7 @@ describe("acquireCaptureStream", () => {
 
     const warnings = await captureWarnings(async () => {
 
-      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps }),
+      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps, signal: BOUND }),
         (error: unknown) => (error instanceof Error) && (error.message === TAB_NOT_FOUND_MESSAGE), "the identification's own message is the acquisition's verdict");
     });
 

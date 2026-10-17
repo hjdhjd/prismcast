@@ -1823,17 +1823,27 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
         };
         const answers: HardwareAnswers = {};
 
+        // The ceiling on each hardware question. The document answers in a few milliseconds, so the ceiling only ends a question a wedged worker never answers,
+        // which leaves that codec to the CDP facts alone rather than holding the launch on it.
+        const HARDWARE_ANSWER_CEILING_MS = 5000;
+
         for(const { codec, query } of hardwareSupportQueries(facts)) {
+
+          const ceiling = timeoutSignal(HARDWARE_ANSWER_CEILING_MS,
+            { reason: new Error("The hardware encoding question ran past " + String(HARDWARE_ANSWER_CEILING_MS) + " ms.") });
 
           try {
 
             // Sequential by definition: the questions share one offscreen document, and each answer is a few milliseconds.
             // eslint-disable-next-line no-await-in-loop
-            answers[codec] = await readHardwareSupport({ ...query, extension: getCaptureExtension(browser).extension });
+            answers[codec] = await readHardwareSupport({ ...query, extension: getCaptureExtension(browser).extension, signal: ceiling.signal });
           } catch(error) {
 
             LOG.debug("browser:lifecycle", "The capture extension did not answer the hardware encoding question for %s: %s.", query.codec, formatError(error));
             answers[codec] = null;
+          } finally {
+
+            ceiling.cancel();
           }
         }
 

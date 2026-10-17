@@ -8,10 +8,12 @@
  * the stream down first.
  *
  * The handler reaches the establishment through its injected TabReplacementDeps, so a substituted createPageWithCapture stands in for a Chrome tune - which is
- * also what lets a row complete the fresh recording at a chosen moment, before or after the swap, and read what the handler and the registry make of it.
+ * also what lets a row complete the fresh recording at a chosen moment, before or after the swap, and read what the handler and the registry make of it, or
+ * terminate the stream while the establishment is still running.
  */
 import type { CreatePageWithCaptureOptions, CreatePageWithCaptureResult } from "./setup.ts";
 import type { FMP4SegmenterResult, SegmentHistory, SegmenterContinuity } from "./fmp4Segmenter.ts";
+import { LOG, registerAbortController, unregisterAbortController } from "../utils/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
@@ -148,6 +150,10 @@ let outgoingIndex: number;
 // The pages the injected unregisterManagedPage was asked to release, in call order.
 let unregistered: Page[];
 
+// The stream's termination controller, registered under the entry the handler serves when the handler is built, the way setupStream registers a stream's before it
+// builds its replacement handler. A row aborts it to stand in for terminateStream.
+let streamTermination: AbortController;
+
 beforeEach(() => {
 
   outgoingIndex = 100;
@@ -170,11 +176,13 @@ beforeEach(() => {
 
 afterEach(() => {
 
+  unregisterAbortController(entry.streamIdStr);
   unregisterStream(entry.id);
 });
 
 /**
- * Builds the handler under test with a substituted establishment.
+ * Builds the handler under test with a substituted establishment, registering the stream's termination controller under the entry the handler serves, because the
+ * handler reads the stream's signal at its entry and treats a stream without one as ended.
  * @param establish - Stands in for createPageWithCapture; receives the same options the real one would.
  * @returns The handler.
  */
@@ -185,6 +193,9 @@ function makeHandler(establish: TabReplacementDeps["createPageWithCapture"]): ()
     createPageWithCapture: establish,
     unregisterManagedPage: (page: Page): void => { unregistered.push(page); }
   };
+
+  streamTermination = new AbortController();
+  registerAbortController(entry.streamIdStr, streamTermination);
 
   return createTabReplacementHandler(entry.id, "tab-test", "https://replacement.test/watch", makeProfile(), deps);
 }
@@ -558,5 +569,38 @@ describe("createTabReplacementHandler: a replacement recording that dies is read
     assert.equal(identity.captureSession, establishment.newSession, "the entry holds the fresh session");
     assert.equal(identity.captureSession.ended, true, "which reads the recording's death for the monitor");
     assert.equal(establishment.destroys(), 0, "and the handler disposed nothing of the stream it now is");
+  });
+});
+
+describe("createTabReplacementHandler: a stream terminated during its replacement", () => {
+
+  test("an establishment that rejects once the stream's signal has aborted is noted at debug and returns null", async (t) => {
+
+    /* The establishment is handed the stream's own termination signal, which ends it at its verdict wait or its next re-entry once the stream is terminated. The
+     * substituted establishment stands in for the termination and the wait at once: it aborts the stream's controller the way terminateStream does and rejects
+     * with the signal's reason, the way the bounded wait does. The stream's end is the termination's to log, so the handler notes it at debug and never warns
+     * about a capture that continues.
+     */
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const received: CreatePageWithCaptureOptions[] = [];
+    const handler = makeHandler(async (options: CreatePageWithCaptureOptions): Promise<CreatePageWithCaptureResult> => {
+
+      received.push(options);
+      streamTermination.abort();
+
+      throw options.signal.reason as Error;
+    });
+
+    const result = await handler();
+
+    const endedLines = debug.mock.calls.filter((call) => (call.arguments[0] === "recovery:tab") &&
+      String(call.arguments[1]).startsWith("The stream ended during its tab replacement"));
+
+    assert.equal(received[0]?.signal, streamTermination.signal, "the establishment was handed the stream's own termination signal");
+    assert.equal(result, null, "the handler reports no replacement");
+    assert.equal(endedLines.length, 1, "the stream's end is noted once, at debug");
+    assert.equal(warn.mock.calls.length, 0, "with no warning about a capture that continues");
+    assert.equal(oldSession.disposals(), 0, "and the handler disposed nothing, the stream's pipeline being its termination's to tear down");
   });
 });

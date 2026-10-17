@@ -19,9 +19,10 @@
  *
  * A window has exactly one selected tab, so this module is also the one place that decides who holds it. Every selection runs through one executor, the shape
  * windowSync.ts gives the window's presentation: holds run one after another, each takes the selection, runs its caller's work, and hands the previous tab back
- * before the next hold begins, so two holders can never alternate the selection under each other. Every hold carries a ceiling, because the work a hold wraps is
- * not this module's: an extension evaluate has no timeout of its own, and one wedged body would otherwise block every later open and fullscreen request for the
- * life of the process, a condition no browser relaunch could clear.
+ * before the next hold begins, so two holders can never alternate the selection under each other. A hold whose ceiling lapses hands nothing back: the selection
+ * stays on its tab until the next holder's own select takes the window. Every hold carries a ceiling, because the work a hold wraps is not this module's: an
+ * extension evaluate has no timeout of its own, and one wedged body would otherwise block every later open and fullscreen request for the life of the process, a
+ * condition no browser relaunch could clear. The ceiling bounds the hold's own calls to the extension as well as its caller's work.
  *
  * A ceiling that lapses leaves more behind than the tab the turn can see. The evaluate that asked Chrome for the tab keeps running inside the browser after
  * the local wait has ended, so a carrier that was merely slow can land its tab after the turn has already scanned for one and created its page the plain way.
@@ -31,13 +32,13 @@
  */
 import type { Browser, Page, Target } from "puppeteer-core";
 import { LOG, evaluateWithAbort, formatError, timeoutSignal, waitWithTimeout } from "../utils/index.ts";
+import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureExtension } from "../capture/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { TargetType } from "puppeteer-core";
 import { getCaptureExtension } from "../capture/index.ts";
-import { systemClock } from "homebridge-plugin-utils";
 
 /* The capture extension's worker can reach the chrome.* APIs, and this Node program cannot. Declaring the tabs namespace at module scope rather than in the
  * project's global declarations keeps it spellable in exactly the one file whose evaluate callbacks execute inside that worker, which is the same reason the
@@ -248,11 +249,12 @@ export function getCachedTabId(page: Page): number | undefined {
  * Reads a tab's current state from the extension.
  * @param extension - The browser's capture extension, whose worker the calls run in.
  * @param tabId - The tab to read.
+ * @param signal - The bound of the turn the read belongs to.
  * @returns The tab as the extension reports it.
  */
-async function readTab(extension: CaptureExtension, tabId: number): Promise<ExtensionTab> {
+async function readTab(extension: CaptureExtension, tabId: number, signal: AbortSignal): Promise<ExtensionTab> {
 
-  return extension.evaluate((id: number) => chrome.tabs.get(id), tabId);
+  return extension.evaluate(signal, (id: number) => chrome.tabs.get(id), tabId);
 }
 
 /**
@@ -265,12 +267,16 @@ async function readTab(extension: CaptureExtension, tabId: number): Promise<Exte
  * The extension cannot see CDP target ids, and a capture page is a fresh about:blank when its capture starts - the start precedes its navigation - so there is
  * nothing on the page to match against. A unique token written into the page's own title is something both sides can see: the page sets it, the extension
  * finds the tab wearing it, and the title it replaced goes back in a finally so a navigated page is never left carrying the marker.
+ *
+ * Every wait the identification makes runs under its caller's signal, the page's evaluates as well as the extension's query, so an identification inside a turn
+ * ends with that turn's bound rather than outliving it on a page or a worker that stopped answering.
  * @param page - The page to identify.
  * @param extension - The browser's capture extension, whose worker the calls run in.
+ * @param signal - The bound of the caller's turn.
  * @returns The page's tab id.
- * @throws When no tab wears the token, or the tab that does carries no id.
+ * @throws When no tab wears the token, or the tab that does carries no id, or the signal's reason when it aborts first.
  */
-export async function identifyTab(page: Page, extension: CaptureExtension): Promise<number> {
+export async function identifyTab(page: Page, extension: CaptureExtension, signal: AbortSignal): Promise<number> {
 
   const cached = tabIds.get(page);
 
@@ -281,18 +287,18 @@ export async function identifyTab(page: Page, extension: CaptureExtension): Prom
 
   const token = "prismcast-tab-" + String(++nextTitleToken);
 
-  const replaced = await page.evaluate((marker: string): string => {
+  const replaced = await waitWithSignal(page.evaluate((marker: string): string => {
 
     const previousTitle = document.title;
 
     document.title = marker;
 
     return previousTitle;
-  }, token);
+  }, token), signal);
 
   try {
 
-    const tabs = await extension.evaluate(() => chrome.tabs.query({}));
+    const tabs = await extension.evaluate(signal, () => chrome.tabs.query({}));
     const match = tabs.find((tab) => tab.title === token);
 
     if(match?.id === undefined) {
@@ -307,7 +313,7 @@ export async function identifyTab(page: Page, extension: CaptureExtension): Prom
 
     try {
 
-      await page.evaluate((title: string): void => { document.title = title; }, replaced);
+      await waitWithSignal(page.evaluate((title: string): void => { document.title = title; }, replaced), signal);
     } catch(error) {
 
       // Restoring the title is housekeeping, and a page that has gone away mid-identification has taken its title with it. Letting this reach the caller would
@@ -324,11 +330,16 @@ export async function identifyTab(page: Page, extension: CaptureExtension): Prom
  * selected, so whoever moved it since - a user clicking a tab, login mode opening its page - chose more recently and their choice stands; or the tab cannot be
  * read at all, which means it has gone and nothing of ours is holding the selection either way. Every path a selection is taken on comes back through here, so
  * the hold and the open give the tab back on identical terms.
+ *
+ * The give-back runs under the bound of the turn that took the selection, so a turn whose ceiling has already passed issues it no evaluate that could wait: each
+ * rejects at once, and the catches below absorb them as they absorb every give-back failure, leaving the selection on the tab that holds it for the next
+ * holder's own select. A give-back never rejects.
  * @param extension - The browser's capture extension, whose worker the calls run in.
  * @param selectedId - The tab this module selected.
  * @param previousId - The tab that was selected before, when the window had one.
+ * @param signal - The bound of the turn that took the selection.
  */
-async function returnSelection(extension: CaptureExtension, selectedId: number, previousId: number | undefined): Promise<void> {
+async function returnSelection(extension: CaptureExtension, selectedId: number, previousId: number | undefined, signal: AbortSignal): Promise<void> {
 
   if((previousId === undefined) || (previousId === selectedId)) {
 
@@ -339,10 +350,14 @@ async function returnSelection(extension: CaptureExtension, selectedId: number, 
 
   try {
 
-    stillSelected = (await readTab(extension, selectedId)).active === true;
+    stillSelected = (await readTab(extension, selectedId, signal)).active === true;
   } catch(error) {
 
-    LOG.debug("browser:lifecycle", "The capture extension could not re-read the tab before returning the selection: %s.", formatError(error));
+    // A read past the turn's ceiling is the same skipped give-back the update's catch below reports, so it is reported there alone, once.
+    if(error !== signal.reason) {
+
+      LOG.debug("browser:lifecycle", "The capture extension could not re-read the tab before returning the selection: %s.", formatError(error));
+    }
   }
 
   if(!stillSelected) {
@@ -352,12 +367,20 @@ async function returnSelection(extension: CaptureExtension, selectedId: number, 
 
   try {
 
-    await extension.evaluate((target: number) => chrome.tabs.update(target, { active: true }), previousId);
+    await extension.evaluate(signal, (target: number) => chrome.tabs.update(target, { active: true }), previousId);
 
     // The tab handed the selection back can be another stream's capture tab, which is the activation the report matters most for. It sits inside the try so an
     // update that never happened is never announced.
     reportActivation(previousId);
   } catch(error) {
+
+    // A give-back past the turn's ceiling was never issued, and the selection stays where the turn left it until the next holder's own select takes the window.
+    if(error === signal.reason) {
+
+      LOG.debug("browser:lifecycle", "The selection was not handed back, the ceiling of the turn that took it having passed: %s.", formatError(error));
+
+      return;
+    }
 
     // The tab that was selected before may have closed while the selection was held, and there is nothing else to return the selection to.
     LOG.debug("browser:lifecycle", "The capture extension could not return the selection to the tab that had it: %s.", formatError(error));
@@ -369,13 +392,13 @@ async function returnSelection(extension: CaptureExtension, selectedId: number, 
  *
  * The selection is all a hold takes: the extension makes the tab its window's selected one without moving the operating system's focus, which is what a site's
  * Fullscreen API request needs, so the request runs against its own tab while the user stays wherever they were working. Holds are serialized: this queues onto
- * the chain, and the hold that follows begins when this one has given the selection back - not when this caller has finished reading its result, which is what
- * lets a body that outlives its ceiling keep running without holding the selection or the queue.
+ * the chain, and the hold that follows begins when this one has given the selection back, or left it at its ceiling - not when this caller has finished reading
+ * its result, which is what lets a body that outlives its ceiling keep running without holding the queue.
  * @param page - The page whose tab the body needs selected.
  * @param body - The work to run while the tab is selected.
  * @param context - The ceiling, clock, and collaborators. Defaults to the navigation timeout's bound on the system clock with the production collaborators.
  * @returns Whatever the body resolves with, even when the hold's ceiling lapsed first.
- * @throws The body's own rejection, or a selection failure of this module's own.
+ * @throws The body's own rejection, a selection failure of this module's own, or the hold's lapse when its ceiling passes before the body is running.
  */
 export async function withTabSelected<T>(page: Page, body: () => Promise<T>, context: WithTabSelectedContext = {}): Promise<T> {
 
@@ -394,22 +417,29 @@ export async function withTabSelected<T>(page: Page, body: () => Promise<T>, con
 }
 
 /**
- * Takes the selection, runs the body under it, and gives the previous tab back.
+ * Takes the selection, runs the body under it, and gives the previous tab back unless the hold's ceiling has passed.
  * @param page - The page whose tab is selected.
  * @param body - The work to run while it is selected.
  * @param context - The ceiling, clock, and collaborators.
- * @param released - The signal the executor chains the next hold on, settled as soon as the selection has been handed back.
+ * @param released - The signal the executor chains the next hold on, settled as soon as the give-back has run or been skipped.
  * @returns Whatever the body resolves with.
  */
 async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelectedContext, released: PromiseWithResolvers<void>): Promise<T> {
 
   const { ceilingMs = CONFIG.streaming.navigationTimeout, clock = systemClock, deps = defaultTabSelectionDeps } = context;
 
+  /* The hold's one ceiling, started at its entry and handed to every call it makes: the identification, the reads, the select, the body's wait and the give-back.
+   * A wedged extension evaluate anywhere in the hold ends at the ceiling rather than holding the chain, and a slow selection spends the body's budget rather than
+   * extending the hold. The lapse error is this hold's own object, so a lapse is told from any other rejection by identity rather than by message.
+   */
+  const lapse = new Error("The tab selection was held longer than " + String(ceilingMs) + " ms.");
+  const ceiling = timeoutSignal(ceilingMs, { clock, reason: lapse });
+
   try {
 
     const { extension } = deps.getCaptureExtension(page.browser());
-    const id = await identifyTab(page, extension);
-    const tab = await readTab(extension, id);
+    const id = await identifyTab(page, extension, ceiling.signal);
+    const tab = await readTab(extension, id, ceiling.signal);
 
     // The window is read fresh on every hold, and a read that carries no id or no window names no tab the selection can be scoped to, so it fails here, before
     // anything is updated.
@@ -418,20 +448,20 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
       throw new Error(TAB_NOT_FOUND_MESSAGE);
     }
 
-    const [previous] = await extension.evaluate((target: number) => chrome.tabs.query({ active: true, windowId: target }), tab.windowId);
+    const [previous] = await extension.evaluate(ceiling.signal, (target: number) => chrome.tabs.query({ active: true, windowId: target }), tab.windowId);
     const previousId = previous?.id;
 
     // Selects this page's tab and confirms Chrome honored it. A selection Chrome did not take is a failure to report rather than one to run a fullscreen request
     // against.
     const selectTab = async (): Promise<void> => {
 
-      await extension.evaluate((target: number) => chrome.tabs.update(target, { active: true }), id);
+      await extension.evaluate(ceiling.signal, (target: number) => chrome.tabs.update(target, { active: true }), id);
 
       // Reported ahead of the confirmation rather than behind it, because the update is what Chrome acted on: a selection that then fails its confirmation was
       // still an activation, and a heal fired for it is a re-issue against a surface that already carries the right values.
       reportActivation(id);
 
-      const confirmed = await readTab(extension, id);
+      const confirmed = await readTab(extension, id, ceiling.signal);
 
       if(confirmed.active !== true) {
 
@@ -443,15 +473,12 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
 
       await selectTab();
 
-      /* The ceiling is raced against the body rather than enforced by cancelling it, because the body belongs to the caller and this module has no way to stop it.
-       * The lapse error is this hold's own object, so a lapse is told from the body's own rejection by identity rather than by message.
-       */
-      const lapse = new Error("The tab selection was held longer than " + String(ceilingMs) + " ms.");
+      // The ceiling is raced against the body rather than enforced by cancelling it, because the body belongs to the caller and this module has no way to stop it.
       const running = body();
 
       try {
 
-        return await waitWithTimeout(running, ceilingMs, { clock, reason: lapse });
+        return await waitWithSignal(running, ceiling.signal);
       } catch(error) {
 
         if(error !== lapse) {
@@ -459,22 +486,27 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
           throw error;
         }
 
-        LOG.warn("A tab selection was held past its %dms ceiling, so the selection was returned while the operation that took it continues.", ceilingMs);
+        LOG.warn("A tab selection was held past its %dms ceiling, so the selection is left on the held tab for the next hold's own select while the operation " +
+          "that took it continues.", ceilingMs);
 
         /* The body keeps running detached and its result still reaches the caller...what ends here is the hold, so the next open or fullscreen request is not
          * queued behind work this module cannot bound. The promise is returned unawaited on purpose: awaiting it here would put the wait INSIDE the try,
-         * so the give-back in the finally would sit behind the very body the ceiling just gave up on, and the selection would be held for exactly as long as if
+         * so the finally and the release would sit behind the very body the ceiling just gave up on, and the chain would be held for exactly as long as if
          * there were no ceiling at all.
          */
-        // eslint-disable-next-line @typescript-eslint/return-await -- Awaiting here would defer the give-back until the body settles, defeating the ceiling.
+        // eslint-disable-next-line @typescript-eslint/return-await -- Awaiting here would defer the release until the body settles, defeating the ceiling.
         return running;
       }
     } finally {
 
-      await returnSelection(extension, id, previousId);
+      // The give-back runs under the same ceiling, so after a lapse its evaluates reject at once and returnSelection absorbs them, leaving the selection on the
+      // held tab for the next holder's own select.
+      await returnSelection(extension, id, previousId, ceiling.signal);
     }
   } finally {
 
+    // The ceiling is cancelled only here, after the give-back, so the give-back stays bounded on every path.
+    ceiling.cancel();
     released.resolve();
   }
 }
@@ -539,10 +571,10 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
   let nonce = "";
   let nonceUrl = "";
 
-  /* The turn's one ceiling. It is expressed as a signal because that is the form the target wait takes, and it reaches every other await through the bound below.
-   * It CANCELS rather than detaching, which is the opposite of what a hold's ceiling does and deliberately so: a hold's body belongs to its caller and is left to
-   * finish, while a detached open could still land its tab, give the selection back, or close a tab after the queue had already moved on to the next holder -
-   * the alternating-holders race this executor exists to make unrepresentable.
+  /* The turn's one ceiling. It is expressed as a signal because that is the form the target wait and every call to the extension take, and it reaches every
+   * other await through the bound below. It CANCELS rather than detaching, which is the opposite of what a hold's ceiling does and deliberately so: a hold's body
+   * belongs to its caller and is left to finish, while a detached open could still land its tab, give the selection back, or close a tab after the queue had
+   * already moved on to the next holder - the alternating-holders race this executor exists to make unrepresentable.
    */
   const lapse = new Error("The capture extension's window did not take a new tab within " + String(ceilingMs) + " ms.");
   const deadline = clock.now() + ceilingMs;
@@ -646,7 +678,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
          * that will want the selection back. Every id in this block is the capture extension's, which is the only table this module is ever allowed to reason in.
          */
         // eslint-disable-next-line no-await-in-loop -- The carrier read belongs to the pass that resolved it.
-        const carrierTab = await bounded(readTab(extension, await bounded(identifyTab(carrier, extension))));
+        const carrierTab = await readTab(extension, await identifyTab(carrier, extension, ceiling.signal), ceiling.signal);
 
         if(carrierTab.windowId === undefined) {
 
@@ -654,7 +686,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
         }
 
         // eslint-disable-next-line no-await-in-loop -- The previous selection has to be read before this pass's open, not before the loop.
-        const [previous] = await bounded(extension.evaluate((target: number) => chrome.tabs.query({ active: true, windowId: target }), carrierTab.windowId));
+        const [previous] = await extension.evaluate(ceiling.signal, (target: number) => chrome.tabs.query({ active: true, windowId: target }), carrierTab.windowId);
 
         previousId = previous?.id;
 
@@ -721,7 +753,11 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
        * moments later.
        */
       // eslint-disable-next-line no-await-in-loop -- The give-back closes the pass that took the selection.
-      await bounded(returnSelection(extension, await bounded(identifyTab(page, extension)), previousId));
+      await returnSelection(extension, await identifyTab(page, extension, ceiling.signal), previousId, ceiling.signal);
+
+      // The give-back absorbs a ceiling that passed while it ran, as every give-back does, so the lapse is read here: the turn's ceiling cancels the open at
+      // this step as at every other, and the tab it opened is closed on the way to the fallback.
+      ceiling.signal.throwIfAborted();
 
       opened = null;
 

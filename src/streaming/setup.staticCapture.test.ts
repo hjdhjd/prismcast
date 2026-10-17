@@ -49,6 +49,9 @@ let declaredSurfaces: PixelSize[] = [];
 // The capture surface the rows that do not measure it establish at.
 const SURFACE: PixelSize = { height: 1080, width: 1920 };
 
+// The stream's termination signal every establishment is handed. No row here terminates its stream, so it never aborts.
+const STREAM_SIGNAL = new AbortController().signal;
+
 // The page each activation-hook install and each surface re-affirmation received, in call order, so the assertion can check both landed on the establishment's own page.
 let healPages: Page[] = [];
 let reaffirmPages: Page[] = [];
@@ -168,8 +171,8 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
      */
     const profile = makeProfile({ staticCapture: true });
 
-    const result = await createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), skipManifestInterception: true,
-      surface: SURFACE, url: "https://static.example/page" }, deps);
+    const result = await createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
+      skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
     // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
     result.captureSession.dispose();
@@ -194,8 +197,9 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
     // all: a failure before it would also leave the static poll unlaunched, and would satisfy the last assertion for the wrong reason.
     const profile = makeProfile({ staticCapture: false });
 
-    await assert.rejects(createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), skipManifestInterception: true,
-      surface: SURFACE, url: "https://tune.example/live" }, deps), (error: unknown): boolean => error instanceof Error, "the tune path fails against the stub page");
+    await assert.rejects(createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
+      skipManifestInterception: true, surface: SURFACE, url: "https://tune.example/live" }, deps), (error: unknown): boolean => error instanceof Error,
+    "the tune path fails against the stub page");
 
     assert.deepEqual(pageGotos, ["https://tune.example/live"], "the tune path reached its navigation of the requested URL");
     assert.equal(overlayCalls.filter((call) => call.phase === "staticCapture").length, 0, "no staticCapture poll runs for a non-static profile");
@@ -219,8 +223,8 @@ describe("createPageWithCapture - window visibility ordering", () => {
      */
     const profile = makeProfile({ staticCapture: true });
 
-    const result = await createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), skipManifestInterception: true,
-      surface: SURFACE, url: "https://static.example/page" }, deps);
+    const result = await createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
+      skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
     // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
     result.captureSession.dispose();
@@ -257,8 +261,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
-        surface: SURFACE, url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, signal: STREAM_SIGNAL,
+        skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -289,8 +293,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
-        surface: SURFACE, url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, signal: STREAM_SIGNAL,
+        skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -324,8 +328,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true,
-        surface: SURFACE, url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, signal: STREAM_SIGNAL,
+        skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -358,8 +362,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codecString, profile: makeProfile({ staticCapture: true }), settings, skipManifestInterception: true, surface,
-        url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ codecString, profile: makeProfile({ staticCapture: true }), settings, signal: STREAM_SIGNAL,
+        skipManifestInterception: true, surface, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();

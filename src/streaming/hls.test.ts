@@ -18,6 +18,7 @@ import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity,
 import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { deleteResumeData, loadResumeState, peekResumeData, saveResumeState } from "./hlsResume.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
+import { loadHealthState, subscribeToHealth } from "../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/index.ts";
@@ -27,6 +28,7 @@ import { PassThrough } from "node:stream";
 import type { Response } from "express";
 import { StreamSetupError } from "./setup.ts";
 import type { StreamSetupResult } from "./setup.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
@@ -34,12 +36,33 @@ import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { getCaptureCodecString } from "./codec.ts";
 import { initializeDataDir } from "../config/paths.ts";
 import { makeBox } from "../testing.helpers.ts";
+import { makeChannel } from "../config/userChannels.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeReqRes } from "../routes/express.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { setServiceSelections } from "../config/services.ts";
+
+/**
+ * Captures the termination summaries terminateStream writes, intercepted at withStreamId, which is where it obtains its bound logger.
+ * @param t - The test context whose mock registry restores the method at row end.
+ * @returns The array the summaries accumulate into.
+ */
+function captureTerminations(t: TestContext): string[] {
+
+  const summaries: string[] = [];
+
+  t.mock.method(LOG, "withStreamId", () => ({
+
+    debug: (): void => undefined,
+    error: (): void => undefined,
+    info: (message: string): void => { summaries.push(message); },
+    warn: (): void => undefined
+  }));
+
+  return summaries;
+}
 
 describe("validateChannel", () => {
 
@@ -783,6 +806,48 @@ describe("handleHLSPlaylist: a setup failure before the first playlist", () => {
   });
 });
 
+describe("handleSetupFailure: a failure that follows the stream's own termination", () => {
+
+  test("a failure on an unregistered stream marks no channel, terminates nothing, and is noted at debug", async (t) => {
+
+    /* A stream terminated mid-setup is gone from the registry by the time its setup's failure arrives, the termination's abort having ended the setup's waits.
+     * That failure is the termination's consequence, so it marks no channel against a tune that never got to finish and logs no second termination. The row
+     * hands a channel, which is what would reach the mark, and reads the health store's own events for one; the store is loaded on a test clock in a scratch
+     * data directory, so even a mark could write nothing.
+     */
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "prismcast-hls-health-"));
+
+    initializeDataDir(tempDir);
+    await loadHealthState(null, new TestClock());
+
+    const marks: string[] = [];
+    const unsubscribe = subscribeToHealth((event) => { marks.push(event.channelKey); });
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const error = t.mock.method(LOG, "error", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const summaries = captureTerminations(t);
+    const streamId = getNextStreamId();
+
+    try {
+
+      handleSetupFailure(streamId, "terminated-setup-channel", makeChannel({ name: "Terminated Setup" }),
+        new StreamSetupError("Stream error.", 500, "Failed to start stream.", { cause: new DOMException("This operation was aborted", "AbortError") }));
+
+      const endedLines = debug.mock.calls.filter((call) => (call.arguments[0] === "streaming:setup") &&
+        String(call.arguments[1]).startsWith("Stream setup for %s ended with the stream's termination"));
+
+      assert.equal(marks.length, 0, "no channel was marked failed");
+      assert.equal(summaries.length, 0, "no termination was logged");
+      assert.equal(warn.mock.calls.length + error.mock.calls.length, 0, "and the failure was not logged as a setup failure");
+      assert.equal(endedLines.length, 1, "it was noted once, at debug");
+    } finally {
+
+      unsubscribe();
+      await rm(tempDir, { force: true, recursive: true });
+    }
+  });
+});
+
 describe("createCaptureSegmenter: the end handlers observe, and the setup answers a recording that ended before the attach", () => {
 
   /* The handlers a capture segmenter is built with decide nothing about a recording's end: the monitor's ladder reads the session's ended flag once the segmenter
@@ -819,26 +884,6 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
     registerStream(entry);
 
     return { entry, recording, session, setup: { captureSession: session } as unknown as StreamSetupResult };
-  }
-
-  /**
-   * Captures the termination summaries terminateStream writes, intercepted at withStreamId, which is where it obtains its bound logger.
-   * @param t - The test context whose mock registry restores the method at row end.
-   * @returns The array the summaries accumulate into.
-   */
-  function captureTerminations(t: TestContext): string[] {
-
-    const summaries: string[] = [];
-
-    t.mock.method(LOG, "withStreamId", () => ({
-
-      debug: (): void => undefined,
-      error: (): void => undefined,
-      info: (message: string): void => { summaries.push(message); },
-      warn: (): void => undefined
-    }));
-
-    return summaries;
   }
 
   // Lets every promise continuation and stream event queued so far run, so an ended or failed stream has reached the segmenter and the session.

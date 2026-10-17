@@ -52,7 +52,7 @@ export interface CaptureStream extends Readable {
 
 /**
  * What a recording is started with: the browser, its extension and its server, the recording's settings less the index the recording assigns itself, and the
- * caller's signal, when it has one, bounding the start.
+ * caller's signal bounding the start.
  */
 export interface StartTabCaptureOptions {
 
@@ -60,7 +60,7 @@ export interface StartTabCaptureOptions {
   readonly extension: CaptureExtension;
   readonly server: CaptureServer;
   readonly settings: Omit<RecordingSettings, "index">;
-  readonly signal?: AbortSignal;
+  readonly signal: AbortSignal;
 }
 
 // The index each recording publishes under. It only moves forward, so no two recordings in this process - a relaunched browser's included - can be taken for
@@ -120,10 +120,10 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
 
   try {
 
-    const started = Promise.race([ Promise.all([ extension.evaluate((recording: RecordingSettings) => startCapture(recording), { ...settings, index }),
+    const started = Promise.race([ Promise.all([ extension.evaluate(signal, (recording: RecordingSettings) => startCapture(recording), { ...settings, index }),
       arrived.promise ]), refused.promise ]);
 
-    await (signal ? waitWithSignal(started, signal) : started);
+    await waitWithSignal(started, signal);
   } catch(error) {
 
     /* A start that failed leaves nothing behind. The route comes off the server, so a socket still on its way is refused there; a socket that already arrived is
@@ -138,6 +138,10 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
 
   let stopping = false;
 
+  /* The stop's request. Nobody awaits it: what an owner waits on is the socket's close, which stop() hands back, and the owner bounds that wait with its own
+   * policy, a ceiling of its own choosing, so the request carries no deadline of its own and runs under the extension's lifetime instead, ending when the
+   * browser does rather than outliving it.
+   */
   const requestStop = async (): Promise<void> => {
 
     // The stop has to reach a browser that is still listening. A browser that has gone took the recording with it, so this is the one path where asking is
@@ -149,7 +153,7 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
 
     try {
 
-      await extension.evaluate((target: number) => stopCapture(target), index);
+      await extension.evaluate(extension.lifetime, (target: number) => stopCapture(target), index);
     } catch {
 
       // A stop the extension did not accept ends the way a stop it did accept does: through the socket's close, when the tab or the browser goes.

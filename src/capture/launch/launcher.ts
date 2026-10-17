@@ -61,13 +61,20 @@ export interface CaptureExtension {
   /**
    * Evaluates a function in the extension's service worker, which has every chrome.* API the extension was granted. A worker Chrome restarted since the last call
    * is found again, once, and after the handshake one that has gone is reported at once rather than waited for.
+   * @param signal - The caller's bound. A browser that disconnects ends the wait as well, and a signal already aborted issues no evaluate at all.
    * @param func - The function, serialized into the worker.
    * @param args - Its arguments.
    * @returns What the function returned.
+   * @throws The signal's reason when it aborts first, or the function's own failure.
    */
-  evaluate<Params extends unknown[], Func extends EvaluateFunc<Params> = EvaluateFunc<Params>>(func: Func, ...args: Params): Promise<Awaited<ReturnType<Func>>>;
+  evaluate<Params extends unknown[], Func extends EvaluateFunc<Params> = EvaluateFunc<Params>>(signal: AbortSignal, func: Func,
+    ...args: Params): Promise<Awaited<ReturnType<Func>>>;
 
   readonly id: string;
+
+  // The launch's own lifetime, aborted when the browser disconnects. It is the bound a call with no caller policy of its own runs under, a request whose
+  // completion its caller waits on by another route, so the request ends when the browser does and never outlives it.
+  readonly lifetime: AbortSignal;
 }
 
 /**
@@ -160,18 +167,22 @@ function createCaptureExtension(context: { browser: Browser; lifetime: AbortSign
     return worker;
   };
 
-  /* One evaluate in the worker, waiting under a signal for the worker to be found. A worker Chrome stopped while the evaluate was in flight takes its session
-   * with it, and that alone fails the evaluate, so a detached session on a browser that is still connected earns one fresh lookup and one more attempt. Any other
-   * failure is the function's own and travels unchanged.
+  /* One evaluate in the worker, under a signal from start to finish. A signal already aborted issues nothing, checked ahead of the held worker's short-circuit
+   * so even a worker in hand is never asked; the worker's lookup waits under it; and the evaluate itself is waited on under it, so a signal that aborts while the
+   * worker has not answered ends the wait with the signal's reason rather than leaving the caller on a wedged worker. A worker Chrome stopped while the evaluate
+   * was in flight takes its session with it, and that alone fails the evaluate, so a detached session on a browser that is still connected earns one fresh
+   * lookup and one more attempt under the same signal. Any other failure is the function's own and travels unchanged.
    */
   const evaluateIn = async <Params extends unknown[], Func extends EvaluateFunc<Params> = EvaluateFunc<Params>>(signal: AbortSignal, func: Func,
     ...args: Params): Promise<Awaited<ReturnType<Func>>> => {
+
+    signal.throwIfAborted();
 
     const worker = await findWorker(signal);
 
     try {
 
-      return await worker.evaluate(func, ...args);
+      return await waitWithSignal(worker.evaluate(func, ...args), signal);
     } catch(error) {
 
       if(!worker.client.detached || !browser.connected) {
@@ -179,7 +190,7 @@ function createCaptureExtension(context: { browser: Browser; lifetime: AbortSign
         throw error;
       }
 
-      return (await findWorker(signal)).evaluate(func, ...args);
+      return await waitWithSignal((await findWorker(signal)).evaluate(func, ...args), signal);
     }
   };
 
@@ -203,10 +214,11 @@ function createCaptureExtension(context: { browser: Browser; lifetime: AbortSign
       await waitWithSignal(handshake, deadline);
     },
 
-    evaluate: async <Params extends unknown[], Func extends EvaluateFunc<Params> = EvaluateFunc<Params>>(func: Func,
-      ...args: Params): Promise<Awaited<ReturnType<Func>>> => evaluateIn(lifetime, func, ...args),
+    evaluate: async <Params extends unknown[], Func extends EvaluateFunc<Params> = EvaluateFunc<Params>>(signal: AbortSignal, func: Func,
+      ...args: Params): Promise<Awaited<ReturnType<Func>>> => evaluateIn(AbortSignal.any([ signal, lifetime ]), func, ...args),
 
-    id: CAPTURE_EXTENSION_ID
+    id: CAPTURE_EXTENSION_ID,
+    lifetime
   };
 }
 

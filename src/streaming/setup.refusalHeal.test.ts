@@ -3,7 +3,8 @@
  * setup.refusalHeal.test.ts: Setup-tier tests for what a tune does when Chrome refuses the capture start. The refusal is browser-wide and a fresh Chrome accepts
  * at once, so the establishment releases the failed attempt's page, waits for the mid-life probe's verdict, and re-enters itself once through
  * getCurrentBrowser("capture") - whose own outcomes are the whole retry policy. What is asserted here is that policy as observable acts: how many capture starts
- * were made, which browser the second one ran against, the order of the release against the wait, and the verdict the retry's announcement names.
+ * were made, which browser the second one ran against, the order of the release against the wait, and the verdict the retry's announcement names. The wait is
+ * bounded by the stream's termination signal, so one row terminates the stream while the tune waits and reads that nothing past the first attempt ran.
  *
  * The ordering row is the one that cannot be read any other way. The relaunch a failed verdict triggers waits for every in-flight page to be gone, so a tune still
  * holding its page would be waiting on a relaunch its own page forbids; the release therefore has to precede the wait, and the timeline below is where that is
@@ -121,11 +122,12 @@ const deps: CreatePageWithCaptureDeps = {
 /**
  * Builds the establishment options every row runs. A static-capture profile with interception skipped leaves the capture acquisition and its catch as the only
  * pipeline the call exercises, which is exactly the region under test.
+ * @param signal - The stream's termination signal; defaults to one nothing aborts, for the rows whose stream is never terminated.
  * @returns The options for createPageWithCapture.
  */
-function makeOptions(): Parameters<typeof createPageWithCapture>[0] {
+function makeOptions(signal: AbortSignal = new AbortController().signal): Parameters<typeof createPageWithCapture>[0] {
 
-  return { codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(), skipManifestInterception: true,
+  return { codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(), signal, skipManifestInterception: true,
     surface: { height: 1080, width: 1920 }, url: "https://static.example/page" };
 }
 
@@ -261,6 +263,38 @@ describe("createPageWithCapture - the refusal retry", () => {
       "the second refusal is the tune's failure");
 
     assert.equal(acquisitions, 2, "there is never a third capture start");
+  });
+
+  test("rejects with the stream's abort when the stream is terminated during the verdict wait, and establishes nothing more", async () => {
+
+    /* The stream's termination reaches a tune that is waiting on the probe. The verdict this row hands back would send the tune to its retry, and it settles in
+     * the same turn as the abort, just behind it: a wait the signal did not bound would take that verdict and start a second page and capture for a stream that
+     * has already ended, so the counts read that nothing past the first attempt ran.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const asked = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<Nullable<CaptureProbeOutcome>>();
+    const termination = new AbortController();
+
+    acquisitionFailures = [new Error(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE)];
+    verdictAnswer = (): Promise<Nullable<CaptureProbeOutcome>> => {
+
+      asked.resolve();
+
+      return held.promise;
+    };
+
+    const establishing = createPageWithCapture(makeOptions(termination.signal), deps);
+
+    await asked.promise;
+    termination.abort();
+    held.resolve({ kind: "captured" });
+
+    await assert.rejects(establishing, (error: unknown) => error === termination.signal.reason, "the stream's abort is the tune's failure");
+
+    assert.equal(verdictCalls, 1, "the tune was waiting on the one verdict it asked for");
+    assert.equal(acquisitions, 1, "and no second capture start followed it");
+    assert.equal(openedOn.length, 1, "nor a second page");
   });
 
   test("hands a non-refusal capture failure to the verdict without waiting on it", async () => {

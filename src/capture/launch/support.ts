@@ -16,23 +16,25 @@ import type { CaptureExtension } from "./launcher.ts";
 declare const hardwareSupport: CaptureWorker["hardwareSupport"];
 
 /**
- * What the capability question is asked with: the extension whose document answers it, and the codec string and capture it is about.
+ * What the capability question is asked with: the extension whose document answers it, the codec string and capture it is about, and the caller's signal
+ * bounding it.
  */
 export interface ReadHardwareSupportOptions extends HardwareSupportQuery {
 
   readonly extension: CaptureExtension;
+  readonly signal: AbortSignal;
 }
 
 /**
  * Asks the capture extension's offscreen document whether WebCodecs can encode a video codec at a capture, and whether with a hardware encoder.
- * @param options - The extension, the codec string, and the capture's bitrate, frame rate and surface.
+ * @param options - The extension, the codec string, the capture's bitrate, frame rate and surface, and the signal bounding the question.
  * @returns The document's answer.
- * @throws The failure the document or the worker reported, its text unchanged.
+ * @throws The failure the document or the worker reported, its text unchanged, or the signal's reason when it aborts first.
  */
 export async function readHardwareSupport(options: ReadHardwareSupportOptions): Promise<HardwareSupport> {
 
-  const { bitrate, codec, extension, frameRate, height, width } = options;
-  const reply = await extension.evaluate((query: HardwareSupportQuery) => hardwareSupport(query), { bitrate, codec, frameRate, height, width });
+  const { bitrate, codec, extension, frameRate, height, signal, width } = options;
+  const reply = await extension.evaluate(signal, (query: HardwareSupportQuery) => hardwareSupport(query), { bitrate, codec, frameRate, height, width });
 
   if(!reply.ok) {
 

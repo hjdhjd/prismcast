@@ -20,6 +20,7 @@ import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
 import { getServiceDisplayName, resolveChannelAuthDomain } from "../config/services.ts";
 import { initializePlayback, injectVideoSelector, muteExistingVideos, navigateToPage } from "../browser/video.ts";
+import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -37,7 +38,6 @@ import { monitorPlaybackHealth } from "./monitor.ts";
 import { mutateChannels } from "../config/userChannels.ts";
 import { openSharedWindowTab } from "../browser/tabSelection.ts";
 import { startOverlayHandling } from "../browser/consent.ts";
-import { systemClock } from "homebridge-plugin-utils";
 
 /* This module contains the common stream setup logic for HLS streaming. At its core are createPageWithCapture() and setupStream():
  *
@@ -381,6 +381,11 @@ export interface CreatePageWithCaptureOptions {
   // replacements included, runs at the values the stream started with.
   settings: StreamSettings;
 
+  // The stream's termination signal, the one setupStream registers for the stream and terminateStream aborts. The capture verdict's wait ends at it and the
+  // closed-page recursion checks it before re-entering, so an establishment whose stream was terminated mid-tune stops rather than starting another page and
+  // capture for a stream nobody holds.
+  readonly signal: AbortSignal;
+
   // When true, the direct watch URL is not resolved at all and the establishment navigates to the guide URL. Set by setupStream's guide fallback, whose whole
   // purpose is to take the path a resolved URL would have bypassed. Skipping the resolver rather than discarding its answer is what makes a second
   // DirectUrlEstablishmentError structurally impossible on the fallback attempt: with no direct URL in play, the branch that throws it is never entered.
@@ -694,12 +699,15 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
         throw new PageClosedDuringTurnError();
       }
 
-      // Initialize capture. The acquisition makes one start and reports what came back, so it is handed no deadline signal of its own; the check immediately
-      // below is where this task decides what becomes of a capture that arrived after the caller stopped waiting for it.
-      const raw = await deps.acquireCaptureStream(page, streamOptions);
+      /* Initialize capture under the lock's signal, which the lock aborts when the caller's deadline passes. A start the deadline abandoned is ended by that signal
+       * inside the recording, which withdraws its route, closes an arrived socket and destroys its stream before it rejects, so the turn settles with nothing of
+       * the start left behind; the check immediately below is where this task decides what becomes of a capture whose start had already settled when the
+       * deadline passed.
+       */
+      const raw = await deps.acquireCaptureStream(page, streamOptions, { signal });
 
-      // The caller deadline fired while the acquisition was still running: retire the stream this task just produced - destroy plus the stop confirmation - inside
-      // the turn, then reject, so no path strands a live capture on a closing page or mistakes a retired stream for a usable one.
+      // The caller deadline fired after the start had settled, too late for the signal to end it: retire the stream this task just produced - destroy plus the
+      // stop confirmation - inside the turn, then reject, so no path strands a live capture on a closing page or mistakes a retired stream for a usable one.
       if(signal.aborted) {
 
         await retireRawStream(raw, systemClock);
@@ -716,7 +724,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
       /* A capture initialization that holds the lock this long is evidence about the browser rather than about the stream: the wedge fires only after this task's
        * own deadline has already failed the tune, so the tune is lost either way and what is left to decide is what the browser can still be trusted with.
        * Recording it marks the instance this task ran against, which refuses later capture starts at once and relaunches the browser when nothing depends on it -
-       * the same response the probe's verdict takes, reached from the other direction.
+       * the same response the probe's verdict takes, reached from the other direction. A start wedged inside the extension never reaches this net: the lock's
+       * signal ends it at the deadline, and the browser is marked through the verdict's probe instead, so the wedge is left to whatever in the task the signal
+       * cannot end.
        */
       onWedge: (): void => {
 
@@ -736,6 +746,10 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
     if(error instanceof PageClosedDuringTurnError) {
 
       unregisterManagedPage(page);
+
+      // The turn wait this recursion follows is bounded by the lock, never by the stream, so a stream terminated while it waited stops here instead of starting
+      // over on a fresh page.
+      options.signal.throwIfAborted();
 
       const retryCount = options._pageClosedRetries ?? 0;
 
@@ -760,12 +774,15 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
      *
      * One retry, and the marker travels through the closed-page recursion's options spread on purpose: a browser crash recovery that follows a refusal retry must
      * not buy a second one, because the bound is per logical establishment rather than per invocation.
+     *
+     * The wait ends at the stream's termination signal, because the probe can run for seconds and a stream terminated meanwhile has nothing left to retry for.
+     * That bound is the retry's only guard and needs no check of its own beside it: nothing yields between the wait's settlement and the re-entry below.
      */
     if(formatError(error).includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE) && !options._refusalRetried) {
 
       resources.dispose();
 
-      const verdict = await deps.awaitCaptureVerdict(error);
+      const verdict = await waitWithSignal(deps.awaitCaptureVerdict(error), options.signal);
 
       // No published browser, or a probe that never obtained its turn: neither is evidence about the browser, so there is nothing a second establishment would
       // be starting from. The refusal travels as the tune's own failure.
@@ -1173,7 +1190,8 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
   // registry holds.
   const { startTime } = options;
 
-  // Create and register the AbortController for this stream. This allows pending evaluate calls to be cancelled immediately when the stream is terminated.
+  // Create and register the AbortController for this stream. Pending evaluate calls read it through the stream context and the establishment below is handed its
+  // signal directly, so each stops the moment the stream is terminated.
   const abortController = new AbortController();
 
   registerAbortController(streamId, abortController);
@@ -1313,6 +1331,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
         persistResolution,
         profile,
         settings,
+        signal: abortController.signal,
         skipManifestInterception: skipInterception,
         surface,
         url
@@ -1339,6 +1358,10 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
 
             throw error;
           }
+
+          // The first attempt's navigation is not bounded by the stream's signal, so its typed failure can arrive after the stream was terminated, and the
+          // signal is read here so a terminated stream stops rather than tuning again through the guide.
+          abortController.signal.throwIfAborted();
 
           LOG.warn("The direct watch URL for %s did not establish playback. Retrying once through the provider's guide.", streamLabel);
 
@@ -1687,11 +1710,12 @@ export async function verifyCaptureSystem(browser: Browser, clock: Clock = syste
 }
 
 /**
- * The capture probe's operating mode. The launch gate bounds the acquisition with an internal race (a pre-publish bypass off the capture lock); the mid-life path
- * runs on the capture lock, which owns the outer bounds, so its acquisition is awaited raw and SELF-TIMED against the criterion: the pass/fail judgment counts the
- * acquisition's own latency alone, never the teardown that follows it. That span covers the acquisition whole, every wait inside it included: what is judged is
- * how long this browser took to hand over a capture, not how promptly one step of the protocol answered. boundMs is the criterion in both arms; the mid-life arm
- * also carries the lock's AbortSignal, which is how a probe the outer deadline abandoned reports itself as a failure rather than as a pass.
+ * The capture probe's operating mode. The launch gate bounds the acquisition with a signal of its own (a pre-publish bypass off the capture lock); the mid-life
+ * path runs on the capture lock, which owns the outer bounds, so its acquisition runs under the lock's signal and is SELF-TIMED against the criterion: the
+ * pass/fail judgment counts the acquisition's own latency alone, never the teardown that follows it. That span covers the acquisition whole, every wait inside it
+ * included: what is judged is how long this browser took to hand over a capture, not how promptly one step of the protocol answered. boundMs is the criterion in
+ * each arm; the mid-life arm also carries the lock's AbortSignal, which ends an acquisition the outer deadline abandoned and is how a probe the deadline
+ * abandoned after its acquisition settled reports itself as a failure rather than as a pass.
  */
 type CaptureProbeMode = { boundMs: number; kind: "gate" } | { boundMs: number; kind: "midlife"; signal: AbortSignal };
 
@@ -1738,7 +1762,7 @@ export function probeCaptureOptions(surface: PixelSize): CaptureStreamOptions {
  * and emulating its layout surface run inside the same try as the acquisition, so a rejection from either is reported the same way, releasing the page when one
  * was opened, and the gate's retry loop goes on to its next attempt. The modes differ only in how the acquisition is bounded - see CaptureProbeMode.
  * @param browser - The Chrome instance to probe.
- * @param mode - The operating mode: gate (internal acquisition race) or midlife (self-timed acquisition on the lock).
+ * @param mode - The operating mode: gate (an acquisition bounded by a signal of its own) or midlife (self-timed acquisition on the lock).
  * @param clock - Clock used for the mid-life self-timing and the teardown confirmation. Defaults to the system clock.
  * @returns Null on success, or an error message string on a failed attempt.
  */
@@ -1765,8 +1789,8 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
     const surface = await emulateLayoutSurface(page);
 
     // Tears the probe page down cleanly: retire the raw capture stream (destroy plus the stop confirmation) while the browser is still connected, unregister the
-    // managed page, then close it. The launch gate, which races its acquisition internally, calls it on success; the mid-life probe, the only one that self-times
-    // its acquisition, calls it before judging that latency, so the page is torn down whether the acquisition lands inside the bound or past it.
+    // managed page, then close it. The launch gate, whose acquisition is bounded by a signal of its own, calls it on success; the mid-life probe, the only one
+    // that self-times its acquisition, calls it before judging that latency, so the page is torn down whether the acquisition lands inside the bound or past it.
     const teardown = async (stream: CaptureStream): Promise<void> => {
 
       await retireRawStream(stream, clock);
@@ -1780,34 +1804,23 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
 
     const streamOptions = probeCaptureOptions(surface);
 
-    // GATE mode: bound the acquisition with an internal timeout. On a lapse the acquisition is still running, so attach a both-callback handler that retires a
-    // late-arriving stream (best-effort; the page may already be closing) and consumes a late rejection. The bounded wait already observes the promise's rejection,
-    // so a fulfillment-only handler would create unhandled-rejection noise. This cleans up the orphan without serializing successive gate attempts against one another.
+    /* GATE mode: bound the acquisition with a signal of its own, created here and handed through the acquisition's context. A lapse ends the start inside the
+     * recording, which withdraws its route, closes an arrived socket and destroys its stream before it rejects with the probe's timeout, so nothing of a lapsed
+     * start arrives late to be retired and successive gate attempts never run against one another.
+     */
     if(mode.kind === "gate") {
 
-      const streamPromise = acquireCaptureStream(page, streamOptions);
       const timeoutError = new Error(CAPTURE_PROBE_TIMEOUT_MESSAGE);
+      const bound = timeoutSignal(mode.boundMs, { clock, reason: timeoutError });
 
       let stream: CaptureStream;
 
       try {
 
-        stream = await waitWithTimeout(streamPromise, mode.boundMs, { reason: timeoutError });
-      } catch(error) {
+        stream = await acquireCaptureStream(page, streamOptions, { signal: bound.signal });
+      } finally {
 
-        // Only the internal timeout leaves the acquisition running; an in-time rejection produced no stream to clean up and is already observed by the bounded wait.
-        if(error === timeoutError) {
-
-          void streamPromise.then((late) => {
-
-            void retireRawStream(late, clock);
-          }, (reason: unknown) => {
-
-            LOG.debug("streaming:setup", "A late gate capture stream rejected after the probe timeout: %s.", formatError(reason));
-          });
-        }
-
-        throw error;
+        bound.cancel();
       }
 
       await teardown(stream);
@@ -1817,10 +1830,11 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
       return null;
     }
 
-    // MID-LIFE mode: await the acquisition raw and self-time it. The turn (owned by the lock) spans the whole task, but the pass/fail CRITERION is the
-    // acquisition's own latency against boundMs, measured without racing or abandoning anything, so the teardown that follows never counts against it.
+    // MID-LIFE mode: await the acquisition under the lock's signal and self-time it. The turn (owned by the lock) spans the whole task, but the pass/fail
+    // CRITERION is the acquisition's own latency against boundMs, measured without racing or abandoning anything, so the teardown that follows never counts
+    // against it.
     const startedAt = clock.now();
-    const stream = await acquireCaptureStream(page, streamOptions);
+    const stream = await acquireCaptureStream(page, streamOptions, { signal: mode.signal });
     const elapsed = clock.now() - startedAt;
 
     await teardown(stream);

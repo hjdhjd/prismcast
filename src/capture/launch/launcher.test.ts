@@ -42,6 +42,9 @@ const LAUNCH_CALLS: readonly BrowserCall[] = [
 // Another extension's worker, which the handle must never take for this extension's, wherever the browser lists it.
 const OTHER_WORKER_URL = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/worker.js";
 
+// The signal a row hands an evaluate whose bound is not what the row reads. Nothing aborts it.
+const NEVER_ABORTS = new AbortController().signal;
+
 // A worker double and what it was asked to do.
 interface WorkerDouble {
 
@@ -511,7 +514,8 @@ describe("the capture extension handle", () => {
 
     try {
 
-      assert.equal(await capture.extension.evaluate(() => "query"), "from the restarted worker", "the evaluation is answered by the worker found again");
+      assert.equal(await capture.extension.evaluate(NEVER_ABORTS, () => "query"), "from the restarted worker",
+        "the evaluation is answered by the worker found again");
       assert.equal(first.evaluations.length, 1, "the first worker was tried once");
       assert.equal(second.evaluations.length, 1, "and the restarted one once");
     } finally {
@@ -529,7 +533,8 @@ describe("the capture extension handle", () => {
 
     try {
 
-      await assert.rejects(capture.extension.evaluate(() => "query"), (error: unknown) => error === failure, "the function's own failure travels unchanged");
+      await assert.rejects(capture.extension.evaluate(NEVER_ABORTS, () => "query"), (error: unknown) => error === failure,
+        "the function's own failure travels unchanged");
       assert.equal(worker.evaluations.length, 1, "and the worker was asked once");
     } finally {
 
@@ -562,12 +567,13 @@ describe("the capture extension handle", () => {
       (first.worker.client as unknown as { detached: boolean }).detached = true;
       targets = [];
 
-      await assert.rejects(capture.extension.evaluate(() => "query"),
+      await assert.rejects(capture.extension.evaluate(NEVER_ABORTS, () => "query"),
         (error: unknown) => (error instanceof Error) && (error.message === CAPTURE_WORKER_ABSENT_MESSAGE), "a worker that has gone is reported with the absent message");
 
       targets = [makeTarget(CAPTURE_WORKER_URL, restarted)];
 
-      assert.equal(await capture.extension.evaluate(() => "query"), "from the restarted worker", "a worker Chrome started again is found from the listing");
+      assert.equal(await capture.extension.evaluate(NEVER_ABORTS, () => "query"), "from the restarted worker",
+        "a worker Chrome started again is found from the listing");
       assert.equal(first.evaluations.length, 1, "the detached worker was never evaluated again");
       assert.equal(double.heldWaits, 0, "and no lookup ever held a wait");
     } finally {
@@ -630,7 +636,7 @@ describe("the capture extension handle", () => {
 
     const double = makeBrowser({ targets: () => [] });
     const capture = await launchWithCaptureExtension(async (): Promise<Browser> => double.browser, {});
-    const evaluating = capture.extension.evaluate(() => "query");
+    const evaluating = capture.extension.evaluate(NEVER_ABORTS, () => "query");
 
     assert.equal(double.heldWaits, 1, "the evaluate is waiting for a worker no target answers");
 
@@ -638,6 +644,58 @@ describe("the capture extension handle", () => {
 
     await assert.rejects(evaluating, (error: unknown) => (error instanceof Error) && (error.message === CAPTURE_EXTENSION_GONE_MESSAGE),
       "the wait ends with the disconnect rather than holding the evaluate open");
+  });
+
+  test("ends an evaluate the worker has not answered when the caller's signal aborts, and issues none under a signal already aborted", async () => {
+
+    /* Every evaluate runs under its caller's signal from start to finish. A worker that took the evaluate and never answers is waited on under that signal, so the
+     * caller's bound ends the wait with its own reason. A signal already aborted issues nothing at all, checked ahead of the held worker, so the worker the first
+     * evaluate found and holds is never asked again.
+     */
+    const worker = makeWorker({ answer: async (): Promise<unknown> => Promise.withResolvers<unknown>().promise });
+    const double = makeBrowser({ targets: () => [makeTarget(CAPTURE_WORKER_URL, worker)] });
+    const capture = await launchWithCaptureExtension(async (): Promise<Browser> => double.browser, {});
+
+    try {
+
+      const bound = new AbortController();
+      const lapse = new Error("The caller's bound passed.");
+      const evaluating = capture.extension.evaluate(bound.signal, () => "query");
+
+      await immediate();
+
+      assert.equal(worker.evaluations.length, 1, "precondition: the evaluate reached the worker, which has not answered");
+
+      bound.abort(lapse);
+
+      await assert.rejects(evaluating, (error: unknown) => error === lapse, "the caller's bound ends the wait with its own reason");
+
+      const spent = new AbortController();
+      const stale = new Error("The caller's bound had already passed.");
+
+      spent.abort(stale);
+
+      await assert.rejects(capture.extension.evaluate(spent.signal, () => "query"), (error: unknown) => error === stale,
+        "an evaluate under a signal already aborted rejects with that signal's reason");
+      assert.equal(worker.evaluations.length, 1, "and the held worker was never asked");
+    } finally {
+
+      double.disconnect();
+    }
+  });
+
+  test("carries the launch's own lifetime on the handle, which the browser's disconnect aborts", async () => {
+
+    // A call with no caller policy of its own runs under the launch's lifetime, so the handle exposes it, and it ends when the browser does.
+    const double = makeBrowser({ targets: () => [] });
+    const capture = await launchWithCaptureExtension(async (): Promise<Browser> => double.browser, {});
+
+    assert.equal(capture.extension.lifetime.aborted, false, "a connected browser's lifetime is live");
+
+    double.disconnect();
+
+    assert.equal(capture.extension.lifetime.aborted, true, "and the disconnect aborts it");
+    assert.equal((capture.extension.lifetime.reason as Error).message, CAPTURE_EXTENSION_GONE_MESSAGE, "with the disconnect's own reason");
   });
 });
 

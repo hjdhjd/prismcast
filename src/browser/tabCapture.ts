@@ -49,7 +49,7 @@ export interface TabCaptureDeps {
 }
 
 /**
- * Per-call context for an acquisition: the clock its elapsed measurement reads and the collaborators it talks through.
+ * Per-call context for an acquisition: the clock its elapsed measurement reads, the collaborators it talks through, and the signal that bounds it.
  */
 export interface AcquireCaptureStreamContext {
 
@@ -58,6 +58,10 @@ export interface AcquireCaptureStreamContext {
 
   // The capture module's functions and the tab identification. Defaults to the real ones.
   readonly deps?: TabCaptureDeps;
+
+  // The caller's bound on the whole acquisition, handed to the identification and to the start. A start it ends withdraws its route, closes an arrived socket
+  // and destroys its stream before it rejects, so nothing of an abandoned start outlives the call.
+  readonly signal: AbortSignal;
 }
 
 /**
@@ -93,14 +97,14 @@ export const defaultTabCaptureDeps: TabCaptureDeps = { getCaptureExtension, iden
  * establishment's to decide from its capture probe. Every other rejection fails the acquisition the same way, with no log of its own.
  * @param page - The page to capture.
  * @param options - What the capture is asked for.
- * @param context - The clock and collaborators. Defaults to the production collaborators on the real clock.
+ * @param context - The signal that bounds the acquisition, and the clock and collaborators, which default to the production collaborators on the real clock.
  * @returns The started capture.
- * @throws When the page's browser has no capture extension, its tab cannot be identified, or the start fails.
+ * @throws When the page's browser has no capture extension, its tab cannot be identified, or the start fails, or the signal's reason when it aborts first.
  */
 export async function acquireCaptureStream(page: Page, options: CaptureStreamOptions,
-  context: AcquireCaptureStreamContext = {}): Promise<CaptureStream> {
+  context: AcquireCaptureStreamContext): Promise<CaptureStream> {
 
-  const { clock = systemClock, deps = defaultTabCaptureDeps } = context;
+  const { clock = systemClock, deps = defaultTabCaptureDeps, signal } = context;
   const acquisitionElapsed = startTimer(clock);
 
   // The launch gate proved the extension connected before this browser was published, so a browser with no capture extension at all is a fault to report rather
@@ -109,13 +113,13 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
 
   // The identification sits outside the start's try, so a tab the extension cannot find fails the acquisition with its own message, before any start and with no
   // warning: it is no refusal of Chrome's, and its message already names the capture extension the classifier reads.
-  const tabId = await deps.identifyTab(page, capture.extension);
+  const tabId = await deps.identifyTab(page, capture.extension, signal);
 
   let stream: CaptureStream;
 
   try {
 
-    stream = await deps.startTabCapture({ ...capture, settings: { ...options, tabId } });
+    stream = await deps.startTabCapture({ ...capture, settings: { ...options, tabId }, signal });
   } catch(error) {
 
     /* Every rejection of the start becomes this acquisition's verdict here, normalized where it crosses from the browser, so a refusal that arrives as a bare

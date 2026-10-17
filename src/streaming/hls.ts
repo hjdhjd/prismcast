@@ -6,7 +6,7 @@ import { CAPTURE_SURFACE_REASON_LABELS, resolveChannelCaptureSurface } from "../
 import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
 import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
 import type { HLSState, SetupFailureStatus, StreamRegistryEntry } from "./registry.ts";
-import { LOG, formatError, formatResolution, formatResolutionLabel, runWithStreamContext, startTimer } from "../utils/index.ts";
+import { LOG, formatError, formatResolution, formatResolutionLabel, getAbortSignal, runWithStreamContext, startTimer } from "../utils/index.ts";
 import type { Nullable, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
@@ -940,10 +940,14 @@ export function createTabReplacementHandler(
 
     const tabElapsed = startTimer();
 
-    // Get the current stream entry.
+    /* Get the current stream entry and its termination signal, which the establishment carries so a stream terminated mid-replacement stops at its verdict wait
+     * and its re-entries rather than tuning a page nobody will hold. The signal's controller is registered for the life of the stream and released by its
+     * termination, so a stream without one has ended just as surely as a stream whose entry is gone.
+     */
     const stream = getStream(numericStreamId);
+    const signal = stream ? getAbortSignal(stream.streamIdStr) : undefined;
 
-    if(!stream) {
+    if(!stream || !signal) {
 
       LOG.debug("recovery:tab", "Tab replacement requested but stream %s no longer exists.", streamId);
 
@@ -967,11 +971,21 @@ export function createTabReplacementHandler(
         codecString: stream.codecString,
         profile,
         settings: stream.settings,
+        signal,
         surface: stream.surface,
         tabReplacement: true,
         url
       });
     } catch(error) {
+
+      // A stream terminated during its replacement ends the establishment through its signal, and the termination logs the stream's end itself, so the failure
+      // is noted at debug rather than warned about as a capture that continues.
+      if(signal.aborted) {
+
+        LOG.debug("recovery:tab", "The stream ended during its tab replacement: %s.", formatError(error));
+
+        return null;
+      }
 
       LOG.warn("Could not establish a replacement capture for this stream: %s. The existing capture continues.", formatError(error));
 
@@ -1374,7 +1388,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
 /**
  * Handles stream setup failure by recording the failure's status on the pending entry, marking channel health, terminating the entry, and optionally logging the
  * error. The blocking path (initializeStream) skips logging because it re-throws for callers to handle. The non-blocking path (ensureChannelStream .catch) logs
- * because there is no outer handler.
+ * because there is no outer handler. A failure that arrives after the stream's own termination is that termination's consequence and is only noted at debug.
  *
  * Exported for unit-test coverage of the ordering the recorded status depends on. Production callers reach this only through the setup paths above, never directly.
  * @param numericStreamId - The pending entry's numeric stream ID.
@@ -1385,16 +1399,24 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
  */
 export function handleSetupFailure(numericStreamId: number, channelName: string, channel: ResolvedChannel | undefined, error: unknown, logError = true): void {
 
+  const entry = getStream(numericStreamId);
+
+  /* An entry that is gone was terminated, the only way an entry leaves the registry, and a setup that fails after its stream's termination fails because of it:
+   * the termination aborts the stream's signal, which ends the setup's waits and evaluates. The termination already logged the stream's end and woke every
+   * waiting request, so this failure marks no channel against a tune that was never allowed to finish and logs no second termination.
+   */
+  if(!entry) {
+
+    LOG.debug("streaming:setup", "Stream setup for %s ended with the stream's termination: %s.", channelName, formatError(error));
+
+    return;
+  }
+
   /* Record what this failure answers with before anything tears the entry down. terminateStream unregisters the entry in the same synchronous run in which it
    * wakes every request waiting on this stream, so a request that resumes afterward finds nothing in the registry to read - the status has to be on the entry
    * object by then. A waiting request holds its own reference to that object, taken before its wait, and reads the status through it.
    */
-  const entry = getStream(numericStreamId);
-
-  if(entry) {
-
-    entry.hls.setupFailure = describeSetupFailure(error);
-  }
+  entry.hls.setupFailure = describeSetupFailure(error);
 
   // Mark channel health as failed. Only for predefined channels (channel is defined). Ad-hoc URL streams have no persistent channel identity.
   if(channel) {

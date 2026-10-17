@@ -42,6 +42,9 @@ const SETTINGS: Omit<RecordingSettings, "index"> = {
 // A frame the muxer refuses: a kind outside the frame table.
 const REFUSED_FRAME = makeSampleFrame({ kind: 9 });
 
+// The signal a row hands a start whose bound is not what the row reads. Nothing aborts it.
+const NEVER_ABORTS = new AbortController().signal;
+
 // A socket double: the emitter the row drives, and how often the recording closed it.
 interface FakeSocket {
 
@@ -58,9 +61,15 @@ interface World {
   connect: (index: number) => FakeSocket;
   disconnect: () => void;
   extension: CaptureExtension;
+
+  // The lifetime the extension double carries, which the recording's stop request runs under.
+  lifetime: AbortSignal;
   routes: Map<number, (socket: WebSocket) => void>;
   server: CaptureServer;
   starts: RecordingSettings[];
+
+  // The signal each stop request was issued under, in order.
+  stopSignals: AbortSignal[];
   stops: number[];
   timeline: string[];
 }
@@ -99,6 +108,8 @@ function makeWorld(options: { onStart?: () => Promise<void>; onStop?: () => Prom
 
   let connected = true;
 
+  const lifetime = new AbortController().signal;
+
   const world: World = {
 
     browser: { get connected(): boolean { return connected; } } as unknown as Browser,
@@ -116,7 +127,7 @@ function makeWorld(options: { onStart?: () => Promise<void>; onStop?: () => Prom
     disconnect: (): void => { connected = false; },
     extension: {
 
-      evaluate: async (func: unknown, arg?: unknown): Promise<unknown> => {
+      evaluate: async (signal: AbortSignal, func: unknown, arg?: unknown): Promise<unknown> => {
 
         const source = String(func);
 
@@ -131,14 +142,17 @@ function makeWorld(options: { onStart?: () => Promise<void>; onStop?: () => Prom
         if(source.includes("stopCapture")) {
 
           world.stops.push(arg as number);
+          world.stopSignals.push(signal);
           world.timeline.push("stop");
 
           return options.onStop?.();
         }
 
         throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
-      }
+      },
+      lifetime
     } as unknown as CaptureExtension,
+    lifetime,
     routes: new Map(),
     server: {
 
@@ -155,6 +169,7 @@ function makeWorld(options: { onStart?: () => Promise<void>; onStop?: () => Prom
       }
     } as unknown as CaptureServer,
     starts: [],
+    stopSignals: [],
     stops: [],
     timeline: []
   };
@@ -169,7 +184,7 @@ function makeWorld(options: { onStart?: () => Promise<void>; onStop?: () => Prom
  */
 async function startWithSocket(world: World): Promise<{ socket: FakeSocket; stream: CaptureStream }> {
 
-  const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS });
+  const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
 
   await immediate();
 
@@ -279,7 +294,7 @@ describe("startTabCapture", () => {
 
     let started = false;
 
-    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS });
+    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
 
     void starting.then(() => { started = true; });
 
@@ -293,7 +308,8 @@ describe("startTabCapture", () => {
     await starting;
 
     const answerFirst = makeWorld();
-    const pending = startTabCapture({ browser: answerFirst.browser, extension: answerFirst.extension, server: answerFirst.server, settings: SETTINGS });
+    const pending = startTabCapture({ browser: answerFirst.browser, extension: answerFirst.extension, server: answerFirst.server, settings: SETTINGS,
+      signal: NEVER_ABORTS });
 
     let answeredFirst = false;
 
@@ -349,7 +365,7 @@ describe("startTabCapture", () => {
     // The document sends its first frames before the worker's answer reaches the host, so a refusal can land while the start still waits on that answer.
     const answered = Promise.withResolvers<undefined>();
     const world = makeWorld({ onStart: async (): Promise<void> => { await answered.promise; } });
-    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS });
+    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
 
     await immediate();
 
@@ -404,6 +420,8 @@ describe("startTabCapture", () => {
     await immediate();
 
     assert.deepEqual(world.stops, [world.starts[0]?.index], "the stop goes out exactly once, for this recording's index");
+    assert.equal(world.stopSignals.length, 1, "precondition: one stop request was read");
+    assert.equal(world.stopSignals[0], world.lifetime, "under the extension's own lifetime, the stop's caller bounding the completion rather than the request");
 
     let completed = false;
 
@@ -473,7 +491,7 @@ describe("startTabCapture", () => {
 
     try {
 
-      const starting = startTabCapture({ browser: capture.browser, extension: capture.extension, server: world.server, settings: SETTINGS });
+      const starting = startTabCapture({ browser: capture.browser, extension: capture.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
 
       await immediate();
 
@@ -509,7 +527,7 @@ describe("startTabCapture", () => {
     const destroy = t.mock.method(Transform.prototype, "destroy");
     const refusal = new Error("Cannot capture a tab with an active stream.");
     const world = makeWorld({ onStart: async (): Promise<void> => { throw refusal; } });
-    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS });
+    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
 
     await assert.rejects(starting, (error: unknown) => error === refusal, "Chrome's refusal is the start's own rejection");
 
