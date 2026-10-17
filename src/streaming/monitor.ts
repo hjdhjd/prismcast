@@ -18,6 +18,7 @@ import { applyNativeQualityRefresh, getCaptureSurface, getStream, getStreamMemor
   makePendingCaptureIdentity } from "./registry.ts";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, tuneToChannel,
   validateVideoElement, verifyFullscreen } from "../browser/video.ts";
+import { captureCodecName, isCaptureHardwareAccelerated } from "./codec.ts";
 import { getCaptureImpairment, reaffirmCaptureSurface, syncWindowVisibility } from "../browser/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -28,7 +29,6 @@ import { emitStreamHealthChanged } from "./statusEmitter.ts";
 import { getChannelLogo } from "../config/userChannels.ts";
 import { getClientSummary } from "./clients.ts";
 import { getShowName } from "./showInfo.ts";
-import { isCaptureHardwareAccelerated } from "./codec.ts";
 import { refreshNativeManifest } from "../native/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -845,7 +845,7 @@ export function monitorPlaybackHealth(
          */
         if(isCaptureIdentity(entry)) {
 
-          entry.identity = { ...entry.identity, captureCodec: entry.codecString, hardwareAccelerated: deps.isCaptureHardwareAccelerated(entry.codec) };
+          entry.identity = { ...entry.identity, captureCodec: captureCodecName(entry.codec), hardwareAccelerated: deps.isCaptureHardwareAccelerated(entry.codec) };
         }
 
         LOG.info("Switched to capture mode for %s: native streaming failed.", entry.info.storeKey);

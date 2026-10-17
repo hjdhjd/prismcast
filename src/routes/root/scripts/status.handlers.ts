@@ -24,11 +24,13 @@
  * Math, URL, Object, Number, requestAnimationFrame, setInterval, EventSource, window, CustomEvent, and escapeHtml - the shared client-escape SSOT installed on
  * window by shared.ts, treated here as a platform-like global), sibling functions that are also emitted, or a registered constant by its TS-side identifier, since
  * the constants are emitted via JSON.stringify ahead of the function bodies. What a body may never reference is an import binding, any other module-scope variable,
- * or a Node-only API: only the function bodies ship to the browser, so a binding they close over here simply does not exist there. The one exception is an imported
- * function the registry ships under its own name, which a body may call because the browser holds it by that name; its own body is bound by the same rule. A
- * registered constant's VALUE, by contrast, may be assembled from an import - it crosses as JSON rather than as a binding, which is why the module imports the
- * shared resolution labels and capture-surface reason labels.
+ * or a Node-only API: only the function bodies ship to the browser, so a binding they close over here simply does not exist there. The exceptions are the import
+ * bindings the script declares under their own names: an imported function the registry ships under its own name, which a body may call because the browser holds
+ * it by that name, its own body bound by the same rule, and an imported constant the constant registry emits under its exported name, which a body may read for
+ * the same reason. A registered constant's VALUE, by contrast, may be assembled from an import - it crosses as JSON rather than as a binding, which is why the
+ * module imports the shared resolution labels and capture-surface reason labels.
  */
+import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../../streaming/codec.ts";
 import { RESOLUTION_LABELS, serializeAttrs } from "../../../utils/index.ts";
 import { CAPTURE_SURFACE_REASON_LABELS } from "../../../config/captureSurface.ts";
 import type { RenderedSystemStatus } from "../../../streaming/statusEmitter.ts";
@@ -197,7 +199,8 @@ const clientTypeLabels: Record<string, string> = {
 
 /* Resolution display labels, taken from the shared map so a resolution renders under the same name everywhere it is shown. The camelCase alias is the script-side
  * identifier: a HANDLER_CONSTANTS name is what the emitted script declares and what the handler bodies reference, and those names follow the client's own
- * convention rather than the utility module's.
+ * convention rather than the utility module's. A constant a shipped body references by its own exported name, as the codec module's label composer reads
+ * HARDWARE_ACCELERATION_GLYPH, is emitted under that name instead, and the bodies here read it by the same name.
  */
 const resolutionLabels: Record<string, string> = RESOLUTION_LABELS;
 
@@ -219,6 +222,8 @@ const rowTints: Record<string, string> = {
  */
 export const HANDLER_CONSTANTS: readonly { readonly name: string; readonly value: unknown }[] = [
 
+  { name: "HARDWARE_ACCELERATION_GLYPH", value: HARDWARE_ACCELERATION_GLYPH },
+  { name: "HARDWARE_ACCELERATION_TITLE", value: HARDWARE_ACCELERATION_TITLE },
   { name: "captureSurfaceReasonLabels", value: captureSurfaceReasonLabels },
   { name: "clientTypeLabels", value: clientTypeLabels },
   { name: "healthColorVars", value: healthColorVars },
@@ -470,7 +475,7 @@ function renderHealthCellContent(s: StreamSummary): string {
 function renderDetailCodec(s: StreamSummary): string {
 
   const codec = s.captureCodec ? escapeHtml(s.captureCodec) : "";
-  const codecLabel = s.captureCodec ? (s.hardwareAccelerated ? "⚡ " + codec : codec) :
+  const codecLabel = s.captureCodec ? formatCaptureCodecLabel(codec, s.hardwareAccelerated === true) :
     (s.streamingMode === "native" ? "Native HLS" : "Unknown");
   const modeLabel = s.streamingMode === "native" ? "Native HLS" : "Capture";
 
@@ -587,7 +592,7 @@ function buildStreamPopoverContent(menu: Element, ctx: HandlerContext): void {
     const color = healthColorVars[s.health] ?? "var(--text-muted)";
     const name = streamChannelText(s);
     const dur = Math.floor((now - new Date(s.startTime).getTime()) / 1000);
-    const hwBadge = s.hardwareAccelerated ? " <span title=\"Hardware accelerated\">⚡</span>" : "";
+    const hwBadge = s.hardwareAccelerated ? (" <span title=\"" + HARDWARE_ACCELERATION_TITLE + "\">" + HARDWARE_ACCELERATION_GLYPH + "</span>") : "";
     const showSuffix = s.showName ? " <span class=\"stream-popover-show\">" + escapeHtml(s.showName) + "</span>" : "";
 
     html += "<div class=\"stream-popover-row\">";
@@ -686,7 +691,6 @@ function renderStreamsTable(ctx: HandlerContext): void {
       "\" style=\"background-color: " + rowTint + ";\">";
     html += "<td class=\"chevron\">" + chevron + "</td>";
 
-    const hwIcon = s.hardwareAccelerated ? "⚡ " : "";
     let nativeBadge = "";
 
     if(s.streamingMode === "native") {
@@ -694,7 +698,7 @@ function renderStreamsTable(ctx: HandlerContext): void {
       nativeBadge = " " + generateBadge("Native", { title: "Native HLS", variant: "flag" });
     } else if(s.hardwareAccelerated) {
 
-      nativeBadge = " " + generateBadge(hwIcon + (s.captureCodec ?? ""), { title: "Hardware accelerated", variant: "flag" });
+      nativeBadge = " " + generateBadge(formatCaptureCodecLabel(s.captureCodec ?? "", true), { title: HARDWARE_ACCELERATION_TITLE, variant: "flag" });
     }
 
     const durationSpan = "<span class=\"stream-duration\" id=\"duration-" + id + "\">· " + formatDuration(s.duration) + "</span>";
@@ -1073,9 +1077,10 @@ type EmittableFn = (...args: never[]) => unknown;
  * The script-side function registry. generateStatusScript() emits each entry's .toString() output in order. Order is hoisting-irrelevant for function
  * declarations but reflects the logical groups: pure formatters, state-derived renderers, DOM mutators (updateSystemStatus / buildStreamPopoverContent /
  * updateStreamPopover), the render-scheduler pair, more DOM mutators (renderStreamsTable / updateStreamRow / toggleStreamDetails / updateDurations), SSE
- * handlers, trampolines and lifecycle helpers, then the shipped badge builder and the attribute serializer it calls. Adding a function defined in this file
- * means appending here and using its identifier in the IIFE; nothing else changes. An imported entry ships its defining module's source, so that body is bound
- * by the same rule: it may reference only its parameters, the other shipped functions, escapeHtml and browser builtins.
+ * handlers, trampolines and lifecycle helpers, then the shipped badge builder, the attribute serializer it calls and the capture codec label's composer.
+ * Adding a function defined in this file means appending here and using its identifier in the IIFE; nothing else changes. An imported entry ships its defining
+ * module's source, so that body is bound by the same rule: it may reference only its parameters, the other shipped functions, a registered constant by the name
+ * the constant registry emits, escapeHtml and browser builtins.
  *
  * The exported individual functions remain importable for tests; this registry is just the emission order for the script body.
  */
@@ -1116,9 +1121,11 @@ export const HANDLER_FUNCTIONS: readonly EmittableFn[] = [
   handleVisibilityChange,
   initIPadTooltips,
 
-  // The badge builder and the attribute serializer it calls ship from the modules that define them, so the browser runs the server's own builder.
+  // The badge builder and the attribute serializer it calls, and the capture codec label's composer, ship from the modules that define them, so the browser runs
+  // the server's own builder and composer.
   serializeAttrs,
-  generateBadge
+  generateBadge,
+  formatCaptureCodecLabel
 ];
 
 // Test surface. Each function is exported so the DOM-runtime suite at test/e2e/dom-runtime/status-handlers-runtime.test.ts can import and call them directly.

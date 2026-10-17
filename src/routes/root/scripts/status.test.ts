@@ -4,6 +4,7 @@
  * containing the SSE handlers for stream and system status, the streams table renderer, and the popover/tooltip support code. We test the generated string for
  * structural properties - presence of expected SSE event handlers, render functions, and helpers - without executing the script in any DOM runtime.
  */
+import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../../streaming/codec.ts";
 import { describe, test } from "node:test";
 import { HANDLER_FUNCTIONS } from "./status.handlers.ts";
 import assert from "node:assert/strict";
@@ -196,6 +197,39 @@ describe("generateStatusScript", () => {
 
     assert.match(script, /function generateBadge\(/, "the emitted script declares the badge builder");
     assert.match(script, /function serializeAttrs\(/, "the emitted script declares the attribute serializer");
+  });
+
+  test("ships the codec label composer and declares the hardware-acceleration constants it and the badges read, from the server's own values", () => {
+
+    /* The capture codec label's composer ships by its source and reads the glyph by its exported name, so the emitted script has to declare that name ahead of
+     * it. The composer runs here in a bare context holding only the declarations the emitted script carries, so a constant the registry stopped emitting throws
+     * here as it would at the browser's first render, while a Node row calling the imported composer would pass.
+     */
+    const script = generateStatusScript();
+    const declarationOf = (name: string): string => {
+
+      const declaration = script.split("\n").find((line) => line.startsWith("const " + name + " = "));
+
+      assert.ok(declaration, "the emitted script declares " + name);
+
+      return declaration;
+    };
+    const composer = HANDLER_FUNCTIONS.find((candidate) => candidate.name === "formatCaptureCodecLabel");
+
+    assert.ok(composer, "the registry ships formatCaptureCodecLabel");
+    assert.match(script, /function formatCaptureCodecLabel\(/, "the emitted script declares the codec label composer");
+    assert.equal(declarationOf("HARDWARE_ACCELERATION_GLYPH"), "const HARDWARE_ACCELERATION_GLYPH = " + JSON.stringify(HARDWARE_ACCELERATION_GLYPH) + ";",
+      "the emitted glyph is the server's");
+    assert.equal(declarationOf("HARDWARE_ACCELERATION_TITLE"), "const HARDWARE_ACCELERATION_TITLE = " + JSON.stringify(HARDWARE_ACCELERATION_TITLE) + ";",
+      "the emitted title is the server's");
+
+    const run = (call: string): unknown => vm.runInNewContext([ declarationOf("HARDWARE_ACCELERATION_GLYPH"), declarationOf("HARDWARE_ACCELERATION_TITLE"),
+      composer.toString(), call ].join("\n"));
+
+    assert.equal(run("formatCaptureCodecLabel('HEVC', true)"), formatCaptureCodecLabel("HEVC", true),
+      "the shipped composer marks an accelerated codec as the server's does");
+    assert.equal(run("formatCaptureCodecLabel('H264', false)"), formatCaptureCodecLabel("H264", false),
+      "and names a codec encoded in software as the server's does");
   });
 
   test("returns identical output across calls (pure derivation)", () => {

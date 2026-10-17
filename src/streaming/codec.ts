@@ -25,7 +25,8 @@ export type { CaptureCodec } from "../types/index.ts";
  * string the capture is encoded with, getCaptureCodecString, and the FFmpeg arguments the startup picture is encoded with, getCaptureProfileArguments, both read
  * that one profile and that one level, so the startup picture and the live capture agree by construction. The keyframe cadence is derived the same way, once,
  * by keyFrameIntervalSecondsFor, and beside it the encoder's frame-shedding bound, shedBoundFramesFor, a frame count stated as half a second of frames so the
- * bound reads as a latency at every frame rate.
+ * bound reads as a latency at every frame rate. The display reads a codec by its name rather than its codec string: captureCodecName is the one derivation of
+ * that name, and formatCaptureCodecLabel puts the hardware-acceleration glyph before it for a codec the GPU encodes in hardware.
  */
 
 // Each recognized codec's GPU hardware encoding flag. The table is keyed by the codec union, so the compiler holds every recognized codec, the baseline among them,
@@ -216,6 +217,42 @@ export function getCaptureCodecString(codec: CaptureCodec, capture: CodecCapture
   const profile = CAPTURE_CODEC_PROFILES[codec];
 
   return profile.codecPrefix + deriveCodecLevel(codec, capture).identifier + profile.codecSuffix;
+}
+
+/**
+ * Returns the name a capture codec is shown by, HEVC or H264: the stream list and the "Streaming..." log line name a capture's codec this way, matching the
+ * labels the native side reads off a service's manifest. The name is the display's, and the codec string getCaptureCodecString derives is the encoder's.
+ * @param codec - The capture codec.
+ * @returns The codec's name.
+ */
+export function captureCodecName(codec: CaptureCodec): string {
+
+  return codec.toUpperCase();
+}
+
+/**
+ * The mark beside a capture codec the GPU encodes in hardware: U+26A1, the high-voltage sign, written as an escape so the source stays ASCII.
+ */
+export const HARDWARE_ACCELERATION_GLYPH = "\u26A1";
+
+/**
+ * The hover title the stream list gives the hardware-acceleration mark.
+ */
+export const HARDWARE_ACCELERATION_TITLE = "Hardware accelerated";
+
+/**
+ * Composes a capture codec's label: its name, behind the hardware-acceleration glyph and a space when the GPU encodes it in hardware. The "Streaming..." log
+ * line's capture label and the stream list's detail codec line and row badge compose through this function, and the stream popover's badge, which shows the
+ * glyph alone, reads HARDWARE_ACCELERATION_GLYPH and HARDWARE_ACCELERATION_TITLE, so every place that marks a hardware-accelerated capture reads this module.
+ * The status script ships this function to the browser by its source and declares HARDWARE_ACCELERATION_GLYPH under that name, so its body references only its
+ * parameters and that constant, because any other binding does not exist where the shipped copy runs.
+ * @param name - The codec's name, as captureCodecName answers it.
+ * @param hardwareAccelerated - Whether the GPU encodes the codec in hardware.
+ * @returns The label, the name alone or behind the glyph and a space.
+ */
+export function formatCaptureCodecLabel(name: string, hardwareAccelerated: boolean): string {
+
+  return hardwareAccelerated ? (HARDWARE_ACCELERATION_GLYPH + " " + name) : name;
 }
 
 /**

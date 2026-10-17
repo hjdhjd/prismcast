@@ -2,18 +2,19 @@
  *
  * codec.test.ts: Unit tests for the capture codec module in codec.ts. getEffectiveCaptureCodec decides from the allowlist it is handed and the GPU capabilities
  * cached in browser/display.ts; isCaptureCodecSupported and the acceleration answer read the GPU capabilities alone, and the codec string reads neither, each
- * answering for the codec it is handed. The level derivation, the FFmpeg arguments and the keyframe cadence are pure functions of their arguments. Tests save
- * and restore the global state around each case so they're independent of one another and of any other test files that touch it. The capabilities read
- * null until detection first runs and setGpuCapabilities cannot set them back, so the rows for that state run first in the file, ahead of every capability
- * write, in the fresh process node:test gives each file.
+ * answering for the codec it is handed. The level derivation, the FFmpeg arguments, the keyframe cadence and the codec's name and label are pure functions of
+ * their arguments. Tests save and restore the global state around each case so they're independent of one another and of any other test files that touch it.
+ * The capabilities read null until detection first runs and setGpuCapabilities cannot set them back, so the rows for that state run first in the file, ahead
+ * of every capability write, in the fresh process node:test gives each file.
  */
+import type { CaptureCodec, Nullable } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { deriveCodecLevel, getCaptureCodecString, getCaptureProfileArguments, getEffectiveCaptureCodec, isCaptureCodecSupported, isCaptureHardwareAccelerated,
-  keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
+import { captureCodecName, deriveCodecLevel, formatCaptureCodecLabel, getCaptureCodecString, getCaptureProfileArguments, getEffectiveCaptureCodec,
+  isCaptureCodecSupported, isCaptureHardwareAccelerated, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { CONFIG } from "../config/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
-import type { Nullable } from "../types/index.ts";
+import { RECOGNIZED_CODECS } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { makeGpuCapabilities } from "../browser/display.helpers.ts";
 
@@ -204,6 +205,31 @@ describe("getCaptureCodecString", () => {
     assert.equal(withoutHevc, "avc1.64002A", "without GPU hevc -> the h264 string");
     assert.equal(withHevc, "hvc1.1.6.L123.B0", "with GPU hevc -> the hevc string");
     assert.notEqual(withoutHevc, withHevc, "the codec string differs across the GPU swap");
+  });
+});
+
+describe("captureCodecName", () => {
+
+  test("names each recognized codec as the native side names it, never by its codec string", () => {
+
+    // The expected names are the labels the native probe reads off a service's manifest, so a capture stream and a native one show the same codec alike. The
+    // table is keyed by the codec union, so the compiler holds every recognized codec to a row here.
+    const names: Record<CaptureCodec, string> = { h264: "H264", hevc: "HEVC" };
+
+    for(const codec of RECOGNIZED_CODECS) {
+
+      assert.equal(captureCodecName(codec), names[codec], codec + " reads by its name");
+    }
+  });
+});
+
+describe("formatCaptureCodecLabel", () => {
+
+  test("puts the glyph and a space before the name only when the codec encodes in hardware", () => {
+
+    // Each expected label is spelled out whole, the glyph as its escape, so a lost space or a dropped glyph fails here rather than on a dashboard no row reads.
+    assert.equal(formatCaptureCodecLabel("HEVC", true), "\u26A1 HEVC", "an accelerated codec reads behind the glyph");
+    assert.equal(formatCaptureCodecLabel("HEVC", false), "HEVC", "a codec encoded in software reads by its name alone");
   });
 });
 

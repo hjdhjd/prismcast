@@ -14,6 +14,7 @@ import { StreamSetupError, createPageWithCapture, generateStreamId, reestablishC
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
   makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
+import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
 import { choosePrerollVariant, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, getPrerollSegmentCount, hasAnyPrerollVariant,
   prerollKeyFor } from "./preroll.ts";
 import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
@@ -22,11 +23,11 @@ import { emitCurrentSystemStatus, isLoginModeActive, unregisterManagedPage } fro
 import { getAllChannels, getChannelLogo, isPredefinedChannelDisabled } from "../config/userChannels.ts";
 import { getAudioPlaylist, getAudioSegment, getInitSegment, getNamedInitSegment, getPlaylist, getSegment, getVideoPlaylist,
   waitForPlaylist } from "./hlsSegments.ts";
-import { getCaptureCodecString, getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
 import { getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { getResolvedChannel, getServiceTagForChannel, isChannelAvailableByService, resolveChannelAuthDomain, resolveServiceKey } from "../config/services.ts";
 import { markChannelFailure, markChannelSuccess, raiseDeliveredSize, recordDeliveredSize } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
+import type { CaptureCodec } from "./codec.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.ts";
@@ -777,22 +778,22 @@ export function formatNativeQuality(bandwidth: number, codec: Nullable<string>, 
 }
 
 /**
- * Formats the capture pipeline label for the "Streaming..." log line. The codec label is prefixed with U+26A1, the high-voltage / lightning-bolt glyph, as a
- * visual marker that capture is hardware-accelerated. The glyph is written as an escape so the source stays ASCII; it renders as the lightning bolt in the log
- * output. The label names the surface the stream encodes at by the label the native quality suffix and the status page give a resolution, its raw dimensions
- * where no standard label fits, and puts the reason it has that size in the words the status page uses, so the log and the page read alike.
+ * Formats the capture pipeline label for the "Streaming..." log line. The codec reads by its name, behind the hardware-acceleration glyph when the GPU encodes it
+ * in hardware, composed by the codec module as the status page composes it. The label names the surface the stream encodes at by the label the native quality
+ * suffix and the status page give a resolution, its raw dimensions where no standard label fits, and puts the reason it has that size in the words the status
+ * page uses, so the log and the page read alike.
  *
  * Exported for unit-test coverage of the label, which completeStreamSetup() composes for a capture stream only behind a real browser.
  * @param options - The stream's capture decisions.
- * @param options.codecString - The codec string the stream encodes in, its profile and derived level.
+ * @param options.codec - The capture codec the stream encodes in.
  * @param options.hardwareAccelerated - Whether the GPU encodes that codec in hardware.
  * @param options.surface - The capture surface the stream encodes at, with the reason it has that size.
- * @returns The label, such as "Capture [hvc1.1.6.L123.B0] at 1080p (matched to the channel)".
+ * @returns The label, such as "Capture [HEVC] at 1080p (matched to the channel)".
  */
-export function formatCapturePipelineLabel({ codecString, hardwareAccelerated, surface }: { codecString: string; hardwareAccelerated: boolean;
+export function formatCapturePipelineLabel({ codec, hardwareAccelerated, surface }: { codec: CaptureCodec; hardwareAccelerated: boolean;
   surface: CaptureSurface; }): string {
 
-  const codecLabel = hardwareAccelerated ? ("\u26A1 " + codecString) : codecString;
+  const codecLabel = formatCaptureCodecLabel(captureCodecName(codec), hardwareAccelerated);
   const sizeLabel = formatResolutionLabel(formatResolution(surface.width, surface.height));
 
   return "Capture [" + codecLabel + "] at " + sizeLabel + " (" + CAPTURE_SURFACE_REASON_LABELS[surface.reason] + ")";
@@ -1348,7 +1349,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
   const codec = getEffectiveCaptureCodec(settings.captureCodecs);
 
   // The codec string names the codec's profile and the level the stream's surface, frame rate and bitrate derive, computed once here so every capture the stream
-  // establishes, its tab replacements included, encodes at the one string its status shows.
+  // establishes, its tab replacements included, encodes at the one string.
   const codecString = getCaptureCodecString(codec, { bitrate: settings.videoBitsPerSecond, frameRate: settings.frameRate, height: surface.height,
     width: surface.width });
 
@@ -1964,7 +1965,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
 
       const captureHwAccel = isCaptureHardwareAccelerated(codec);
       const pipelineLabel = (streamingMode === "native") ? ("native HLS" + nativeQuality) :
-        formatCapturePipelineLabel({ codecString, hardwareAccelerated: captureHwAccel, surface });
+        formatCapturePipelineLabel({ codec, hardwareAccelerated: captureHwAccel, surface });
       const displayName = channel?.name ?? url;
 
       const tuneTime = ((now - options.entry.startTime) / 1000).toFixed(1);
@@ -1987,7 +1988,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       // Record the codec and hardware acceleration this stream settled on, then emit the stream added event for the dashboard. The registry write is capture-only:
       // a native upgrade already wrote its manifest-derived codec into the native identity, and hardware acceleration is a capture fact the status projection
       // answers false for on a native stream. The two DTO values below are computed for both modes because the wire shape stays flat.
-      const streamCodec = (streamingMode === "native") ? nativeCodec : codecString;
+      const streamCodec = (streamingMode === "native") ? nativeCodec : captureCodecName(codec);
       const hwAccelerated = (streamingMode !== "native") && captureHwAccel;
       const currentEntry = getStream(numericStreamId);
 

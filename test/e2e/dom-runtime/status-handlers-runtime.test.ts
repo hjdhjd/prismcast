@@ -237,7 +237,8 @@ describe("status.handlers: HANDLER_CONSTANTS registry", () => {
      */
     const names = handlers.HANDLER_CONSTANTS.map((c) => c.name);
 
-    assert.deepEqual(names, [ "captureSurfaceReasonLabels", "clientTypeLabels", "healthColorVars", "healthLabels", "resolutionLabels", "rowTints" ]);
+    assert.deepEqual(names, [ "HARDWARE_ACCELERATION_GLYPH", "HARDWARE_ACCELERATION_TITLE", "captureSurfaceReasonLabels", "clientTypeLabels", "healthColorVars",
+      "healthLabels", "resolutionLabels", "rowTints" ]);
   });
 
   test("captureSurfaceReasonLabels carries a label for every reason a capture surface can have", () => {
@@ -1103,6 +1104,7 @@ describe("status.handlers: buildStreamPopoverContent (DOM mutator)", () => {
       handlers.buildStreamPopoverContent(menu, harness.ctx);
 
       assert.match(menu.innerHTML, /Hardware accelerated/);
+      assert.match(menu.innerHTML, /⚡/, "the badge must carry the lightning glyph itself, not only its title");
     })();
   });
 

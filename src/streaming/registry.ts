@@ -197,8 +197,8 @@ export interface StreamInfo {
  */
 export interface CaptureStreamIdentity {
 
-  // The codec string this stream captures in (e.g., "avc1.64002A", "hvc1.1.6.L123.B0"), the entry's codecString: its codec decided by the GPU's capabilities
-  // and the user's allowlist, its profile and level by the capture. Null until setup completes.
+  // The name of the codec this stream captures in (e.g., "H264", "HEVC"), as captureCodecName derives it from the entry's codec, which the GPU's capabilities
+  // and the user's allowlist decide. Null until setup completes.
   readonly captureCodec: Nullable<string>;
 
   /* The capture-pipeline composite: the capture recording, whose fragmented MP4 the capture module muxes, and the fMP4 segmenter, owned as one
@@ -277,7 +277,8 @@ export interface StreamRegistryEntry {
   readonly codec: CaptureCodec;
 
   // The WebCodecs codec string the stream's captures encode in, the profile its codec states and the level its surface, frame rate and bitrate derive, computed
-  // once beside the codec when this entry was created. Every capture the stream establishes reads it, and the status display and the stream's log line show it.
+  // once beside the codec when this entry was created. Every capture the stream establishes reads it, while the status display and the stream's log line name
+  // the codec through captureCodecName.
   readonly codecString: string;
 
   // HLS segment storage including init segment, media segments, and playlist.
