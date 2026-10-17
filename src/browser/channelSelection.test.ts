@@ -293,8 +293,8 @@ describe("clearChannelSelectionCaches", () => {
 
   test("tolerates multiple back-to-back invocations", () => {
 
-    // Boundary: browser/index.ts calls this from relinquishBrowserReadiness, which handleBrowserDisconnect and other crash-recovery paths invoke, so it may be
-    // called multiple times back to back. Each call must succeed independently.
+    // Boundary: browser/index.ts calls this from relinquishBrowserReadiness, which the adapter's disconnect handler invokes, and from the browser restart, so it
+    // may be called multiple times back to back. Each call must succeed independently.
     for(let i = 0; i < 3; i++) {
 
       assert.doesNotThrow(() => {

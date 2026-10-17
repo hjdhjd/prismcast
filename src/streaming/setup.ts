@@ -1440,11 +1440,11 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
     } catch(error) {
 
       // The browser supervisor's acquire() rejects with these while the capture system is recovering: BrowserUnavailableError when the relaunch governor is cooling
-      // (degraded), BrowserSupersededError when an in-flight launch was abandoned by a readiness-loss. Both are transient "retry me" conditions, so they map to a 503
-      // back-off (Channels DVR honors the Retry-After the route attaches to a 503). We handle them first and WITHOUT an error log: the supervisor raises the loud
-      // degraded alarm once on the transition, so the per-request 503s during the cooldown must stay quiet rather than spam an error on every Channels DVR retry.
-      // Their messages carry no capture-infrastructure signature, so without this explicit branch the classifier below would make them a 500 the client never backs
-      // off from. This must precede isCaptureInfrastructureError.
+      // (degraded) or once shutdown has begun with no browser published, BrowserSupersededError when an in-flight launch was abandoned by a readiness-loss. Both are
+      // transient "retry me" conditions, so they map to a 503 back-off (Channels DVR honors the Retry-After the route attaches to a 503). We handle them first and
+      // WITHOUT an error log: the supervisor raises the loud degraded alarm once on the transition, so the per-request 503s during the cooldown must stay quiet
+      // rather than spam an error on every Channels DVR retry. Their messages carry no capture-infrastructure signature, so without this explicit branch the
+      // classifier below would make them a 500 the client never backs off from. This must precede isCaptureInfrastructureError.
       if((error instanceof BrowserUnavailableError) || (error instanceof BrowserSupersededError)) {
 
         throw new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.", { cause: error });
@@ -1741,8 +1741,8 @@ export async function verifyCaptureSystem(browser: Browser, clock: Clock = syste
 
   for(let attempt = 1; attempt <= PROBE_MAX_ATTEMPTS; attempt++) {
 
-    // The launch gate runs its capture probe OFF the capture lock, deliberately: it fires pre-publish, when supervisor.current() is null, so a wedged gate task would
-    // have no recovery target and would jam the shared lock. GATE mode keeps the acquisition bounded internally instead.
+    // The launch gate runs its capture probe OFF the capture lock, deliberately: it fires before the supervisor publishes the browser, while the adapter has no
+    // current browser, so a wedged gate task would have no recovery target and would jam the shared lock. GATE mode keeps the acquisition bounded internally instead.
     // eslint-disable-next-line no-await-in-loop -- Sequential retries are intentional; each probe must complete before deciding whether to retry.
     const result = await attemptCaptureProbe(browser, { boundMs: CAPTURE_PROBE_TIMEOUT_MS, kind: "gate" }, clock);
 

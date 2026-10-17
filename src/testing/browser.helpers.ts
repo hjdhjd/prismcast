@@ -119,7 +119,7 @@ export interface CaptureBrowserDouble extends CaptureBrowser {
 interface CaptureBrowserDoubleOptions {
 
   // The version string the browser reports. Defaults to a fixed Chrome version.
-  version?: string;
+  readonly version?: string;
 }
 
 /**

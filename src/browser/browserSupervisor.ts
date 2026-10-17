@@ -123,8 +123,10 @@ export interface BrowserSupervisor {
 }
 
 /**
- * Error thrown by acquire() while the governor is cooling (degraded). Carries the timestamp until which launches are blocked so the adapter can surface a
- * Retry-After and a 503-class back-off rather than spawning Chrome. Distinct from a launch failure (which rejects with the underlying launch error).
+ * Error thrown by acquire() when it refuses to start a launch: while the governor is cooling (degraded), while a retiring Chrome is still draining, and once
+ * shutdown has begun with no browser published. Carries a timestamp so the adapter can surface a Retry-After and a 503-class back-off rather than spawning
+ * Chrome: the cooldown's end, the drain's bound, or, for a shutdown refusal, the moment of refusal, since no launch follows it. Distinct from a launch failure
+ * (which rejects with the underlying launch error).
  */
 export class BrowserUnavailableError extends Error {
 

@@ -426,10 +426,10 @@ export type { LoginStatus } from "./login.ts";
 export { endLoginMode, getLoginPage, getLoginStatus, setLoginModeEndObserver, startLoginMode } from "./login.ts";
 
 // Re-export the supervisor's acquire() rejection classes through the browser surface so the stream-setup layer can map them to a 503 back-off without reaching into
-// the supervisor module directly. Each signals a transient "retry me" condition: BrowserUnavailableError while the relaunch governor is cooling,
-// BrowserSupersededError when a launch was abandoned mid-flight by a readiness-loss, and BrowserCaptureImpairedError when the published browser can no longer start
-// captures and is waiting for its streams to end. The purpose and impairment types cross the same boundary, so a caller declares what it needs the browser for and
-// reads the mark without importing the supervisor.
+// the supervisor module directly. Each signals a transient "retry me" condition: BrowserUnavailableError while the relaunch governor is cooling or once shutdown
+// has begun with no browser published, BrowserSupersededError when a launch was abandoned mid-flight by a readiness-loss, and BrowserCaptureImpairedError when the
+// published browser can no longer start captures and is waiting for its streams to end. The purpose and impairment types cross the same boundary, so a caller
+// declares what it needs the browser for and reads the mark without importing the supervisor.
 export { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError } from "./browserSupervisor.ts";
 export type { BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
 
@@ -1762,7 +1762,8 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
   } catch(error) {
 
-    LOG.warn("Browser capability detection failed: %s. Hardware encoding capabilities are unknown for this session.", formatError(error));
+    LOG.warn("Browser capability detection failed: %s. The hardware encoding answer carried from an earlier launch of this Chrome version stands, and with none " +
+      "carried it is unknown.", formatError(error));
   } finally {
 
     // Clean up temporary page if we created one.

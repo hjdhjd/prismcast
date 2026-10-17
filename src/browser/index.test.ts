@@ -32,8 +32,10 @@
  *   - isBrowserIdleForRestart (the pure cause-specific idleness decision both restart guards read)
  *   - decideRestartQuietPeriod (the pure maintenance quiet-period decision the restart check's tick carries out)
  *   - applyStalePageCleanupChanges (a saved cleanup interval re-arming the running sweep on the clock its start received, and arming nothing while it is stopped)
+ *   - defaultBrowserAdapterPorts (the production Chrome-facing ports, read member by member against the functions the module wires in)
  *   - createBrowserAdapter (the lifecycle core over recording ports and capture-browser doubles: the launch sequence's order, the mark that settles only once its
- *     relaunch has, the closed reader's install site, the late-disconnect race, and the instance metadata on each readiness-loss path)
+ *     relaunch has, the closed reader's install site, the late-disconnect race, the instance metadata on each readiness-loss path, the refusal to launch once
+ *     shutdown has begun, the stream termination a readiness loss runs, and the teardown of the Chrome a failed launch started)
  *   - the facades with no adapter installed, and installBrowserAdapter's refusal of a second adapter
  *
  * Importing this module starts nothing: the capture extension's WebSocket server starts only when a launch asks for it, and every launch a row drives goes through
@@ -43,9 +45,9 @@ import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserAdapter, BrowserAdapterPorts } from "./index.ts";
 import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
 import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, cleanupStalePages, closeBrowser,
-  composeSystemStatus, confirmSharedWindowPlacement, createBrowserAdapter, createDiscoveryPage, decideRestartQuietPeriod, emitCurrentSystemStatus,
-  emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance, getBrowserPages,
-  getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, healActivatedCaptureTab, installActivationHeal, installBrowserAdapter,
+  composeSystemStatus, confirmSharedWindowPlacement, createBrowserAdapter, createDiscoveryPage, decideRestartQuietPeriod, defaultBrowserAdapterPorts,
+  emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
+  getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, healActivatedCaptureTab, installActivationHeal, installBrowserAdapter,
   isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteSharedWindow,
   observeCaptureExtensionClosed, pickCarrierPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, restartBrowserIfImpairedAndIdle,
   seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
@@ -56,6 +58,9 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { firstOf, makeCaptureBrowserDouble, nthOf, withTempDir } from "../testing.helpers.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
+import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
+import { makePendingCaptureIdentity, registerStream, unregisterStream } from "../streaming/registry.ts";
+import { BrowserUnavailableError } from "./browserSupervisor.ts";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureBrowserDouble } from "../testing.helpers.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -70,9 +75,9 @@ import assert from "node:assert/strict";
 import { getPresetViewport } from "../config/presets.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
+import { launch } from "puppeteer-core";
+import { launchWithCaptureExtension } from "../capture/index.ts";
 import { makeGpuCapabilities } from "./display.helpers.ts";
-import { makeNativeIdentity } from "../streaming/registry.helpers.ts";
-import { makePendingCaptureIdentity } from "../streaming/registry.ts";
 import os from "node:os";
 import path from "node:path";
 import { subscribeToStatus } from "../streaming/statusEmitter.ts";
@@ -2283,6 +2288,26 @@ describe("decideRestartQuietPeriod", () => {
   });
 });
 
+/* The production ports are read as values and never called. A member wired to a function this suite can import is compared by identity, and one wired to a
+ * module-private function is read by its name, the one handle the suite has on it.
+ */
+describe("defaultBrowserAdapterPorts", () => {
+
+  test("wires each Chrome-facing port to the production function behind it", () => {
+
+    assert.deepEqual(Object.keys(defaultBrowserAdapterPorts).toSorted(), [ "clock", "detectCapabilities", "launch", "launchCapture", "noteSharedWindow", "policy",
+      "seedProfile", "terminateChrome" ], "the production set holds every Chrome-facing port and nothing beside them");
+    assert.equal(defaultBrowserAdapterPorts.clock, systemClock, "time is the system clock");
+    assert.equal(defaultBrowserAdapterPorts.launch, launch, "Chrome starts through puppeteer-core's own launch");
+    assert.equal(defaultBrowserAdapterPorts.launchCapture, launchWithCaptureExtension, "handed to the capture module's launcher");
+    assert.equal(defaultBrowserAdapterPorts.noteSharedWindow, noteSharedWindow, "the shared window is recorded by the module's own reader");
+    assert.equal(defaultBrowserAdapterPorts.seedProfile, seedProfilePreferences, "the profile is seeded by the module's own merge");
+    assert.equal(defaultBrowserAdapterPorts.detectCapabilities.name, "detectBrowserCapabilities", "detection is the module's own probe");
+    assert.equal(defaultBrowserAdapterPorts.policy.name, "buildRelaunchPolicy", "the relaunch bounds come from the module's own policy reader");
+    assert.equal(defaultBrowserAdapterPorts.terminateChrome.name, "terminateChromeInstance", "and the teardown is the module's own");
+  });
+});
+
 /**
  * One browser adapter over recording ports, the capture-browser doubles its launches hand out in order, and the holds a row can put on the capture probe and the
  * teardown. Every member is a recording port, never a production default, so no launch, restart or close here starts, signals or sweeps a real Chrome, and each
@@ -2309,11 +2334,14 @@ interface AdapterWorld {
 /**
  * Builds an adapter world over the given doubles, each handshake already answered.
  * @param doubles - The doubles the launches hand out, in order.
- * @param options - The row's own capability detection, in place of the recording one, for a row that reads what each detection finds cached.
+ * @param options - The row's own capability detection and stream terminator, in place of the recording ones, for a row that reads what each detection finds
+ *   cached or which streams a readiness loss terminates.
  * @param options.detect - The detection port.
+ * @param options.streamTerminator - The stream terminator port.
  * @returns The world.
  */
-function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { detect?: BrowserAdapterPorts["detectCapabilities"] } = {}): AdapterWorld {
+function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { readonly detect?: BrowserAdapterPorts["detectCapabilities"];
+  readonly streamTerminator?: BrowserAdapterPorts["streamTerminator"]; } = {}): AdapterWorld {
 
   for(const double of doubles) {
 
@@ -2381,10 +2409,10 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { d
 
       upcoming().timeline.push("seedProfile");
     },
-    streamTerminator: (): void => {
+    streamTerminator: options.streamTerminator ?? ((): void => {
 
-      // No stream is registered in this suite, so a readiness loss terminates nothing through here.
-    },
+      // Every row that registers a stream supplies its own terminator, so the readiness losses that reach this one terminate nothing.
+    }),
     terminateChrome: async (browser: Browser): Promise<void> => {
 
       doubleOf(browser).timeline.push("terminateChrome");
@@ -2635,6 +2663,81 @@ describe("createBrowserAdapter", () => {
 
     assert.equal(seen[2], null, "the launch onto a different version reads no answer before its own detection runs");
     assert.equal(getGpuCapabilities(), null, "and a failed detection there leaves the answer unknown");
+  });
+
+  test("an acquire once shutdown has begun is refused on the retryable class, starting no Chrome", async () => {
+
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()]);
+    const wasShuttingDown = isGracefulShutdown();
+
+    setGracefulShutdown(true);
+
+    try {
+
+      await assert.rejects(world.adapter.acquire("page"), BrowserUnavailableError, "the acquire meets the shutdown refusal");
+      assert.equal(world.launched, 0, "and no launch started");
+    } finally {
+
+      setGracefulShutdown(wasShuttingDown);
+    }
+  });
+
+  test("a disconnect terminates every registered stream through the terminator port, naming the disconnect as the reason", async () => {
+
+    const terminated: [ number, string, string ][] = [];
+    const entries = [ makeRegistryEntry({ info: { lastPlaylistRequest: 0, storeKey: "first-channel" } }),
+      makeRegistryEntry({ info: { lastPlaylistRequest: 0, storeKey: "second-channel" } }) ];
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()], {
+
+      streamTerminator: (streamId: number, storeKey: string, reason: string): void => {
+
+        terminated.push([ streamId, storeKey, reason ]);
+      }
+    });
+
+    for(const entry of entries) {
+
+      registerStream(entry);
+    }
+
+    try {
+
+      await world.adapter.acquire("page");
+
+      firstOf(world.doubles).disconnect();
+
+      assert.deepEqual(terminated, entries.map((entry) => [ entry.id, entry.info.storeKey, "browser disconnect" ]),
+        "each registered stream is terminated once, in registry order, under its store key");
+    } finally {
+
+      for(const entry of entries) {
+
+        unregisterStream(entry.id);
+      }
+    }
+  });
+
+  test("a launch whose capture probe rejects tears down the Chrome it started and rejects with the probe's error", async () => {
+
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()]);
+    const double = firstOf(world.doubles);
+    const probe = Promise.withResolvers<undefined>();
+    const probeFailure = new Error("The capture probe found no working capture.");
+
+    world.probeHold = probe.promise;
+
+    const acquiring = world.adapter.acquire("page");
+
+    // The launch stands at its capture probe, with its Chrome started and short of publication, when the probe fails.
+    await until(() => double.timeline.includes("captureProbe"), "the launch to reach its capture probe");
+
+    probe.reject(probeFailure);
+
+    await assert.rejects(acquiring, (error: unknown): boolean => error === probeFailure, "the acquire rejects with the probe's own error");
+    assert.ok(double.timeline.includes("terminateChrome"), "the failed launch tore down the Chrome it started");
+    assert.equal(world.adapter.current(), null, "published nothing");
+    assert.equal(world.adapter.chromeVersion(), null, "and recorded no version");
+    assert.equal(world.launched, 1, "after its one launch");
   });
 });
 
