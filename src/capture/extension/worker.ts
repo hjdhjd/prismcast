@@ -10,7 +10,8 @@
  * its id, and the relay of each start, each stop and each capability question to the document. Every chrome.tabs call the host makes runs here too, through
  * the same evaluate, so the host needs no extension page to speak through.
  */
-import type { CaptureWorker, DocumentReply, DocumentRequest, HardwareSupportQuery, HostAddress, RecordingSettings, SupportReply } from "../protocol.ts";
+import type { CaptureWorker, DocumentReply, DocumentRequest, HardwareSupportQuery, HostAddress, RecordingSettings, ResolvedEncoder, StartReply,
+  SupportReply } from "../protocol.ts";
 
 // The offscreen document's page, relative to the extension's root.
 const OFFSCREEN_DOCUMENT = "offscreen.html";
@@ -88,7 +89,7 @@ async function mediaStreamId(targetTabId: number): Promise<string> {
  * @returns The document's reply.
  * @throws When the document did not answer.
  */
-async function relay<Reply extends DocumentReply | SupportReply>(request: DocumentRequest): Promise<Reply> {
+async function relay<Reply extends DocumentReply | StartReply | SupportReply>(request: DocumentRequest): Promise<Reply> {
 
   const reply = await chrome.runtime.sendMessage<DocumentRequest, Reply | undefined>(request);
 
@@ -101,10 +102,27 @@ async function relay<Reply extends DocumentReply | SupportReply>(request: Docume
 }
 
 /**
- * Relays a start or a stop and turns the document's reply into an outcome: a reply carrying an error rejects with that error's text unchanged.
- * @param request - The request to relay.
+ * Relays a start and turns the document's reply into its outcome: the encoder the document resolved, or a rejection carrying the reply's error text unchanged.
+ * @param request - The start to relay.
+ * @returns The encoder the document resolved for the recording's video.
  */
-async function relayRecording(request: DocumentRequest): Promise<void> {
+async function relayStart(request: Extract<DocumentRequest, { type: "start" }>): Promise<ResolvedEncoder> {
+
+  const reply = await relay<StartReply>(request);
+
+  if(!reply.ok) {
+
+    throw new Error(reply.error);
+  }
+
+  return reply.encoder;
+}
+
+/**
+ * Relays a stop and turns the document's reply into its outcome: a reply carrying an error rejects with that error's text unchanged.
+ * @param request - The stop to relay.
+ */
+async function relayStop(request: Extract<DocumentRequest, { type: "stop" }>): Promise<void> {
 
   const reply = await relay<DocumentReply>(request);
 
@@ -132,15 +150,16 @@ async function hardwareSupport(query: HardwareSupportQuery): Promise<SupportRepl
 /**
  * Starts a recording: the stream id for the tab, then the document's capture of it.
  * @param settings - The recording's settings.
+ * @returns The encoder the document resolved for the recording's video.
  */
-async function startCapture(settings: RecordingSettings): Promise<void> {
+async function startCapture(settings: RecordingSettings): Promise<ResolvedEncoder> {
 
   if(!(await documentOpen())) {
 
     throw new Error(DOCUMENT_ABSENT_MESSAGE);
   }
 
-  await relayRecording({ settings, streamId: await mediaStreamId(settings.tabId), target: "offscreen", type: "start" });
+  return relayStart({ settings, streamId: await mediaStreamId(settings.tabId), target: "offscreen", type: "start" });
 }
 
 /**
@@ -154,7 +173,7 @@ async function stopCapture(index: number): Promise<void> {
     return;
   }
 
-  await relayRecording({ index, target: "offscreen", type: "stop" });
+  await relayStop({ index, target: "offscreen", type: "stop" });
 }
 
 const worker: CaptureWorker = { connectHost, hardwareSupport, startCapture, stopCapture };

@@ -6,7 +6,8 @@ import { CAPTURE_SURFACE_REASON_LABELS, resolveChannelCaptureSurface } from "../
 import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
 import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
 import type { HLSState, SetupFailureStatus, StreamRegistryEntry } from "./registry.ts";
-import { LOG, formatError, formatResolution, formatResolutionLabel, getAbortSignal, runWithStreamContext, startTimer } from "../utils/index.ts";
+import { LOG, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortSignal, runWithStreamContext,
+  startTimer } from "../utils/index.ts";
 import type { Nullable, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
@@ -14,7 +15,7 @@ import { StreamSetupError, createPageWithCapture, generateStreamId, reestablishC
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
   makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
-import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec, isCaptureHardwareAccelerated } from "./codec.ts";
+import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec } from "./codec.ts";
 import { choosePrerollVariant, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, getPrerollSegmentCount, hasAnyPrerollVariant,
   prerollKeyFor } from "./preroll.ts";
 import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
@@ -34,6 +35,7 @@ import type { ManifestInterceptionResult } from "../browser/manifestInterceptor.
 import type { Page } from "puppeteer-core";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { SegmenterContinuity } from "./fmp4Segmenter.ts";
+import type { VideoBitrateMode } from "../capture/index.ts";
 import { attemptNativeStreaming } from "../native/index.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { createHash } from "node:crypto";
@@ -741,8 +743,9 @@ function sendSegment(data: Buffer, segmentName: string, res: Response): void {
 // Stream Lifecycle.
 
 /**
- * Formats the native HLS quality string for the "Streaming..." log line. Combines codec, bandwidth (as Mbps), and resolution (as standard label like "1080p")
- * into a compact suffix. Returns an empty string when no values are available, or a comma-prefixed string like ", H264 12.1Mbps 1080p" for inclusion in the log.
+ * Formats the native HLS quality string for the "Streaming..." log line. Combines codec, bandwidth (in the form formatMegabits gives a rate), and resolution (as
+ * standard label like "1080p") into a compact suffix. Returns an empty string when no values are available, or a comma-prefixed string like
+ * ", H264 12.1 Mbps 1080p" for inclusion in the log.
  *
  * Exported for unit-test coverage of the suffix, which startNativeProxy() composes for a native stream only behind a real browser.
  * @param bandwidth - Declared bandwidth in bits per second from the manifest. Zero when absent.
@@ -761,7 +764,7 @@ export function formatNativeQuality(bandwidth: number, codec: Nullable<string>, 
 
   if(bandwidth > 0) {
 
-    parts.push((bandwidth / 1000000).toFixed(1) + "Mbps");
+    parts.push(formatMegabits(bandwidth));
   }
 
   if(resolution) {
@@ -779,24 +782,28 @@ export function formatNativeQuality(bandwidth: number, codec: Nullable<string>, 
 
 /**
  * Formats the capture pipeline label for the "Streaming..." log line. The codec reads by its name, behind the hardware-acceleration glyph when the GPU encodes it
- * in hardware, composed by the codec module as the status page composes it. The label names the surface the stream encodes at by the label the native quality
- * suffix and the status page give a resolution, its raw dimensions where no standard label fits, and puts the reason it has that size in the words the status
- * page uses, so the log and the page read alike.
+ * in hardware, composed by the codec module as the status page composes it. Beside it the bracket names the stream's video bitrate and the bitrate mode the
+ * capture's encoder resolved, CBR for constant and VBR for variable, composed by formatCaptureRate as the status page's stream detail composes them. The label
+ * names the surface the stream encodes at by the label the native quality suffix and the status page give a resolution, its raw dimensions where no standard
+ * label fits, and puts the reason it has that size in the words the status page uses, so the log and the page read alike.
  *
  * Exported for unit-test coverage of the label, which completeStreamSetup() composes for a capture stream only behind a real browser.
  * @param options - The stream's capture decisions.
+ * @param options.bitrate - The stream's video bitrate in bits a second.
+ * @param options.bitrateMode - The bitrate mode the capture's encoder resolved.
  * @param options.codec - The capture codec the stream encodes in.
  * @param options.hardwareAccelerated - Whether the GPU encodes that codec in hardware.
  * @param options.surface - The capture surface the stream encodes at, with the reason it has that size.
- * @returns The label, such as "Capture [HEVC] at 1080p (matched to the channel)".
+ * @returns The label, such as "Capture [HEVC, 12 Mbps CBR] at 1080p (matched to the channel)".
  */
-export function formatCapturePipelineLabel({ codec, hardwareAccelerated, surface }: { codec: CaptureCodec; hardwareAccelerated: boolean;
-  surface: CaptureSurface; }): string {
+export function formatCapturePipelineLabel({ bitrate, bitrateMode, codec, hardwareAccelerated, surface }: { bitrate: number; bitrateMode: VideoBitrateMode;
+  codec: CaptureCodec; hardwareAccelerated: boolean; surface: CaptureSurface; }): string {
 
   const codecLabel = formatCaptureCodecLabel(captureCodecName(codec), hardwareAccelerated);
+  const rateLabel = formatCaptureRate(bitrate, bitrateMode);
   const sizeLabel = formatResolutionLabel(formatResolution(surface.width, surface.height));
 
-  return "Capture [" + codecLabel + "] at " + sizeLabel + " (" + CAPTURE_SURFACE_REASON_LABELS[surface.reason] + ")";
+  return "Capture [" + codecLabel + ", " + rateLabel + "] at " + sizeLabel + " (" + CAPTURE_SURFACE_REASON_LABELS[surface.reason] + ")";
 }
 
 /* The collaborators the tab replacement reaches the establishment boundary through, injected as a default parameter in the same shape createPageWithCapture and
@@ -830,9 +837,6 @@ interface SpliceReplacementCaptureOptions {
   // The codec label read off the pre-swap capture identity. A replacement changes the page, never the codec decision, so this carries across unchanged.
   readonly oldCaptureCodec: Nullable<string>;
 
-  // The hardware-acceleration fact read off the pre-swap capture identity, carried across for the same reason.
-  readonly oldHardwareAccelerated: boolean;
-
   // The page the stream has been running on, or null for a pending entry that never produced one.
   readonly oldPage: Nullable<Page>;
 }
@@ -848,11 +852,11 @@ interface SpliceReplacementCaptureOptions {
  * The continuity read lives here, at the swap, and not at the top of the replacement. The old segmenter keeps producing throughout the minute or more the
  * replacement page spends navigating and tuning, so its segment index, track timestamps, session statistics, and segment history all advance across that window -
  * a read taken before the tune would seed the new segmenter with a stale sequence and rewind the playlist.
- * @param options - The entry, the fresh pipeline, the outgoing page, and the encoder facts carried forward.
+ * @param options - The entry, the fresh pipeline, the outgoing page, and the codec label carried forward.
  */
 function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): void {
 
-  const { captureResult, deps, entry, oldCaptureCodec, oldHardwareAccelerated, oldPage } = options;
+  const { captureResult, deps, entry, oldCaptureCodec, oldPage } = options;
 
   // Read the outgoing segmenter's continuity at the last possible instant, then tear its pipeline down. The CaptureSession destroys the capture stream first -
   // which MUST happen before the old page closes, so chrome.tabCapture releases and a later acquisition does not fail with "Cannot capture a tab with an active
@@ -896,10 +900,12 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
   });
 
   // Wire the new segmenter into the new capture session (attachSegmenter pipes the session's capture output into it), then re-point the entry at the new
-  // pipeline and page. The identity is a pure literal because this is a within-mode replacement of the whole value, not a refresh of part of one.
+  // pipeline and page. The identity is a pure literal because this is a within-mode replacement of the whole value, not a refresh of part of one, and its
+  // acceleration mark is the new capture's own resolved encoder.
   captureResult.captureSession.attachSegmenter(newSegmenter);
 
-  entry.identity = { captureCodec: oldCaptureCodec, captureSession: captureResult.captureSession, hardwareAccelerated: oldHardwareAccelerated, mode: "capture" };
+  entry.identity = { captureCodec: oldCaptureCodec, captureSession: captureResult.captureSession,
+    hardwareAccelerated: captureResult.captureSession.encoder.hardware, mode: "capture" };
   entry.page = captureResult.page;
 }
 
@@ -955,12 +961,11 @@ export function createTabReplacementHandler(
       return null;
     }
 
-    /* The encoder facts the replacement carries forward, read now off the identity that is still serving the stream. The identity's codec and acceleration are
-     * the carried label of the entry's codec decision, and the replacement captures in that same codec at the same surface, so the label stays true across the
-     * swap: the fresh capture result carries no codec or acceleration of its own.
+    /* The codec label the replacement carries forward, read now off the identity that is still serving the stream. The label names the entry's codec decision,
+     * and the replacement captures in that same codec at the same surface, so the label stays true across the swap: the fresh capture result carries no codec of
+     * its own. The acceleration is not carried, because the fresh capture resolves an encoder of its own, which the swap reads.
      */
     const oldCaptureCodec = isCaptureIdentity(stream) ? stream.identity.captureCodec : null;
-    const oldHardwareAccelerated = isCaptureIdentity(stream) && stream.identity.hardwareAccelerated;
 
     // Create the replacement page and acquire its capture, with the existing pipeline still producing throughout.
     let captureResult;
@@ -1029,7 +1034,7 @@ export function createTabReplacementHandler(
       return null;
     }
 
-    spliceReplacementCapture({ captureResult, deps, entry, oldCaptureCodec, oldHardwareAccelerated, oldPage: entry.page });
+    spliceReplacementCapture({ captureResult, deps, entry, oldCaptureCodec, oldPage: entry.page });
 
     LOG.info("Tab replacement complete. New capture started with segment continuity.");
 
@@ -1963,9 +1968,16 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
         }
       }
 
-      const captureHwAccel = isCaptureHardwareAccelerated(codec);
-      const pipelineLabel = (streamingMode === "native") ? ("native HLS" + nativeQuality) :
-        formatCapturePipelineLabel({ codec, hardwareAccelerated: captureHwAccel, surface });
+      /* The hardware mark, and the Streaming line's glyph and bitrate mode, read the encoder of the capture session the entry holds at this point rather than the
+       * session setupStream handed back. The health monitor runs from setupStream onward, so a tab replacement can commit while the native attempt above is
+       * awaited, and its fresh session's encoder is then the one the stream encodes with. An entry holding no capture session has no resolved encoder, so the
+       * label names the mode the stream asked for there.
+       */
+      const currentEntry = getStream(numericStreamId);
+      const resolvedEncoder = ((currentEntry !== undefined) && isCaptureIdentity(currentEntry)) ? (currentEntry.identity.captureSession?.encoder ?? null) : null;
+      const captureHwAccel = (streamingMode === "capture") && (resolvedEncoder?.hardware ?? false);
+      const pipelineLabel = (streamingMode === "native") ? ("native HLS" + nativeQuality) : formatCapturePipelineLabel({ bitrate: settings.videoBitsPerSecond,
+        bitrateMode: resolvedEncoder?.bitrateMode ?? settings.videoBitrateMode, codec, hardwareAccelerated: captureHwAccel, surface });
       const displayName = channel?.name ?? url;
 
       const tuneTime = ((now - options.entry.startTime) / 1000).toFixed(1);
@@ -1985,23 +1997,25 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
         markChannelSuccess(channelName, channelAuthDomain, markAuth);
       }
 
-      // Record the codec and hardware acceleration this stream settled on, then emit the stream added event for the dashboard. The registry write is capture-only:
-      // a native upgrade already wrote its manifest-derived codec into the native identity, and hardware acceleration is a capture fact the status projection
-      // answers false for on a native stream. The two DTO values below are computed for both modes because the wire shape stays flat.
+      // Record the codec this stream settled on and the hardware mark read above off the capture session the entry holds, with no await between that read and
+      // this write, then emit the stream added event for the dashboard. The registry write is capture-only: a native upgrade already wrote its manifest-derived
+      // codec into the native identity, and hardware acceleration is a capture fact, so the mark already reads false on a native stream. The DTO carries the codec
+      // and the mark whatever the mode, because the wire shape stays flat, and beside them a capture's video bitrate, the stream's own setting, and the mode its
+      // encoder resolved, read off the same session, each null on a native stream, which encodes nothing locally.
       const streamCodec = (streamingMode === "native") ? nativeCodec : captureCodecName(codec);
-      const hwAccelerated = (streamingMode !== "native") && captureHwAccel;
-      const currentEntry = getStream(numericStreamId);
 
       if(currentEntry && isCaptureIdentity(currentEntry)) {
 
-        currentEntry.identity = { ...currentEntry.identity, captureCodec: streamCodec, hardwareAccelerated: hwAccelerated };
+        currentEntry.identity = { ...currentEntry.identity, captureCodec: streamCodec, hardwareAccelerated: captureHwAccel };
       }
 
       emitStreamAdded(createInitialStreamStatus({
 
+        captureBitrate: (streamingMode === "capture") ? settings.videoBitsPerSecond : null,
+        captureBitrateMode: (streamingMode === "capture") ? (resolvedEncoder?.bitrateMode ?? null) : null,
         captureCodec: streamCodec,
         channelName: channel?.name ?? null,
-        hardwareAccelerated: hwAccelerated,
+        hardwareAccelerated: captureHwAccel,
         logoUrl: getChannelLogo(channelName) ?? "",
         numericStreamId,
         serviceName: setup.serviceName,

@@ -253,6 +253,12 @@ export interface HdhrConfig {
 export const HTTP_LOG_LEVELS = [ "none", "errors", "filtered", "all" ] as const;
 
 /**
+ * The video bitrate modes, in the order the settings form lists them. This array is the single definition from which the videoBitrateMode type and the setting's
+ * valid values derive.
+ */
+export const VIDEO_BITRATE_MODES = [ "variable", "constant" ] as const;
+
+/**
  * Logging configuration controlling file-based logging behavior.
  */
 export interface LoggingConfig {
@@ -320,6 +326,10 @@ export interface StreamingConfig {
   // The maximum resolution for captures. A capture matches what its channel delivers, up to this preset; a channel with no recorded size yet captures at the
   // preset, as does every channel when captureAtPreset is on. Bitrate and frame rate can be customized separately.
   qualityPreset: string;
+
+  // The rate control the capture's video encoder runs under. "variable" lets the encoder's rate follow the picture around the configured bitrate; "constant" asks
+  // the encoder to hold the configured bitrate, and a capture whose encoder refuses that falls back to variable. Copied into each stream's settings.
+  videoBitrateMode: typeof VIDEO_BITRATE_MODES[number];
 
   // Video bitrate in bits per second for browser capture, the rate the capture extension's video encoder runs at. HLS output serves the encoded stream as it is,
   // without re-encoding, preserving this quality. 8Mbps is suitable for 720p content; 15-20Mbps is recommended for 1080p. The actual bitrate may vary based on

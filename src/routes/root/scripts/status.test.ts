@@ -4,6 +4,7 @@
  * containing the SSE handlers for stream and system status, the streams table renderer, and the popover/tooltip support code. We test the generated string for
  * structural properties - presence of expected SSE event handlers, render functions, and helpers - without executing the script in any DOM runtime.
  */
+import { BITRATE_MODE_LABELS, BITS_PER_MEGABIT } from "../../../utils/index.ts";
 import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../../streaming/codec.ts";
 import { describe, test } from "node:test";
 import { HANDLER_FUNCTIONS } from "./status.handlers.ts";
@@ -12,6 +13,16 @@ import { clientEscapeHtml } from "./clientEscape.ts";
 import { generateBadge } from "../../components.ts";
 import { generateStatusScript } from "./status.ts";
 import vm from "node:vm";
+
+// The line of an emitted script that declares a registered constant, asserted present so a constant the registry stopped emitting fails here by its name.
+function declarationOf(script: string, name: string): string {
+
+  const declaration = script.split("\n").find((line) => line.startsWith("const " + name + " = "));
+
+  assert.ok(declaration, "the emitted script declares " + name);
+
+  return declaration;
+}
 
 describe("generateStatusScript", () => {
 
@@ -206,30 +217,66 @@ describe("generateStatusScript", () => {
      * here as it would at the browser's first render, while a Node row calling the imported composer would pass.
      */
     const script = generateStatusScript();
-    const declarationOf = (name: string): string => {
-
-      const declaration = script.split("\n").find((line) => line.startsWith("const " + name + " = "));
-
-      assert.ok(declaration, "the emitted script declares " + name);
-
-      return declaration;
-    };
     const composer = HANDLER_FUNCTIONS.find((candidate) => candidate.name === "formatCaptureCodecLabel");
 
     assert.ok(composer, "the registry ships formatCaptureCodecLabel");
     assert.match(script, /function formatCaptureCodecLabel\(/, "the emitted script declares the codec label composer");
-    assert.equal(declarationOf("HARDWARE_ACCELERATION_GLYPH"), "const HARDWARE_ACCELERATION_GLYPH = " + JSON.stringify(HARDWARE_ACCELERATION_GLYPH) + ";",
+    assert.equal(declarationOf(script, "HARDWARE_ACCELERATION_GLYPH"), "const HARDWARE_ACCELERATION_GLYPH = " + JSON.stringify(HARDWARE_ACCELERATION_GLYPH) + ";",
       "the emitted glyph is the server's");
-    assert.equal(declarationOf("HARDWARE_ACCELERATION_TITLE"), "const HARDWARE_ACCELERATION_TITLE = " + JSON.stringify(HARDWARE_ACCELERATION_TITLE) + ";",
+    assert.equal(declarationOf(script, "HARDWARE_ACCELERATION_TITLE"), "const HARDWARE_ACCELERATION_TITLE = " + JSON.stringify(HARDWARE_ACCELERATION_TITLE) + ";",
       "the emitted title is the server's");
 
-    const run = (call: string): unknown => vm.runInNewContext([ declarationOf("HARDWARE_ACCELERATION_GLYPH"), declarationOf("HARDWARE_ACCELERATION_TITLE"),
-      composer.toString(), call ].join("\n"));
+    const run = (call: string): unknown => vm.runInNewContext([ declarationOf(script, "HARDWARE_ACCELERATION_GLYPH"),
+      declarationOf(script, "HARDWARE_ACCELERATION_TITLE"), composer.toString(), call ].join("\n"));
 
     assert.equal(run("formatCaptureCodecLabel('HEVC', true)"), formatCaptureCodecLabel("HEVC", true),
       "the shipped composer marks an accelerated codec as the server's does");
     assert.equal(run("formatCaptureCodecLabel('H264', false)"), formatCaptureCodecLabel("H264", false),
       "and names a codec encoded in software as the server's does");
+  });
+
+  test("ships the megabit formatter and declares the constant its body reads, so the stream detail's rate reads in the browser as the log's does", () => {
+
+    /* The stream detail's native suffix formats its rate through the server's own formatter, which ships by its source and reads BITS_PER_MEGABIT by its exported
+     * name. The source run here is the text the emitted script carries, in a bare context holding only the declaration the emitted script makes for it, so a
+     * constant the registry stopped emitting or a body reaching for a binding the browser lacks throws here as it would at the browser's first render.
+     */
+    const script = generateStatusScript();
+    const formatter = HANDLER_FUNCTIONS.find((candidate) => candidate.name === "formatMegabits");
+
+    assert.ok(formatter, "the registry ships formatMegabits");
+    assert.ok(script.includes(formatter.toString()), "the emitted script carries the formatter's source");
+    assert.equal(declarationOf(script, "BITS_PER_MEGABIT"), "const BITS_PER_MEGABIT = " + JSON.stringify(BITS_PER_MEGABIT) + ";",
+      "the emitted unit is the server's");
+
+    const run = (call: string): unknown => vm.runInNewContext([ declarationOf(script, "BITS_PER_MEGABIT"), formatter.toString(), call ].join("\n"));
+
+    assert.equal(run("formatMegabits(5000000)"), "5 Mbps", "the shipped formatter reads a whole rate without a decimal");
+    assert.equal(run("formatMegabits(12500000)"), "12.5 Mbps", "and any other rate with one");
+  });
+
+  test("ships the capture rate formatter and declares the labels its body reads, so the stream detail names a capture's rate in the browser as the log does", () => {
+
+    /* The stream detail's capture codec names the capture's rate through the server's own formatter, which ships by its source, calls the shipped megabit
+     * formatter and reads BITRATE_MODE_LABELS by its exported name. The sources run here are the texts the emitted script carries, in a bare context holding only
+     * the declarations the emitted script makes for them, so a label map the registry stopped emitting or a body reaching for a binding the browser lacks throws
+     * here as it would at the browser's first render.
+     */
+    const script = generateStatusScript();
+    const formatter = HANDLER_FUNCTIONS.find((candidate) => candidate.name === "formatCaptureRate");
+    const megabits = HANDLER_FUNCTIONS.find((candidate) => candidate.name === "formatMegabits");
+
+    assert.ok(formatter, "the registry ships formatCaptureRate");
+    assert.ok(megabits, "beside the megabit formatter its body calls");
+    assert.ok(script.includes(formatter.toString()), "the emitted script carries the formatter's source");
+    assert.equal(declarationOf(script, "BITRATE_MODE_LABELS"), "const BITRATE_MODE_LABELS = " + JSON.stringify(BITRATE_MODE_LABELS) + ";",
+      "the emitted labels are the server's");
+
+    const run = (call: string): unknown => vm.runInNewContext([ declarationOf(script, "BITRATE_MODE_LABELS"), declarationOf(script, "BITS_PER_MEGABIT"),
+      megabits.toString(), formatter.toString(), call ].join("\n"));
+
+    assert.equal(run("formatCaptureRate(12000000, 'constant')"), "12 Mbps CBR", "the shipped formatter names a constant rate as the log does");
+    assert.equal(run("formatCaptureRate(12500000, 'variable')"), "12.5 Mbps VBR", "and a variable one");
   });
 
   test("returns identical output across calls (pure derivation)", () => {

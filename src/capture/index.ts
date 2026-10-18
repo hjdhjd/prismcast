@@ -13,6 +13,6 @@ export type { CaptureBrowser, CaptureExtension, LaunchPort } from "./launch/laun
 export type { CaptureControl, CaptureServer } from "./launch/server.ts";
 export type { CaptureStream, StartTabCaptureOptions } from "./recording.ts";
 export type { CaptureHost, CaptureWorker, DocumentReply, DocumentRequest, HardwareSupport, HardwareSupportQuery, Hello, HostAddress, RecordingSettings,
-  SampleFrameLayout, SupportReply, VideoConstraints } from "./protocol.ts";
+  ResolvedEncoder, SampleFrameLayout, StartReply, SupportReply, VideoBitrateMode, VideoConstraints } from "./protocol.ts";
 export { readHardwareSupport } from "./launch/support.ts";
 export { startTabCapture } from "./recording.ts";

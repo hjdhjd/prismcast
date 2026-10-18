@@ -14,7 +14,7 @@
  * which unwinds it like any other failed start, and one after the start is reported by the owner's own listener while this one keeps the event from ever going
  * unhandled.
  */
-import type { CaptureWorker, RecordingSettings } from "./protocol.ts";
+import type { CaptureWorker, RecordingSettings, ResolvedEncoder } from "./protocol.ts";
 import type { RawData, WebSocket } from "ws";
 import type { Browser } from "puppeteer-core";
 import type { CaptureExtension } from "./launch/launcher.ts";
@@ -34,10 +34,14 @@ declare const stopCapture: CaptureWorker["stopCapture"];
 export const CAPTURE_STREAM_HIGH_WATER_MARK = 8 * 1024 * 1024;
 
 /**
- * A live recording: the readable stream of its fragmented MP4, plus the members that let an owner end it, know when the ending is complete, and read the startup
- * skew the document measured.
+ * A live recording: the readable stream of its fragmented MP4, plus the members that let an owner end it, know when the ending is complete, and read the encoder
+ * the document resolved and the startup skew it measured.
  */
 export interface CaptureStream extends Readable {
+
+  // The encoder the offscreen document resolved for the recording's video: the bitrate mode it configured and whether it preferred a hardware encoder. Settled
+  // before the stream is returned, because the start waits on the document's answer.
+  readonly encoder: ResolvedEncoder;
 
   // Settles with the startup skew the offscreen document measured on its own clock, the audio track's first data less the video track's first frame in
   // milliseconds. A recording that ends before the document sent it leaves the promise unsettled.
@@ -119,12 +123,14 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
     arrived.resolve(connected);
   });
 
+  let encoder: ResolvedEncoder;
+
   try {
 
     const started = Promise.race([ Promise.all([ extension.evaluate(signal, (recording: RecordingSettings) => startCapture(recording), { ...settings, index }),
       arrived.promise ]), refused.promise ]);
 
-    await waitWithSignal(started, signal);
+    [encoder] = await waitWithSignal(started, signal);
   } catch(error) {
 
     /* A start that failed leaves nothing behind. The route comes off the server, so a socket still on its way is refused there; a socket that already arrived is
@@ -176,5 +182,5 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
     return stopped.promise;
   };
 
-  return Object.assign(muxer, { stop, stopped: stopped.promise });
+  return Object.assign(muxer, { encoder, stop, stopped: stopped.promise });
 }

@@ -16,6 +16,7 @@ import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { RefreshedFeedMetadata } from "../native/index.ts";
 import type { ResumePosition } from "./hlsResume.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
+import type { VideoBitrateMode } from "../capture/index.ts";
 
 /* The stream registry is the single source of truth for all active streaming sessions. Each stream is tracked in a single StreamRegistryEntry containing browser
  * state, HLS segment storage, and the segmenter reference. This consolidation prevents data desync issues that could occur with separate Maps for each concern. The
@@ -209,7 +210,9 @@ export interface CaptureStreamIdentity {
    */
   readonly captureSession: Nullable<CaptureSession>;
 
-  // Whether this stream is using hardware-accelerated video encoding on the local GPU. True when the GPU encodes the stream's codec in hardware.
+  // Whether this stream is using hardware-accelerated video encoding on the local GPU: true when the capture's resolved encoder preferred a hardware encoder,
+  // read from the capture session at each write of the encoder facts - the setup's completion, a tab replacement and the native-to-capture fallback. The pending
+  // identity carries false until the first of them.
   readonly hardwareAccelerated: boolean;
 
   // The member that marks this identity as capture mode.
@@ -446,6 +449,18 @@ export function isCaptureIdentity(entry: StreamRegistryEntry): entry is StreamRe
 export function isHardwareAccelerated(entry: StreamRegistryEntry): boolean {
 
   return (entry.identity.mode === "capture") && entry.identity.hardwareAccelerated;
+}
+
+/**
+ * Returns the bitrate mode a stream's capture encoder resolved, read off the capture session the identity holds. A native stream answers null because it encodes
+ * nothing locally, and so does a capture stream whose pipeline is still pending, because no encoder has been resolved for it yet. The status projections read it
+ * here rather than each narrowing the identity themselves.
+ * @param entry - The stream registry entry to query.
+ * @returns The resolved bitrate mode, or null when the stream has no resolved capture encoder.
+ */
+export function getCaptureBitrateMode(entry: StreamRegistryEntry): Nullable<VideoBitrateMode> {
+
+  return (entry.identity.mode === "capture") ? (entry.identity.captureSession?.encoder.bitrateMode ?? null) : null;
 }
 
 /**

@@ -7,12 +7,12 @@ import { CONFIG_METADATA, DEFAULTS, collectStoredCaptureCorrections, correctCapt
   getSettingByPath, mergeConfiguration, mutateConfigThen, readConfig, setNestedValue } from "./userConfig.ts";
 import type { CaptureCorrection, DeviceIdCorrection, ProcessFieldPath, UserConfig } from "./userConfig.ts";
 import type { Config, Nullable } from "../types/index.ts";
+import { HTTP_LOG_LEVELS, VIDEO_BITRATE_MODES } from "../types/index.ts";
 import { LOG, assertNever, canonicalizeDebugPattern, displayLine, formatError, getCurrentPattern, getPackageVersion, initDebugFilter, isAnyDebugEnabled,
   isPlainObject } from "../utils/index.ts";
 import { applyConfigChanges, computeConfigDiff, partitionConfigChanges, registerConfigChangeHandler } from "./reactivity.ts";
 import { getChromeDataDir, getConfigFilePath } from "./paths.ts";
 import { getPresetViewport, getValidPresetIds } from "./presets.ts";
-import { HTTP_LOG_LEVELS } from "../types/index.ts";
 import path from "node:path";
 
 /* The CONFIG object centralizes all tunable parameters for the application. Configuration uses a layered approach with the following priority (highest to lowest):
@@ -509,11 +509,13 @@ async function reconcileConfiguration(candidate: Config): Promise<ApplyResult> {
  * - frameRate: a frame rate outside the range its metadata declares is clamped to the nearer bound.
  * - httpLogLevel: an HTTP log level the request logger does not know becomes the level that logs every request.
  * - qualityPreset: a quality preset the server does not know becomes the default preset.
+ * - videoBitrateMode: a video bitrate mode the server does not know becomes the default mode.
  */
 type ConfigurationCorrection = CaptureCorrection | DeviceIdCorrection |
   { readonly applied: number; readonly configured: number; readonly kind: "frameRate"; readonly max: number; readonly min: number } |
   { readonly configured: string; readonly kind: "httpLogLevel"; readonly using: "all" } |
-  { readonly configured: string; readonly kind: "qualityPreset"; readonly using: string };
+  { readonly configured: string; readonly kind: "qualityPreset"; readonly using: string } |
+  { readonly configured: string; readonly kind: "videoBitrateMode"; readonly using: string };
 
 /**
  * What buildCandidate() answers: the merged, normalized configuration and the corrections its normalization made, in the order it made them.
@@ -539,13 +541,14 @@ function buildCandidate(userConfig: UserConfig): BuiltCandidate {
 }
 
 /**
- * Normalizes a configuration in place WITHOUT any global side effects: clamps an out-of-vocabulary quality preset to the default, clamps an out-of-range frame
- * rate to the nearer bound its metadata declares, corrects a codec list to one the server can capture with, corrects an unrecognized HTTP log level to the
- * level that logs every request, and rewrites the persisted debug-filter string to its canonical form. It logs nothing and answers each correction it made, in
- * order, because a configuration's corrections are announced by the boot and by a save whose write has landed, never while a candidate a save may still refuse
- * is built. Pure with respect to process state - it touches only the passed config - so it is safe to run on a candidate a save may still refuse. Every
- * configuration is built through buildCandidate, so the boot and the save cannot drift. The live runtime debug filter is applied separately, by the boot and by
- * the registered debug-filter handler a landed save dispatches, so a refused save never changes the running filter.
+ * Normalizes a configuration in place WITHOUT any global side effects: clamps an out-of-vocabulary quality preset to the default, corrects an unrecognized
+ * video bitrate mode to the default, clamps an out-of-range frame rate to the nearer bound its metadata declares, corrects a codec list to one the server can
+ * capture with, corrects an unrecognized HTTP log level to the level that logs every request, and rewrites the persisted debug-filter string to its canonical
+ * form. It logs nothing and answers each correction it made, in order, because a configuration's corrections are announced by the boot and by a save whose write
+ * has landed, never while a candidate a save may still refuse is built. Pure with respect to process state - it touches only the passed config - so it is safe to
+ * run on a candidate a save may still refuse. Every configuration is built through buildCandidate, so the boot and the save cannot drift. The live runtime debug
+ * filter is applied separately, by the boot and by the registered debug-filter handler a landed save dispatches, so a refused save never changes the running
+ * filter.
  * @param config - The freshly merged configuration to normalize in place.
  * @returns The corrections made, in the order they were made; empty when the configuration needed none.
  */
@@ -578,6 +581,15 @@ function normalizeConfig(config: Config): readonly ConfigurationCorrection[] {
     corrections.push({ configured: config.streaming.qualityPreset, kind: "qualityPreset", using: DEFAULTS.streaming.qualityPreset });
 
     config.streaming.qualityPreset = DEFAULTS.streaming.qualityPreset;
+  }
+
+  // Hold the video bitrate mode to the modes the capture encoder offers. The environment's value reaches the configuration unchecked against the setting's valid
+  // values, as a hand-edited file's does, so a mode outside them is corrected here to the default rather than handed to the encoder.
+  if(!VIDEO_BITRATE_MODES.includes(config.streaming.videoBitrateMode)) {
+
+    corrections.push({ configured: config.streaming.videoBitrateMode, kind: "videoBitrateMode", using: DEFAULTS.streaming.videoBitrateMode });
+
+    config.streaming.videoBitrateMode = DEFAULTS.streaming.videoBitrateMode;
   }
 
   // Hold the frame rate inside the range its metadata declares, the same bounds the settings form validates a save against. The capture constraint holds the
@@ -666,6 +678,14 @@ function logConfigurationCorrection(correction: ConfigurationCorrection): void {
 
       LOG.warn("The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.",
         correction.ignored.join(", "), correction.using.join(", "));
+
+      break;
+    }
+
+    case "videoBitrateMode": {
+
+      LOG.warn("The configured video bitrate mode '%s' is not one the server recognizes, so the default mode '%s' is in use.", correction.configured,
+        correction.using);
 
       break;
     }

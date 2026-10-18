@@ -2,7 +2,7 @@
  *
  * userConfig.ts: User configuration file management for PrismCast.
  */
-import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, RECOGNIZED_CODECS } from "../types/index.ts";
+import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, RECOGNIZED_CODECS, VIDEO_BITRATE_MODES } from "../types/index.ts";
 import type { Config, Nullable, ProcessFieldReactivity, ReactivityClass } from "../types/index.ts";
 import { DEFAULT_PRESET, getValidPresetIds } from "./presets.ts";
 import { LOG, assertNever, generateDeviceId, isPlainObject, sanitizeString, validateDeviceId } from "../utils/index.ts";
@@ -711,6 +711,17 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
+      description: "Whether the capture's video encoder runs at a variable or a constant bitrate. Variable lets the rate follow the picture; constant asks the " +
+        "encoder to hold the configured rate. Where Chrome's encoder cannot hold a constant rate, the capture falls back to variable and the log says so.",
+      envVar: "VIDEO_BITRATE_MODE",
+      label: "Video Bitrate Mode",
+      path: "streaming.videoBitrateMode",
+      reactivity: "next-stream",
+      type: "string",
+      validValues: [...VIDEO_BITRATE_MODES]
+    },
+    {
+
       description: "Timeout for video element to become ready after navigation.",
       displayDivisor: 1000,
       displayUnit: "seconds",
@@ -813,6 +824,7 @@ export interface UserStreamingConfig {
   maxNavigationRetries?: number;
   navigationTimeout?: number;
   qualityPreset?: string;
+  videoBitrateMode?: string;
   videoBitsPerSecond?: number;
   videoTimeout?: number;
 }
@@ -1527,6 +1539,7 @@ export const DEFAULTS: Config = {
     maxNavigationRetries: 4,
     navigationTimeout: 10000,
     qualityPreset: DEFAULT_PRESET.id,
+    videoBitrateMode: "variable",
     videoBitsPerSecond: 12000000,
     videoTimeout: 11000
   }
@@ -1943,8 +1956,8 @@ const SETTINGS_TAB_SECTIONS: { displayName: string; id: string; paths: string[] 
 
     displayName: "Capture",
     id: "capture",
-    paths: [ "streaming.captureCodecs", "streaming.qualityPreset", "streaming.captureAtPreset", "streaming.videoBitsPerSecond", "streaming.audioBitsPerSecond",
-      "streaming.frameRate" ]
+    paths: [ "streaming.captureCodecs", "streaming.qualityPreset", "streaming.captureAtPreset", "streaming.videoBitsPerSecond", "streaming.videoBitrateMode",
+      "streaming.audioBitsPerSecond", "streaming.frameRate" ]
   },
   {
 

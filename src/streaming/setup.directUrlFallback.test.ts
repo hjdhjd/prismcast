@@ -94,7 +94,8 @@ function makeStubPage(): Page {
 const deps: CreatePageWithCaptureDeps = {
 
   acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-    { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.resolve() }),
+    { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
+      stopped: Promise.resolve() }),
 
   // Every failure these rows drive happens past acquisition, where the verdict is started and never waited on, so the stub answers with no verdict. It counts
   // each hand-off, so the fallback row can read how many of its establishments handed a failure on.

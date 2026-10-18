@@ -2,7 +2,7 @@
  *
  * format.ts: Formatting utilities for PrismCast.
  */
-import type { Nullable } from "../types/index.ts";
+import type { Config, Nullable } from "../types/index.ts";
 import { isIP } from "node:net";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -130,6 +130,49 @@ export function formatResolution(width: number, height: number): string {
 export function formatResolutionLabel(resolution: string): string {
 
   return RESOLUTION_LABELS[resolution] ?? resolution;
+}
+
+/**
+ * Bits in a megabit, the unit formatMegabits gives a rate in. The status script declares it under this name ahead of the shipped copy of formatMegabits, whose
+ * body reads it.
+ */
+export const BITS_PER_MEGABIT = 1000000;
+
+/**
+ * Formats a rate in megabits a second for the places that show a stream's rate as text: the "Streaming..." log line's native quality suffix and the native
+ * quality suffix of the stream detail on the status page, and through formatCaptureRate a capture's rate in the log line's capture bracket and in the stream
+ * detail's codec, so the log and the page read a rate alike. The rate is rounded to a tenth of a megabit, with the decimal only when the rounded rate is not whole
+ * and a space before the unit, such as "12 Mbps" or "12.5 Mbps". The status script ships this function to the browser by its source and declares BITS_PER_MEGABIT
+ * under that name, so its body references only its parameter and that constant, because any other binding does not exist where the shipped copy runs.
+ * @param bitsPerSecond - The rate in bits a second.
+ * @returns The rate and its unit.
+ */
+export function formatMegabits(bitsPerSecond: number): string {
+
+  const megabits = Math.round((bitsPerSecond / BITS_PER_MEGABIT) * 10) / 10;
+
+  return (Number.isInteger(megabits) ? String(megabits) : megabits.toFixed(1)) + " Mbps";
+}
+
+/**
+ * The abbreviation a capture's rate names each video bitrate mode by, CBR for constant and VBR for variable, the type requiring one for every mode. The status
+ * script declares it under this name ahead of the shipped copy of formatCaptureRate, whose body reads it.
+ */
+export const BITRATE_MODE_LABELS: Record<Config["streaming"]["videoBitrateMode"], string> = { constant: "CBR", variable: "VBR" };
+
+/**
+ * Formats a capture's video bitrate and the bitrate mode its encoder resolved for the places that show them as text: the "Streaming..." log line's capture
+ * bracket and the capture codec of the stream detail on the status page, so the log and the page read a capture's rate alike. The rate reads as formatMegabits
+ * gives it, followed by a space and the mode's abbreviation, such as "12 Mbps CBR" or "12.5 Mbps VBR". The status script ships this function to the browser by
+ * its source beside the shipped formatMegabits and declares BITRATE_MODE_LABELS under that name, so its body references only its parameters, that function and
+ * that constant, because any other binding does not exist where the shipped copy runs.
+ * @param bitsPerSecond - The capture's video bitrate in bits a second.
+ * @param bitrateMode - The bitrate mode the capture's encoder resolved.
+ * @returns The rate, its unit and the mode's abbreviation.
+ */
+export function formatCaptureRate(bitsPerSecond: number, bitrateMode: Config["streaming"]["videoBitrateMode"]): string {
+
+  return formatMegabits(bitsPerSecond) + " " + BITRATE_MODE_LABELS[bitrateMode];
 }
 
 /**

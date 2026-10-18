@@ -3,8 +3,9 @@
  * video.ts: The offscreen document's video encoding: the tab's video track read through a track processor into a WebCodecs VideoEncoder, every output chunk
  * written to the recording's socket.
  *
- * The encoder runs at the configuration the host asked for - the codec string, the surface, the frame rate and the bitrate - in realtime latency mode, with a
- * hardware encoder preferred and no preference taken when the platform refuses hardware. The keyframe cadence is PrismCast's own, in media time: the first frame
+ * The encoder runs at the configuration the host asked for - the codec string, the surface, the frame rate, the bitrate and the bitrate mode - in realtime
+ * latency mode, resolved along a ladder that puts acceleration before the mode: a hardware encoder preferred at the requested mode and then at variable, and only
+ * then no preference at each, so a hardware encoder is never given up to keep a constant rate. The keyframe cadence is PrismCast's own, in media time: the first frame
  * is requested as a key, and so is every frame whose timestamp is at least the key interval past the last frame requested as one, which a frame still in flight
  * behind a request can never satisfy twice. A request the encoder did not honor - the requested frame's output arriving as a delta chunk, or a later output
  * arriving with none for it because the encoder dropped the frame - is made again on the next frame, so the cadence holds whatever the encoder drops.
@@ -14,6 +15,7 @@
  * the track keeps delivering frames over a still picture, so video samples keep flowing. Every frame is closed once it is handed to the encoder or dropped.
  */
 import type { SampleFrameWriter } from "./frames.ts";
+import type { VideoBitrateMode } from "../../protocol.ts";
 
 /**
  * A video capture as the encoder is asked about it and configured for.
@@ -28,6 +30,28 @@ export interface VideoCapture {
 }
 
 /**
+ * One attempt of the encoder ladder: the acceleration preference and the bitrate mode a capture is asked about and configured with together, so the ask and the
+ * configure read the same step.
+ */
+export interface EncoderStep {
+
+  readonly acceleration: HardwareAcceleration;
+  readonly bitrateMode: VideoBitrateMode;
+}
+
+/**
+ * The configuration a capture is encoded at, and the step of the ladder the platform accepted it at.
+ */
+export interface ResolvedVideoEncoderConfig {
+
+  readonly config: VideoEncoderConfig;
+  readonly step: EncoderStep;
+}
+
+// The accelerations the ladder tries, in order: a hardware encoder preferred, and then no preference, which software encoding satisfies.
+const LADDER_ACCELERATIONS: readonly HardwareAcceleration[] = [ "prefer-hardware", "no-preference" ];
+
+/**
  * One running video encoding.
  */
 export interface VideoEncoding {
@@ -40,17 +64,33 @@ export interface VideoEncoding {
 }
 
 /**
- * Builds the encoder configuration for a capture at one acceleration: the codec family's bitstream block, so the parameter sets travel in the description the
- * host's init carries rather than in the bitstream, and realtime latency, so the encoder never holds frames back to look ahead. An av01. string, which no capture
- * encodes yet, takes no block.
+ * Returns the ladder of encoder attempts for a requested bitrate mode, in the order they are asked: for a hardware encoder preferred and then for no preference,
+ * the requested mode and then variable, the mode every capture can fall back to. A step whose mode repeats the one before it under the same acceleration is
+ * dropped, so a variable request asks each acceleration once. Acceleration comes first, so a hardware encoder that refuses a constant rate still encodes the
+ * capture, at a variable one.
+ * @param bitrateMode - The bitrate mode the recording asked for.
+ * @returns The steps, in order.
+ */
+export function encoderAttempts(bitrateMode: VideoBitrateMode): readonly EncoderStep[] {
+
+  const modes = Array.from(new Set<VideoBitrateMode>([ bitrateMode, "variable" ]));
+
+  return LADDER_ACCELERATIONS.flatMap((acceleration) => modes.map((mode): EncoderStep => ({ acceleration, bitrateMode: mode })));
+}
+
+/**
+ * Builds the encoder configuration for a capture at one step of the ladder: the step's acceleration and bitrate mode, the codec family's bitstream block, so the
+ * parameter sets travel in the description the host's init carries rather than in the bitstream, and realtime latency, so the encoder never holds frames back to
+ * look ahead. An av01. string, which no capture encodes yet, takes no block. The capability ask and the configure each build their configuration here, so the
+ * mode a capture is asked about is the mode it is configured with.
  * @param capture - The capture.
- * @param acceleration - The acceleration preference.
+ * @param step - The acceleration preference and the bitrate mode.
  * @returns The configuration.
  */
-export function videoEncoderConfig(capture: VideoCapture, acceleration: HardwareAcceleration): VideoEncoderConfig {
+export function videoEncoderConfig(capture: VideoCapture, step: EncoderStep): VideoEncoderConfig {
 
-  const config: VideoEncoderConfig = { bitrate: capture.bitrate, codec: capture.codec, framerate: capture.frameRate, hardwareAcceleration: acceleration,
-    height: capture.height, latencyMode: "realtime", width: capture.width };
+  const config: VideoEncoderConfig = { bitrate: capture.bitrate, bitrateMode: step.bitrateMode, codec: capture.codec, framerate: capture.frameRate,
+    hardwareAcceleration: step.acceleration, height: capture.height, latencyMode: "realtime", width: capture.width };
 
   if(capture.codec.startsWith("avc1.")) {
 
@@ -66,31 +106,31 @@ export function videoEncoderConfig(capture: VideoCapture, acceleration: Hardware
 }
 
 /**
- * Asks whether the platform encodes a capture at one acceleration.
+ * Asks whether the platform encodes a capture at one step of the ladder.
  * @param capture - The capture.
- * @param acceleration - The acceleration preference.
+ * @param step - The acceleration preference and the bitrate mode.
  * @returns True when VideoEncoder.isConfigSupported accepts the configuration.
  */
-export async function isVideoCaptureSupported(capture: VideoCapture, acceleration: HardwareAcceleration): Promise<boolean> {
+export async function isVideoCaptureSupported(capture: VideoCapture, step: EncoderStep): Promise<boolean> {
 
-  return (await VideoEncoder.isConfigSupported(videoEncoderConfig(capture, acceleration))).supported === true;
+  return (await VideoEncoder.isConfigSupported(videoEncoderConfig(capture, step))).supported === true;
 }
 
 /**
- * Resolves the configuration a capture is encoded at: a hardware encoder preferred where the platform accepts that, and no preference where it does not.
+ * Resolves the configuration a capture is encoded at: the first step of the ladder for the requested bitrate mode that the platform accepts.
  * @param capture - The capture.
- * @returns The configuration, or null when the platform refuses the capture with a hardware encoder preferred and with no preference.
+ * @param bitrateMode - The bitrate mode the recording asked for.
+ * @returns The configuration and the step it was accepted at, or null when the platform refuses the capture at every step.
  */
-export async function resolveVideoEncoderConfig(capture: VideoCapture): Promise<VideoEncoderConfig | null> {
+export async function resolveVideoEncoderConfig(capture: VideoCapture, bitrateMode: VideoBitrateMode): Promise<ResolvedVideoEncoderConfig | null> {
 
-  if(await isVideoCaptureSupported(capture, "prefer-hardware")) {
+  for(const step of encoderAttempts(bitrateMode)) {
 
-    return videoEncoderConfig(capture, "prefer-hardware");
-  }
+    // eslint-disable-next-line no-await-in-loop -- the ladder is asked in order and stops at the first step the platform accepts.
+    if(await isVideoCaptureSupported(capture, step)) {
 
-  if(await isVideoCaptureSupported(capture, "no-preference")) {
-
-    return videoEncoderConfig(capture, "no-preference");
+      return { config: videoEncoderConfig(capture, step), step };
+    }
   }
 
   return null;
@@ -101,7 +141,7 @@ export async function resolveVideoEncoderConfig(capture: VideoCapture): Promise<
  */
 export interface StartVideoEncodingOptions {
 
-  // The encoder's configuration, one resolveVideoEncoderConfig answered.
+  // The configuration of the step resolveVideoEncoderConfig accepted.
   readonly config: VideoEncoderConfig;
 
   // The media time between requested keyframes, in microseconds.

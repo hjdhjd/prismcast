@@ -177,7 +177,7 @@ export const MAX_PAGE_CLOSED_RETRIES = 3;
 // mid-life re-verification, so both tiers exercise the capture path with the same bound.
 const CAPTURE_PROBE_TIMEOUT_MS = 5000;
 
-// The capture probe's own encoding: a fixed frame rate and constant bitrates, because a probe encodes a layout surface for a few seconds and no stream's
+// The capture probe's own encoding: a fixed frame rate and fixed bitrates, because a probe encodes a layout surface for a few seconds and no stream's
 // settings apply to it.
 const PROBE_AUDIO_BITS_PER_SECOND = 128000;
 const PROBE_FRAME_RATE = 30;
@@ -659,6 +659,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
     const streamOptions: CaptureStreamOptions = {
 
       audioBitsPerSecond: settings.audioBitsPerSecond,
+      bitrateMode: settings.videoBitrateMode,
       codec: codecString,
       frameRate: settings.frameRate,
       keyFrameIntervalUs: keyFrameIntervalSecondsFor(settings.segmentDuration) * MICROSECONDS_PER_SECOND,
@@ -670,8 +671,8 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
        *
        * Both frame-rate bounds hold the stream's frame rate, so the track is held to exactly the rate the stream started with, on its first capture and on every
        * tab replacement alike. The configuration load keeps that rate inside the range the setting's metadata declares, 60 being the live-TV ceiling and 30 the
-       * floor below which motion judders. The readiness probe's options live in probeCaptureOptions, which holds both frame-rate bounds at a fixed 30 and takes
-       * constant bitrates of its own, because a probe encodes a layout surface for a few seconds and no stream's settings apply to it.
+       * floor below which motion judders. The readiness probe's options live in probeCaptureOptions, which holds both frame-rate bounds at its own fixed rate and takes
+       * fixed bitrates of its own, because a probe encodes a layout surface for a few seconds and no stream's settings apply to it.
        */
       videoConstraints: {
 
@@ -1722,7 +1723,7 @@ type CaptureProbeMode = { boundMs: number; kind: "gate" } | { boundMs: number; k
 /**
  * Returns the options the capture probe acquires with. The probe encodes at the baseline codec's string, whatever the codec allowlist says, because the probe is
  * no stream with a codec decision of its own, and its start resolves only once the encoder has produced a keyframe, so a probe that passes has proved encoding
- * rather than acceptance. It runs at a fixed 30 frames a second, a keyframe a second and constant bitrates of its own, because it encodes a layout surface for a
+ * rather than acceptance. It runs at its own fixed frame rate, a keyframe a second and fixed bitrates of its own, because it encodes a layout surface for a
  * few seconds and no stream's settings apply to it. The constraints are held to the dimensions the probe page's layout declaration returned, so the probe holds
  * its track to the surface the page actually carries rather than to a second read of the preset.
  *
@@ -1735,6 +1736,10 @@ export function probeCaptureOptions(surface: PixelSize): CaptureStreamOptions {
   return {
 
     audioBitsPerSecond: PROBE_AUDIO_BITS_PER_SECOND,
+
+    // The probe holds the variable mode as it holds its own fixed bitrates, so its verdict at the launch gate and at a re-verification never depends on the mode
+    // an operator chose for streams.
+    bitrateMode: "variable",
     codec: getCaptureCodecString(CAPTURE_BASELINE_CODEC, { bitrate: PROBE_VIDEO_BITS_PER_SECOND, frameRate: PROBE_FRAME_RATE, height: surface.height,
       width: surface.width }),
     frameRate: PROBE_FRAME_RATE,

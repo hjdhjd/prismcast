@@ -84,7 +84,8 @@ const deps: CreatePageWithCaptureDeps = {
       throw failure;
     }
 
-    return Object.assign(new PassThrough(), { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
+    return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0),
+      stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
   },
   awaitCaptureVerdict: (): Promise<Nullable<CaptureProbeOutcome>> => {
 

@@ -94,7 +94,8 @@ export const defaultTabCaptureDeps: TabCaptureDeps = { getCaptureExtension, iden
  *
  * Exactly one start is made, for the page's own tab by id. A start Chrome refuses with "Could not start video source" is logged once with the window's reported
  * state, so the refusal explains itself, and then fails the acquisition unchanged; whether that refusal is the browser's fault and what should follow are the
- * establishment's to decide from its capture probe. Every other rejection fails the acquisition the same way, with no log of its own.
+ * establishment's to decide from its capture probe. Every other rejection fails the acquisition the same way, with no log of its own. A start whose encoder
+ * settled on another bitrate mode than the one asked for succeeds all the same, with one warning saying so.
  * @param page - The page to capture.
  * @param options - What the capture is asked for.
  * @param context - The signal that bounds the acquisition, and the clock and collaborators, which default to the production collaborators on the real clock.
@@ -145,7 +146,15 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
   page.once("close", () => { void stream.stop(); });
   stream.once("close", () => { void stream.stop(); });
 
-  LOG.debug("timing:startup", "Capture acquired in %dms.", acquisitionElapsed());
+  // The request and the encoder's answer meet here. The ladder falls back only from a constant rate to a variable one, so a resolved mode that differs from the
+  // requested one is a constant request the encoder refused, which earns one warning per capture.
+  if(stream.encoder.bitrateMode !== options.bitrateMode) {
+
+    LOG.warn("The encoder refused the constant bitrate mode for this capture, so it encodes at a variable bitrate.");
+  }
+
+  LOG.debug("timing:startup", "Capture acquired in %dms, encoding at a %s bitrate with %s.", acquisitionElapsed(), stream.encoder.bitrateMode,
+    stream.encoder.hardware ? "a hardware encoder preferred" : "no encoder preference");
 
   return stream;
 }

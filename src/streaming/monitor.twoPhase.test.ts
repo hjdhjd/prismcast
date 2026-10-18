@@ -13,19 +13,21 @@
 import type { MonitorDeps, MonitorStreamInfo } from "./monitor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { createInitialStreamStatus, emitStreamAdded, emitStreamRemoved, subscribeToStatus } from "./statusEmitter.ts";
 import { flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
-import type { CaptureCodec } from "./codec.ts";
 import type { CaptureImpairment } from "../browser/browserSupervisor.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import { LOG } from "../utils/index.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { Nullable } from "../types/index.ts";
+import type { ResolvedEncoder } from "../capture/index.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
+import type { StreamStatus } from "./statusEmitter.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -113,26 +115,23 @@ function countMessages(messages: string[], prefix: string): number {
   return messages.filter((message) => message.startsWith(prefix)).length;
 }
 
-/* The deps every row starts from: an unmarked browser, so tab replacement is on the table, and an acceleration answer that DIVERGES from the pending identity's
- * false. The divergence is what lets a row tell a fallback that relabeled its codec facts from one that merely left them as it found them. The clock is the
- * row's own, because the monitor arms its tick and reads every instant through it.
+/* The deps every row starts from: an unmarked browser, so tab replacement is on the table. The clock is the row's own, because the monitor arms its tick and
+ * reads every instant through it.
  * @param clock - The clock the row drives.
  * @returns The dependency set.
  */
-function makeDivergentDeps(clock: TestClock): MonitorDeps {
+function makeUnmarkedDeps(clock: TestClock): MonitorDeps {
 
   return {
 
     clock,
     getCaptureImpairment: (): null => null,
-    isCaptureHardwareAccelerated: (): boolean => true,
     syncWindowVisibility: async (): Promise<void> => { syncs++; }
   };
 }
 
 // The mark a browser carries once it can no longer start a capture, and the deps object that reports it. Every replacement decision consults that read, so a
-// frozen mark is what puts a row on a browser where no replacement can start. The acceleration answer matches makeDivergentDeps, so the mark is the only thing that
-// differs from the deps every other row starts from.
+// frozen mark is what puts a row on a browser where no replacement can start. The mark is the only thing that differs from the deps every other row starts from.
 const MARK: CaptureImpairment = { reason: "Could not start video source", since: 0 };
 
 /**
@@ -146,7 +145,6 @@ function makeMarkedDeps(clock: TestClock): MonitorDeps {
 
     clock,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => MARK,
-    isCaptureHardwareAccelerated: (): boolean => true,
     syncWindowVisibility: async (): Promise<void> => { syncs++; }
   };
 }
@@ -189,16 +187,19 @@ function makeProxyDouble(options: { errored: boolean; lastSegmentTime?: number }
 }
 
 /**
- * Builds a capture session double for a replacement handler stub to install, standing in for what the real hls.ts handler writes at its swap.
+ * Builds a capture session double for a replacement handler stub to install, standing in for what the real hls.ts handler writes at its swap. Its capture
+ * resolved the encoder the row hands it, by default a hardware encoder at the variable mode, which diverges from the pending identity's false.
+ * @param encoder - The encoder the double's capture resolved.
  * @returns The session double.
  */
-function makeSwappedSession(): CaptureSession {
+function makeSwappedSession(encoder: ResolvedEncoder = Object.freeze({ bitrateMode: "variable", hardware: true })): CaptureSession {
 
   return {
 
     attachSegmenter: (): void => { /* Nothing to wire on a double. */ },
     dispose: (): void => { /* Nothing to tear down. */ },
     disposed: false,
+    encoder,
     ended: false,
     fault: (): void => { /* Nothing to fault on a double. */ },
     segmenter: null,
@@ -300,7 +301,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
         return null;
       }
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     const episodes = (): number => countMessages(messages, "Tab unresponsive - recovering via");
 
@@ -355,7 +356,6 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
       clock,
       getCaptureImpairment: (): Nullable<CaptureImpairment> => impairment,
-      isCaptureHardwareAccelerated: (): boolean => true,
       syncWindowVisibility: async (): Promise<void> => { syncs++; }
     };
 
@@ -488,8 +488,8 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
    */
   function makeCapturingSession(segmenter: Nullable<FMP4SegmenterResult>, ended = false): CaptureSession {
 
-    return { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false, ended, segmenter,
-      [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
+    return { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false,
+      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), ended, segmenter, [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
   }
 
   /**
@@ -592,7 +592,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         return null;
       }
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     for(let tick = 0; (tick < 80) && (replacements === 0); tick++) {
 
@@ -639,7 +639,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         return null;
       }
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     const staleLines = (): number => countMessages(messages, "No new segments produced");
 
@@ -770,7 +770,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         return null;
       }
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     while((tick < 80) && (replacements === 0)) {
 
@@ -821,7 +821,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         return { context: fake.page, page: fake.page };
       }
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     const endedLines = (): number => countMessages(messages, ENDED_LINE);
 
@@ -992,7 +992,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
           return null;
         }
-      }, makeDivergentDeps(clock));
+      }, makeUnmarkedDeps(clock));
 
       await advance(clock, MONITOR_INTERVAL * 5);
 
@@ -1030,7 +1030,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
           return { context: fresh.page, page: fresh.page };
         }
-      }, makeDivergentDeps(clock));
+      }, makeUnmarkedDeps(clock));
 
       await advance(clock, MONITOR_INTERVAL);
 
@@ -1064,7 +1064,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
           return { context: fresh.page, page: fresh.page };
         }
-      }, makeDivergentDeps(clock));
+      }, makeUnmarkedDeps(clock));
 
       fake.setClosed(true);
 
@@ -1106,7 +1106,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
           return { context: fresh.page, page: fresh.page };
         }
-      }, makeDivergentDeps(clock));
+      }, makeUnmarkedDeps(clock));
 
       tick++;
       await advance(clock, MONITOR_INTERVAL);
@@ -1172,7 +1172,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
           return null;
         }
-      }, makeDivergentDeps(clock));
+      }, makeUnmarkedDeps(clock));
 
       await advance(clock, MONITOR_INTERVAL);
 
@@ -1212,7 +1212,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
           return null;
         }
-      }, makeDivergentDeps(clock));
+      }, makeUnmarkedDeps(clock));
 
       // How many reads the monitor has issued, read live on each call.
       const reads = (): number => fake.evaluations.length;
@@ -1303,7 +1303,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
           return { context: fake.page, page: fake.page };
         }
-      }, makeDivergentDeps(clock));
+      }, makeUnmarkedDeps(clock));
 
       for(let tick = 0; (tick < 200) && (breaks === 0); tick++) {
 
@@ -1346,7 +1346,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
           return null;
         }
-      }, makeDivergentDeps(clock));
+      }, makeUnmarkedDeps(clock));
 
       while(tick < ((2 * SEGMENT_STALENESS_TIMEOUT_MS) / MONITOR_INTERVAL)) {
 
@@ -1383,7 +1383,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
         onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
-      }, makeDivergentDeps(clock));
+      }, makeUnmarkedDeps(clock));
 
       const staleLines = (): number => countMessages(messages, "No new segments produced");
 
@@ -1439,7 +1439,7 @@ describe("monitorPlaybackHealth: the tick follows the stream's interval", () => 
         streamInfo(9333, clock, settings), {
 
           onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ }
-        }, makeDivergentDeps(clock));
+        }, makeUnmarkedDeps(clock));
 
       clock.advance(2000);
       await settle();
@@ -1454,34 +1454,24 @@ describe("monitorPlaybackHealth: the tick follows the stream's interval", () => 
 
 describe("executeNativeL3Fallback: the relay is released on exactly the exits that hand the stream on", () => {
 
-  test("a successful fallback releases the relay and labels the identity with the codec the entry carries", async () => {
+  test("a successful fallback releases the relay and labels the identity with the codec the entry carries and the acceleration its capture resolved", async () => {
 
     /* The success arm. The relay is done - the capture pipeline owns the stream now - so it is stopped, and the identity the handler wrote is labeled with the
      * codec the stream registered with, the one the replacement capture encodes in. Without that label the entry keeps the one read off the service's manifest,
      * describing a feed this stream stopped consuming, for the rest of its life. The entry's codec diverges from the manifest's label, from the pending identity's
-     * null, and from the baseline the running decision answers on this GPU-less test process, and the injected acceleration answer diverges from the pending
-     * identity's false, so a fallback that skipped the label or read the running decision cannot pass by coincidence.
+     * null, and from the baseline the running decision answers on this GPU-less test process, and the swapped session's resolved encoder diverges from the
+     * pending identity's false, so a fallback that skipped the label or read the running decision cannot pass by coincidence.
      */
     const clock = new TestClock();
 
     const relay = makeProxyDouble({ errored: true });
     const swapped = makeSwappedSession();
-    const asked: CaptureCodec[] = [];
 
     entry = { ...makeEntry(9310), codec: "hevc", codecString: "hvc1.1.6.L123.B0", identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
     registerStream(entry);
 
     const fake = makeFakePage({ clock });
-    const deps: MonitorDeps = {
-
-      ...makeDivergentDeps(clock),
-      isCaptureHardwareAccelerated: (codec: CaptureCodec): boolean => {
-
-        asked.push(codec);
-
-        return true;
-      }
-    };
+    const deps = makeUnmarkedDeps(clock);
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-success-1", streamInfo(9310, clock), {
 
@@ -1501,8 +1491,70 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     assert.equal(entry.identity.mode, "capture", "the stream is capturing");
     assert.equal((entry.identity as { captureSession: unknown }).captureSession, swapped, "on the pipeline the handler installed, untouched by the refresh");
     assert.equal(entry.identity.captureCodec, "HEVC", "with the name of the codec the entry carries, not the manifest label it used to carry");
-    assert.equal((entry.identity as { hardwareAccelerated: boolean }).hardwareAccelerated, true, "and the acceleration answer for that codec");
-    assert.deepEqual(asked, ["hevc"], "the acceleration was asked once, for the entry's codec");
+    assert.equal(swapped.encoder.hardware, true, "precondition: the swapped capture resolved a hardware encoder, apart from the pending identity's false");
+    assert.equal((entry.identity as { hardwareAccelerated: boolean }).hardwareAccelerated, swapped.encoder.hardware,
+      "and the acceleration of the encoder the swapped capture resolved");
+  });
+
+  test("a successful fallback whose capture preferred no hardware encoder marks the identity unaccelerated and reports the constant mode it resolved", async () => {
+
+    /* The sibling of the row above, its swapped capture answering the other way: no hardware encoder preferred, at the constant mode. A fallback that wrote a
+     * fixed mark rather than the swapped capture's own answer fails this row or the one above. The status the monitor emits once that capture stands carries the
+     * mode its encoder resolved beside the stream's own video bitrate, so the status page shows what the encoder accepted.
+     */
+    const clock = new TestClock();
+
+    const relay = makeProxyDouble({ errored: true });
+    const swapped = makeSwappedSession(Object.freeze({ bitrateMode: "constant", hardware: false }));
+    const statuses: StreamStatus[] = [];
+
+    entry = { ...makeEntry(9317), codec: "hevc", codecString: "hvc1.1.6.L123.B0", identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
+    registerStream(entry);
+
+    // The emitter drops updates for a stream it has never seen, so the stream is announced to it before the monitor starts.
+    emitStreamAdded(createInitialStreamStatus({ channelName: null, numericStreamId: 9317, serviceName: "two-phase-test", startTime: clock.now(),
+      url: "https://two-phase.test/watch" }));
+
+    const unsubscribe = subscribeToStatus((event, data) => {
+
+      if((event === "streamHealthChanged") && ((data as StreamStatus).id === 9317)) {
+
+        statuses.push(data as StreamStatus);
+      }
+    });
+
+    try {
+
+      const fake = makeFakePage({ clock });
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-success-2", streamInfo(9317, clock), {
+
+        onCircuitBreak: (): void => { /* The breaker is not reached on this arm. */ },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          // Stands in for the real handler's swap: it installs the capture pipeline on the entry and hands back the new page.
+          entry.identity = { ...makePendingCaptureIdentity(), captureSession: swapped };
+
+          return { context: fake.page, page: fake.page };
+        }
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL * 2);
+    } finally {
+
+      unsubscribe();
+      emitStreamRemoved(9317);
+    }
+
+    const reported = statuses.at(-1);
+
+    assert.equal(relay.stops(), 1, "the relay is released exactly once");
+    assert.equal((entry.identity as { captureSession: unknown }).captureSession, swapped, "the stream is capturing on the pipeline the handler installed");
+    assert.equal(swapped.encoder.hardware, false, "precondition: the swapped capture preferred no hardware encoder, apart from the row above's");
+    assert.equal((entry.identity as { hardwareAccelerated: boolean }).hardwareAccelerated, false, "so the identity marks the stream unaccelerated");
+    assert.ok(reported, "the monitor emitted a status for the stream");
+    assert.equal(reported.captureBitrateMode, "constant", "whose latest names the mode the swapped capture's encoder resolved");
+    assert.equal(reported.captureBitrate, entry.settings.videoBitsPerSecond, "beside the stream's own video bitrate");
   });
 
   test("a failed fallback keeps the relay running and hands back the very identity it was holding", async (t) => {
@@ -1527,7 +1579,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
       onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
@@ -1569,7 +1621,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
       onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     /* The staleness ladder needs a lapsed reload attempt before it escalates, and the entry carries no probe identity, so the reload declines and leaves the
      * attempt counted - which is exactly the "the reload did not work" signal the classifier escalates on.
@@ -1629,7 +1681,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
         return null;
       }
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
@@ -1669,7 +1721,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
       onCircuitBreak: (): void => { breaks++; },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
@@ -1709,7 +1761,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
         return null;
       }
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
@@ -1742,7 +1794,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
         return null;
       }
-    }, makeDivergentDeps(clock));
+    }, makeUnmarkedDeps(clock));
 
     await advance(clock, MONITOR_INTERVAL * 2);
 

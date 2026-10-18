@@ -22,6 +22,8 @@ function makeStreamStatus(overrides: Partial<StreamStatus> = {}): StreamStatus {
   return {
 
     bufferingDuration: null,
+    captureBitrate: null,
+    captureBitrateMode: null,
     captureCodec: null,
     captureResolution: null,
     captureSurfaceReason: null,
@@ -92,6 +94,8 @@ describe("createInitialStreamStatus", () => {
     assert.equal(status.startTime, new Date(startTime).toISOString(), "startTime serialized to ISO");
     assert.equal(status.health, "healthy", "default health is healthy");
     assert.equal(status.streamingMode, "capture", "default streaming mode is capture");
+    assert.equal(status.captureBitrate, null, "no capture bitrate is reported unless the caller passes one");
+    assert.equal(status.captureBitrateMode, null, "nor a resolved bitrate mode");
     assert.equal(status.captureCodec, null, "default codec is null");
     assert.equal(status.captureResolution, null, "no capture surface is reported before the monitor's first tick");
     assert.equal(status.captureSurfaceReason, null, "and no reason for one");
@@ -104,6 +108,8 @@ describe("createInitialStreamStatus", () => {
     const status = createInitialStreamStatus({
 
 
+      captureBitrate: 12000000,
+      captureBitrateMode: "constant",
       captureCodec: "hevc",
       channelName: "espn",
       hardwareAccelerated: true,
@@ -115,6 +121,8 @@ describe("createInitialStreamStatus", () => {
       url: "https://espn.test"
     });
 
+    assert.equal(status.captureBitrate, 12000000);
+    assert.equal(status.captureBitrateMode, "constant");
     assert.equal(status.captureCodec, "hevc");
     assert.equal(status.hardwareAccelerated, true);
     assert.equal(status.logoUrl, "https://logos.test/espn.png");

@@ -1,16 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * codec.test.ts: Unit tests for the capture codec module in codec.ts. getEffectiveCaptureCodec decides from the allowlist it is handed and the GPU capabilities
- * cached in browser/display.ts; isCaptureCodecSupported and the acceleration answer read the GPU capabilities alone, and the codec string reads neither, each
- * answering for the codec it is handed. The level derivation, the FFmpeg arguments, the keyframe cadence and the codec's name and label are pure functions of
- * their arguments. Tests save and restore the global state around each case so they're independent of one another and of any other test files that touch it.
+ * cached in browser/display.ts; isCaptureCodecSupported reads the GPU capabilities alone, and the codec string reads neither, each answering for the codec it
+ * is handed. The level derivation, the FFmpeg arguments, the keyframe cadence and the codec's name and label are pure functions of their arguments. Tests save
+ * and restore the global state around each case so they're independent of one another and of any other test files that touch it.
  * The capabilities read null until detection first runs and setGpuCapabilities cannot set them back, so the rows for that state run first in the file, ahead
  * of every capability write, in the fresh process node:test gives each file.
  */
 import type { CaptureCodec, Nullable } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { captureCodecName, deriveCodecLevel, formatCaptureCodecLabel, getCaptureCodecString, getCaptureProfileArguments, getEffectiveCaptureCodec,
-  isCaptureCodecSupported, isCaptureHardwareAccelerated, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
+  isCaptureCodecSupported, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { CONFIG } from "../config/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
@@ -331,66 +331,5 @@ describe("shedBoundFramesFor", () => {
 
     assert.equal(shedBoundFramesFor(60), 30, "half a second at 60 frames a second");
     assert.equal(shedBoundFramesFor(30), 15, "half a second at 30 frames a second");
-  });
-});
-
-describe("isCaptureHardwareAccelerated", () => {
-
-  let originalGpu: Nullable<GpuCapabilities>;
-
-  beforeEach(() => {
-
-    originalGpu = getGpuCapabilities();
-  });
-
-  afterEach(() => {
-
-    if(originalGpu) {
-
-      setGpuCapabilities(originalGpu);
-    }
-  });
-
-  test("returns true for h264 when the GPU advertises h264 hardware encoding", () => {
-
-    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: true }));
-
-    assert.equal(isCaptureHardwareAccelerated("h264"), true, "h264 + hardware h264 -> accelerated");
-  });
-
-  test("returns false for h264 when the GPU does not advertise h264 hardware encoding", () => {
-
-    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: false }));
-
-    assert.equal(isCaptureHardwareAccelerated("h264"), false, "h264 + software-only GPU -> not accelerated");
-  });
-
-  test("returns true for hevc when the GPU encodes HEVC in hardware, the only GPU hevc is ever decided on", () => {
-
-    // The hevc branch in getEffectiveCaptureCodec only fires when hevcHardwareEncoding is true, so a stream decided on hevc is accelerated. The function
-    // explicitly verifies the capability rather than implicitly trusting the selection logic.
-    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
-
-    assert.equal(isCaptureHardwareAccelerated(getEffectiveCaptureCodec([ "h264", "hevc" ])), true, "hevc selection implies hardware acceleration");
-  });
-
-  test("answers for the codec it is handed, not the effective decision", () => {
-
-    // The GPU encodes HEVC in hardware and H.264 only in software, and the allowlist holds the decision at the baseline, so an answer read off the decision would
-    // be false whatever codec it was handed.
-    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: false, hevcHardwareEncoding: true }));
-
-    assert.equal(getEffectiveCaptureCodec(["h264"]), "h264", "precondition: the effective decision is the baseline");
-    assert.equal(isCaptureHardwareAccelerated("hevc"), true, "hevc is answered from its own flag");
-    assert.equal(isCaptureHardwareAccelerated("h264"), false, "and h264 from its own");
-  });
-
-  test("returns false when no GPU capabilities have been detected", () => {
-
-    // Boundary: GPU capabilities are detected, but every hardware encoding flag is false, so isCaptureHardwareAccelerated reports false. setGpuCapabilities()
-    // requires a GpuCapabilities argument, so this exercises the no-hardware-support case rather than a pre-detection null state.
-    setGpuCapabilities(makeGpuCapabilities());
-
-    assert.equal(isCaptureHardwareAccelerated("h264"), false, "no GPU detection -> not accelerated");
   });
 });

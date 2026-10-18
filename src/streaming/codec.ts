@@ -13,12 +13,11 @@ export type { CaptureCodec } from "../types/index.ts";
 /* This module is the single source of truth for capture codec behavior. The capture's codec decision, getEffectiveCaptureCodec, is a function of its inputs:
  * the codec allowlist it is handed, a stream's own copy in production, against the GPU's hardware encoding capabilities and the priority order (prefer
  * higher-quality codecs when available). The module reads no configuration, so a stream's decision follows the allowlist the stream registered with and a save
- * reaches only the streams registered after it. Whether this GPU can capture a given codec is isCaptureCodecSupported()'s answer. The effective-codec walk and
- * the settings form's codec items read this answer, and the acceleration answer reads the given codec's flag in CAPTURE_CODEC_CAPABILITIES. A stream takes the
- * decision once, when it registers, and carries it; the codec string and the acceleration answer take that carried codec as their input. Every component that
- * needs the decision or the per-codec answer - stream registration, preroll generation, status display, the settings form - asks this module rather than reading
- * the GPU capabilities itself. Codec identity (RECOGNIZED_CODECS, CaptureCodec and CAPTURE_BASELINE_CODEC) lives in types/streaming.ts; this module provides the
- * runtime logic.
+ * reaches only the streams registered after it. Whether this GPU can capture a given codec is isCaptureCodecSupported()'s answer, and the effective-codec walk
+ * and the settings form's codec items are the readers of the capability flags, through that answer. A stream takes the decision once, when it registers, and
+ * carries it; the codec string takes that carried codec as its input. Every component that needs the decision or the per-codec answer - stream registration,
+ * preroll generation, the settings form - asks this module rather than reading the GPU capabilities itself. Codec identity (RECOGNIZED_CODECS, CaptureCodec and
+ * CAPTURE_BASELINE_CODEC) lives in types/streaming.ts; this module provides the runtime logic.
  *
  * The module also states what a capture codec encodes as. Each codec's profile is stated once, in CAPTURE_CODEC_PROFILES, and its level is derived rather than
  * chosen: deriveCodecLevel answers the lowest level of the codec's standard whose limits hold for the capture's size, frame rate and bitrate. The WebCodecs codec
@@ -156,7 +155,7 @@ export function getEffectiveCaptureCodec(allowedCodecs: readonly string[]): Capt
  * Answers whether this GPU can capture a codec. The baseline needs no GPU encoding, so it is always supported; any other codec is supported when CODEC_PRIORITY
  * holds it and the GPU reports the hardware encoding flag CAPTURE_CODEC_CAPABILITIES keys to it, and a codec the list does not hold is not. Capabilities not yet
  * detected read as unsupported, because a GPU whose encoders are unknown must never be offered a codec it may not encode. The effective-codec walk and the settings
- * form's codec items read this answer, and the acceleration answer reads the given codec's flag in CAPTURE_CODEC_CAPABILITIES.
+ * form's codec items read this answer.
  * @param codec - The codec to test.
  * @returns True when this GPU can capture the codec.
  */
@@ -303,16 +302,4 @@ export function keyFrameIntervalSecondsFor(segmentDuration: number): number {
 export function shedBoundFramesFor(frameRate: number): number {
 
   return Math.round(frameRate / 2);
-}
-
-/**
- * Returns whether a capture codec is hardware-accelerated on the current GPU. Used for status display and stream registry metadata.
- * @param codec - The capture codec the answer is for, a stream's decided codec in production.
- * @returns True if the codec has hardware encoding support.
- */
-export function isCaptureHardwareAccelerated(codec: CaptureCodec): boolean {
-
-  // A codec other than the baseline is decided only when its flag is set, and the baseline is decided whether or not its own flag is set, so the decided codec's
-  // flag answers whether its encode runs on the GPU.
-  return getGpuCapabilities()?.[CAPTURE_CODEC_CAPABILITIES[codec]] === true;
 }

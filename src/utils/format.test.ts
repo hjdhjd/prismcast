@@ -5,8 +5,8 @@
  * stringifySorted is the SSOT for sorted-key JSON serialization across all persisted and exported files; an unverified change here would alter on-disk file
  * shape without warning, so it earns the heaviest boundary coverage.
  */
-import { capitalize, extractDomain, extractPathname, formatDuration, formatResolution, formatResolutionLabel, formatTimeAgo, formatTimestamp,
-  resolveUrl, stringifySorted } from "./format.ts";
+import { capitalize, extractDomain, extractPathname, formatCaptureRate, formatDuration, formatMegabits, formatResolution, formatResolutionLabel,
+  formatTimeAgo, formatTimestamp, resolveUrl, stringifySorted } from "./format.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -237,6 +237,31 @@ describe("formatResolutionLabel", () => {
 
     // Boundary: a value that is no "WIDTHxHEIGHT" size matches no entry in the map, so the raw string is all there is to show.
     assert.equal(formatResolutionLabel("unknown"), "unknown");
+  });
+});
+
+describe("formatMegabits", () => {
+
+  test("answers a whole rate without a decimal and any other with one, a space before the unit", () => {
+
+    assert.equal(formatMegabits(12000000), "12 Mbps");
+    assert.equal(formatMegabits(12500000), "12.5 Mbps");
+
+    // The rate is rounded to a tenth of a megabit before the decimal is decided, so a rate that rounds to a whole one reads without a trailing ".0".
+    assert.equal(formatMegabits(12040000), "12 Mbps");
+  });
+});
+
+describe("formatCaptureRate", () => {
+
+  test("names a constant rate as CBR after the rate in the form formatMegabits gives it", () => {
+
+    assert.equal(formatCaptureRate(12000000, "constant"), "12 Mbps CBR");
+  });
+
+  test("names a variable rate as VBR, a rate that is not whole keeping its decimal", () => {
+
+    assert.equal(formatCaptureRate(12500000, "variable"), "12.5 Mbps VBR");
   });
 });
 

@@ -269,48 +269,58 @@ describe("hasStreamCapacity", () => {
 describe("formatCapturePipelineLabel", () => {
 
   /* The label is the capture half of the "Streaming..." log line. Each expected string is spelled out whole, the glyph as its escape, so a stray space, a lost
-   * bracket or a dropped glyph fails here rather than in a log line no row reads.
+   * bracket or a dropped glyph fails here rather than in a log line no row reads. Every row passes a rate and a mode, whole and fractional rates and each mode
+   * among them, so each bracket reads the rate's form and the mode's abbreviation.
    */
 
   test("names a fitted surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 1080, reason: "fitted", width: 1920 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "Capture [HEVC] at 1080p (matched to the channel)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "Capture [\u26A1 HEVC] at 1080p (matched to the channel)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 12000000, bitrateMode: "constant", codec: "hevc", hardwareAccelerated: false, surface }),
+      "Capture [HEVC, 12 Mbps CBR] at 1080p (matched to the channel)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 12000000, bitrateMode: "constant", codec: "hevc", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 HEVC, 12 Mbps CBR] at 1080p (matched to the channel)");
   });
 
   test("names a preset surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 576, reason: "preset", width: 1024 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "Capture [HEVC] at 1024x576 (at the preset, no recorded size)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }),
-      "Capture [\u26A1 HEVC] at 1024x576 (at the preset, no recorded size)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 12500000, bitrateMode: "variable", codec: "hevc", hardwareAccelerated: false, surface }),
+      "Capture [HEVC, 12.5 Mbps VBR] at 1024x576 (at the preset, no recorded size)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 12500000, bitrateMode: "variable", codec: "hevc", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 HEVC, 12.5 Mbps VBR] at 1024x576 (at the preset, no recorded size)");
   });
 
   test("names a forced surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 720, reason: "forced", width: 1280 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: false, surface }), "Capture [H264] at 720p (Always Capture at Preset is on)");
-    assert.equal(formatCapturePipelineLabel({ codec: "h264", hardwareAccelerated: true, surface }), "Capture [\u26A1 H264] at 720p (Always Capture at Preset is on)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 8000000, bitrateMode: "variable", codec: "h264", hardwareAccelerated: false, surface }),
+      "Capture [H264, 8 Mbps VBR] at 720p (Always Capture at Preset is on)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 8000000, bitrateMode: "variable", codec: "h264", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 H264, 8 Mbps VBR] at 720p (Always Capture at Preset is on)");
   });
 
   test("names a filled surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 1080, reason: "filled", width: 1920 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "Capture [HEVC] at 1080p (the channel fills the preset)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "Capture [\u26A1 HEVC] at 1080p (the channel fills the preset)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 20000000, bitrateMode: "constant", codec: "hevc", hardwareAccelerated: false, surface }),
+      "Capture [HEVC, 20 Mbps CBR] at 1080p (the channel fills the preset)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 20000000, bitrateMode: "constant", codec: "hevc", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 HEVC, 20 Mbps CBR] at 1080p (the channel fills the preset)");
   });
 
   test("names a floored surface and its reason, with the glyph only when the codec encodes in hardware", () => {
 
     const surface: CaptureSurface = { height: 480, reason: "floored", width: 854 };
 
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: false, surface }), "Capture [HEVC] at 480p (below the smallest preset)");
-    assert.equal(formatCapturePipelineLabel({ codec: "hevc", hardwareAccelerated: true, surface }), "Capture [\u26A1 HEVC] at 480p (below the smallest preset)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 3500000, bitrateMode: "constant", codec: "hevc", hardwareAccelerated: false, surface }),
+      "Capture [HEVC, 3.5 Mbps CBR] at 480p (below the smallest preset)");
+    assert.equal(formatCapturePipelineLabel({ bitrate: 3500000, bitrateMode: "constant", codec: "hevc", hardwareAccelerated: true, surface }),
+      "Capture [\u26A1 HEVC, 3.5 Mbps CBR] at 480p (below the smallest preset)");
   });
 });
 
@@ -342,23 +352,23 @@ describe("formatNativeQuality", () => {
 
   test("names the codec, the bandwidth in megabits per second and a standard resolution by its label", () => {
 
-    assert.equal(formatNativeQuality(5000000, "HEVC", "1920x1080"), ", HEVC 5.0Mbps 1080p");
+    assert.equal(formatNativeQuality(5000000, "HEVC", "1920x1080"), ", HEVC 5 Mbps 1080p");
   });
 
   test("drops the codec's part when the codec is absent", () => {
 
-    assert.equal(formatNativeQuality(5000000, null, "1920x1080"), ", 5.0Mbps 1080p");
+    assert.equal(formatNativeQuality(5000000, null, "1920x1080"), ", 5 Mbps 1080p");
   });
 
   test("drops the bandwidth's part when the bandwidth is zero", () => {
 
-    // A manifest that declares no bandwidth arrives as zero, so the part is dropped rather than read as 0.0Mbps.
+    // A manifest that declares no bandwidth arrives as zero, so the part is dropped rather than read as 0 Mbps.
     assert.equal(formatNativeQuality(0, "HEVC", "1920x1080"), ", HEVC 1080p");
   });
 
   test("drops the resolution's part when the resolution is absent", () => {
 
-    assert.equal(formatNativeQuality(5000000, "HEVC", null), ", HEVC 5.0Mbps");
+    assert.equal(formatNativeQuality(5000000, "HEVC", null), ", HEVC 5 Mbps");
   });
 
   test("answers an empty string when every part is absent, so the log line carries no dangling comma", () => {
@@ -368,7 +378,7 @@ describe("formatNativeQuality", () => {
 
   test("names a resolution the label map does not hold by its raw dimensions", () => {
 
-    assert.equal(formatNativeQuality(5000000, "HEVC", "1440x1080"), ", HEVC 5.0Mbps 1440x1080");
+    assert.equal(formatNativeQuality(5000000, "HEVC", "1440x1080"), ", HEVC 5 Mbps 1440x1080");
   });
 });
 
@@ -846,14 +856,15 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
    */
 
   /**
-   * Builds a recording double over a real readable stream, carrying the members a capture session reads: its completion and its start skew.
+   * Builds a recording double over a real readable stream, carrying the members a capture session reads: its resolved encoder, its completion and its start skew.
    * @returns The stream and a handle that completes its recording, the way the recording's socket closing would.
    */
   function makeRecording(): { complete: () => void; stream: CaptureStream } {
 
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
     const stopped = Promise.withResolvers<void>();
-    const stream = Object.assign(new PassThrough(), { startSkewMs: Promise.withResolvers<number>().promise, stopped: stopped.promise }) as unknown as CaptureStream;
+    const stream = Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
+      startSkewMs: Promise.withResolvers<number>().promise, stopped: stopped.promise }) as unknown as CaptureStream;
 
     return { complete: (): void => { stopped.resolve(); }, stream };
   }

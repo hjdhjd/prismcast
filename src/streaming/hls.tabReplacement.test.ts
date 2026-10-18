@@ -22,6 +22,7 @@ import type { CaptureStream } from "../browser/index.ts";
 import { EventEmitter } from "node:events";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
+import type { ResolvedEncoder } from "../capture/index.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { TabReplacementDeps } from "./hls.ts";
 import assert from "node:assert/strict";
@@ -47,10 +48,14 @@ interface RecordingSession extends CaptureSession {
 
 /**
  * Builds a capture session double that counts its disposals and remembers what was attached to it.
- * @param onAttach - Invoked as attachSegmenter runs, so a row can observe the exact instant of the wire-up.
+ * @param options - The double's scripted parts.
+ * @param options.encoder - The encoder the session's capture resolved, a frozen variable-rate hardware encoder unless a row states its own.
+ * @param options.onAttach - Invoked as attachSegmenter runs, so a row can observe the exact instant of the wire-up.
  * @returns The recording session.
  */
-function makeRecordingSession(onAttach?: () => void): RecordingSession {
+function makeRecordingSession(options: { encoder?: ResolvedEncoder; onAttach?: () => void } = {}): RecordingSession {
+
+  const { encoder = Object.freeze({ bitrateMode: "variable", hardware: true }), onAttach } = options;
 
   let attached: Nullable<FMP4SegmenterResult> = null;
   let disposals = 0;
@@ -68,6 +73,7 @@ function makeRecordingSession(onAttach?: () => void): RecordingSession {
     disposals: (): number => disposals,
     dispose,
     disposed: false,
+    encoder,
     ended: false,
     fault: (): void => { /* No row faults this double's pipeline. */ },
     segmenter: null,
@@ -218,12 +224,12 @@ interface Establishment {
 
 /**
  * Builds a successful establishment result around a fresh recording session and page.
- * @param onAttach - Forwarded to the new session, so a row can observe the wire-up instant.
+ * @param options - Forwarded to the new session: the encoder its capture resolved, and the hook a row observes the wire-up instant through.
  * @returns The establishment result plus the recording handles behind it.
  */
-function makeEstablishment(onAttach?: () => void): Establishment {
+function makeEstablishment(options: { encoder?: ResolvedEncoder; onAttach?: () => void } = {}): Establishment {
 
-  const newSession = makeRecordingSession(onAttach);
+  const newSession = makeRecordingSession(options);
   const newPage = makePageDouble();
 
   return { newPage, newSession, result: { captureSession: newSession, context: newPage.page, directTune: false, manifestInterception: null,
@@ -272,6 +278,7 @@ function makeLiveEstablishment(): LiveEstablishment {
       destroys++;
       destroyed = true;
     },
+    encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
     startSkewMs: Promise.withResolvers<number>().promise,
     stopped: stopped.promise
   });
@@ -309,10 +316,14 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
     assert.equal((getStream(entry.id)?.identity as { captureSession: unknown }).captureSession, oldSession, "and still on its original pipeline");
   });
 
-  test("a successful replacement swaps the pipeline and carries the encoder facts across", async () => {
+  test("a successful replacement swaps the pipeline, carries the codec label across and reads the acceleration off the fresh capture's encoder", async () => {
 
-    const establishment = makeEstablishment();
+    // The fresh capture resolved no hardware encoder while the outgoing identity's mark reads hardware, so a swap that carried the outgoing mark reads another value.
+    const establishment = makeEstablishment({ encoder: Object.freeze({ bitrateMode: "variable", hardware: false }) });
     const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => establishment.result);
+
+    assert.equal((getStream(entry.id)?.identity as { hardwareAccelerated: boolean }).hardwareAccelerated, true,
+      "precondition: the outgoing identity's mark reads hardware");
 
     const result = await handler();
 
@@ -326,7 +337,8 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
     assert.equal(identity.mode, "capture");
     assert.equal((identity as { captureSession: unknown }).captureSession, establishment.newSession, "the entry points at the new pipeline");
     assert.equal(identity.captureCodec, "HEVC", "a replacement changes the page, not the codec decision");
-    assert.equal((identity as { hardwareAccelerated: boolean }).hardwareAccelerated, true, "nor the acceleration fact");
+    assert.equal((identity as { hardwareAccelerated: boolean }).hardwareAccelerated, establishment.newSession.encoder.hardware,
+      "the acceleration mark is the fresh capture's resolved encoder rather than the outgoing identity's");
   });
 
   test("the replacement capture is established at the entry's settings, not the running configuration's", async () => {
@@ -499,7 +511,7 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
     let observedAtMicrotask: unknown = "the microtask never ran";
     let observedMode: unknown = null;
 
-    const establishment = makeEstablishment(() => {
+    const establishment = makeEstablishment({ onAttach: () => {
 
       queueMicrotask(() => {
 
@@ -508,7 +520,7 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
         observedMode = identity?.mode;
         observedAtMicrotask = (identity as { captureSession: unknown } | undefined)?.captureSession;
       });
-    });
+    } });
 
     const handler = makeHandler(async (): Promise<CreatePageWithCaptureResult> => establishment.result);
 

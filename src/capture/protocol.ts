@@ -44,17 +44,26 @@ export interface VideoConstraints {
 }
 
 /**
+ * The WebCodecs bitrate modes PrismCast offers for a capture's video encoder. The union is spelled here because the capture module imports nothing of
+ * PrismCast's; the configuration keeps its own list of the modes, and the compiler holds that list assignable to this type where a stream's capture options are
+ * built.
+ */
+export type VideoBitrateMode = "constant" | "variable";
+
+/**
  * One recording's settings. The index names the recording on the host's server and in the offscreen document, the tab id names the tab Chrome captures, and the
  * rest configure the encoders. The codec is the WebCodecs codec string the video encoder is configured with, an avc1. or an hvc1. string naming its profile and
  * level, and the audio is AAC-LC at audioBitsPerSecond. keyFrameIntervalUs is the media time between keyframes in microseconds rather than a frame count, because
  * a frame count would scale with the rate the tab delivers, which can sit well under the frame rate asked for. shedBoundFrames is the video encoder's queue depth
  * past which an arriving frame is dropped unencoded, so an encoder that falls behind the tab sheds frames rather than holding the capture back. videoConstraints
  * is required because it is the only thing tying the encoder to the emulated surface, and a recording made without it would compose whatever the window was
- * presenting.
+ * presenting. bitrateMode is the rate control the video encoder is asked for first: the document falls back to variable where the platform refuses it, and
+ * answers the mode it configured on the start's reply.
  */
 export interface RecordingSettings {
 
   readonly audioBitsPerSecond: number;
+  readonly bitrateMode: VideoBitrateMode;
   readonly codec: string;
   readonly frameRate: number;
   readonly index: number;
@@ -63,6 +72,16 @@ export interface RecordingSettings {
   readonly tabId: number;
   readonly videoBitsPerSecond: number;
   readonly videoConstraints: VideoConstraints;
+}
+
+/**
+ * The encoder the document resolved for a recording's video: the bitrate mode it configured, and whether the configuration it accepted preferred a hardware
+ * encoder, which VideoEncoder.isConfigSupported accepts only where one exists, as HardwareSupport.hardware reads.
+ */
+export interface ResolvedEncoder {
+
+  readonly bitrateMode: VideoBitrateMode;
+  readonly hardware: boolean;
 }
 
 /**
@@ -139,9 +158,15 @@ export type DocumentRequest = { readonly index: number; readonly target: "offscr
   (HardwareSupportQuery & { readonly target: "offscreen"; readonly type: "hardwareSupport" });
 
 /**
- * The document's answer to a start or a stop: success, or the text of the failure exactly as Chrome raised it.
+ * The document's answer to a stop: success, or the text of the failure exactly as Chrome raised it.
  */
 export type DocumentReply = { readonly error: string; readonly ok: false } | { readonly ok: true };
+
+/**
+ * The document's answer to a start, which the worker turns into the start's outcome: the encoder the document resolved for the recording's video, or the text of
+ * the failure exactly as Chrome raised it. It is a type of its own for the reason SupportReply is, so each reply's ok tag tells exactly two outcomes apart.
+ */
+export type StartReply = { readonly error: string; readonly ok: false } | { readonly encoder: ResolvedEncoder; readonly ok: true };
 
 /**
  * The document's answer to the capability question, which the worker hands back to the host unchanged: the answer, or the text of the failure exactly as Chrome
@@ -160,8 +185,8 @@ export interface CaptureWorker {
   // Asks the offscreen document whether WebCodecs can encode a capture, and with what kind of encoder, answering with the document's reply.
   hardwareSupport(query: HardwareSupportQuery): Promise<SupportReply>;
 
-  // Starts a recording: asks Chrome for the tab's stream id, and has the offscreen document record that stream.
-  startCapture(settings: RecordingSettings): Promise<void>;
+  // Starts a recording: asks Chrome for the tab's stream id, and has the offscreen document record that stream, answering with the encoder the document resolved.
+  startCapture(settings: RecordingSettings): Promise<ResolvedEncoder>;
 
   // Stops the recording an index names. A recording the document no longer holds has already stopped, so its stop succeeds.
   stopCapture(index: number): Promise<void>;

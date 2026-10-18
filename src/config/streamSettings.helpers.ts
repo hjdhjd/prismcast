@@ -29,6 +29,7 @@ export const STREAM_SETTINGS_KEYS = declareKeysOf<StreamSettings>()([
   "monitorInterval",
   "qualityPreset",
   "segmentDuration",
+  "videoBitrateMode",
   "videoBitsPerSecond"
 ] as const);
 

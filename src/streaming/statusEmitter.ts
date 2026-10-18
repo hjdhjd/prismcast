@@ -7,6 +7,7 @@ import { CONFIG } from "../config/index.ts";
 import type { CaptureSurfaceReason } from "../config/captureSurface.ts";
 import type { ClientTypeCount } from "./clients.ts";
 import { EventEmitter } from "node:events";
+import type { VideoBitrateMode } from "../capture/index.ts";
 import { isDeepStrictEqual } from "node:util";
 
 /* These interfaces define the structure of status updates sent to SSE clients. StreamStatus contains per-stream health information, while SystemStatus contains
@@ -24,6 +25,12 @@ export type StreamHealthStatus = "buffering" | "error" | "healthy" | "recovering
 export interface StreamStatus {
 
   bufferingDuration: Nullable<number>;
+
+  // The stream's video bitrate in bits a second, the rate its capture encodes at. Null for a native stream, which encodes nothing locally.
+  captureBitrate: Nullable<number>;
+
+  // The bitrate mode the capture's encoder resolved. Null for a native stream, and for a capture stream before its capture has resolved an encoder.
+  captureBitrateMode: Nullable<VideoBitrateMode>;
   captureCodec: Nullable<string>;
 
   // The frame size capture encodes at, as "WIDTHxHEIGHT": the surface the stream's registry entry carries. Null for a native stream, whose nativeResolution is
@@ -160,6 +167,8 @@ statusEmitter.setMaxListeners(100);
  * @returns The initial stream status.
  */
 export function createInitialStreamStatus(options: {
+  captureBitrate?: Nullable<number>;
+  captureBitrateMode?: Nullable<VideoBitrateMode>;
   captureCodec?: Nullable<string>;
   channelName: Nullable<string>;
   hardwareAccelerated?: boolean;
@@ -174,6 +183,8 @@ export function createInitialStreamStatus(options: {
   return {
 
     bufferingDuration: null,
+    captureBitrate: options.captureBitrate ?? null,
+    captureBitrateMode: options.captureBitrateMode ?? null,
     captureCodec: options.captureCodec ?? null,
     captureResolution: null,
     captureSurfaceReason: null,

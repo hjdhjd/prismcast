@@ -14,6 +14,7 @@ import type { CaptureStream } from "../browser/index.ts";
 import { EventEmitter } from "node:events";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { Nullable } from "../types/index.ts";
+import type { ResolvedEncoder } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 
@@ -40,11 +41,12 @@ interface Rig {
 /* createRig builds the two synthetic capture resources wired to a shared call record. The capture stream double holds its recording's completion and its start
  * skew as promises a row settles, and its error as an event a row emits, the way a recording's socket closing, its document's skew frame and a muxer refusal would.
  * A destroy handed an error emits it on the next tick, as a Node stream's does, so a fault that ends the stream reaches the session's error listener the way it
- * would in production. startDestroyed seeds an already-destroyed capture stream to exercise the destroy guard.
+ * would in production. startDestroyed seeds an already-destroyed capture stream to exercise the destroy guard, and encoder states the encoder the capture
+ * resolved, a frozen variable-rate hardware encoder unless a row states its own.
  */
-function createRig(options: { startDestroyed?: boolean } = {}): Rig {
+function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolean } = {}): Rig {
 
-  const { startDestroyed = false } = options;
+  const { encoder = Object.freeze({ bitrateMode: "variable", hardware: true }), startDestroyed = false } = options;
 
   const calls: RigCalls = { destroyCount: 0, order: [], stopCount: 0 };
   const errors = new EventEmitter();
@@ -55,8 +57,8 @@ function createRig(options: { startDestroyed?: boolean } = {}): Rig {
   let destroyed = startDestroyed;
   let pipedTo: Nullable<CaptureStream> = null;
 
-  // The session only ever touches destroy(), destroyed, the error listener, stopped and startSkewMs, so the double carries just those (the cast satisfies the rest
-  // of the CaptureStream contract).
+  // The session only ever touches destroy(), destroyed, encoder, the error listener, stopped and startSkewMs, so the double carries just those (the cast
+  // satisfies the rest of the CaptureStream contract).
   const rawCaptureStream = {
 
     destroy: (error?: Error): void => {
@@ -76,6 +78,7 @@ function createRig(options: { startDestroyed?: boolean } = {}): Rig {
       return destroyed;
     },
 
+    encoder,
     on: (event: string, listener: (error: Error) => void): unknown => errors.on(event, listener),
     startSkewMs: skew.promise,
     stopped: stopped.promise
@@ -333,6 +336,20 @@ describe("createCaptureSession - the recording's end", () => {
 
     assert.equal(lines.length, 1, "one line per recording");
     assert.equal(lines[0]?.arguments[2], -12, "carrying the skew the document measured");
+  });
+});
+
+describe("createCaptureSession - the resolved encoder", () => {
+
+  test("reads the encoder its capture stream resolved as its own", () => {
+
+    // The row's encoder differs from the rig's default in every member, so a session that answered a constant or the default reads another value.
+    const encoder: ResolvedEncoder = Object.freeze({ bitrateMode: "constant", hardware: false });
+    const rig = createRig({ encoder });
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    assert.equal(session.encoder, rig.rawCaptureStream.encoder, "the session's encoder is the stream's");
+    assert.deepEqual(session.encoder, { bitrateMode: "constant", hardware: false }, "with the members the capture resolved");
   });
 });
 

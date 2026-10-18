@@ -8,18 +8,18 @@
  * start's socket over the launch's own loopback server.
  *
  * The options every attempt acquires with are composed by probeCaptureOptions, which the attempt calls with the surface its page declared, so their rows read
- * the composition directly: the baseline codec's string whatever the GPU and the allowlist would decide for a stream, the probe's own constant frame rate,
- * keyframe interval and bitrates whatever the running configuration holds, and the track held to that surface.
+ * the composition directly: the baseline codec's string whatever the GPU and the allowlist would decide for a stream, the probe's own fixed frame rate,
+ * keyframe interval, bitrates and bitrate mode whatever the running configuration holds, and the track held to that surface.
  */
 import type { Browser, Page, Target, WebWorker } from "puppeteer-core";
 import { CAPTURE_PROBE_TIMEOUT_MESSAGE, probeCaptureOptions, verifyCaptureSystem } from "./setup.ts";
+import type { RecordingSettings, ResolvedEncoder } from "../capture/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
 import { CaptureLaunchError } from "../browser/index.ts";
 import { EventEmitter } from "node:events";
 import { LOG } from "../utils/index.ts";
-import type { RecordingSettings } from "../capture/index.ts";
 import { WebSocket } from "ws";
 import assert from "node:assert/strict";
 import { getEffectiveCaptureCodec } from "./codec.ts";
@@ -98,8 +98,9 @@ describe("verifyCaptureSystem", () => {
     // The tab id the worker names for a page: one per page, in the order the gate opened them.
     const tabIdOf = (index: number): number => 100 + index;
 
-    /* The worker double. It names each page's tab by the title token the page wears, holds every start until the row releases it, and counts the stops it is
-     * asked for, closing that recording's socket for each one the way the document does once its encoders have stopped.
+    /* The worker double. It names each page's tab by the title token the page wears, holds every start until the row releases it and then answers the encoder
+     * the start resolved, and counts the stops it is asked for, closing that recording's socket for each one the way the document does once its encoders have
+     * stopped.
      */
     const worker = {
 
@@ -115,10 +116,9 @@ describe("verifyCaptureSystem", () => {
 
         if(source.includes("startCapture")) {
 
-          // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-          const held = Promise.withResolvers<void>();
+          const held = Promise.withResolvers<ResolvedEncoder>();
 
-          starts.push({ release: (): void => { held.resolve(); }, settings: argument as RecordingSettings });
+          starts.push({ release: (): void => { held.resolve(Object.freeze({ bitrateMode: "variable", hardware: true })); }, settings: argument as RecordingSettings });
 
           return held.promise;
         }
@@ -243,6 +243,7 @@ describe("probeCaptureOptions", () => {
       assert.deepEqual(probeCaptureOptions({ height: 576, width: 1024 }), {
 
         audioBitsPerSecond: 128000,
+        bitrateMode: "variable",
         codec: "avc1.64001F",
         frameRate: 30,
         keyFrameIntervalUs: 1000000,
@@ -256,9 +257,9 @@ describe("probeCaptureOptions", () => {
     }
   });
 
-  test("encodes at the probe's own constant bitrates while the running configuration holds others", () => {
+  test("encodes at the probe's own fixed bitrates while the running configuration holds others", () => {
 
-    // A readiness probe encodes a layout surface for a few seconds and no stream's settings apply to it, so its bitrates are its own constants. The running
+    // A readiness probe encodes a layout surface for a few seconds and no stream's settings apply to it, so its bitrates are its own fixed values. The running
     // configuration is assigned other rates as the negative control, so an option that read the configuration differs from the probe's.
     const original = { audio: CONFIG.streaming.audioBitsPerSecond, video: CONFIG.streaming.videoBitsPerSecond };
 

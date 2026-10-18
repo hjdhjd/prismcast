@@ -237,8 +237,8 @@ describe("status.handlers: HANDLER_CONSTANTS registry", () => {
      */
     const names = handlers.HANDLER_CONSTANTS.map((c) => c.name);
 
-    assert.deepEqual(names, [ "HARDWARE_ACCELERATION_GLYPH", "HARDWARE_ACCELERATION_TITLE", "captureSurfaceReasonLabels", "clientTypeLabels", "healthColorVars",
-      "healthLabels", "resolutionLabels", "rowTints" ]);
+    assert.deepEqual(names, [ "BITRATE_MODE_LABELS", "BITS_PER_MEGABIT", "HARDWARE_ACCELERATION_GLYPH", "HARDWARE_ACCELERATION_TITLE", "captureSurfaceReasonLabels",
+      "clientTypeLabels", "healthColorVars", "healthLabels", "resolutionLabels", "rowTints" ]);
   });
 
   test("captureSurfaceReasonLabels carries a label for every reason a capture surface can have", () => {
@@ -701,6 +701,32 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
     assert.match(html, /⚡ h264/);
   });
 
+  test("capture mode names its video bitrate and the mode its encoder resolved beside the codec, as the log's bracket does", () => {
+
+    // The rate reads through the formatter the log's "Streaming..." bracket composes with, so the page and the log name a capture's rate alike.
+    const html = handlers.renderDetailCodec(makeStream({
+
+      captureBitrate: 12000000,
+      captureBitrateMode: "constant",
+      captureCodec: "HEVC",
+      hardwareAccelerated: true
+    }));
+
+    assert.match(html, /<strong>Codec:<\/strong> ⚡ HEVC, 12 Mbps CBR \(Capture\)$/);
+  });
+
+  test("capture mode names no rate until the status carries the resolved mode beside the bitrate", () => {
+
+    /* A capture whose encoder has not resolved yet carries a bitrate with no mode, and a summary carrying neither names the codec alone, so the codec never
+     * trails a rate missing its mode.
+     */
+    const neither = handlers.renderDetailCodec(makeStream({ captureCodec: "HEVC", hardwareAccelerated: true }));
+    const unresolved = handlers.renderDetailCodec(makeStream({ captureBitrate: 12000000, captureCodec: "HEVC", hardwareAccelerated: true }));
+
+    assert.match(neither, /<strong>Codec:<\/strong> ⚡ HEVC \(Capture\)$/, "a summary carrying neither names no rate");
+    assert.match(unresolved, /<strong>Codec:<\/strong> ⚡ HEVC \(Capture\)$/, "nor does a bitrate with no resolved mode");
+  });
+
   test("native HLS without captureCodec renders 'Native HLS (Native HLS)'", () => {
 
     /* When the streaming mode is native and no capture codec is reported, both labels collapse to 'Native HLS'. The mode label still appears in parentheses,
@@ -713,8 +739,8 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
 
   test("native HLS with bandwidth + resolution appends the quality suffix", () => {
 
-    /* The suffix shape: ' - {Mbps}Mbps {resolution-label}'. The resolution label comes from the shared label map keyed by the exact 'WIDTHxHEIGHT' size. We
-     * assert the full happy-path: 5Mbps + 1920x1080 -> ' - 5.0Mbps 1080p'.
+    /* The suffix shape: ' - {rate} Mbps {resolution-label}', the rate in the form the log's "Streaming..." line gives it. The resolution label comes from the shared
+     * label map keyed by the exact 'WIDTHxHEIGHT' size. We assert the full happy-path: 5 Mbps + 1920x1080 -> ' - 5 Mbps 1080p'.
      */
     const html = handlers.renderDetailCodec(makeStream({
 
@@ -723,7 +749,7 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
       streamingMode: "native"
     }));
 
-    assert.match(html, / - 5\.0Mbps 1080p$/);
+    assert.match(html, / - 5 Mbps 1080p$/);
   });
 
   test("native HLS with an unrecognized resolution falls back to the raw resolution string", () => {
@@ -738,7 +764,7 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
       streamingMode: "native"
     }));
 
-    assert.match(html, / - 5\.0Mbps 1234x999$/);
+    assert.match(html, / - 5 Mbps 1234x999$/);
   });
 
   test("capture mode with both resolutions and no reason appends the source-and-capture suffix", () => {
@@ -834,7 +860,7 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
       streamingMode: "native"
     }));
 
-    assert.match(html, / - 5\.0Mbps 1080p$/);
+    assert.match(html, / - 5 Mbps 1080p$/);
     assert.doesNotMatch(html, /source/, "the capture suffix never appears on a native stream");
     assert.doesNotMatch(html, /matched to the channel/, "nor does a capture surface's reason");
   });

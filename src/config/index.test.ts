@@ -729,6 +729,38 @@ describe("initializeConfiguration - the HTTP log level correction", () => {
   });
 });
 
+describe("initializeConfiguration - the video bitrate mode correction", () => {
+
+  test("a video bitrate mode from the environment the server does not recognize boots as variable, with one warning", async (t) => {
+
+    // WebCodecs names a quantizer mode the capture encoder does not offer, so the value is a mode the platform knows and the server still refuses.
+    const MODE_WARNING = "The configured video bitrate mode '%s' is not one the server recognizes, so the default mode '%s' is in use.";
+    const originalMode = process.env["VIDEO_BITRATE_MODE"];
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    // The row restores the environment variable and boots from an empty file afterward, so CONFIG holds the defaults again for the suites below.
+    t.after(async () => {
+
+      if(originalMode === undefined) {
+
+        Reflect.deleteProperty(process.env, "VIDEO_BITRATE_MODE");
+      } else {
+
+        process.env["VIDEO_BITRATE_MODE"] = originalMode;
+      }
+
+      await initializeConfiguration(undefined, makeMemoryConfigStore());
+    });
+
+    process.env["VIDEO_BITRATE_MODE"] = "quantizer";
+    await initializeConfiguration(undefined, makeMemoryConfigStore());
+
+    assert.equal(CONFIG.streaming.videoBitrateMode, "variable");
+    assert.deepEqual(warn.mock.calls.filter((call) => call.arguments[0] === MODE_WARNING).map((call) => [...call.arguments]),
+      [[ MODE_WARNING, "quantizer", "variable" ]]);
+  });
+});
+
 describe("STARTUP_BOUNDED_SETTINGS", () => {
 
   test("every startup-validated path resolves to a metadata entry carrying a floor, a ceiling, and an environment variable name", () => {

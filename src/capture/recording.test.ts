@@ -2,8 +2,8 @@
  *
  * recording.test.ts: Unit tests for one recording's host side: a route registered on the launch's server before the worker is asked to start, a start that
  * resolves only once both the worker's answer and the recording's socket are in hand, the sample frames delivered in order to the muxer whose fragmented MP4
- * the stream yields, a muxer refusal that rejects a start still waiting and is never unhandled after it, the start skew settling on the stream, and a stop
- * that goes out once and completes when the document closes its socket.
+ * the stream yields, a muxer refusal that rejects a start still waiting and is never unhandled after it, the start skew settling on the stream, the encoder
+ * the worker's start answered carried on the stream, and a stop that goes out once and completes when the document closes its socket.
  *
  * Every double but one target wait is built in this file: a server that records the routes registered on it and hands a socket double to one on demand, a
  * socket double over an emitter, an extension whose worker evaluate dispatches on the source text of the callback it is handed, and a browser that reports
@@ -16,9 +16,9 @@ import { CAPTURE_EXTENSION_ID, CAPTURE_WORKER_URL } from "./launch/extension.ts"
 import { CAPTURE_STREAM_HIGH_WATER_MARK, startTabCapture } from "./recording.ts";
 import type { CaptureBrowser, CaptureExtension, CaptureServer, CaptureStream } from "./index.ts";
 import { FRAME_KIND, audioFrame, descriptionFrames, makeSampleFrame, videoFrame, walkBoxes } from "./mux/mux.helpers.ts";
+import type { RecordingSettings, ResolvedEncoder } from "./protocol.ts";
 import { describe, test } from "node:test";
 import { EventEmitter } from "node:events";
-import type { RecordingSettings } from "./protocol.ts";
 import { Transform } from "node:stream";
 import type { WebSocket } from "ws";
 import assert from "node:assert/strict";
@@ -30,6 +30,7 @@ import { makeTargetWait } from "../testing.helpers.ts";
 const SETTINGS: Omit<RecordingSettings, "index"> = {
 
   audioBitsPerSecond: 128000,
+  bitrateMode: "variable",
   codec: "avc1.64002A",
   frameRate: 60,
   keyFrameIntervalUs: 2000000,
@@ -38,6 +39,9 @@ const SETTINGS: Omit<RecordingSettings, "index"> = {
   videoBitsPerSecond: 8000000,
   videoConstraints: { mandatory: { maxFrameRate: 60, maxHeight: 1080, maxWidth: 1920, minFrameRate: 60, minHeight: 1080, minWidth: 1920 } }
 };
+
+// The encoder a worker double's start answers unless a row states its own.
+const ENCODER: ResolvedEncoder = Object.freeze({ bitrateMode: "variable", hardware: true });
 
 // A frame the muxer refuses: a kind outside the frame table.
 const REFUSED_FRAME = makeSampleFrame({ kind: 9 });
@@ -100,11 +104,12 @@ function makeSocket(): FakeSocket {
 /**
  * Builds the world a recording runs in.
  * @param options - The worker's scripted answers.
+ * @param options.encoder - The encoder the worker's start answers once onStart settles. ENCODER by default.
  * @param options.onStart - What the worker's start does. Resolves by default.
  * @param options.onStop - What the worker's stop does. Resolves by default.
  * @returns The world.
  */
-function makeWorld(options: { onStart?: () => Promise<void>; onStop?: () => Promise<void> } = {}): World {
+function makeWorld(options: { encoder?: ResolvedEncoder; onStart?: () => Promise<void>; onStop?: () => Promise<void> } = {}): World {
 
   let connected = true;
 
@@ -136,7 +141,9 @@ function makeWorld(options: { onStart?: () => Promise<void>; onStop?: () => Prom
           world.starts.push(arg as RecordingSettings);
           world.timeline.push("start");
 
-          return options.onStart?.();
+          await options.onStart?.();
+
+          return options.encoder ?? ENCODER;
         }
 
         if(source.includes("stopCapture")) {
@@ -214,17 +221,19 @@ function makeWorker(onStop?: (double: WorkerDouble) => void): WorkerDouble {
   double.worker = {
 
     client: double.client,
-    evaluate: async (func: unknown, arg: unknown): Promise<void> => {
+    evaluate: async (func: unknown, arg: unknown): Promise<ResolvedEncoder | undefined> => {
 
       if(String(func).includes("startCapture")) {
 
         double.starts.push((arg as RecordingSettings).index);
 
-        return;
+        return ENCODER;
       }
 
       double.stops.push(arg as number);
       onStop?.(double);
+
+      return undefined;
     }
   } as unknown as WebWorker;
 
@@ -406,6 +415,16 @@ describe("startTabCapture", () => {
     socket.emitMessage(makeSampleFrame({ kind: FRAME_KIND.startSkew, timestampUs: 8250 }));
 
     assert.equal(await stream.startSkewMs, 8.25, "the skew in milliseconds");
+  });
+
+  test("carries the encoder the worker's start answered on the stream, settled by the time the start resolves", async () => {
+
+    // The row's encoder differs from the default answer in every member, so a stream that carried a constant or the default reads another value.
+    const encoder: ResolvedEncoder = Object.freeze({ bitrateMode: "constant", hardware: false });
+    const world = makeWorld({ encoder });
+    const { stream } = await startWithSocket(world);
+
+    assert.deepEqual(stream.encoder, encoder, "the stream carries the encoder the document resolved");
   });
 
   test("stop() asks the worker once across repeated calls, hands back the same promise, and completes when the document closes the socket", async () => {

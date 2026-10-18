@@ -30,8 +30,8 @@
  * the same reason. A registered constant's VALUE, by contrast, may be assembled from an import - it crosses as JSON rather than as a binding, which is why the
  * module imports the shared resolution labels and capture-surface reason labels.
  */
+import { BITRATE_MODE_LABELS, BITS_PER_MEGABIT, RESOLUTION_LABELS, formatCaptureRate, formatMegabits, serializeAttrs } from "../../../utils/index.ts";
 import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../../streaming/codec.ts";
-import { RESOLUTION_LABELS, serializeAttrs } from "../../../utils/index.ts";
 import { CAPTURE_SURFACE_REASON_LABELS } from "../../../config/captureSurface.ts";
 import type { RenderedSystemStatus } from "../../../streaming/statusEmitter.ts";
 import { generateBadge } from "../../components.ts";
@@ -42,6 +42,8 @@ import { generateBadge } from "../../components.ts";
  */
 export interface StreamSummary {
 
+  readonly captureBitrate?: number;
+  readonly captureBitrateMode?: "constant" | "variable";
   readonly captureCodec?: string;
   readonly captureResolution?: string;
   readonly captureSurfaceReason?: string;
@@ -222,6 +224,8 @@ const rowTints: Record<string, string> = {
  */
 export const HANDLER_CONSTANTS: readonly { readonly name: string; readonly value: unknown }[] = [
 
+  { name: "BITRATE_MODE_LABELS", value: BITRATE_MODE_LABELS },
+  { name: "BITS_PER_MEGABIT", value: BITS_PER_MEGABIT },
   { name: "HARDWARE_ACCELERATION_GLYPH", value: HARDWARE_ACCELERATION_GLYPH },
   { name: "HARDWARE_ACCELERATION_TITLE", value: HARDWARE_ACCELERATION_TITLE },
   { name: "captureSurfaceReasonLabels", value: captureSurfaceReasonLabels },
@@ -468,14 +472,17 @@ function renderHealthCellContent(s: StreamSummary): string {
   return clientIndicator + getHealthBadge(s.health, s.escalationLevel ?? 0);
 }
 
-/* Detail panel codec line: "{Codec} ({Mode}){suffix}". A native stream's suffix carries the variant's bandwidth and resolution; a capture stream's carries the
- * page video's own resolution beside the size capture encodes at and why it has that size, so an operator can see a 720p source being captured at 720p because
- * the capture was fitted to it. Hardware-accelerated codecs prefix the lightning bolt; native HLS without a captureCodec fills "Native HLS" instead.
+/* Detail panel codec line: "{Codec}{rate} ({Mode}){suffix}". A capture stream's rate follows its codec after a comma once the status carries its video
+ * bitrate and the mode its encoder resolved, composed as the log's "Streaming..." bracket composes them. A native stream's suffix carries the variant's bandwidth
+ * and resolution, the rate formatted as the log's "Streaming..." line formats it so the page and the log read alike; a capture stream's carries the page video's
+ * own resolution beside the size capture encodes at and why it has that size, so an operator can see a 720p source being captured at 720p because the capture
+ * was fitted to it. Hardware-accelerated codecs prefix the lightning bolt; native HLS without a captureCodec fills "Native HLS" instead.
  */
 function renderDetailCodec(s: StreamSummary): string {
 
   const codec = s.captureCodec ? escapeHtml(s.captureCodec) : "";
-  const codecLabel = s.captureCodec ? formatCaptureCodecLabel(codec, s.hardwareAccelerated === true) :
+  const rateLabel = (s.captureBitrate && s.captureBitrateMode) ? (", " + formatCaptureRate(s.captureBitrate, s.captureBitrateMode)) : "";
+  const codecLabel = s.captureCodec ? (formatCaptureCodecLabel(codec, s.hardwareAccelerated === true) + rateLabel) :
     (s.streamingMode === "native" ? "Native HLS" : "Unknown");
   const modeLabel = s.streamingMode === "native" ? "Native HLS" : "Capture";
 
@@ -490,7 +497,7 @@ function renderDetailCodec(s: StreamSummary): string {
 
     if((s.nativeBandwidth ?? 0) > 0) {
 
-      qParts.push(((s.nativeBandwidth ?? 0) / 1000000).toFixed(1) + "Mbps");
+      qParts.push(formatMegabits(s.nativeBandwidth ?? 0));
     }
 
     if(s.nativeResolution) {
@@ -1077,7 +1084,8 @@ type EmittableFn = (...args: never[]) => unknown;
  * The script-side function registry. generateStatusScript() emits each entry's .toString() output in order. Order is hoisting-irrelevant for function
  * declarations but reflects the logical groups: pure formatters, state-derived renderers, DOM mutators (updateSystemStatus / buildStreamPopoverContent /
  * updateStreamPopover), the render-scheduler pair, more DOM mutators (renderStreamsTable / updateStreamRow / toggleStreamDetails / updateDurations), SSE
- * handlers, trampolines and lifecycle helpers, then the shipped badge builder, the attribute serializer it calls and the capture codec label's composer.
+ * handlers, trampolines and lifecycle helpers, then the shipped badge builder, the attribute serializer it calls, the capture codec label's composer, the
+ * megabit formatter and the capture rate formatter that calls it.
  * Adding a function defined in this file means appending here and using its identifier in the IIFE; nothing else changes. An imported entry ships its defining
  * module's source, so that body is bound by the same rule: it may reference only its parameters, the other shipped functions, a registered constant by the name
  * the constant registry emits, escapeHtml and browser builtins.
@@ -1121,11 +1129,13 @@ export const HANDLER_FUNCTIONS: readonly EmittableFn[] = [
   handleVisibilityChange,
   initIPadTooltips,
 
-  // The badge builder and the attribute serializer it calls, and the capture codec label's composer, ship from the modules that define them, so the browser runs
-  // the server's own builder and composer.
+  // The badge builder and the attribute serializer it calls, the capture codec label's composer, and the megabit formatter and the capture rate formatter that
+  // calls it ship from the modules that define them, so the browser runs the server's own builder, composer and formatters.
   serializeAttrs,
   generateBadge,
-  formatCaptureCodecLabel
+  formatCaptureCodecLabel,
+  formatMegabits,
+  formatCaptureRate
 ];
 
 // Test surface. Each function is exported so the DOM-runtime suite at test/e2e/dom-runtime/status-handlers-runtime.test.ts can import and call them directly.

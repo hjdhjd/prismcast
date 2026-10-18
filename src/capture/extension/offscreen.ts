@@ -12,13 +12,15 @@
  * the encoding rather than its acceptance, and a recording that ends or fails before then rejects the start rather than leaving it waiting. The ending runs the
  * same way whatever ends the recording - the host's stop, the tab closing under the capture, the host closing the socket, or an encoder failing: the track
  * processors stop and both encoders close, every track stops, and the socket closes behind the last frame the encoders output, which is the host's signal that
- * the recording is complete. The encoders close without a flush, so a frame still inside one at the end is dropped.
+ * the recording is complete. The encoders close without a flush, so a frame still inside one at the end is dropped. A resolved start answers the step of the
+ * video encoder's ladder the platform accepted, which the start's reply carries to the host as the capture's resolved encoder.
  */
 import { AUDIO_CODEC, isAudioEncodingSupported, startAudioEncoding } from "./encoder/audio.ts";
-import type { CaptureHost, DocumentReply, DocumentRequest, HardwareSupport, HardwareSupportQuery, Hello, RecordingSettings, SupportReply } from "../protocol.ts";
+import type { CaptureHost, DocumentReply, DocumentRequest, HardwareSupport, HardwareSupportQuery, Hello, RecordingSettings, StartReply,
+  SupportReply } from "../protocol.ts";
+import type { EncoderStep, ResolvedVideoEncoderConfig, VideoEncoding } from "./encoder/video.ts";
 import { isVideoCaptureSupported, resolveVideoEncoderConfig, startVideoEncoding } from "./encoder/video.ts";
 import type { AudioEncoding } from "./encoder/audio.ts";
-import type { VideoEncoding } from "./encoder/video.ts";
 import { createSampleFrameWriter } from "./encoder/frames.ts";
 
 // The loopback address the host's server binds, held to the protocol's literal.
@@ -109,18 +111,18 @@ async function openSocket(index: number): Promise<WebSocket> {
 }
 
 /**
- * Checks that the platform encodes a recording's video and audio, and answers the video encoder's configuration.
+ * Checks that the platform encodes a recording's video and audio, and answers the video encoder's configuration with the step of the ladder it was accepted at.
  * @param settings - The recording's settings.
- * @returns The video encoder's configuration, a hardware encoder preferred where the platform accepts one.
+ * @returns The video encoder's configuration and its step, the first step of the ladder for the recording's bitrate mode that the platform accepts.
  * @throws When the platform refuses either encoder's configuration, naming the refused codec.
  */
-async function resolveEncoderConfig(settings: RecordingSettings): Promise<VideoEncoderConfig> {
+async function resolveEncoderConfig(settings: RecordingSettings): Promise<ResolvedVideoEncoderConfig> {
 
   const { maxHeight: height, maxWidth: width } = settings.videoConstraints.mandatory;
-  const [ videoConfig, audioSupported ] = await Promise.all([ resolveVideoEncoderConfig({ bitrate: settings.videoBitsPerSecond, codec: settings.codec,
-    frameRate: settings.frameRate, height, width }), isAudioEncodingSupported(settings.audioBitsPerSecond) ]);
+  const [ resolved, audioSupported ] = await Promise.all([ resolveVideoEncoderConfig({ bitrate: settings.videoBitsPerSecond, codec: settings.codec,
+    frameRate: settings.frameRate, height, width }, settings.bitrateMode), isAudioEncodingSupported(settings.audioBitsPerSecond) ]);
 
-  if(!videoConfig) {
+  if(!resolved) {
 
     throw new Error(ENCODER_REFUSED_PREFIX + settings.codec + ".");
   }
@@ -130,17 +132,18 @@ async function resolveEncoderConfig(settings: RecordingSettings): Promise<VideoE
     throw new Error(ENCODER_REFUSED_PREFIX + AUDIO_CODEC + ".");
   }
 
-  return videoConfig;
+  return resolved;
 }
 
 /**
  * Starts one recording: the tab's stream, then its socket, then the encoders between them, resolving once the first video key chunk has been sent.
  * @param settings - The recording's settings.
  * @param streamId - The stream id the worker obtained for the recording's tab.
+ * @returns The step of the video encoder's ladder the platform accepted, the one the encoder was configured at.
  * @throws Chrome's own refusal of the capture, a refused socket, a refused encoder configuration, an encoder's own failure, or a recording that ended before its
  * first keyframe was sent, with every track stopped and the socket closed in each case.
  */
-async function start(settings: RecordingSettings, streamId: string): Promise<void> {
+async function start(settings: RecordingSettings, streamId: string): Promise<EncoderStep> {
 
   const source = { chromeMediaSource: "tab", chromeMediaSourceId: streamId };
   const audio: TabTrackConstraints = { mandatory: source };
@@ -161,7 +164,7 @@ async function start(settings: RecordingSettings, streamId: string): Promise<voi
 
   const [videoTrack] = stream.getVideoTracks();
   const [audioTrack] = stream.getAudioTracks();
-  const started = Promise.withResolvers<undefined>();
+  const started = Promise.withResolvers<EncoderStep>();
 
   let audioEncoding: AudioEncoding | null = null;
   let ended = false;
@@ -199,7 +202,7 @@ async function start(settings: RecordingSettings, streamId: string): Promise<voi
     track.addEventListener("ended", end);
   }
 
-  let videoConfig: VideoEncoderConfig;
+  let resolved: ResolvedVideoEncoderConfig;
 
   try {
 
@@ -208,7 +211,7 @@ async function start(settings: RecordingSettings, streamId: string): Promise<voi
       throw new Error(TRACK_MISSING_MESSAGE);
     }
 
-    videoConfig = await resolveEncoderConfig(settings);
+    resolved = await resolveEncoderConfig(settings);
   } catch(error) {
 
     stopTracks(stream);
@@ -246,15 +249,17 @@ async function start(settings: RecordingSettings, streamId: string): Promise<voi
     }
   };
 
-  videoEncoding = startVideoEncoding({ config: videoConfig, keyFrameIntervalUs: settings.keyFrameIntervalUs, onError: fail,
+  videoEncoding = startVideoEncoding({ config: resolved.config, keyFrameIntervalUs: settings.keyFrameIntervalUs, onError: fail,
     onFirstFrame: () => { arrive("video"); }, shedBoundFrames: settings.shedBoundFrames, track: videoTrack, writer });
   audioEncoding = startAudioEncoding({ bitrate: settings.audioBitsPerSecond, onError: fail, onFirstData: () => { arrive("audio"); }, track: audioTrack, writer });
 
-  void videoEncoding.firstKey.then(() => { started.resolve(undefined); });
+  void videoEncoding.firstKey.then(() => { started.resolve(resolved.step); });
+
+  let accepted: EncoderStep;
 
   try {
 
-    await started.promise;
+    accepted = await started.promise;
   } catch(error) {
 
     end();
@@ -262,7 +267,15 @@ async function start(settings: RecordingSettings, streamId: string): Promise<voi
     throw error;
   }
 
-  recordings.set(settings.index, end);
+  // A recording whose ending ran in the instant between the start's resolution and this line has already torn itself down, so registering it would hold a stale
+  // entry whose stop is a no-op...the host's stop of an index this document does not hold already succeeds.
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the ending sets this flag from its listeners during the await; TS can't track that.
+  if(!ended) {
+
+    recordings.set(settings.index, end);
+  }
+
+  return accepted;
 }
 
 /**
@@ -281,7 +294,23 @@ function stop(index: number): void {
  */
 async function hardwareSupport(query: HardwareSupportQuery): Promise<HardwareSupport> {
 
-  return { hardware: await isVideoCaptureSupported(query, "prefer-hardware"), supported: await isVideoCaptureSupported(query, "no-preference") };
+  // The question is asked in the variable mode, the one every capture can fall back to, so its answer names the GPU's support for the codec whatever bitrate
+  // mode a stream asks for.
+  return { hardware: await isVideoCaptureSupported(query, { acceleration: "prefer-hardware", bitrateMode: "variable" }),
+    supported: await isVideoCaptureSupported(query, { acceleration: "no-preference", bitrateMode: "variable" }) };
+}
+
+/**
+ * Carries out a start and answers the encoder it resolved: the bitrate mode of the step the platform accepted, and whether that step preferred a hardware
+ * encoder. The reply is built here, typed by the start's own reply, so a start answered without its encoder does not compile.
+ * @param request - The start the worker relayed.
+ * @returns The reply the worker turns into the start's outcome.
+ */
+async function replyToStart(request: Extract<DocumentRequest, { type: "start" }>): Promise<StartReply> {
+
+  const step = await start(request.settings, request.streamId);
+
+  return { encoder: { bitrateMode: step.bitrateMode, hardware: step.acceleration === "prefer-hardware" }, ok: true };
 }
 
 /**
@@ -289,7 +318,7 @@ async function hardwareSupport(query: HardwareSupportQuery): Promise<HardwareSup
  * @param request - The request.
  * @returns The reply the worker hands back.
  */
-async function handle(request: DocumentRequest): Promise<DocumentReply | SupportReply> {
+async function handle(request: DocumentRequest): Promise<DocumentReply | StartReply | SupportReply> {
 
   switch(request.type) {
 
@@ -300,9 +329,7 @@ async function handle(request: DocumentRequest): Promise<DocumentReply | Support
 
     case "start": {
 
-      await start(request.settings, request.streamId);
-
-      return { ok: true };
+      return replyToStart(request);
     }
 
     case "stop": {
@@ -315,7 +342,7 @@ async function handle(request: DocumentRequest): Promise<DocumentReply | Support
 }
 
 chrome.runtime.onMessage.addListener((message: DocumentRequest | undefined, _sender: chrome.runtime.MessageSender,
-  sendResponse: (reply: DocumentReply | SupportReply) => void): boolean => {
+  sendResponse: (reply: DocumentReply | StartReply | SupportReply) => void): boolean => {
 
   if(message?.target !== "offscreen") {
 

@@ -93,7 +93,8 @@ const deps: CreatePageWithCaptureDeps = {
     }
 
     return Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
+      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
+        stopped: Promise.resolve() });
   },
 
   // What these rows read is the status code each phase's failure produces and whether it was handed off, so the verdict counts the call and answers with none,

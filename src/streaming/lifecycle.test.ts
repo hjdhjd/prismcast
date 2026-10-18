@@ -77,13 +77,14 @@ interface CaptureSessionParts {
 
 /* makeCaptureSession builds a real CaptureSession over synthetic capture handles so the lifecycle tests exercise the production teardown path: terminateStream
  * disposes the session, which destroys the capture stream and stops the segmenter in order. Omitted parts get inert defaults. The capture stream is an event
- * emitter carrying its destroy members and a recording completion and start skew that never settle, because the session listens for the stream's error and
- * reads both promises.
+ * emitter carrying its destroy members, the encoder its capture resolved, and a recording completion and start skew that never settle, because the session
+ * listens for the stream's error and reads the encoder, the completion and the skew.
  */
 function makeCaptureSession(parts: CaptureSessionParts = {}): CaptureSession {
 
   const rawStream = parts.rawStream ?? { destroy: (): void => { /* inert default */ }, destroyed: false };
-  const pending = { startSkewMs: Promise.withResolvers<number>().promise, stopped: Promise.withResolvers<undefined>().promise };
+  const pending = { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.withResolvers<number>().promise,
+    stopped: Promise.withResolvers<undefined>().promise };
   const rawCaptureStream = Object.assign(new EventEmitter(), rawStream, pending) as unknown as CaptureStream;
   const session = createCaptureSession({ rawCaptureStream });
 

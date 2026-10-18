@@ -21,7 +21,8 @@ import { subscribeToLogs } from "../utils/logEmitter.ts";
  */
 function makeStubCapture(stopped: Promise<void>): CaptureStream {
 
-  return Object.assign(new PassThrough(), { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped });
+  return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0),
+    stop: async (): Promise<void> => undefined, stopped });
 }
 
 describe("retireRawStream", () => {

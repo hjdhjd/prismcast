@@ -2,8 +2,8 @@
  *
  * setup.staticCapture.test.ts: Unit tests asserting contracts of createPageWithCapture: that it launches a bounded staticCapture overlay poll for static-capture
  * profiles and only for those; that it brings the browser window on screen, emulates the capture surface, and installs the activation heal before it acquires
- * capture, re-affirming that surface once the capture is acquired; and that the capture it acquires runs at the stream's settings, its bitrates, its frame
- * rate on both bounds, its keyframe interval and its shed bound, whatever the running configuration holds.
+ * capture, re-affirming that surface once the capture is acquired; and that the capture it acquires runs at the stream's settings, its bitrates and bitrate
+ * mode, its frame rate on both bounds, its keyframe interval and its shed bound, whatever the running configuration holds.
  * createPageWithCapture composes on the browser boundary through its CreatePageWithCaptureDeps collaborators, so the test drives it with a stub browser (no Chrome
  * launch), a recording acquisition answering with a PassThrough capture stream (no capture extension), a recording overlay poll, a recording window sync, a
  * recording surface emulation, and recording surface re-affirmation steps, while the real pipeline runs everything else. The stub page is shaped so the static
@@ -102,7 +102,8 @@ const deps: CreatePageWithCaptureDeps = {
     depsCalls.push("acquireCaptureStream");
     acquiredOptions.push(options);
 
-    return Object.assign(new PassThrough(), { startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
+    return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0),
+      stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
   },
 
   // The acquisition these rows record always succeeds, so no verdict is ever asked for; the stub answers with none.
@@ -279,16 +280,18 @@ describe("createPageWithCapture - the stream's capture settings", () => {
     }
   });
 
-  test("carries the stream's bitrates and frame rate into the capture options while the running configuration holds other values", async () => {
+  test("carries the stream's bitrates, bitrate mode and frame rate into the capture options while the running configuration holds other values", async () => {
 
     /* A tab replacement establishes a capture for a stream that is already running, so every rate the capture is acquired at is the stream's own. The running
      * configuration is assigned values apart from the stream's as the negative control, so an option that read the configuration differs from the stream's.
      */
-    const settings = makeStreamSettings({ audioBitsPerSecond: 96000, frameRate: 50, videoBitsPerSecond: 3000000 });
-    const original = { audio: CONFIG.streaming.audioBitsPerSecond, frameRate: CONFIG.streaming.frameRate, video: CONFIG.streaming.videoBitsPerSecond };
+    const settings = makeStreamSettings({ audioBitsPerSecond: 96000, frameRate: 50, videoBitrateMode: "constant", videoBitsPerSecond: 3000000 });
+    const original = { audio: CONFIG.streaming.audioBitsPerSecond, frameRate: CONFIG.streaming.frameRate, mode: CONFIG.streaming.videoBitrateMode,
+      video: CONFIG.streaming.videoBitsPerSecond };
 
     CONFIG.streaming.audioBitsPerSecond = 192000;
     CONFIG.streaming.frameRate = 30;
+    CONFIG.streaming.videoBitrateMode = "variable";
     CONFIG.streaming.videoBitsPerSecond = 6000000;
 
     try {
@@ -304,12 +307,14 @@ describe("createPageWithCapture - the stream's capture settings", () => {
       assert.ok(options, "the acquisition received its options");
       assert.equal(options.audioBitsPerSecond, settings.audioBitsPerSecond, "the audio bitrate is the stream's");
       assert.equal(options.videoBitsPerSecond, settings.videoBitsPerSecond, "the video bitrate is the stream's");
+      assert.equal(options.bitrateMode, settings.videoBitrateMode, "the bitrate mode is the stream's");
       assert.equal(options.videoConstraints.mandatory.maxFrameRate, settings.frameRate, "the frame-rate ceiling is the stream's");
       assert.equal(options.videoConstraints.mandatory.minFrameRate, settings.frameRate, "and so is the floor");
     } finally {
 
       CONFIG.streaming.audioBitsPerSecond = original.audio;
       CONFIG.streaming.frameRate = original.frameRate;
+      CONFIG.streaming.videoBitrateMode = original.mode;
       CONFIG.streaming.videoBitsPerSecond = original.video;
     }
   });

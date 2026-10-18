@@ -40,6 +40,9 @@ export interface StreamSettings {
   // The duration, in seconds, the stream's segmenters cut at and declare as the playlist's target duration.
   readonly segmentDuration: Config["hls"]["segmentDuration"];
 
+  // The rate control the stream's captures ask their video encoder for, variable or constant.
+  readonly videoBitrateMode: Config["streaming"]["videoBitrateMode"];
+
   // The video bitrate, in bits per second, the stream's captures encode at.
   readonly videoBitsPerSecond: Config["streaming"]["videoBitsPerSecond"];
 }
@@ -65,6 +68,7 @@ export function snapshotStreamSettings(config: Config): StreamSettings {
     monitorInterval: config.playback.monitorInterval,
     qualityPreset: config.streaming.qualityPreset,
     segmentDuration: config.hls.segmentDuration,
+    videoBitrateMode: config.streaming.videoBitrateMode,
     videoBitsPerSecond: config.streaming.videoBitsPerSecond
   });
 }

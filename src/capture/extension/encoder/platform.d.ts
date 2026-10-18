@@ -4,7 +4,8 @@
  *
  * MediaStreamTrackProcessor turns a track into a readable stream of its frames or audio data, which is how the encoders read the tab's media, and the DOM library
  * leaves it out. The encoder configurations' HEVC and AAC members, the bitstream format blocks beside the avc and opus members the library does declare, are
- * merged into the library's own interfaces here. The file is a global declaration, held in the extension's compile by its tsconfig's include.
+ * merged into the library's own interfaces here. The file is a global declaration, held in the extension's compile by its tsconfig's include, and the encoder
+ * suite at the capture module's root brings it into the host's program through its reference directive.
  */
 
 /**

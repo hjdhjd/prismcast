@@ -2,18 +2,20 @@
  *
  * tabCapture.test.ts: Unit tests for PrismCast's acquisition of a tab capture. The recording itself is the capture module's, so what is asserted here is the
  * acquisition around it as a sequence of observable acts: the page's tab identified through the browser's capture extension, one start for that tab by id carrying
- * the caller's settings, and the one warning a refusal earns.
+ * the caller's settings, the one warning a refusal earns, and the one warning a start whose encoder settled on another bitrate mode earns beside the acquired
+ * line naming that encoder.
  *
  * Everything is faked in this file rather than mocked at the loader, following the convention the bespoke page doubles in browser/tuning use: a capture module
  * whose lookup answers a browser double and whose recording start records what it was asked for, a page that answers only the close it can emit and the window
  * read a refusal takes, and an identification that records the page and extension it was handed rather than talking to a browser.
  */
 import type { Browser, Page } from "puppeteer-core";
-import type { CaptureBrowser, CaptureExtension, CaptureStream, StartTabCaptureOptions } from "../capture/index.ts";
+import type { CaptureBrowser, CaptureExtension, CaptureStream, ResolvedEncoder, StartTabCaptureOptions } from "../capture/index.ts";
 import type { CaptureStreamOptions, TabCaptureDeps } from "./tabCapture.ts";
 import { describe, test } from "node:test";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { EventEmitter } from "node:events";
+import { LOG } from "../utils/index.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import { PassThrough } from "node:stream";
 import { TAB_NOT_FOUND_MESSAGE } from "./tabSelection.ts";
@@ -26,6 +28,7 @@ import { subscribeToLogs } from "../utils/logEmitter.ts";
 const OPTIONS: CaptureStreamOptions = {
 
   audioBitsPerSecond: 128000,
+  bitrateMode: "constant",
   codec: "avc1.64002A",
   frameRate: 60,
   keyFrameIntervalUs: 2000000,
@@ -36,6 +39,16 @@ const OPTIONS: CaptureStreamOptions = {
     mandatory: { maxFrameRate: 60, maxHeight: 1080, maxWidth: 1920, minFrameRate: 30, minHeight: 1080, minWidth: 1920 }
   }
 };
+
+// The encoder a recording double answers unless a row states its own. It honors the constant rate OPTIONS asks for, so only a row that states a refusal reaches
+// the mode warning.
+const ENCODER: ResolvedEncoder = Object.freeze({ bitrateMode: "constant", hardware: true });
+
+// The warning a start whose encoder settled on another bitrate mode than the one asked for earns.
+const MODE_REFUSED_WARNING = "The encoder refused the constant bitrate mode for this capture, so it encodes at a variable bitrate.";
+
+// The acquired line's format, which names the encoder the start resolved.
+const ACQUIRED_LINE = "Capture acquired in %dms, encoding at a %s bitrate with %s.";
 
 // The capture module double: the browser its lookup answers, every identification and start it was asked for in order, the stop requests its recordings
 // received, and the shared ordering record.
@@ -73,11 +86,13 @@ function makeFakeCapture(): FakeCapture {
 }
 
 /**
- * Builds a recording double: a stream with its capture controls, whose stop counts itself and settles the recording's completion.
+ * Builds a recording double: a stream with its capture controls and the encoder its start resolved, whose stop counts itself and settles the recording's
+ * completion.
  * @param fake - The capture module double the stop requests are counted on.
+ * @param encoder - The encoder the recording's start resolved.
  * @returns The recording.
  */
-function makeFakeRecording(fake: FakeCapture): CaptureStream {
+function makeFakeRecording(fake: FakeCapture, encoder: ResolvedEncoder = ENCODER): CaptureStream {
 
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
   const stopped = Promise.withResolvers<void>();
@@ -90,7 +105,7 @@ function makeFakeRecording(fake: FakeCapture): CaptureStream {
     return stopped.promise;
   };
 
-  return Object.assign(new PassThrough(), { startSkewMs: Promise.resolve(0), stop, stopped: stopped.promise });
+  return Object.assign(new PassThrough(), { encoder, startSkewMs: Promise.resolve(0), stop, stopped: stopped.promise });
 }
 
 /**
@@ -160,13 +175,14 @@ async function captureWarnings(body: () => Promise<void>): Promise<LogEntry[]> {
  * names tab 42.
  * @param fake - The capture module double.
  * @param options - The scripted behavior.
+ * @param options.encoder - The encoder a started recording resolved. ENCODER by default.
  * @param options.lookup - What the lookup does in place of answering the double's capture extension, for the rows where the browser has none.
  * @param options.onIdentify - Behavior to run in place of naming the tab, for the rows where the identification itself fails. Resolves silently by default.
  * @param options.onStart - What a start does. Resolves by default.
  * @returns The deps.
  */
-function makeDeps(fake: FakeCapture,
-  options: { lookup?: () => CaptureBrowser; onIdentify?: () => Promise<void>; onStart?: () => Promise<void> } = {}): TabCaptureDeps {
+function makeDeps(fake: FakeCapture, options: { encoder?: ResolvedEncoder; lookup?: () => CaptureBrowser; onIdentify?: () => Promise<void>;
+  onStart?: () => Promise<void>; } = {}): TabCaptureDeps {
 
   const timeline = fake.timeline;
 
@@ -189,7 +205,7 @@ function makeDeps(fake: FakeCapture,
 
       await options.onStart?.();
 
-      return makeFakeRecording(fake);
+      return makeFakeRecording(fake, options.encoder);
     }
   };
 }
@@ -280,6 +296,44 @@ describe("acquireCaptureStream", () => {
 
     assert.equal(fake.starts.length, 1, "exactly one attempt");
     assert.equal(warnings.length, 0, "no warning for a failure that carries no refusal diagnostics");
+  });
+
+  test("a constant request whose encoder settled on a variable bitrate warns once, and the acquired line names the mode and the preference", async (t) => {
+
+    // The caller asked for a constant rate and the start answered variable, the fallback the encoder's ladder takes when the platform refuses constant.
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const fake = makeFakeCapture();
+    const page = makeFakePage();
+    const deps = makeDeps(fake, { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }) });
+
+    const warnings = await captureWarnings(async () => {
+
+      await acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps, signal: BOUND });
+    });
+
+    assert.equal(OPTIONS.bitrateMode, "constant", "precondition: the caller asked for a constant rate");
+    assert.deepEqual(warnings.map((entry) => entry.message), [MODE_REFUSED_WARNING], "exactly one warning, saying the capture encodes at a variable rate");
+    assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[0] === "timing:startup").map((call) => call.arguments.slice(1)),
+      [[ ACQUIRED_LINE, 0, "variable", "a hardware encoder preferred" ]], "the acquired line names the resolved mode and the hardware preference");
+  });
+
+  test("a constant request whose encoder honored the constant rate logs no warning, and the acquired line names the mode and the preference", async (t) => {
+
+    // Negative test: the warning is for a mode the encoder refused, so a start that resolved the mode asked for earns none. The encoder took no preference here,
+    // so the acquired line reads the other side of the preference.
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const fake = makeFakeCapture();
+    const page = makeFakePage();
+    const deps = makeDeps(fake, { encoder: Object.freeze({ bitrateMode: "constant", hardware: false }) });
+
+    const warnings = await captureWarnings(async () => {
+
+      await acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps, signal: BOUND });
+    });
+
+    assert.equal(warnings.length, 0, "no warning for a start that resolved the requested mode");
+    assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[0] === "timing:startup").map((call) => call.arguments.slice(1)),
+      [[ ACQUIRED_LINE, 0, "constant", "no encoder preference" ]], "the acquired line names the resolved mode and that no encoder was preferred");
   });
 
   test("destroying the stream stops the recording, and so does the page dying", async () => {

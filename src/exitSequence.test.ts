@@ -235,7 +235,7 @@ StreamRegistryEntry {
   const identity: CaptureStreamIdentity = {
 
     captureCodec: null,
-    captureSession: { segmenter: segmenter ? fake : null } as unknown as CaptureSession,
+    captureSession: { encoder: Object.freeze({ bitrateMode: "variable", hardware: false }), segmenter: segmenter ? fake : null } as unknown as CaptureSession,
     hardwareAccelerated: false,
     mode: "capture"
   };

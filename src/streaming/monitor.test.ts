@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * monitor.test.ts: Unit tests for the playback health monitor. monitorPlaybackHealth takes its browser-boundary collaborators through MonitorDeps (the clock, the
- * capture-impairment mark, the acceleration answer and the window sync) and its hand-offs to the stream's owner through its callbacks object (the circuit break,
+ * capture-impairment mark and the window sync) and its hand-offs to the stream's owner through its callbacks object (the circuit break,
  * the delivered-size recorder and the tab replacement), so the coverage here is everything those injection points make drivable without a live Chrome: how the
  * monitor schedules and bounds its health reads, what it does with a read that fails or a recovery that finishes after the stream is already gone, the status it
  * emits, the resolution ladder's decisions, the first-minute observation and every recovery that disqualifies it, and the tab-replacement and breaker decisions
@@ -163,7 +163,6 @@ function makeImpairedDeps(clock: TestClock): MonitorDeps {
 
     clock,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => IMPAIRED,
-    isCaptureHardwareAccelerated: (): boolean => false,
     syncWindowVisibility: async (): Promise<void> => undefined
   };
 }
@@ -179,7 +178,6 @@ function makeHealthyDeps(clock: TestClock): MonitorDeps {
 
     clock,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => null,
-    isCaptureHardwareAccelerated: (): boolean => false,
     syncWindowVisibility: async (): Promise<void> => undefined
   };
 }
@@ -916,6 +914,7 @@ describe("monitorPlaybackHealth: the circuit breaker across a tab replacement", 
       attachSegmenter: (): void => undefined,
       dispose: (): void => undefined,
       disposed: false,
+      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
 
       get ended(): boolean {
 
@@ -1583,7 +1582,7 @@ describe("monitorPlaybackHealth: a recovery begun inside the first minute disqua
 
     const numericStreamId = 9419;
     const segmenter = { getSegmentIndex: (): number => 0, markDiscontinuity: (): void => undefined } as unknown as FMP4SegmenterResult;
-    const captureSession = { segmenter } as unknown as CaptureSession;
+    const captureSession = { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), segmenter } as unknown as CaptureSession;
     const events: DeliveredSizeEvent[] = [];
     const { fake } = makeObservedPage({ clock, reading: (index) => ((index === 0) ? { ...playing({ size: SIZE_720, time: 1 }), error: true } :
       playing({ size: (index < 3) ? { height: 0, width: 0 } : SIZE_720, time: index + 1 })), recoveryReads: "answered" });

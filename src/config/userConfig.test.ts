@@ -16,6 +16,7 @@ import { describe, test } from "node:test";
 import { listConfigLeafPaths, withTempDir } from "../testing.helpers.ts";
 import { CONFIG } from "./index.ts";
 import { SEEDED_DEVICE_ID } from "./index.helpers.ts";
+import { VIDEO_BITRATE_MODES } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "./paths.ts";
 import os from "node:os";
@@ -544,6 +545,21 @@ describe("getSettingsTabSections", () => {
     assert.equal(paths[preset + 1], "streaming.captureAtPreset", "the capture-at-preset setting follows the quality preset");
   });
 
+  test("the Video Bitrate Mode entry declares the modes, the next-stream class and VIDEO_BITRATE_MODE, and follows the video bitrate in the capture section", () => {
+
+    // The entry's valid values are the typed list itself, so the settings form offers exactly the modes the configuration's type holds.
+    const setting = getSettingByPath("streaming.videoBitrateMode");
+    const paths = getSettingsTabSections().find((s) => s.id === "capture")?.settings.map((s) => s.path) ?? [];
+    const bitrate = paths.indexOf("streaming.videoBitsPerSecond");
+
+    assert.ok(setting, "precondition: the Video Bitrate Mode entry exists");
+    assert.deepEqual(setting.validValues, [...VIDEO_BITRATE_MODES], "its valid values are the bitrate modes");
+    assert.equal(setting.reactivity, "next-stream", "a saved mode reaches the next stream");
+    assert.equal(setting.envVar, "VIDEO_BITRATE_MODE", "and VIDEO_BITRATE_MODE sets it");
+    assert.ok(bitrate >= 0, "precondition: the capture section lists the video bitrate");
+    assert.equal(paths[bitrate + 1], "streaming.videoBitrateMode", "the bitrate mode follows the video bitrate");
+  });
+
   test("each section's settings array contains resolved SettingMetadata entries", () => {
 
     const sections = getSettingsTabSections();
@@ -669,7 +685,7 @@ describe("reactivity classification", () => {
 
     // Copied into each stream's settings when the stream registers; the preroll scheduler encodes the preset's variants on a save.
     [ "next-stream", [ "streaming.audioBitsPerSecond", "streaming.captureAtPreset", "streaming.captureCodecs", "streaming.frameRate", "streaming.qualityPreset",
-      "streaming.videoBitsPerSecond" ] ],
+      "streaming.videoBitrateMode", "streaming.videoBitsPerSecond" ] ],
 
     // Read per admission or per use.
     [ "live", [ "streaming.maxConcurrentStreams", "streaming.maxNavigationRetries", "streaming.navigationTimeout", "streaming.videoTimeout" ] ]
