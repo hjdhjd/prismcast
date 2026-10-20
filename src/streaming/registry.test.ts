@@ -6,13 +6,16 @@
  * arithmetic in getStreamMemoryUsage, the capture-activity predicate the browser window's visibility policy reads, the established-stream predicate the impaired
  * browser's relaunch waits on, and the shape of a freshly-minted HLSState.
  */
-import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, getStreamMemoryUsage,
-  getTotalSegmentMemory, hasEstablishedStreams, registerStream, unregisterStream, updateLastAccess } from "./registry.ts";
+import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getCaptureVideoRate, getNextStreamId, getStream, getStreamCount,
+  getStreamMemoryUsage, getTotalSegmentMemory, hasEstablishedStreams, makePendingCaptureIdentity, registerStream, unregisterStream,
+  updateLastAccess } from "./registry.ts";
 import { beforeEach, describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
+import type { CaptureSession } from "./captureSession.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import { TestClock } from "homebridge-plugin-utils/testing";
+import type { VideoRate } from "../capture/index.ts";
 import assert from "node:assert/strict";
 
 // The bits-per-second the native quality-refresh rows hand the registry and then read back off the entry's identity.
@@ -566,5 +569,32 @@ describe("applyNativeQualityRefresh", () => {
 
     assert.equal(entry.identity, before, "the capture identity is the same object it was");
     assert.equal(entry.identity.captureCodec, null, "and carries none of the refresh");
+  });
+});
+
+describe("getCaptureVideoRate", () => {
+
+  test("answers null for a native identity and for a pending capture, and the rate report its session holds for a capture identity", () => {
+
+    // The session double is typed whole rather than cast, so the member the accessor reads is the one the session's own interface declares.
+    const videoRate: VideoRate = Object.freeze({ configuredFps: 30, deliveredFps: 29 });
+    const captureSession: CaptureSession = {
+
+      attachSegmenter: (): void => { /* Nothing to wire on a double. */ },
+      dispose: (): void => { /* Nothing to tear down. */ },
+      disposed: false,
+      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
+      end: new AbortController().signal,
+      ended: false,
+      fault: (): void => { /* Nothing to fault on a double. */ },
+      segmenter: null,
+      videoRate,
+      [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }
+    };
+
+    assert.equal(getCaptureVideoRate(makeRegistryEntry({ identity: makeNativeIdentity() })), null, "a native stream encodes nothing locally");
+    assert.equal(getCaptureVideoRate(makeRegistryEntry()), null, "and a pending capture has no encoder to retune");
+    assert.equal(getCaptureVideoRate(makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession } })), videoRate,
+      "while a capture answers the rate report its session holds");
   });
 });

@@ -93,14 +93,15 @@ export interface VideoGap {
 export const VIDEO_GAP_EVENT = "videoGap";
 
 /**
- * One retune of the recording worker's video encoder to the frame rate the tab delivers, as a video rate frame reports it, in frames a second.
+ * The frame rate the recording worker's video encoder settled on for the rate the tab delivers, as a video rate frame reports it at the measurement's first
+ * settlement and on each retune, in frames a second.
  */
 export interface VideoRate {
 
-  // The frame rate the encoder was reconfigured to.
+  // The frame rate the encoder runs at: the rate it settled on, which a retune reconfigured it to or which it kept.
   readonly configuredFps: number;
 
-  // The frame rate the tab delivered over the window that decided the retune.
+  // The frame rate the tab delivered over the window that decided the report.
   readonly deliveredFps: number;
 }
 

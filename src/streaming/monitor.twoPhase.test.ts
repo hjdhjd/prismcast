@@ -191,7 +191,8 @@ function makeProxyDouble(options: { errored: boolean; lastSegmentTime?: number }
 
 /**
  * Builds a capture session double for a replacement handler stub to install, standing in for what the real hls.ts handler writes at its swap. Its capture
- * resolved the encoder the row hands it, by default a hardware encoder at the variable mode, which diverges from the pending identity's false.
+ * resolved the encoder the row hands it, by default a hardware encoder at the variable mode, which diverges from the pending identity's false, and it has
+ * reported no frame rate, as a fresh capture whose measurement has not settled has not.
  * @param encoder - The encoder the double's capture resolved.
  * @returns The session double.
  */
@@ -207,6 +208,7 @@ function makeSwappedSession(encoder: ResolvedEncoder = Object.freeze({ bitrateMo
     ended: false,
     fault: (): void => { /* Nothing to fault on a double. */ },
     segmenter: null,
+    videoRate: null,
     [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }
   };
 }
@@ -1620,7 +1622,8 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     /* The sibling of the row above, its swapped capture answering the other way: no hardware encoder preferred, at the constant mode. A fallback that wrote a
      * fixed mark rather than the swapped capture's own answer fails this row or the one above. The status the monitor emits once that capture stands carries the
-     * mode its encoder resolved beside the stream's own video bitrate, so the status page shows what the encoder accepted.
+     * mode its encoder resolved beside the stream's own video bitrate, so the status page shows what the encoder accepted, and no frame rate, because the fresh
+     * capture's measurement has not settled.
      */
     const clock = new TestClock();
 
@@ -1676,6 +1679,9 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     assert.ok(reported, "the monitor emitted a status for the stream");
     assert.equal(reported.captureBitrateMode, "constant", "whose latest names the mode the swapped capture's encoder resolved");
     assert.equal(reported.captureBitrate, entry.settings.videoBitsPerSecond, "beside the stream's own video bitrate");
+    assert.equal(swapped.videoRate, null, "precondition: the swapped capture has reported no frame rate");
+    assert.equal(reported.captureFrameRate, null, "so the status names no frame rate the encoder settled on");
+    assert.equal(reported.sourceFrameRate, null, "nor the page's rate that would have decided one");
   });
 
   test("a failed fallback keeps the relay running and hands back the very identity it was holding", async (t) => {

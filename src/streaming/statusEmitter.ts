@@ -33,6 +33,10 @@ export interface StreamStatus {
   captureBitrateMode: Nullable<VideoBitrateMode>;
   captureCodec: Nullable<string>;
 
+  // The frame rate the capture's encoder settled on for the rate the page delivers, in frames a second. Null for a native stream, and for a capture stream
+  // whose measurement has not settled.
+  captureFrameRate: Nullable<number>;
+
   // The frame size capture encodes at, as "WIDTHxHEIGHT": the surface the stream's registry entry carries. Null for a native stream, whose nativeResolution is
   // both its source and its output.
   captureResolution: Nullable<string>;
@@ -61,6 +65,10 @@ export interface StreamStatus {
   recoveryAttempts: number;
   serviceName: string;
   showName: string;
+
+  // The frame rate the page delivered over the window that decided the capture encoder's latest rate report, in frames a second. Null wherever
+  // captureFrameRate is.
+  sourceFrameRate: Nullable<number>;
 
   // The intrinsic size of the page's video element as the monitor last read it, as "WIDTHxHEIGHT". Null until the first reading with non-zero dimensions, and
   // null for a native stream, which has no page video to measure.
@@ -186,6 +194,7 @@ export function createInitialStreamStatus(options: {
     captureBitrate: options.captureBitrate ?? null,
     captureBitrateMode: options.captureBitrateMode ?? null,
     captureCodec: options.captureCodec ?? null,
+    captureFrameRate: null,
     captureResolution: null,
     captureSurfaceReason: null,
     channel: options.channelName,
@@ -210,6 +219,7 @@ export function createInitialStreamStatus(options: {
     recoveryAttempts: 0,
     serviceName: options.serviceName,
     showName: "",
+    sourceFrameRate: null,
     sourceResolution: null,
     startTime: new Date(options.startTime).toISOString(),
     streamingMode: options.streamingMode ?? "capture",

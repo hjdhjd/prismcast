@@ -727,6 +727,20 @@ describe("status.handlers: renderDetailCodec (pure)", () => {
     assert.match(unresolved, /<strong>Codec:<\/strong> ⚡ HEVC \(Capture\)$/, "nor does a bitrate with no resolved mode");
   });
 
+  test("capture mode names the encoder's frame rate after the rate when the status carries it", () => {
+
+    /* The frame rate the capture's encoder settled on follows the rate after a comma, and a span around it carries the rate the page delivers in its tooltip. A
+     * summary carrying the encoder's rate without the page's names the encoder's rate bare.
+     */
+    const stream = { captureBitrate: 12000000, captureBitrateMode: "constant", captureCodec: "HEVC", captureFrameRate: 30, hardwareAccelerated: true } as const;
+    const titled = handlers.renderDetailCodec(makeStream({ ...stream, sourceFrameRate: 29 }));
+    const bare = handlers.renderDetailCodec(makeStream(stream));
+
+    assert.match(titled.replace(/<[^>]*>/g, ""), /Codec: ⚡ HEVC, 12 Mbps CBR, 30 fps \(Capture\)$/, "the frame rate follows the rate at the line's end");
+    assert.match(titled, /, <span title="The page delivers 29 fps\.">30 fps<\/span> \(Capture\)$/, "with the page's rate in the span's tooltip");
+    assert.match(bare, /<strong>Codec:<\/strong> ⚡ HEVC, 12 Mbps CBR, 30 fps \(Capture\)$/, "and a summary without the page's rate names the encoder's rate bare");
+  });
+
   test("native HLS without captureCodec renders 'Native HLS (Native HLS)'", () => {
 
     /* When the streaming mode is native and no capture codec is reported, both labels collapse to 'Native HLS'. The mode label still appears in parentheses,

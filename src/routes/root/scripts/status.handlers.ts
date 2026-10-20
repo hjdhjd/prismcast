@@ -45,6 +45,7 @@ export interface StreamSummary {
   readonly captureBitrate?: number;
   readonly captureBitrateMode?: "constant" | "variable";
   readonly captureCodec?: string;
+  readonly captureFrameRate?: number;
   readonly captureResolution?: string;
   readonly captureSurfaceReason?: string;
   readonly channel?: string | null;
@@ -65,6 +66,7 @@ export interface StreamSummary {
   readonly recoveryAttempts: number;
   readonly serviceName?: string;
   readonly showName?: string;
+  readonly sourceFrameRate?: number;
   readonly sourceResolution?: string;
   readonly startTime: string;
   readonly streamingMode?: "capture" | "native";
@@ -472,17 +474,21 @@ function renderHealthCellContent(s: StreamSummary): string {
   return clientIndicator + getHealthBadge(s.health, s.escalationLevel ?? 0);
 }
 
-/* Detail panel codec line: "{Codec}{rate} ({Mode}){suffix}". A capture stream's rate follows its codec after a comma once the status carries its video
- * bitrate and the mode its encoder resolved, composed as the log's "Streaming..." bracket composes them. A native stream's suffix carries the variant's bandwidth
- * and resolution, the rate formatted as the log's "Streaming..." line formats it so the page and the log read alike; a capture stream's carries the page video's
- * own resolution beside the size capture encodes at and why it has that size, so an operator can see a 720p source being captured at 720p because the capture
- * was fitted to it. Hardware-accelerated codecs prefix the lightning bolt; native HLS without a captureCodec fills "Native HLS" instead.
+/* Detail panel codec line: "{Codec}{rate}{fps} ({Mode}){suffix}". A capture stream's rate follows its codec after a comma once the status carries its video
+ * bitrate and the mode its encoder resolved, composed as the log's "Streaming..." bracket composes them, and the frame rate its encoder settled on follows after
+ * another comma once the capture's measurement of the page's rate has settled, its tooltip naming the rate the page delivers. A native stream's suffix carries
+ * the variant's bandwidth and resolution, the rate formatted as the log's "Streaming..." line formats it so the page and the log read alike; a capture stream's
+ * carries the page video's own resolution beside the size capture encodes at and why it has that size, so an operator can see a 720p source being captured at
+ * 720p because the capture was fitted to it. Hardware-accelerated codecs prefix the lightning bolt; native HLS without a captureCodec fills "Native HLS" instead.
  */
 function renderDetailCodec(s: StreamSummary): string {
 
   const codec = s.captureCodec ? escapeHtml(s.captureCodec) : "";
   const rateLabel = (s.captureBitrate && s.captureBitrateMode) ? (", " + formatCaptureRate(s.captureBitrate, s.captureBitrateMode)) : "";
-  const codecLabel = s.captureCodec ? (formatCaptureCodecLabel(codec, s.hardwareAccelerated === true) + rateLabel) :
+  const fpsText = s.captureFrameRate ? (String(s.captureFrameRate) + " fps") : "";
+  const fpsTitle = s.sourceFrameRate ? ("The page delivers " + String(s.sourceFrameRate) + " fps.") : "";
+  const fpsLabel = fpsText ? (", " + (fpsTitle ? ("<span title=\"" + fpsTitle + "\">" + fpsText + "</span>") : fpsText)) : "";
+  const codecLabel = s.captureCodec ? (formatCaptureCodecLabel(codec, s.hardwareAccelerated === true) + rateLabel + fpsLabel) :
     (s.streamingMode === "native" ? "Native HLS" : "Unknown");
   const modeLabel = s.streamingMode === "native" ? "Native HLS" : "Capture";
 

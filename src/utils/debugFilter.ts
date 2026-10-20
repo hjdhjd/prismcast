@@ -240,7 +240,8 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   { category: "recovery:resolution", description: "Video resolution monitoring: ABR degradation detection, grace periods, recovery escalation." },
   { category: "recovery:tab", description: "Tab replacement: old tab cleanup, new tab creation, retries." },
   { category: "retry", description: "Retry attempts, page-closed aborts." },
-  { category: "streaming:capture", description: "Capture pipeline: audio input gaps and the silence inserted for them." },
+  { category: "streaming:capture", description: "Capture pipeline: audio input gaps and the silence inserted for them, " +
+    "and the frame rate the video encoder settles on." },
   { category: "streaming:ffmpeg", description: "FFmpeg stderr output, pipe errors." },
   { category: "streaming:hls", description: "HLS segment storage, page close errors." },
   { category: "streaming:logos", description: "Channel logo cache: DVR device extraction, TMS station lookups, cache population." },

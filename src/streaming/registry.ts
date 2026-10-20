@@ -3,6 +3,7 @@
  * registry.ts: Stream tracking for PrismCast.
  */
 import type { CaptureCodec, MediaContainer, Nullable, ResolvedSiteProfile } from "../types/index.ts";
+import type { VideoBitrateMode, VideoRate } from "../capture/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import { EventEmitter } from "node:events";
@@ -16,7 +17,6 @@ import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { RefreshedFeedMetadata } from "../native/index.ts";
 import type { ResumePosition } from "./hlsResume.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
-import type { VideoBitrateMode } from "../capture/index.ts";
 
 /* The stream registry is the single source of truth for all active streaming sessions. Each stream is tracked in a single StreamRegistryEntry containing browser
  * state, HLS segment storage, and the segmenter reference. This consolidation prevents data desync issues that could occur with separate Maps for each concern. The
@@ -465,6 +465,18 @@ export function isHardwareAccelerated(entry: StreamRegistryEntry): boolean {
 export function getCaptureBitrateMode(entry: StreamRegistryEntry): Nullable<VideoBitrateMode> {
 
   return (entry.identity.mode === "capture") ? (entry.identity.captureSession?.encoder.bitrateMode ?? null) : null;
+}
+
+/**
+ * Returns the frame rate a stream's capture encoder last reported settling on, beside the rate the page delivered, read off the capture session the identity
+ * holds. A native stream answers null because it encodes nothing locally, and so does a capture stream whose pipeline is still pending or whose measurement has
+ * not settled, because no rate has been reported for it. The status projection reads it here rather than narrowing the identity itself.
+ * @param entry - The stream registry entry to query.
+ * @returns The encoder's latest rate report, or null when the stream's capture has reported none.
+ */
+export function getCaptureVideoRate(entry: StreamRegistryEntry): Nullable<VideoRate> {
+
+  return (entry.identity.mode === "capture") ? (entry.identity.captureSession?.videoRate ?? null) : null;
 }
 
 /**

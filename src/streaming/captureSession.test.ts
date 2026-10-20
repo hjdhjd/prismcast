@@ -8,8 +8,8 @@
  * way: the capture stream double can complete its recording, fail and report its start skew on demand, so a row tells a recording that died under its session
  * from a teardown's own completion, and reads the reason the signal carries for each death. A fault is read through the same double, whose destroy emits the error it is
  * handed, so a row reads the fault's one report and the ended flag it raises. The double reports an audio gap and a video gap on demand too, as the muxer emits each gap
- * frame, so a row reads each gap's line, the capture's closing lines at dispose, and the stream context each is written in. It reports a retune of the video
- * encoder the same way, as the muxer emits each video rate frame, so a row reads the retune's line, and it reports a repeated sample the same way, as the muxer
+ * frame, so a row reads each gap's line, the capture's closing lines at dispose, and the stream context each is written in. It reports the video encoder's
+ * rate the same way, as the muxer emits each video rate frame, so a row reads the report's line, and it reports a repeated sample the same way, as the muxer
  * emits each one it drops, so a row reads the drop's line. It settles its video clock on demand, as the muxer does on the clock frame, so a row reads
  * the clock's line at the level its method earns and the stream context it is written in.
  */
@@ -660,13 +660,14 @@ describe("createCaptureSession - the video gaps", () => {
 
 describe("createCaptureSession - the video rate", () => {
 
-  test("logs one information line per retune naming the encoder's new rate and the page's rate, in the stream's context", async (t) => {
+  test("logs one debug line per rate report under streaming:capture naming the encoder's rate and the page's rate, in the stream's context", async (t) => {
 
-    // The recording emits each retune from its socket's callbacks, outside the stream's context, so the line reads the context the session was created in.
+    // The recording emits each rate report from its socket's callbacks, outside the stream's context, so the line reads the context the session was created in.
     const lines: { args: unknown[]; streamId: string | undefined }[] = [];
 
-    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
+    t.mock.method(LOG, "debug", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
 
+    const info = t.mock.method(LOG, "info", () => undefined);
     const rig = createRig();
 
     await runWithStreamContext({ streamId: "nbc-retune" }, async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
@@ -674,10 +675,27 @@ describe("createCaptureSession - the video rate", () => {
     rig.reportVideoRate({ configuredFps: 30, deliveredFps: 29 });
     rig.reportVideoRate({ configuredFps: 60, deliveredFps: 60 });
 
-    assert.equal(lines.length, 2, "one line for each retune");
-    assert.equal(lines[0]?.streamId, "nbc-retune", "in the stream's own context");
-    assert.equal(format(...lines[0].args), "The capture's video encoder runs at 30 fps, for a page delivering 29 fps.", "naming both rates");
-    assert.equal(format(...(lines[1]?.args ?? [])), "The capture's video encoder runs at 60 fps, for a page delivering 60 fps.", "and so does the next");
+    const retunes = lines.filter((line) => line.args[0] === "streaming:capture");
+
+    assert.equal(retunes.length, 2, "one line for each rate report");
+    assert.equal(retunes[0]?.streamId, "nbc-retune", "in the stream's own context");
+    assert.equal(format(...retunes[0].args.slice(1)), "The capture's video encoder runs at 30 fps, for a page delivering 29 fps.", "naming both rates");
+    assert.equal(format(...(retunes[1]?.args.slice(1) ?? [])), "The capture's video encoder runs at 60 fps, for a page delivering 60 fps.", "and so does the next");
+    assert.equal(info.mock.callCount(), 0, "and no information line");
+  });
+
+  test("holds the encoder's latest rate report, null until the first", () => {
+
+    // The status and the stream's end line read the rate the encoder last reported, so the session answers its latest report rather than its first.
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    assert.equal(session.videoRate, null, "no rate before the first rate report");
+
+    rig.reportVideoRate({ configuredFps: 30, deliveredFps: 29 });
+    rig.reportVideoRate({ configuredFps: 24, deliveredFps: 24 });
+
+    assert.deepEqual(session.videoRate, { configuredFps: 24, deliveredFps: 24 }, "the latest rate report after two");
   });
 });
 

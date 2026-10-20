@@ -119,8 +119,8 @@ export interface ResolvedEncoder {
  *   the encoder reported with its first chunk (an avcC or hvcC record for video, the AudioSpecificConfig for audio), the start skew is sent once with an empty
  *   payload, a video clock frame is sent once per recording when the recording worker decides the video's clock, ahead of every video chunk, its kind naming
  *   the method that placed it and its payload empty, an audio gap frame is sent once per gap the audio pump met in its buffers' capture timestamps, a video gap
- *   frame is sent once per pause the video pump met in its frames' capture timestamps, each gap frame's payload empty too, and a video rate frame is sent once
- *   per retune of the video encoder's frame rate, its payload empty too.
+ *   frame is sent once per pause the video pump met in its frames' capture timestamps, each gap frame's payload empty too, and a video rate frame is sent at the
+ *   first settlement of the measured rate and on each retune of the video encoder's frame rate, its payload empty too.
  * - byte keyOffset: 1 for a video key chunk, 0 otherwise.
  * - bytes timestampOffset to timestampOffset + 7: the chunk's timestamp in microseconds as a signed 64-bit big-endian integer. For the start skew it is the
  *   signed difference, in microseconds on the recording worker's own clock, between its first read of the audio stream and its first read of the video stream,
@@ -128,10 +128,11 @@ export interface ResolvedEncoder {
  *   For a video clock frame, whichever its kind, it is the first video frame's delivery latency the host's clock reading implied, in signed microseconds: the
  *   frame's arrival less its capture time as the reading places it, the figure the recording worker's plausibility window judged. For an audio gap it is the signed gap
  *   in microseconds, the arriving buffer's capture timestamp less the one expected from its predecessor. For a video gap it is the pause in microseconds, the
- *   arriving frame's capture timestamp less its predecessor's. For a video rate frame it is the frames a second the encoder was reconfigured to.
+ *   arriving frame's capture timestamp less its predecessor's. For a video rate frame it is the frames a second the encoder runs at, the rate it settled on or
+ *   was reconfigured to.
  * - bytes durationOffset to durationOffset + 3: the chunk's duration in microseconds as an unsigned 32-bit big-endian integer, 0 when the encoder gave none. For
  *   an audio gap it is the microseconds of silence the pump inserted ahead of that buffer, 0 when it inserted none, for a video rate frame it is the frames a
- *   second the tab delivered over the window that decided the retune, and for a video gap or a video clock frame it is 0.
+ *   second the tab delivered over the window that decided the report, and for a video gap or a video clock frame it is 0.
  * - bytes payloadLengthOffset to payloadLengthOffset + 3: the payload's length as an unsigned 32-bit big-endian integer.
  * - bytes headerLength onward: the payload. The bytes between the key flag and the timestamp are zero.
  */

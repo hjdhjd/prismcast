@@ -700,7 +700,8 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Video bitrate for browser capture. HLS copies this stream directly (no re-encoding). 8Mbps suits 720p; 15-20Mbps for 1080p.",
+      description: "Video bitrate for browser capture. HLS copies this stream directly (no re-encoding). 8Mbps suits 720p; 15-20Mbps for 1080p. " +
+        "Under variable mode the rate is a ceiling: a calm picture uses far less, a busy one fills it.",
       displayDivisor: 1000000,
       displayUnit: "Mbps",
       envVar: "VIDEO_BITRATE",

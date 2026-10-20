@@ -182,6 +182,8 @@ PrismCast includes a web-based configuration interface at `http://localhost:5589
 - **Tune recovery behavior** - Adjust how aggressively PrismCast recovers from playback issues
 - **Backup and restore** - Download your configuration for safekeeping
 
+The video bitrate setting caps what the encoder may spend. In variable mode, which is the default and the only mode Chrome offers on macOS, the encoder uses as much of that budget as the picture needs. A calm news studio encodes at a few megabits a second and a busy sports picture fills the budget. With the bitrate set to 15 Mbps, news channels averaged around 4 Mbps with peaks above 11 Mbps during fast motion, and a 60 fps sports channel ran at 12 to 15 Mbps. A stream running well under your setting is expected. Constant mode holds the encoder at the configured rate throughout and is available only with a hardware encoder on Linux or Windows.
+
 Configuration is stored in `~/.prismcast/config.json` and your TV provider sessions are preserved in `~/.prismcast/chromedata/`. These paths can be customized via CLI flags (`--data-dir`, `--chrome-data-dir`, `--log-file`) or environment variables — run `prismcast --list-env` to see all available options.
 
 ## Platform Support

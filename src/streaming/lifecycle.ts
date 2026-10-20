@@ -4,7 +4,7 @@
  */
 import type { KeyframeStats, SessionStats } from "./fmp4Segmenter.ts";
 import { LOG, formatDuration, formatError, getAbortController, unregisterAbortController } from "../utils/index.ts";
-import { cancelPrerollTimer, getStream, unregisterStream } from "./registry.ts";
+import { cancelPrerollTimer, getCaptureVideoRate, getStream, unregisterStream } from "./registry.ts";
 import { formatKeyframeStatsSummary, formatSessionStatsSummary } from "./fmp4Segmenter.ts";
 import { formatRecoveryMetricsSummary, hasRecoveryActivity } from "./recovery.ts";
 import { isGracefulShutdown, restartBrowserIfImpairedAndIdle, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
@@ -17,6 +17,7 @@ import { clearPretuneSafetyTimer } from "./pretuneTimers.ts";
 import { clearShowName } from "./showInfo.ts";
 import { drainPrerollEncodes } from "./preroll.ts";
 import { emitStreamRemoved } from "./statusEmitter.ts";
+import { format } from "node:util";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* This module provides the authoritative stream termination logic. All code paths that need to terminate a stream should call terminateStream() from this module. This
@@ -189,6 +190,11 @@ export function terminateStream(streamId: number, channelName: string, reason: s
   const nativeProxyStats = (identity?.mode === "native") ? identity.nativeProxy.getStats() : undefined;
   const recoveryMetrics: Nullable<RecoveryMetrics> = streamInfo?.monitor?.getMetrics() ?? null;
 
+  // The rate the capture encoder last reported settling on and the frame rate the stream's own settings asked for. The report is read off the newest capture
+  // session, so a stream that took a tab replacement reports the capture it ended on.
+  const videoRate = streamInfo ? getCaptureVideoRate(streamInfo) : null;
+  const requestedFrameRate = streamInfo?.settings.frameRate ?? null;
+
   // Dispose the stream's owned resources (abort, monitor, preroll timer, pipeline, page) in teardown order.
   if(streamInfo) {
 
@@ -249,6 +255,13 @@ export function terminateStream(streamId: number, channelName: string, reason: s
   if(recoveryMetrics && hasRecoveryActivity(recoveryMetrics)) {
 
     summaryParts.push(formatRecoveryMetricsSummary(recoveryMetrics));
+  }
+
+  // A capture whose encoder last reported a frame rate other than the one the stream asked for names the rate it encoded at and the page's. A rate that settled
+  // on the requested one adds nothing to the line.
+  if((videoRate !== null) && (requestedFrameRate !== null) && (videoRate.configuredFps !== requestedFrameRate)) {
+
+    summaryParts.push(format("Video encoded at %d fps for a page delivering %d fps.", videoRate.configuredFps, videoRate.deliveredFps));
   }
 
   const keyframeSummary = keyframeStats ? formatKeyframeStatsSummary(keyframeStats) : "";

@@ -25,6 +25,7 @@ function makeStreamStatus(overrides: Partial<StreamStatus> = {}): StreamStatus {
     captureBitrate: null,
     captureBitrateMode: null,
     captureCodec: null,
+    captureFrameRate: null,
     captureResolution: null,
     captureSurfaceReason: null,
     channel: "test-channel",
@@ -49,6 +50,7 @@ function makeStreamStatus(overrides: Partial<StreamStatus> = {}): StreamStatus {
     recoveryAttempts: 0,
     serviceName: "TestService",
     showName: "",
+    sourceFrameRate: null,
     sourceResolution: null,
     startTime: new Date(0).toISOString(),
     streamingMode: "capture",
@@ -97,6 +99,8 @@ describe("createInitialStreamStatus", () => {
     assert.equal(status.captureBitrate, null, "no capture bitrate is reported unless the caller passes one");
     assert.equal(status.captureBitrateMode, null, "nor a resolved bitrate mode");
     assert.equal(status.captureCodec, null, "default codec is null");
+    assert.equal(status.captureFrameRate, null, "no frame rate is reported before the capture's measurement settles");
+    assert.equal(status.sourceFrameRate, null, "nor the page's rate that would decide one");
     assert.equal(status.captureResolution, null, "no capture surface is reported before the monitor's first tick");
     assert.equal(status.captureSurfaceReason, null, "and no reason for one");
     assert.equal(status.hardwareAccelerated, false, "default hwAccel is false");
@@ -124,6 +128,8 @@ describe("createInitialStreamStatus", () => {
     assert.equal(status.captureBitrate, 12000000);
     assert.equal(status.captureBitrateMode, "constant");
     assert.equal(status.captureCodec, "hevc");
+    assert.equal(status.captureFrameRate, null, "a stream is born with no settled frame rate whatever its options");
+    assert.equal(status.sourceFrameRate, null);
     assert.equal(status.hardwareAccelerated, true);
     assert.equal(status.logoUrl, "https://logos.test/espn.png");
     assert.equal(status.streamingMode, "native");

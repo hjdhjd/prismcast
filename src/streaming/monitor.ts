@@ -14,8 +14,8 @@ import { RECOVERY_METHODS, checkCircuitBreaker, classifyNativeSegmentHealth, com
   nextNativeIssueRecord, observeDeliveredSize, recordRecoveryAttempt, recordRecoverySuccess, resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery,
   updateResolutionPeak } from "./recovery.ts";
 import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
-import { applyNativeQualityRefresh, getCaptureBitrateMode, getCaptureSurface, getStream, getStreamMemoryUsage, getStreamSegmenter, isCaptureIdentity,
-  isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
+import { applyNativeQualityRefresh, getCaptureBitrateMode, getCaptureSurface, getCaptureVideoRate, getStream, getStreamMemoryUsage, getStreamSegmenter,
+  isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, ensurePlayback, findVideoContext, getVideoState, tuneToChannel,
   validateVideoElement, verifyFullscreen } from "../browser/video.ts";
 import { getCaptureImpairment, reaffirmCaptureSurface, syncWindowVisibility } from "../browser/index.ts";
@@ -664,6 +664,7 @@ export function monitorPlaybackHealth(
       captureBitrate: null,
       captureBitrateMode: null,
       captureCodec: identity.captureCodec,
+      captureFrameRate: null,
       captureResolution: null,
       captureSurfaceReason: null,
       channel: streamInfo.channelName,
@@ -688,6 +689,7 @@ export function monitorPlaybackHealth(
       recoveryAttempts: nativeHealthState.recoveryAttempts,
       serviceName: streamInfo.serviceName,
       showName: getShowName(streamInfo.numericStreamId),
+      sourceFrameRate: null,
       sourceResolution: null,
       startTime: new Date(streamInfo.startTime).toISOString(),
       streamingMode: identity.mode,
@@ -986,10 +988,13 @@ export function monitorPlaybackHealth(
     // The capture-only readings are null for a native entry: the entry's mode is the contract, not the builder. The capture surface is the one the entry carries,
     // the size every capture of the stream encodes at, reported with the reason it has that size; an entry that is gone has no surface to report. The video
     // bitrate is the one the stream's settings carry, reported beside the mode its capture's encoder resolved, which a pending pipeline has not answered yet.
+    // The frame rates are the rate the capture encoder last reported settling on and the page's rate that decided it, which a capture whose measurement has not
+    // settled has not reported.
     const captureStream = identity?.mode !== "native";
     const sourceResolution = (captureStream && lastVideoState && (lastVideoState.videoWidth > 0) && (lastVideoState.videoHeight > 0)) ?
       formatResolution(lastVideoState.videoWidth, lastVideoState.videoHeight) : null;
     const captureSurface = entry ? getCaptureSurface(entry) : null;
+    const videoRate = entry ? getCaptureVideoRate(entry) : null;
 
     const status: StreamStatus = {
 
@@ -997,6 +1002,7 @@ export function monitorPlaybackHealth(
       captureBitrate: (entry && captureStream) ? entry.settings.videoBitsPerSecond : null,
       captureBitrateMode: entry ? getCaptureBitrateMode(entry) : null,
       captureCodec: identity?.captureCodec ?? null,
+      captureFrameRate: videoRate?.configuredFps ?? null,
       captureResolution: captureSurface ? formatResolution(captureSurface.width, captureSurface.height) : null,
       captureSurfaceReason: captureSurface?.reason ?? null,
       channel: streamInfo.channelName,
@@ -1021,6 +1027,7 @@ export function monitorPlaybackHealth(
       recoveryAttempts: recoveryState.totalAttempts,
       serviceName: streamInfo.serviceName,
       showName: getShowName(streamInfo.numericStreamId),
+      sourceFrameRate: videoRate?.deliveredFps ?? null,
       sourceResolution,
       startTime: new Date(streamInfo.startTime).toISOString(),
       streamingMode: identity?.mode ?? "capture",

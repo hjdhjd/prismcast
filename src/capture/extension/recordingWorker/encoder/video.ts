@@ -13,8 +13,9 @@
  * The encoder then follows the frame rate the tab delivers, measured over a tumbling window of RATE_WINDOW_US of capture timestamps and held between the host's
  * floor and the requested rate, because the encoder budgets bits per expected frame, so a page delivering fewer frames than asked for would otherwise encode at a
  * fraction of the configured bitrate. The requested rate is the ceiling, because the codec string's level is derived from it, and the floor bounds how far a still
- * or starved picture may inflate the per-frame budget. Each retune is reported to the host as a video rate frame. A changed decoder description after a retune is
- * not sent, because the description goes out once and the container's timing, not the parameter sets', governs playback.
+ * or starved picture may inflate the per-frame budget. The rate the encoder settled on is reported to the host as a video rate frame, at the measurement's first
+ * settlement and on each retune, so the host learns the rate of an encoder that never moves as well as of one that does. A changed decoder description after a
+ * retune is not sent, because the description goes out once and the container's timing, not the parameter sets', governs playback.
  *
  * A software encoder can fall behind the tab, so a frame arriving while more frames than the host's shed bound already wait in the encoder's queue is closed
  * unencoded, which sheds frames the way a recorder does under load rather than holding the tab's capture back. A frame arriving more than VIDEO_GAP_REPORT_US
@@ -191,21 +192,86 @@ export function deliveredFrameRate(frames: number, spanUs: number): number {
 }
 
 /**
+ * The rates a retune reads.
+ */
+export interface RetuneReading {
+
+  // The highest rate a retune may configure, the requested rate.
+  readonly ceiling: number;
+
+  // The rate the encoder is configured at.
+  readonly configured: number;
+
+  // The rate the window read.
+  readonly delivered: number;
+
+  // The lowest rate a retune may configure, the host's floor.
+  readonly floor: number;
+}
+
+/**
  * Returns the frame rate a retune configures for a delivered rate: the delivered rate held between the floor and the ceiling, or null when that target lies
  * within RATE_RETUNE_MIN_DELTA of the configured rate. The ceiling is the requested rate, because the codec string's level is derived from it, so a retune above
  * it could exceed the level the string names, and the requested rate is the operator's.
- * @param options - The rates the retune reads.
- * @param options.ceiling - The highest rate a retune may configure, the requested rate.
- * @param options.configured - The rate the encoder is configured at.
- * @param options.delivered - The rate the window read.
- * @param options.floor - The lowest rate a retune may configure, the host's floor.
+ * @param reading - The rates the retune reads. See RetuneReading.
  * @returns The rate to configure, or null when the encoder keeps its rate.
  */
-export function retunedFrameRate({ ceiling, configured, delivered, floor }: { ceiling: number; configured: number; delivered: number; floor: number }): number | null {
+export function retunedFrameRate({ ceiling, configured, delivered, floor }: RetuneReading): number | null {
 
   const target = Math.min(ceiling, Math.max(floor, delivered));
 
   return (Math.abs(target - configured) < RATE_RETUNE_MIN_DELTA) ? null : target;
+}
+
+/**
+ * One measurement window's reading, as rateWindowDecision takes it: the rates a retune reads, the candidate the last window carried, and whether the recording
+ * has reported a rate.
+ */
+export interface RateWindowReading extends RetuneReading {
+
+  // The candidate the last window read, or null when no window has read one since the last agreement or the window's last restart.
+  readonly pending: number | null;
+
+  // Whether the recording has reported a rate, false until its first report, so the settlement is reported once in a recording and every later report is a
+  // retune.
+  readonly settled: boolean;
+}
+
+/**
+ * What one measurement window decides, told apart by its report. A null report carries the candidate the next window has to read again before it is acted on,
+ * or null after an agreement that reports nothing. "settled" is an agreement on the rate the encoder already runs at while the recording has reported no rate.
+ * "retune" is an agreement on another rate, which the arm carries as the rate the encoder moves to. Any agreement clears the carried candidate.
+ */
+export type RateWindowDecision =
+  { readonly pending: number | null; readonly report: null } |
+  { readonly pending: null; readonly report: "settled" } |
+  { readonly pending: null; readonly rate: number; readonly report: "retune" };
+
+/**
+ * Decides what one measurement window yields. The window's candidate is the rate a retune would configure, or the configured rate when the encoder keeps its
+ * rate, and a candidate is acted on only when a window reads the one the last window carried, the hysteresis the delivery needs: the tab capturer delivers the
+ * content's own rate while its sampler has locked onto the video and pads toward the requested rate otherwise, so one window's reading can flip as overlays come
+ * and go, and each retune costs the encoder a flush. A candidate the last window did not read is carried forward with no report. An agreement on a rate other
+ * than the configured one is a retune, and an agreement on the configured rate is the measurement's settlement, reported once in a recording, so the host
+ * learns the measured rate of an encoder that never moves rather than reading nothing for the stream's life. Any agreement clears the carried candidate.
+ * @param reading - The window's reading. See RateWindowReading.
+ * @returns The candidate to carry forward and the report the window makes, a retune carrying the rate it configures.
+ */
+export function rateWindowDecision({ ceiling, configured, delivered, floor, pending, settled }: RateWindowReading): RateWindowDecision {
+
+  const candidate = retunedFrameRate({ ceiling, configured, delivered, floor }) ?? configured;
+
+  if(candidate !== pending) {
+
+    return { pending: candidate, report: null };
+  }
+
+  if(candidate !== configured) {
+
+    return { pending: null, rate: candidate, report: "retune" };
+  }
+
+  return { pending: null, report: settled ? null : "settled" };
 }
 
 /**
@@ -239,7 +305,7 @@ export interface StartVideoEncodingOptions {
 }
 
 /**
- * The delivered-rate window of a video encoding whose configuration carries a frame rate, and the retune state beside it.
+ * The delivered-rate window of a video encoding whose configuration carries a frame rate, and the retune and report state beside it.
  */
 interface RateWindow {
 
@@ -249,8 +315,12 @@ interface RateWindow {
   // The rate the encoder is configured at, the ceiling until a retune moves it.
   configuredRate: number;
 
-  // The target the last window read, which the next window has to read again before it is applied, or null when the last window read none.
+  // The candidate the last window read, which the next window has to read again before it is acted on, or null after an agreement and at the window's restart.
   pendingRate: number | null;
+
+  // Whether the recording has reported a rate: false until its first report and kept through every pause after it, so the settlement is reported once in a
+  // recording and every later report is a retune.
+  settled: boolean;
 
   // The frames the window has counted since it opened.
   windowFrames: number;
@@ -271,7 +341,7 @@ export function startVideoEncoding(options: StartVideoEncodingOptions): VideoEnc
 
   // The delivered-rate window, its ceiling the rate the configuration carries. A configuration carrying no frame rate takes no window at all.
   const rate: RateWindow | null = (config.framerate === undefined) ? null :
-    { ceiling: config.framerate, configuredRate: config.framerate, pendingRate: null, windowFrames: 0, windowStartUs: null };
+    { ceiling: config.framerate, configuredRate: config.framerate, pendingRate: null, settled: false, windowFrames: 0, windowStartUs: null };
 
   // The capture timestamp of the last frame the track delivered, encoded or shed, and null until the first, so every recording starts afresh.
   let lastUs: number | null = null;
@@ -314,13 +384,15 @@ export function startVideoEncoding(options: StartVideoEncodingOptions): VideoEnc
 
   const reader = readable.getReader();
 
-  /* Counts one delivered frame into the rate window and, once the window has spanned RATE_WINDOW_US, reads the rate the tab delivered over it and restarts it at
-   * this frame. A reported pause restarts the window at its frame and clears the pending target, so a freeze never reads as a low rate. A retune is applied only
-   * when two consecutive windows read the same target, the hysteresis the delivery needs: the tab capturer delivers the content's own rate while its sampler has
-   * locked onto the video and pads toward the requested rate otherwise, so one window's reading can flip as overlays come and go, and each retune costs the
-   * encoder a flush. The retune is one configure() with only the frame rate changed, which the platform applies to the live encoder in place after flushing the
-   * pending encodes, forcing no key frame, so the key request state needs nothing. Everything here is synchronous, so the pump's frame close and the track's
-   * queue are never held: a configure() that throws reaches the pump's catch, and a refusal the platform raises later arrives through the encoder's error callback.
+  /* Counts one delivered frame into the rate window and, once the window has spanned RATE_WINDOW_US, reads the rate the tab delivered over it, acts on what
+   * rateWindowDecision makes of that reading, and restarts the window at this frame. A reported pause restarts the window at its frame as the recording's first
+   * frame opens it, clearing the carried candidate so a freeze never reads as a low rate, and keeps the settlement, because a rate reported before the pause is
+   * one the host already holds: the same delivery after it reports nothing more, while a delivery that moved past the dead band during the pause reports as a
+   * retune. So the settlement is reported once in a recording and every later report is a retune. A settlement configures nothing and reports the rate the
+   * encoder already runs at. A retune is one configure() with only the frame rate changed, which the platform applies to the live encoder in place after
+   * flushing the pending encodes, forcing no key frame, so the key request state needs nothing; it is made only while the encoding runs and its encoder is
+   * configured, and reports the rate it configured. Everything here is synchronous, so the pump's frame close and the track's queue are never held: a
+   * configure() that throws reaches the pump's catch, and a refusal the platform raises later arrives through the encoder's error callback.
    */
   const measure = (timestampUs: number, paused: boolean): void => {
 
@@ -348,27 +420,30 @@ export function startVideoEncoding(options: StartVideoEncodingOptions): VideoEnc
     }
 
     const delivered = deliveredFrameRate(rate.windowFrames, spanUs);
-    const next = retunedFrameRate({ ceiling: rate.ceiling, configured: rate.configuredRate, delivered, floor: minFrameRate });
+    const decision = rateWindowDecision({ ceiling: rate.ceiling, configured: rate.configuredRate, delivered, floor: minFrameRate, pending: rate.pendingRate,
+      settled: rate.settled });
 
+    rate.pendingRate = decision.pending;
     rate.windowFrames = 0;
     rate.windowStartUs = timestampUs;
 
-    if((next === null) || (next !== rate.pendingRate)) {
+    if(decision.report === "settled") {
 
-      rate.pendingRate = next;
-
-      return;
-    }
-
-    if(stopped || (encoder.state !== "configured")) {
+      rate.settled = true;
+      writer.sendVideoRate(rate.configuredRate, delivered);
 
       return;
     }
 
-    encoder.configure({ ...config, framerate: next });
-    rate.configuredRate = next;
-    rate.pendingRate = null;
-    writer.sendVideoRate(next, delivered);
+    if((decision.report !== "retune") || stopped || (encoder.state !== "configured")) {
+
+      return;
+    }
+
+    encoder.configure({ ...config, framerate: decision.rate });
+    rate.configuredRate = decision.rate;
+    rate.settled = true;
+    writer.sendVideoRate(decision.rate, delivered);
   };
 
   // Encodes one frame, or drops it when the encoder cannot take it, deciding whether it is requested as a key, after reporting any pause ahead of it and counting

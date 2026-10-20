@@ -100,6 +100,11 @@ export interface CaptureSession extends Disposable {
   // accumulated statistics remain valid and readable after stop(), even though every current caller reads them before disposing.
   readonly segmenter: Nullable<FMP4SegmenterResult>;
 
+  // The frame rate the encoder settled on for the rate the page delivers, beside the page's rate, as the capture last reported it: at the measurement's first
+  // settlement and on each retune. Null until the measurement first settles. The stream's status reads it beside the encoder's bitrate and mode, and the
+  // stream's end line names it when it sits off the stream's own rate.
+  readonly videoRate: Nullable<VideoRate>;
+
   // TC39 explicit resource management hook. Aliases dispose() so "using session = createCaptureSession(...)" produces deterministic teardown at scope exit,
   // including on a thrown error.
   readonly [Symbol.dispose]: () => void;
@@ -134,6 +139,7 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
   let segmenter: Nullable<FMP4SegmenterResult> = null;
   let videoPausedMs = 0;
   let videoPauses = 0;
+  let videoRate: Nullable<VideoRate> = null;
 
   // The recording completing while the session stands is the recording dying under its stream. Disposal completes it too, through the stop the stream's close
   // sends, so the disposed term keeps a teardown from ever reading as a dead recording.
@@ -231,13 +237,15 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
     LOG.warn("The capture's video input paused for %d ms, so its picture froze for that long.", Math.round(gap.gapMs));
   }));
 
-  /* Each retune of the capture extension's video encoder to the frame rate the page delivers, one line per retune naming the encoder's new rate and the page's.
-   * A retune moves the encoder off the rate the stream asked for, so its line is information. The listener is bound to the context the session was created in,
-   * as the audio gap's is.
+  /* Each report of the frame rate the capture extension's video encoder settled on for the rate the page delivers, made at the measurement's first settlement
+   * and on each retune. The latest report is state the session holds for the stream's status and its end line, and the dashboard carries that fact, so each
+   * report's own line naming the encoder's rate and the page's is debug. The listener is bound to the context the session was created in, as the audio gap's is.
    */
   rawCaptureStream.on(VIDEO_RATE_EVENT, AsyncLocalStorage.bind((rate: VideoRate): void => {
 
-    LOG.info("The capture's video encoder runs at %d fps, for a page delivering %d fps.", rate.configuredFps, rate.deliveredFps);
+    videoRate = rate;
+
+    LOG.debug("streaming:capture", "The capture's video encoder runs at %d fps, for a page delivering %d fps.", rate.configuredFps, rate.deliveredFps);
   }));
 
   // Each sample the capture muxer dropped for repeating its predecessor's timestamp, one line per drop naming the sample's time and the muxer's verdict on its
@@ -347,6 +355,11 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
     get segmenter(): Nullable<FMP4SegmenterResult> {
 
       return segmenter;
+    },
+
+    get videoRate(): Nullable<VideoRate> {
+
+      return videoRate;
     }
   };
 }

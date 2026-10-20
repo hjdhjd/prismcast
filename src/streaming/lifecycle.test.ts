@@ -6,6 +6,7 @@
  * cleanup, preroll-timer cancellation, abort-controller signaling, the capture stream's destroy ahead of segmenter.stop(), and "terminated" event emission.
  */
 import { LOG, registerAbortController } from "../utils/index.ts";
+import type { VideoClock, VideoRate } from "../capture/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { deleteChannelStreamId, getChannelStreamId, isTerminationInitiated, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { getNextStreamId, getStream, makePendingCaptureIdentity, registerStream } from "./registry.ts";
@@ -18,10 +19,11 @@ import type { NativeProxy } from "../native/proxy.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
-import type { VideoClock } from "../capture/index.ts";
+import { VIDEO_RATE_EVENT } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { createRecoveryMetrics } from "./recovery.ts";
+import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { setGracefulShutdown } from "../browser/index.ts";
 
 // The reference instant the rows that measure a stream's lifetime count from, so their expected durations read as offsets rather than absolute epochs.
@@ -70,29 +72,37 @@ function makeSegmenter(): { calls: string[]; segmenter: FMP4SegmenterResult } {
   return { calls, segmenter };
 }
 
-// Synthetic capture handles a lifecycle test can supply to makeCaptureSession; each is optional so a test provides only the handle whose teardown it asserts on.
+// Synthetic capture handles a lifecycle test can supply to makeCaptureSession, and a rate report its capture stream makes; each is optional so a test provides
+// only the part its assertion reads.
 interface CaptureSessionParts {
 
   rawStream?: { destroy: () => void; destroyed: boolean };
   segmenter?: FMP4SegmenterResult;
+  videoRate?: VideoRate;
 }
 
 /* makeCaptureSession builds a real CaptureSession over synthetic capture handles so the lifecycle tests exercise the production teardown path: terminateStream
  * disposes the session, which destroys the capture stream and stops the segmenter in order. Omitted parts get inert defaults. The capture stream is an event
  * emitter carrying its destroy members, the encoder its capture resolved, and a recording completion, start skew and video clock that never settle, because the
- * session listens for the stream's error and reads the encoder, the completion, the skew and the clock.
+ * session listens for the stream's error and reads the encoder, the completion, the skew and the clock. A rate report the row states is emitted on that stream
+ * once the session listens, as the capture's muxer emits one on a running recording.
  */
 function makeCaptureSession(parts: CaptureSessionParts = {}): CaptureSession {
 
   const rawStream = parts.rawStream ?? { destroy: (): void => { /* inert default */ }, destroyed: false };
   const pending = { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.withResolvers<number>().promise,
     stopped: Promise.withResolvers<undefined>().promise, videoClock: Promise.withResolvers<VideoClock>().promise };
-  const rawCaptureStream = Object.assign(new EventEmitter(), rawStream, pending) as unknown as CaptureStream;
-  const session = createCaptureSession({ rawCaptureStream });
+  const rawCaptureStream = Object.assign(new EventEmitter(), rawStream, pending);
+  const session = createCaptureSession({ rawCaptureStream: rawCaptureStream as unknown as CaptureStream });
 
   if(parts.segmenter) {
 
     session.attachSegmenter(parts.segmenter);
+  }
+
+  if(parts.videoRate) {
+
+    rawCaptureStream.emit(VIDEO_RATE_EVENT, parts.videoRate);
   }
 
   return session;
@@ -282,6 +292,52 @@ describe("terminateStream", () => {
 
     assert.equal(messages[0], "Stream ended after 1m 5s (test). Resolution recoveries: 1 (1x page reload).",
       "the end line carries the resolution ladder's sentence though the stall ladder attempted nothing");
+  });
+
+  test("names the frame rate the capture's encoder settled on in the end line when it differs from the stream's setting", (t: TestContext) => {
+
+    // The entry's settings ask for a higher frame rate than the one the capture's encoder retuned to, so the end line names the rate it encoded at and the page's.
+    const messages: string[] = [];
+    const captureSession = makeCaptureSession({ videoRate: { configuredFps: 30, deliveredFps: 29 } });
+    const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession }, settings: makeStreamSettings({ frameRate: 60 }),
+      startTime: BASE - 65000 });
+
+    t.mock.method(LOG, "withStreamId", () => ({
+
+      debug: (): void => undefined,
+      error: (): void => undefined,
+      info: (message: string): void => { messages.push(message); },
+      warn: (): void => undefined
+    }));
+
+    registerStream(entry);
+    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+
+    assert.equal(messages[0], "Stream ended after 1m 5s (test). Video encoded at 30 fps for a page delivering 29 fps.",
+      "the end line names the retuned rate and the page's after the duration");
+  });
+
+  test("leaves the end line plain when the rate the encoder settled on is the stream's setting", (t: TestContext) => {
+
+    // The report reached the session, so the plain line is the comparison's answer rather than the answer of a rate that was never stored.
+    const messages: string[] = [];
+    const captureSession = makeCaptureSession({ videoRate: { configuredFps: 60, deliveredFps: 60 } });
+    const entry = makeRegistryEntry({ identity: { ...makePendingCaptureIdentity(), captureSession }, settings: makeStreamSettings({ frameRate: 60 }),
+      startTime: BASE - 65000 });
+
+    t.mock.method(LOG, "withStreamId", () => ({
+
+      debug: (): void => undefined,
+      error: (): void => undefined,
+      info: (message: string): void => { messages.push(message); },
+      warn: (): void => undefined
+    }));
+
+    registerStream(entry);
+    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+
+    assert.deepEqual(captureSession.videoRate, { configuredFps: 60, deliveredFps: 60 }, "precondition: the rate report reached the session");
+    assert.equal(messages[0], "Stream ended after 1m 5s (test).", "a rate report equal to the setting adds nothing to the end line");
   });
 
   test("cancels a pending preroll timer so it cannot fire after termination", () => {

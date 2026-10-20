@@ -66,8 +66,9 @@ export interface SampleFrameWriter {
   // Sends one video gap: the pause in microseconds, a frame's capture timestamp less its predecessor's, carried in the frame's timestamp field.
   sendVideoGap(gapUs: number): void;
 
-  // Sends one video rate report: the frames a second the encoder was reconfigured to, carried in the frame's timestamp field, and the rate the tab delivered
-  // over the window that decided it, carried in its duration field.
+  // Sends one video rate report, at the measurement's first settlement and on each retune: the frames a second the encoder settled on, the rate a retune
+  // reconfigured it to or the one it kept, carried in the frame's timestamp field, and the rate the tab delivered over the window that decided the report,
+  // carried in its duration field.
   sendVideoRate(configuredFps: number, deliveredFps: number): void;
 }
 

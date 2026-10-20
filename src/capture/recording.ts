@@ -48,9 +48,10 @@ const NANOSECONDS_PER_MICROSECOND = 1000n;
  * A live recording: the readable stream of its fragmented MP4, plus the members that let an owner end it, know when the ending is complete, and read the encoder
  * the recording worker resolved, the startup skew it measured and the video clock it placed from the clock the host read. Beside the startup skew and the video
  * clock, the stream emits AUDIO_GAP_EVENT with an AudioGap for each gap the recording worker's audio pump met in its buffers' capture timestamps,
- * VIDEO_GAP_EVENT with a VideoGap for each pause its video pump met in its frames' capture timestamps, VIDEO_RATE_EVENT with a VideoRate for each retune of its
- * video encoder to the frame rate the tab delivers, and SAMPLE_REPEAT_EVENT with a SampleRepeat for each sample the muxer dropped because its timestamp repeated
- * its predecessor's, each of which an owner reads from the moment its listener is attached.
+ * VIDEO_GAP_EVENT with a VideoGap for each pause its video pump met in its frames' capture timestamps, VIDEO_RATE_EVENT with a VideoRate naming the rate its
+ * video encoder settled on for the frame rate the tab delivers, at the measurement's first settlement and on each retune, and SAMPLE_REPEAT_EVENT with a
+ * SampleRepeat for each sample the muxer dropped because its timestamp repeated its predecessor's, each of which an owner reads from the moment its listener is
+ * attached.
  */
 export interface CaptureStream extends Readable {
 

@@ -439,6 +439,63 @@ describe("monitorPlaybackHealth", () => {
     emitStreamRemoved(numericStreamId);
   });
 
+  test("reports the frame rate the capture's encoder settled on beside the rate the page delivered", async () => {
+
+    /* The frame rates are the encoder's latest rate report, which the capture session holds and the status reads through the registry. The fixture's rates
+     * differ, so a projection that swapped them or reported one in the other's place cannot pass. The session double is typed whole rather than cast, so the
+     * member the projection reads is the one the session's own interface declares.
+     */
+    const clock = new TestClock();
+
+    const numericStreamId = 9008;
+    const captureSession: CaptureSession = {
+
+      attachSegmenter: (): void => { /* Nothing to wire on a double. */ },
+      dispose: (): void => { /* Nothing to tear down. */ },
+      disposed: false,
+      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
+      end: new AbortController().signal,
+      ended: false,
+      fault: (): void => { /* Nothing to fault on a double. */ },
+      segmenter: null,
+      videoRate: Object.freeze({ configuredFps: 30, deliveredFps: 29 }),
+      [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }
+    };
+
+    // The emitter drops updates for streams it has never seen, and the rate is the registry's, so the stream is registered with the emitter and the registry
+    // before the monitor starts.
+    registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession } }));
+    emitStreamAdded({ id: numericStreamId } as unknown as StreamStatus);
+
+    const payloads: StreamStatus[] = [];
+
+    const unsubscribe = subscribeToStatus((event, data) => {
+
+      if((event === "streamHealthChanged") && ((data as StreamStatus).id === numericStreamId)) {
+
+        payloads.push(data as StreamStatus);
+      }
+    });
+
+    const fake = makeFakePage({ clock });
+    const handle = startMonitor(fake.page, "frame-rate-report-1", numericStreamId, clock);
+
+    await advance(clock, MONITOR_INTERVAL);
+    fake.evaluations[0]?.resolve(readableState(1));
+    await flushMicrotasks();
+
+    const reported = payloads.at(-1);
+
+    assert.ok(reported, "the tick emitted a status update");
+    assert.equal(reported.captureFrameRate, 30, "the capture's frame rate is the one its encoder settled on");
+    assert.equal(reported.sourceFrameRate, 29, "beside the rate the page delivered");
+
+    handle.dispose();
+    unsubscribe();
+    unregisterStream(numericStreamId);
+    emitStreamRemoved(numericStreamId);
+  });
+
   test("never judges a source degraded for staying at the best it has ever delivered", async (t) => {
 
     /* The false-positive class this replaces: a 480x270 source read against a 1280x720 capture surface is 37 percent of it in either dimension, so the surface

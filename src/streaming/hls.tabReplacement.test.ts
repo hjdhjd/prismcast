@@ -78,6 +78,7 @@ function makeRecordingSession(options: { encoder?: ResolvedEncoder; onAttach?: (
     ended: false,
     fault: (): void => { /* No row faults this double's pipeline. */ },
     segmenter: null,
+    videoRate: null,
     [Symbol.dispose]: dispose
   };
 }
