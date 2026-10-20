@@ -17,7 +17,7 @@ const SAMPLE_FRAME = {
   headerLength: 20,
   keyOffset: 1,
   kindOffset: 0,
-  kinds: { audioDescription: 4, audioSample: 2, startSkew: 5, videoDescription: 3, videoSample: 1 },
+  kinds: { audioDescription: 4, audioGap: 6, audioSample: 2, startSkew: 5, videoDescription: 3, videoGap: 7, videoSample: 1 },
   payloadLengthOffset: 16,
   timestampOffset: 4
 } as const satisfies SampleFrameLayout;
@@ -33,12 +33,19 @@ export interface SampleFrameWriter {
   // Sends one encoded audio chunk, after the audio description when the chunk's metadata carries the track's first.
   sendAudio(chunk: EncodedAudioChunk, metadata?: EncodedAudioChunkMetadata): void;
 
+  // Sends one audio gap: the signed gap in microseconds, a buffer's capture timestamp less the one expected from its predecessor, carried in the frame's
+  // timestamp field, and the microseconds of silence encoded ahead of that buffer, carried in its duration field.
+  sendAudioGap(gapUs: number, filledUs: number): void;
+
   // Sends the start skew once: the audio track processor's first data less the video track processor's first frame, each read on the document's own clock in
   // milliseconds, carried in the frame's timestamp field in microseconds.
   sendStartSkew(audioFirstMs: number, videoFirstMs: number): void;
 
   // Sends one encoded video chunk, after the video description when the chunk's metadata carries the track's first.
   sendVideo(chunk: EncodedVideoChunk, metadata?: EncodedVideoChunkMetadata): void;
+
+  // Sends one video gap: the pause in microseconds, a frame's capture timestamp less its predecessor's, carried in the frame's timestamp field.
+  sendVideoGap(gapUs: number): void;
 }
 
 /**
@@ -111,6 +118,11 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
       send({ durationUs: chunk.duration ?? 0, key: false, kind: SAMPLE_FRAME.kinds.audioSample, payload: chunkBytes(chunk), timestampUs: chunk.timestamp });
     },
 
+    sendAudioGap: (gapUs: number, filledUs: number): void => {
+
+      send({ durationUs: filledUs, key: false, kind: SAMPLE_FRAME.kinds.audioGap, payload: new Uint8Array(0), timestampUs: gapUs });
+    },
+
     sendStartSkew: (audioFirstMs: number, videoFirstMs: number): void => {
 
       send({ durationUs: 0, key: false, kind: SAMPLE_FRAME.kinds.startSkew, payload: new Uint8Array(0),
@@ -122,6 +134,11 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
       describe("video", chunk.timestamp, metadata?.decoderConfig?.description);
       send({ durationUs: chunk.duration ?? 0, key: chunk.type === "key", kind: SAMPLE_FRAME.kinds.videoSample, payload: chunkBytes(chunk),
         timestampUs: chunk.timestamp });
+    },
+
+    sendVideoGap: (gapUs: number): void => {
+
+      send({ durationUs: 0, key: false, kind: SAMPLE_FRAME.kinds.videoGap, payload: new Uint8Array(0), timestampUs: gapUs });
     }
   };
 }

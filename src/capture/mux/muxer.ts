@@ -12,9 +12,14 @@
  * held fragment emits with every held sample.
  *
  * The muxer refuses what it cannot write truthfully - a frame that does not read as one, a sample ahead of its track's description, a sample whose timestamp
- * does not follow its predecessor's - by destroying the stream with an Error naming the fault, which emits error and no end. A repeated description is ignored
- * and the first is kept, because the init is written once and a second init mid-stream is something the segmenter cannot read. The start-skew frame settles
- * startSkewMs, so an owner that attaches after the recording started still reads it, and the muxer itself stays free of any logger.
+ * is earlier than its predecessor's - by destroying the stream with an Error naming the fault, which emits error and no end. A repeated description is ignored
+ * and the first is kept, because the init is written once and a second init mid-stream is something the segmenter cannot read, and a sample whose timestamp
+ * repeats its predecessor's is dropped and the first kept, because it carries no new time, with its report saying whether its bytes copy the kept predecessor's,
+ * which tells a frame the capture delivered twice from a second encode. The start-skew frame settles startSkewMs, so an owner that attaches
+ * after the recording started still reads it, and the muxer itself stays free of any logger. An audio gap frame writes nothing to the readable side and is
+ * emitted as AUDIO_GAP_EVENT with its AudioGap instead, a video gap frame likewise as VIDEO_GAP_EVENT with its VideoGap, and a dropped repeat as
+ * SAMPLE_REPEAT_EVENT with its SampleRepeat, each an event where the skew is a promise because a recording can meet any number of them and has one skew, so an
+ * owner reads those that arrive once its listener is attached.
  */
 import { SAMPLE_FRAME, readSampleFrame } from "./frames.ts";
 import type { TimelineSample, Track } from "./fragment.ts";
@@ -24,8 +29,60 @@ import type { SampleFrame } from "./frames.ts";
 import { Transform } from "node:stream";
 import type { TransformCallback } from "node:stream";
 
-// Microseconds in a millisecond, the unit startSkewMs answers in.
+// Microseconds in a millisecond, the unit startSkewMs, each AudioGap and each VideoGap answer in.
 const MICROSECONDS_PER_MILLISECOND = 1000;
+
+/**
+ * One gap the offscreen document's audio pump met in its buffers' capture timestamps, as an audio gap frame reports it, in milliseconds.
+ */
+export interface AudioGap {
+
+  // The silence the pump inserted ahead of the buffer that followed the gap, 0 when it inserted none.
+  readonly filledMs: number;
+
+  // The signed gap: the arriving buffer's capture timestamp less the one expected from its predecessor, positive when audio went missing between them.
+  readonly gapMs: number;
+}
+
+// The event a muxer emits with an AudioGap for each audio gap frame, the one spelling of its name for the muxer and every listener.
+export const AUDIO_GAP_EVENT = "audioGap";
+
+/**
+ * What a dropped repeat's bytes are beside its kept predecessor's: "copy" when they are equal, a frame the capture delivered twice; "encode" when they differ, a
+ * second encode the frames after it may have been predicted from until the next key; and "unread" when no predecessor is held to compare, a repeat ahead of the
+ * first video key.
+ */
+export type RepeatBytes = "copy" | "encode" | "unread";
+
+/**
+ * One sample a track dropped because its timestamp repeated its predecessor's, as the muxer reports it.
+ */
+export interface SampleRepeat {
+
+  // Whether the dropped sample's bytes copy its kept predecessor's, differ from them, or went uncompared for want of a held predecessor.
+  readonly bytes: RepeatBytes;
+
+  // The dropped sample's timestamp in microseconds on its encoder's clock, which is its kept predecessor's too.
+  readonly timestampUs: number;
+
+  // The track the sample arrived on.
+  readonly track: "audio" | "video";
+}
+
+// The event a muxer emits with a SampleRepeat for each sample a track drops as a repeat, the one spelling of its name for the muxer and every listener.
+export const SAMPLE_REPEAT_EVENT = "sampleRepeat";
+
+/**
+ * One pause the offscreen document's video pump met in its frames' capture timestamps, as a video gap frame reports it, in milliseconds.
+ */
+export interface VideoGap {
+
+  // The pause: the arriving frame's capture timestamp less its predecessor's, longer than the bound past which the pump reports one.
+  readonly gapMs: number;
+}
+
+// The event a muxer emits with a VideoGap for each video gap frame, the one spelling of its name for the muxer and every listener.
+export const VIDEO_GAP_EVENT = "videoGap";
 
 /**
  * What a muxer is constructed with: the audio bitrate the esds declares, the codec string whose family picks the video sample entry, the capture's surface the
@@ -131,6 +188,25 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
     drain();
   };
 
+  /* Reports a sample its track dropped as a repeat of its predecessor's timestamp, for the audio and the video case alike, its bytes compared with kept, the
+   * payload of the predecessor the muxer still holds: the last held audio sample, which the emit loop keeps while the recording runs, or the open group's last
+   * video sample, the last one placed because a key reopens the group with itself. No group is open ahead of the first video key, so a repeat there goes
+   * unread. Buffer.equals reads each payload where it lies and only a repeat reaches it, so every other sample's path copies and compares nothing.
+   */
+  const reportRepeat = (track: SampleRepeat["track"], frame: SampleFrame, kept: Buffer | undefined): void => {
+
+    let bytes: RepeatBytes = "unread";
+
+    if(kept) {
+
+      bytes = frame.payload.equals(kept) ? "copy" : "encode";
+    }
+
+    const repeat: SampleRepeat = { bytes, timestampUs: frame.timestampUs, track };
+
+    muxer.emit(SAMPLE_REPEAT_EVENT, repeat);
+  };
+
   // Handles one frame by its kind.
   const accept = (frame: SampleFrame): void => {
 
@@ -144,6 +220,15 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
         break;
       }
 
+      case SAMPLE_FRAME.kinds.audioGap: {
+
+        const gap: AudioGap = { filledMs: frame.durationUs / MICROSECONDS_PER_MILLISECOND, gapMs: frame.timestampUs / MICROSECONDS_PER_MILLISECOND };
+
+        muxer.emit(AUDIO_GAP_EVENT, gap);
+
+        break;
+      }
+
       case SAMPLE_FRAME.kinds.audioSample: {
 
         if(!audioDescription) {
@@ -153,7 +238,14 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
 
         const placed = audio.place(frame);
 
-        if(placed) {
+        if(placed === "repeat") {
+
+          reportRepeat("audio", frame, heldAudio.at(-1)?.payload);
+
+          break;
+        }
+
+        if(placed !== "beforeKey") {
 
           heldAudio.push(placed);
           drain();
@@ -177,6 +269,15 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
         break;
       }
 
+      case SAMPLE_FRAME.kinds.videoGap: {
+
+        const gap: VideoGap = { gapMs: frame.timestampUs / MICROSECONDS_PER_MILLISECOND };
+
+        muxer.emit(VIDEO_GAP_EVENT, gap);
+
+        break;
+      }
+
       case SAMPLE_FRAME.kinds.videoSample: {
 
         if(!videoDescription) {
@@ -186,7 +287,14 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
 
         const placed = video.place(frame);
 
-        if(!placed) {
+        if(placed === "repeat") {
+
+          reportRepeat("video", frame, open?.at(-1)?.payload);
+
+          break;
+        }
+
+        if(placed === "beforeKey") {
 
           break;
         }
@@ -208,6 +316,15 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
         open?.push(placed);
 
         break;
+      }
+
+      // Every kind the table names has its case above, so the compiler holds the table and this switch together: a kind the table gains with no case here fails
+      // the compile, and readSampleFrame refuses any other byte before it arrives.
+      default: {
+
+        const unhandled: never = frame.kind;
+
+        throw new Error("The recording sent a sample frame of kind " + String(unhandled) + ", which the muxer has no case for.");
       }
     }
   };

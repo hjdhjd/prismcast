@@ -13,7 +13,12 @@
  */
 declare class MediaStreamTrackProcessor<T extends AudioData | VideoFrame> {
 
-  constructor(init: { readonly track: MediaStreamTrack });
+  constructor(init: {
+
+    // The queue, in video frames or audio buffers, past which the processor discards the oldest it holds.
+    readonly maxBufferSize?: number;
+    readonly track: MediaStreamTrack;
+  });
 
   readonly readable: ReadableStream<T>;
 }

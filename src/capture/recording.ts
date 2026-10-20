@@ -35,7 +35,10 @@ export const CAPTURE_STREAM_HIGH_WATER_MARK = 8 * 1024 * 1024;
 
 /**
  * A live recording: the readable stream of its fragmented MP4, plus the members that let an owner end it, know when the ending is complete, and read the encoder
- * the document resolved and the startup skew it measured.
+ * the document resolved and the startup skew it measured. Beside the startup skew, the stream emits AUDIO_GAP_EVENT with an AudioGap for each gap the document's
+ * audio pump met in its buffers' capture timestamps, VIDEO_GAP_EVENT with a VideoGap for each pause the document's video pump met in its frames' capture
+ * timestamps, and SAMPLE_REPEAT_EVENT with a SampleRepeat for each sample the muxer dropped because its timestamp repeated its predecessor's, each of which an
+ * owner reads from the moment its listener is attached.
  */
 export interface CaptureStream extends Readable {
 

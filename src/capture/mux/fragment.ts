@@ -10,9 +10,11 @@
  * successor's, so a fragment's durations sum exactly to the next fragment's decode time with no remainder carried. Only a track's last sample at the end of the
  * recording has no successor; it takes the duration its frame carried, or its predecessor's when the frame carried none.
  *
- * A sample whose timestamp is not greater than its predecessor's on the same track is refused here, where its bytes would be placed, because the segmenter
- * offsets every decode time by a constant and a decode time that went backward would be served as one. No measured encode has produced one, so the refusal is
- * an assertion of the encoder's contract rather than a repair.
+ * A sample whose timestamp is earlier than its predecessor's on the same track is refused here, where its bytes would be placed, because the segmenter offsets
+ * every decode time by a constant and a decode time that went backward would be served as one. A sample whose timestamp repeats its predecessor's is dropped
+ * rather than refused, because it carries no new time: its predecessor is kept, and its predecessor's duration is the gap to the next advancing start. A repeat
+ * whose bytes copy its predecessor's loses nothing, and one whose bytes differ was a second encode the frames after it may have been predicted from until the
+ * next key, a cost the host's log names so the two can be told apart in production.
  *
  * Every fragment carries a video traf and an audio traf, each a tfhd naming its track with the base at the moof, a version 1 tfdt and a trun carrying every
  * sample's duration, size and flags. A fragment whose span holds no audio sample still carries its audio traf, with a run of no samples at the audio track's next
@@ -59,6 +61,12 @@ export interface TimelineSample {
 }
 
 /**
+ * What a track answers for an arriving sample: the sample placed on its timeline, "beforeKey" for a video sample ahead of the track's first key sample, which is
+ * not written, or "repeat" for a sample whose timestamp equals its predecessor's, which is dropped and does not move the predecessor.
+ */
+export type Placement = TimelineSample | "beforeKey" | "repeat";
+
+/**
  * One traf's contents: the decode time its tfdt carries and its samples' durations, flags and bytes, in the track's timescale.
  */
 export interface TrackRun {
@@ -75,10 +83,10 @@ export interface Track {
   /**
    * Places an arriving sample on the track's timeline.
    * @param sample - The sample.
-   * @returns The placed sample, or null for a video sample ahead of the track's first key sample, which is not written.
-   * @throws When the sample's timestamp is not greater than its predecessor's.
+   * @returns The sample's placement.
+   * @throws When the sample's timestamp is earlier than its predecessor's.
    */
-  place(sample: ArrivingSample): TimelineSample | null;
+  place(sample: ArrivingSample): Placement;
 
   /**
    * Converts placed samples into one traf's run and moves the track's decode time past them.
@@ -116,12 +124,18 @@ export function createTrack(kind: "audio" | "video"): Track {
   let nextDecodeTicks = 0;
   let originUs: number | null = null;
 
-  const place = (sample: ArrivingSample): TimelineSample | null => {
+  const place = (sample: ArrivingSample): Placement => {
 
-    if((lastTimestampUs !== null) && (sample.timestampUs <= lastTimestampUs)) {
+    if((lastTimestampUs !== null) && (sample.timestampUs < lastTimestampUs)) {
 
       throw new Error("The recording's " + kind + " sample at " + String(sample.timestampUs) + " microseconds does not follow its predecessor at " +
         String(lastTimestampUs) + " microseconds.");
+    }
+
+    // A repeat is answered ahead of the origin and the rebase, so it never opens the video track's timeline and the kept predecessor stays the one compared.
+    if(sample.timestampUs === lastTimestampUs) {
+
+      return "repeat";
     }
 
     lastTimestampUs = sample.timestampUs;
@@ -130,7 +144,7 @@ export function createTrack(kind: "audio" | "video"): Track {
 
       if(video && !sample.key) {
 
-        return null;
+        return "beforeKey";
       }
 
       originUs = sample.timestampUs;

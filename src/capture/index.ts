@@ -14,5 +14,7 @@ export type { CaptureControl, CaptureServer } from "./launch/server.ts";
 export type { CaptureStream, StartTabCaptureOptions } from "./recording.ts";
 export type { CaptureHost, CaptureWorker, DocumentReply, DocumentRequest, HardwareSupport, HardwareSupportQuery, Hello, HostAddress, RecordingSettings,
   ResolvedEncoder, SampleFrameLayout, StartReply, SupportReply, VideoBitrateMode, VideoConstraints } from "./protocol.ts";
+export { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT } from "./mux/muxer.ts";
+export type { AudioGap, RepeatBytes, SampleRepeat, VideoGap } from "./mux/muxer.ts";
 export { readHardwareSupport } from "./launch/support.ts";
 export { startTabCapture } from "./recording.ts";

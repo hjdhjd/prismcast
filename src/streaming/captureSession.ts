@@ -36,12 +36,25 @@
  * teardown step at all: it follows from whether any stream is still capturing, which terminateStream settles once the registry entry is gone. dispose() is the
  * FULL-teardown entry point: tab replacement disposes the old session and constructs a fresh one rather than mutating a live session in place.
  */
+import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT } from "../capture/index.ts";
+import type { AudioGap, RepeatBytes, ResolvedEncoder, SampleRepeat, VideoGap } from "../capture/index.ts";
 import { LOG, formatError } from "../utils/index.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CaptureStream } from "../browser/index.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { Nullable } from "../types/index.ts";
-import type { ResolvedEncoder } from "../capture/index.ts";
+
+// Microseconds in a millisecond, the unit a dropped repeat's line states its sample's time in.
+const MICROSECONDS_PER_MILLISECOND = 1000;
+
+// The words a dropped repeat's line closes on for each verdict the capture muxer reports on its bytes, keyed by the verdict so the compiler holds every verdict
+// to its words.
+const REPEAT_BYTES_PHRASE: Readonly<Record<RepeatBytes, string>> = {
+
+  copy: "a byte-for-byte copy of its predecessor",
+  encode: "a second encode whose bytes differ from its predecessor's",
+  unread: "with no held predecessor to compare"
+};
 
 // Types.
 
@@ -109,8 +122,12 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
 
   let disposed = false;
   let ended = false;
+  let filledGaps = 0;
+  let filledMs = 0;
   let reported = false;
   let segmenter: Nullable<FMP4SegmenterResult> = null;
+  let videoPausedMs = 0;
+  let videoPauses = 0;
 
   // The recording completing while the session stands is the recording dying under its stream. Disposal completes it too, through the stop the stream's close
   // sends, so the disposed term keeps a teardown from ever reading as a dead recording.
@@ -157,6 +174,66 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
     LOG.debug("streaming:setup", "Capture start skew between the audio and video tracks: %d ms.", skewMs);
   });
 
+  /* Each gap the capture extension's audio pump met in its input, one line per gap, the gaps that inserted silence counted and summed for the capture's closing
+   * line. A gap that inserted silence warns, because at the audio queue's depth only a stall of several seconds reaches the fill, and such a stall is always
+   * worth a line; one that inserted none, a negative gap or one the pump could not fill, is a debug line. The listener is bound to the context the session was
+   * created in, as report is, because the recording emits from its socket's callbacks, outside any stream's context.
+   */
+  rawCaptureStream.on(AUDIO_GAP_EVENT, AsyncLocalStorage.bind((gap: AudioGap): void => {
+
+    if(gap.filledMs === 0) {
+
+      LOG.debug("streaming:capture", "Audio input gap of %d ms with no silence inserted.", Math.round(gap.gapMs));
+
+      return;
+    }
+
+    filledGaps++;
+    filledMs += gap.filledMs;
+
+    LOG.warn("The capture's audio input jumped by %d ms, so %d ms of silence were inserted to keep its sound in step with its picture.", Math.round(gap.gapMs),
+      Math.round(gap.filledMs));
+  }));
+
+  /* Each pause the capture extension's video pump met in its input, one line per pause, counted and summed for the capture's closing lines. The pump reports
+   * only a pause long enough for a viewer to notice, a freeze of the picture, so every one warns. The listener is bound to the context the session was created
+   * in, as the audio gap's is.
+   */
+  rawCaptureStream.on(VIDEO_GAP_EVENT, AsyncLocalStorage.bind((gap: VideoGap): void => {
+
+    videoPauses++;
+    videoPausedMs += gap.gapMs;
+
+    LOG.warn("The capture's video input paused for %d ms, so its picture froze for that long.", Math.round(gap.gapMs));
+  }));
+
+  // Each sample the capture muxer dropped for repeating its predecessor's timestamp, one line per drop naming the sample's time and the muxer's verdict on its
+  // bytes, which tells a frame the capture delivered twice from a second encode. A drop is rare, and its line is the one trace of a sample the capture or its
+  // encoder delivered twice, so it is information rather than debug. The listener is bound to the context the session was created in, as the audio gap's is.
+  rawCaptureStream.on(SAMPLE_REPEAT_EVENT, AsyncLocalStorage.bind((repeat: SampleRepeat): void => {
+
+    LOG.info("The capture's %s track dropped a sample at %d ms whose timestamp repeated its predecessor's, %s.", repeat.track,
+      Math.round(repeat.timestampUs / MICROSECONDS_PER_MILLISECOND), REPEAT_BYTES_PHRASE[repeat.bytes]);
+  }));
+
+  /* The capture's closing lines, written once from dispose: the audio line when any silence was inserted and the video line when any pause was seen, each
+   * independently of the other. They are bound at creation as report is, because every teardown path disposes outside the stream's context. The totals are this
+   * capture's own rather than a part of the segmenter's session summary, because a tab replacement starts a new capture with a session of its own, while the
+   * segmenter carries its statistics across a replacement by a design of its own.
+   */
+  const summarize = AsyncLocalStorage.bind((): void => {
+
+    if(filledGaps > 0) {
+
+      LOG.info("This capture filled its audio input gaps, %d in all, with %d ms of silence.", filledGaps, Math.round(filledMs));
+    }
+
+    if(videoPauses > 0) {
+
+      LOG.info("This capture's video input pauses, %d in all, froze its picture for %d ms.", videoPauses, Math.round(videoPausedMs));
+    }
+  });
+
   const attachSegmenter = (incoming: FMP4SegmenterResult): void => {
 
     // The stream was terminated before the segmenter could be wired (a rare mid-setup race). Stop the orphan rather than piping it into a pipeline that has already
@@ -192,6 +269,9 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
 
     // Step 2: stop the segmenter, whose input has now been destroyed.
     segmenter?.stop();
+
+    // The capture's closing lines come once its pipeline is down, and a destroyed stream reports no further gap.
+    summarize();
   };
 
   // A fault ends the stream with its error, which the listener above reads as ended, so a fault the stream itself never raised dies the way a refusal does.

@@ -7,9 +7,11 @@
  * reads what the muxer's contract rows assert and nothing more: each box's exact size and type, a container's children, and the few full-box fields a fragment's
  * consumer reads - the tfhd's track id, the tfdt's version and decode time, and the trun's flags, data offset and per-sample entries.
  */
+import type { SampleFrameLayout } from "../protocol.ts";
 
-// The frame kinds, the protocol's table as the suites spell it.
-export const FRAME_KIND = { audioDescription: 4, audioSample: 2, startSkew: 5, videoDescription: 3, videoSample: 1 } as const;
+// The frame kinds, the protocol's table as the suites spell it, held to the protocol's literals by satisfies as the document's and the host's own tables are.
+export const FRAME_KIND = { audioDescription: 4, audioGap: 6, audioSample: 2, startSkew: 5, videoDescription: 3, videoGap: 7,
+  videoSample: 1 } as const satisfies SampleFrameLayout["kinds"];
 
 // A stand-in AVC decoder configuration record and AudioSpecificConfig. The muxer writes descriptions verbatim and reads nothing inside them, so their bytes need
 // only be recognizable in the output.

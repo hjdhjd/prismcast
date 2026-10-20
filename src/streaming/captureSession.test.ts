@@ -6,17 +6,22 @@
  * already-disposed session stops it instead of wiring it. The composite is pure orchestration over the handles' own operations that are already safe to call
  * twice, so synthetic doubles fully exercise it without a real browser capture or fMP4 feed. The ended flag is read the same way: the capture stream double can
  * complete its recording, fail and report its start skew on demand, so a row tells a recording that died under its session from a teardown's own completion. A
- * fault is read through the same double, whose destroy emits the error it is handed, so a row reads the fault's one report and the ended flag it raises.
+ * fault is read through the same double, whose destroy emits the error it is handed, so a row reads the fault's one report and the ended flag it raises. The
+ * double reports an audio gap and a video gap on demand too, as the muxer emits each gap frame, so a row reads each gap's line, the capture's closing lines at
+ * dispose, and the stream context each is written in, and it reports a repeated sample the same way, as the muxer emits each one it drops, so a row reads the
+ * drop's line.
  */
+import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT } from "../capture/index.ts";
+import type { AudioGap, ResolvedEncoder, SampleRepeat, VideoGap } from "../capture/index.ts";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { describe, test } from "node:test";
 import type { CaptureStream } from "../browser/index.ts";
 import { EventEmitter } from "node:events";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { Nullable } from "../types/index.ts";
-import type { ResolvedEncoder } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
+import { format } from "node:util";
 
 // A recording of every teardown operation across the pipeline's resources, shared by a rig's doubles so tests can assert ordering and call counts.
 interface RigCalls {
@@ -34,12 +39,16 @@ interface Rig {
   fail: (error: Error) => void;
   pipedTo: () => Nullable<CaptureStream>;
   rawCaptureStream: CaptureStream;
+  reportGap: (gap: AudioGap) => void;
+  reportRepeat: (repeat: SampleRepeat) => void;
   reportSkew: (skewMs: number) => void;
+  reportVideoGap: (gap: VideoGap) => void;
   segmenter: FMP4SegmenterResult;
 }
 
 /* createRig builds the two synthetic capture resources wired to a shared call record. The capture stream double holds its recording's completion and its start
- * skew as promises a row settles, and its error as an event a row emits, the way a recording's socket closing, its document's skew frame and a muxer refusal would.
+ * skew as promises a row settles, and its error, its audio and video gaps and its repeated samples as events a row emits, the way a recording's socket closing,
+ * its document's skew frame, a muxer refusal, the muxer's reading of a gap frame and its drop of a repeated sample would.
  * A destroy handed an error emits it on the next tick, as a Node stream's does, so a fault that ends the stream reaches the session's error listener the way it
  * would in production. startDestroyed seeds an already-destroyed capture stream to exercise the destroy guard, and encoder states the encoder the capture
  * resolved, a frozen variable-rate hardware encoder unless a row states its own.
@@ -57,8 +66,8 @@ function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolea
   let destroyed = startDestroyed;
   let pipedTo: Nullable<CaptureStream> = null;
 
-  // The session only ever touches destroy(), destroyed, encoder, the error listener, stopped and startSkewMs, so the double carries just those (the cast
-  // satisfies the rest of the CaptureStream contract).
+  // The session only ever touches destroy(), destroyed, encoder, the error, audio gap, video gap and repeated sample listeners, stopped and startSkewMs, so the
+  // double carries just those (the cast satisfies the rest of the CaptureStream contract).
   const rawCaptureStream = {
 
     destroy: (error?: Error): void => {
@@ -79,7 +88,7 @@ function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolea
     },
 
     encoder,
-    on: (event: string, listener: (error: Error) => void): unknown => errors.on(event, listener),
+    on: (event: string, listener: (payload: AudioGap | Error | SampleRepeat | VideoGap) => void): unknown => errors.on(event, listener),
     startSkewMs: skew.promise,
     stopped: stopped.promise
   } as unknown as CaptureStream;
@@ -104,7 +113,10 @@ function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolea
     fail: (error: Error): void => { errors.emit("error", error); },
     pipedTo: (): Nullable<CaptureStream> => pipedTo,
     rawCaptureStream,
+    reportGap: (gap: AudioGap): void => { errors.emit(AUDIO_GAP_EVENT, gap); },
+    reportRepeat: (repeat: SampleRepeat): void => { errors.emit(SAMPLE_REPEAT_EVENT, repeat); },
     reportSkew: (skewMs: number): void => { skew.resolve(skewMs); },
+    reportVideoGap: (gap: VideoGap): void => { errors.emit(VIDEO_GAP_EVENT, gap); },
     segmenter
   };
 }
@@ -336,6 +348,228 @@ describe("createCaptureSession - the recording's end", () => {
 
     assert.equal(lines.length, 1, "one line per recording");
     assert.equal(lines[0]?.arguments[2], -12, "carrying the skew the document measured");
+  });
+});
+
+describe("createCaptureSession - the audio gaps", () => {
+
+  test("logs a gap that inserted silence at warn level with the gap and the silence, each rounded, in the stream's context", async (t) => {
+
+    // The recording emits each gap from its socket's callbacks, outside the stream's context, so the line reads the context the session was created in.
+    const warnings: { args: unknown[]; streamId: string | undefined }[] = [];
+
+    t.mock.method(LOG, "warn", (...args: unknown[]) => { warnings.push({ args, streamId: getStreamId() }); });
+
+    const rig = createRig();
+
+    await runWithStreamContext({ streamId: "nbc-gap" }, async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+
+    rig.reportGap({ filledMs: 2400.4, gapMs: 2412.6 });
+
+    assert.equal(warnings.length, 1, "one line for the gap");
+    assert.equal(warnings[0]?.streamId, "nbc-gap", "in the stream's own context");
+    assert.equal(warnings[0].args[1], 2413, "carrying the gap");
+    assert.equal(warnings[0].args[2], 2400, "and the silence inserted for it");
+  });
+
+  test("logs a gap that inserted no silence once at debug level under streaming:capture, and nothing at warn level", (t) => {
+
+    // A negative gap has nothing to fill, so it is a debug line rather than a warning.
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const rig = createRig();
+
+    createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+    rig.reportGap({ filledMs: 0, gapMs: -6.2 });
+
+    const lines = debug.mock.calls.filter((call) => call.arguments[0] === "streaming:capture");
+
+    assert.equal(lines.length, 1, "one line for the gap");
+    assert.equal(lines[0]?.arguments[2], -6, "carrying the gap, rounded");
+    assert.equal(warn.mock.callCount(), 0, "and no warning");
+  });
+
+  test("logs a positive gap that inserted no silence once at debug level under streaming:capture, and nothing at warn level", (t) => {
+
+    // A gap the pump could not fill reports no silence however far the buffer arrived past its expectation, so the line follows the silence inserted rather than
+    // the gap's sign.
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const rig = createRig();
+
+    createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+    rig.reportGap({ filledMs: 0, gapMs: 2412.6 });
+
+    const lines = debug.mock.calls.filter((call) => call.arguments[0] === "streaming:capture");
+
+    assert.equal(lines.length, 1, "one line for the gap");
+    assert.equal(lines[0]?.arguments[2], 2413, "carrying the gap, rounded");
+    assert.equal(warn.mock.callCount(), 0, "and no warning");
+  });
+
+  test("logs one information line at dispose counting the gaps that inserted silence and its total, in the stream's context", async (t) => {
+
+    // Every teardown path disposes outside the stream's context, so the line reads the context the session was created in. The gap that inserted no silence is
+    // no part of the count, and a second dispose writes no second line.
+    const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const rig = createRig();
+    const session = await runWithStreamContext({ streamId: "nbc-summary" },
+      async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+
+    rig.reportGap({ filledMs: 2400.4, gapMs: 2412.6 });
+    rig.reportGap({ filledMs: 0, gapMs: -6.2 });
+    rig.reportGap({ filledMs: 1200.3, gapMs: 1210 });
+    session.dispose();
+    session.dispose();
+
+    assert.equal(lines.length, 1, "one line, however often the session is disposed");
+    assert.equal(lines[0]?.streamId, "nbc-summary", "in the stream's own context");
+    assert.equal(lines[0].args[1], 2, "counting the gaps that inserted silence");
+    assert.equal(lines[0].args[2], 3601, "and the silence they inserted in all, rounded");
+  });
+
+  test("logs no information line at dispose for a capture that inserted no silence", (t) => {
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    session.dispose();
+
+    assert.equal(info.mock.callCount(), 0, "a capture with no gap writes no closing line");
+  });
+});
+
+describe("createCaptureSession - the video gaps", () => {
+
+  test("logs a pause at warn level with its length, rounded, in the stream's context", async (t) => {
+
+    // The recording emits each pause from its socket's callbacks, outside the stream's context, so the line reads the context the session was created in.
+    const warnings: { args: unknown[]; streamId: string | undefined }[] = [];
+
+    t.mock.method(LOG, "warn", (...args: unknown[]) => { warnings.push({ args, streamId: getStreamId() }); });
+
+    const rig = createRig();
+
+    await runWithStreamContext({ streamId: "nbc-pause" }, async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+
+    rig.reportVideoGap({ gapMs: 1500.4 });
+
+    assert.equal(warnings.length, 1, "one line for the pause");
+    assert.equal(warnings[0]?.streamId, "nbc-pause", "in the stream's own context");
+    assert.match(String(warnings[0].args[0]), /so its picture froze for that long/, "naming the freeze");
+    assert.equal(warnings[0].args[1], 1500, "carrying the pause, rounded");
+  });
+
+  test("logs one information line at dispose counting the pauses and their total, in the stream's context", async (t) => {
+
+    // Every teardown path disposes outside the stream's context, so the line reads the context the session was created in. The total is rounded once, so a
+    // line that summed the rounded pauses reads another value, and a second dispose writes no second line.
+    const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const rig = createRig();
+    const session = await runWithStreamContext({ streamId: "nbc-pauses" },
+      async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+
+    rig.reportVideoGap({ gapMs: 1500.4 });
+    rig.reportVideoGap({ gapMs: 700.3 });
+    session.dispose();
+    session.dispose();
+
+    assert.equal(lines.length, 1, "one line, however often the session is disposed");
+    assert.equal(lines[0]?.streamId, "nbc-pauses", "in the stream's own context");
+    assert.match(String(lines[0].args[0]), /This capture's video input pauses/, "the video line");
+    assert.equal(lines[0].args[1], 2, "counting the pauses");
+    assert.equal(lines[0].args[2], 2201, "and their total, rounded");
+  });
+
+  test("logs no video line at dispose for a capture that saw no pause, and leaves the audio line as it stands", (t) => {
+
+    const lines: unknown[][] = [];
+
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push(args); });
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    rig.reportGap({ filledMs: 2400.4, gapMs: 2412.6 });
+    session.dispose();
+
+    assert.equal(lines.length, 1, "one closing line, the audio one");
+    assert.match(String(lines[0]?.[0]), /filled its audio input gaps/, "the audio line");
+    assert.equal(lines[0]?.[1], 1, "counting its one gap");
+    assert.equal(lines[0][2], 2400, "and its silence, rounded");
+  });
+
+  test("logs the audio closing line and then the video closing line at dispose, for a capture that filled an audio gap and saw a pause", (t) => {
+
+    // Each closing line is written independently of the other, so a summary that stopped after the audio line reads one line here.
+    const lines: unknown[][] = [];
+
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push(args); });
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    rig.reportGap({ filledMs: 2400.4, gapMs: 2412.6 });
+    rig.reportVideoGap({ gapMs: 1500.4 });
+    session.dispose();
+
+    assert.equal(lines.length, 2, "two closing lines");
+    assert.match(String(lines[0]?.[0]), /filled its audio input gaps/, "the audio line first");
+    assert.deepEqual(lines[0]?.slice(1), [ 1, 2400 ], "counting its one gap and its silence, rounded");
+    assert.match(String(lines[1]?.[0]), /video input pauses/, "then the video line");
+    assert.deepEqual(lines[1]?.slice(1), [ 1, 1500 ], "counting its one pause and its length, rounded");
+  });
+});
+
+describe("createCaptureSession - a repeated sample", () => {
+
+  test("logs one information line per dropped repeat, naming its track, its time and its bytes' verdict, in the stream's context", async (t) => {
+
+    // The recording emits each drop from its socket's callbacks, outside the stream's context, so the line reads the context the session was created in. The
+    // row's track is audio, so a line that named the video track whatever the event carried reads another value, and its timestamp falls between two
+    // milliseconds, so a line that cut the figure short rather than rounding it reads another one.
+    const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
+
+    const rig = createRig();
+
+    await runWithStreamContext({ streamId: "nbc-repeat" }, async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+
+    rig.reportRepeat({ bytes: "copy", timestampUs: 7000600, track: "audio" });
+
+    assert.equal(lines.length, 1, "one line for the drop");
+    assert.equal(lines[0]?.streamId, "nbc-repeat", "in the stream's own context");
+    assert.equal(format(...lines[0].args), "The capture's audio track dropped a sample at 7001 ms whose timestamp repeated its predecessor's, a byte-for-byte " +
+      "copy of its predecessor.", "naming the drop, its time rounded to the millisecond and the copy, the whole line one sentence");
+    assert.equal(lines[0].args[1], "audio", "and the track it was dropped from");
+  });
+
+  test("closes a dropped repeat's line on the second encode's words when its bytes differ from its predecessor's", (t) => {
+
+    const lines: string[] = [];
+
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push(format(...args)); });
+
+    const rig = createRig();
+
+    createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+    rig.reportRepeat({ bytes: "encode", timestampUs: 1231632020000, track: "video" });
+
+    assert.deepEqual(lines, ["The capture's video track dropped a sample at 1231632020 ms whose timestamp repeated its predecessor's, a second encode whose " +
+      "bytes differ from its predecessor's."], "one line, closing on the second encode's words");
   });
 });
 

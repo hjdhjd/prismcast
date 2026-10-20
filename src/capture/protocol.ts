@@ -90,12 +90,16 @@ export interface ResolvedEncoder {
  * is a fixed header followed by its payload:
  *
  * - byte kindOffset: the kind, one of the values kinds names. A video or audio sample carries one encoded chunk, a description carries the decoder configuration
- *   the encoder reported with its first chunk (an avcC or hvcC record for video, the AudioSpecificConfig for audio), and the start skew is sent once with an
- *   empty payload.
+ *   the encoder reported with its first chunk (an avcC or hvcC record for video, the AudioSpecificConfig for audio), the start skew is sent once with an empty
+ *   payload, an audio gap frame is sent once per gap the audio pump met in its buffers' capture timestamps, and a video gap frame is sent once per pause the
+ *   video pump met in its frames' capture timestamps, each gap frame's payload empty too.
  * - byte keyOffset: 1 for a video key chunk, 0 otherwise.
  * - bytes timestampOffset to timestampOffset + 7: the chunk's timestamp in microseconds as a signed 64-bit big-endian integer. For the start skew it is the
  *   signed difference, in microseconds on the document's own clock, between the audio track processor's first data and the video track processor's first frame.
- * - bytes durationOffset to durationOffset + 3: the chunk's duration in microseconds as an unsigned 32-bit big-endian integer, 0 when the encoder gave none.
+ *   For an audio gap it is the signed gap in microseconds, the arriving buffer's capture timestamp less the one expected from its predecessor. For a video gap
+ *   it is the pause in microseconds, the arriving frame's capture timestamp less its predecessor's.
+ * - bytes durationOffset to durationOffset + 3: the chunk's duration in microseconds as an unsigned 32-bit big-endian integer, 0 when the encoder gave none. For
+ *   an audio gap it is the microseconds of silence the pump inserted ahead of that buffer, 0 when it inserted none, and for a video gap it is 0.
  * - bytes payloadLengthOffset to payloadLengthOffset + 3: the payload's length as an unsigned 32-bit big-endian integer.
  * - bytes headerLength onward: the payload. The bytes between the key flag and the timestamp are zero.
  */
@@ -108,9 +112,11 @@ export interface SampleFrameLayout {
   readonly kinds: {
 
     readonly audioDescription: 4;
+    readonly audioGap: 6;
     readonly audioSample: 2;
     readonly startSkew: 5;
     readonly videoDescription: 3;
+    readonly videoGap: 7;
     readonly videoSample: 1;
   };
   readonly payloadLengthOffset: 16;
