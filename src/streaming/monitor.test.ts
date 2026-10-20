@@ -4,9 +4,9 @@
  * capture-impairment mark and the window sync) and its hand-offs to the stream's owner through its callbacks object (the circuit break,
  * the delivered-size recorder and the tab replacement), so the coverage here is everything those injection points make drivable without a live Chrome: how the
  * monitor schedules and bounds its health reads, what it does with a read that fails or a recovery that finishes after the stream is already gone, the status it
- * emits, the resolution ladder's decisions, the first-minute observation and every recovery that disqualifies it, and the tab-replacement and breaker decisions
- * on a browser that is or is not marked as unable to start captures. The assertions run the real module against a Page double and a virtual clock, so what
- * they exercise is the shipped code path, not a re-implementation of it.
+ * emits, the resolution ladder's decisions and the counts it keeps for the stream's end line, the first-minute observation and every recovery that disqualifies
+ * it, and the tab-replacement and breaker decisions on a browser that is or is not marked as unable to start captures. The assertions run the real module
+ * against a Page double and a virtual clock, so what they exercise is the shipped code path, not a re-implementation of it.
  *
  * Two mechanics make that possible and are baked into every assertion below. The clock advances in steps no larger than one monitor interval, because a single large
  * step fires the interval once and silently skips the nested timer firings a real run would see. And microtasks are flushed between a settlement and the next
@@ -41,6 +41,7 @@ import type { StreamSettings } from "../config/streamSettings.ts";
 import type { StreamStatus } from "./statusEmitter.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { format } from "node:util";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
@@ -67,6 +68,9 @@ const NO_PRESENCE = { anyVideoExists: false, readyVideoFound: false, videoCount:
 
 // What the validation read returns when the re-search finds no usable video.
 const NOT_VALIDATED = { found: false };
+
+// The resolution ladder's counts on a monitor whose ladder issued no step, the record a resolution row spreads the counts it expects over.
+const NO_RESOLUTION_COUNTS = { accepted: 0, pageReloads: 0, restoredByPageReload: 0, restoredByTabReplacement: 0, tabReplacements: 0 };
 
 /* A readable video state that costs the tick exactly one evaluate. The intrinsic dimensions are zero so resolution monitoring returns before it measures, and
  * readyState sits below the ready threshold so the fullscreen reinforcement block - the tick's other evaluate - is skipped. That keeps evaluate counts in the
@@ -231,6 +235,24 @@ function captureLogs(t: TestContext): string[] {
   t.mock.method(LOG, "error", (message: string) => { messages.push(message); });
 
   return messages;
+}
+
+/**
+ * Captures LOG.warn, LOG.error and LOG.info lines for the life of a test, each rendered the way the logger renders it, in emission order. A row reads these
+ * rather than captureLogs when it asserts on an info line, on the values a line interpolates, or on where a line falls against the warnings around it.
+ * @param t - The test context whose mock registry restores the methods at test end.
+ * @returns The array the rendered lines accumulate into.
+ */
+function captureRenderedLogs(t: TestContext): string[] {
+
+  const lines: string[] = [];
+  const record = (message: string, ...args: unknown[]): void => { lines.push(format(message, ...args)); };
+
+  t.mock.method(LOG, "warn", record);
+  t.mock.method(LOG, "error", record);
+  t.mock.method(LOG, "info", record);
+
+  return lines;
 }
 
 /**
@@ -476,6 +498,37 @@ describe("monitorPlaybackHealth", () => {
     assert.equal(fake.navigations.length, 0, "and no recovery navigation was issued");
   });
 
+  test("tolerates the field's pacing dip from a 1080p peak without recovering against it", async (t) => {
+
+    /* The dip the field reads on CNN's player: sixteen readings at 1920x1080 establish the peak, then the player paces itself one rung down to 1024x576 - 28
+     * percent of that peak by area - and climbs back on its own. Each step of the ladder is a capture restart, so this dip has to be tolerated too: no
+     * degradation warning and no recovery navigation across the same forty ticks the one-rung row drives.
+     */
+    const clock = new TestClock();
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+    const handle = startMonitor(fake.page, "resolution-pacing-1", 9016, clock);
+
+    for(let tick = 0; tick < 40; tick++) {
+
+      // Sequential by definition: each tick's read must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+      fake.evaluations[tick]?.resolve((tick < 16) ? { ...readableState(tick + 1), videoHeight: 1080, videoWidth: 1920 } :
+        { ...readableState(tick + 1), videoHeight: 576, videoWidth: 1024 });
+
+      // eslint-disable-next-line no-await-in-loop
+      await flushMicrotasks();
+    }
+
+    handle.dispose();
+
+    assert.equal(countMessages(messages, "Video resolution has been degraded to"), 0, "the field's pacing dip is not a degradation");
+    assert.equal(fake.navigations.length, 0, "and no recovery navigation was issued");
+    assert.deepEqual(handle.getMetrics().resolution, NO_RESOLUTION_COUNTS, "and the resolution ladder counted nothing");
+  });
+
   test("still recovers a drop to below half the picture the stream had been delivering", async (t) => {
 
     /* The other direction, and the behavior the detector exists for: sixteen readings at 1280x720 establish the peak, then the source sticks on 480x270 - 14
@@ -523,6 +576,43 @@ describe("monitorPlaybackHealth", () => {
     handle.dispose();
   });
 
+  test("still recovers the field's collapse from a 1080p peak", async (t) => {
+
+    /* The collapse the ladder is kept for: sixteen readings at 1920x1080 establish the peak, then the player sticks on 480x270 - 6 percent of that peak by
+     * area - for fifteen readings, which is the count threshold. The fifteenth fires the ladder's first step: one degradation warning and one page navigation.
+     */
+    const clock = new TestClock();
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+    const handle = startMonitor(fake.page, "resolution-collapse-1", 9017, clock);
+
+    for(let tick = 0; tick < 31; tick++) {
+
+      // Sequential by definition: each tick's read must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+      fake.evaluations[tick]?.resolve((tick < 16) ? { ...readableState(tick + 1), videoHeight: 1080, videoWidth: 1920 } :
+        { ...readableState(tick + 1), videoHeight: 270, videoWidth: 480 });
+
+      // eslint-disable-next-line no-await-in-loop
+      await flushMicrotasks();
+    }
+
+    assert.equal(countMessages(messages, "Video resolution has been degraded to"), 1, "the collapse is a degradation, warned once");
+    assert.equal(fake.navigations.length, 1, "and recovered by one page navigation");
+    assert.equal(handle.getMetrics().resolution.pageReloads, 1, "the ladder counted its page reload while the reload is still in flight");
+
+    // The navigation is left pending by the double, so it is failed here and allowed to settle before the monitor is disposed.
+    fake.navigations[0]?.reject(new Error("net::ERR_ABORTED"));
+
+    await flushMicrotasks();
+
+    handle.dispose();
+
+    assert.deepEqual(handle.getMetrics().resolution, { ...NO_RESOLUTION_COUNTS, pageReloads: 1 }, "and the failed reload counted no restore");
+  });
+
   test("reports the degraded time from the stream's own monitor interval", async (t) => {
 
     /* The same drop on a stream that reads every second rather than at the default interval. The warning fires once the degraded readings reach the count
@@ -568,11 +658,13 @@ describe("monitorPlaybackHealth", () => {
 
     /* Sixteen readings at 1280x720 establish the peak, then the source dips to 480x270 for ten readings at a time with one reading back at the peak between the
      * runs, the shape of an ad break's low rendition healing on its own. No run reaches the count threshold, so the ladder never fires, where a count carried
-     * across the good readings would reach it inside the second run. Fifteen dips in a row afterwards do fire it, which shows the drive reaches the ladder.
+     * across the good readings would reach it inside the second run, and each run that heals logs the self-healed line once. Fifteen dips in a row afterwards do
+     * fire the ladder, which shows the drive reaches it, and the drive runs on past the failed reload until that run too climbs back, so the run the ladder acted
+     * on is seen to end with the restore line and never the self-healed one.
      */
     const clock = new TestClock();
 
-    const messages = captureLogs(t);
+    const messages = captureRenderedLogs(t);
     const fake = makeFakePage({ clock });
     const handle = startMonitor(fake.page, "resolution-reset-1", 9015, clock);
     const dip = (tick: number): Record<string, unknown> => ({ ...readableState(tick + 1), videoHeight: 270, videoWidth: 480 });
@@ -591,6 +683,7 @@ describe("monitorPlaybackHealth", () => {
 
     assert.equal(countMessages(messages, "Video resolution has been degraded to"), 0, "no run of dips between readings at the peak reached the threshold");
     assert.equal(fake.navigations.length, 0, "and no recovery navigation was issued");
+    assert.equal(countMessages(messages, "Video resolution recovered on its own"), 3, "and each run that healed on its own logged the self-healed line once");
 
     for(let tick = 49; tick < 64; tick++) {
 
@@ -606,12 +699,91 @@ describe("monitorPlaybackHealth", () => {
     assert.equal(countMessages(messages, "Video resolution has been degraded to"), 1, "fifteen dips in a row reached the threshold");
     assert.equal(fake.navigations.length, 1, "and issued one page navigation");
 
-    // The navigation is left pending by the double, so it is failed here and allowed to settle before the monitor is disposed.
+    // The navigation is left pending by the double, so it is failed here and allowed to settle before the drive goes on.
     fake.navigations[0]?.reject(new Error("net::ERR_ABORTED"));
 
     await flushMicrotasks();
 
+    // The dips go on through the grace window the failed reload armed, three are counted after it, and the picture then climbs back to the peak.
+    for(let tick = 64; tick < 84; tick++) {
+
+      // Sequential by definition: each tick's read must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+      fake.evaluations[tick]?.resolve((tick < 81) ? dip(tick) : resolutionReadableState(tick + 1));
+
+      // eslint-disable-next-line no-await-in-loop
+      await flushMicrotasks();
+    }
+
     handle.dispose();
+
+    const triggerIndex = messages.findIndex((message) => message.startsWith("Video resolution has been degraded to"));
+
+    assert.equal(countMessages(messages, "Video resolution restored to"), 1, "precondition: the run the ladder acted on climbed back and logged the restore line");
+    assert.equal(countMessages(messages.slice(triggerIndex), "Video resolution recovered on its own"), 0, "and the self-healed line was never logged after the trigger");
+    assert.deepEqual(handle.getMetrics().resolution, { ...NO_RESOLUTION_COUNTS, pageReloads: 1, restoredByPageReload: 1 },
+      "and the restore was counted against the page reload the line names");
+  });
+
+  test("logs a counted run that heals on its own once, naming the reading it climbed to, its length, its rung and the peak", async (t) => {
+
+    /* Sixteen readings at 1280x720 establish the peak, five readings at 480x270 are counted past the grace window, and the picture climbs back to the peak with
+     * no ladder step issued. The run's only trace is one self-healed line, its sizes written in the form the trigger warning of the same run would take and its
+     * length the time five readings take at the default interval. The healthy readings after it log nothing more, because only a counted run ends in the line.
+     */
+    const clock = new TestClock();
+
+    const lines = captureRenderedLogs(t);
+    const fake = makeFakePage({ clock });
+    const handle = startMonitor(fake.page, "resolution-healed-1", 9018, clock);
+
+    for(let tick = 0; tick < 30; tick++) {
+
+      // Sequential by definition: each tick's read must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+      fake.evaluations[tick]?.resolve(((tick >= 16) && (tick < 21)) ? { ...readableState(tick + 1), videoHeight: 270, videoWidth: 480 } :
+        resolutionReadableState(tick + 1));
+
+      // eslint-disable-next-line no-await-in-loop
+      await flushMicrotasks();
+    }
+
+    handle.dispose();
+
+    assert.deepEqual(lines.filter((line) => line.startsWith("Video resolution recovered on its own")),
+      ["Video resolution recovered on its own to 1280x720 after 10 seconds at 480x270 (peak 1280x720)."], "the run logged exactly one self-healed line");
+    assert.equal(countMessages(lines, "Video resolution has been degraded to"), 0, "and no trigger line, because the run never reached the count threshold");
+  });
+
+  test("logs nothing for dips inside the grace window, which count no reading", async (t) => {
+
+    /* The same drive with the five dips inside the thirty-second grace window from the monitor's start: five readings at the peak, five at 480x270, then the
+     * peak again. A dip inside the window counts nothing, so no run begins and the climb back logs no self-healed line.
+     */
+    const clock = new TestClock();
+
+    const lines = captureRenderedLogs(t);
+    const fake = makeFakePage({ clock });
+    const handle = startMonitor(fake.page, "resolution-healed-grace-1", 9019, clock);
+
+    for(let tick = 0; tick < 30; tick++) {
+
+      // Sequential by definition: each tick's read must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+      fake.evaluations[tick]?.resolve(((tick >= 5) && (tick < 10)) ? { ...readableState(tick + 1), videoHeight: 270, videoWidth: 480 } :
+        resolutionReadableState(tick + 1));
+
+      // eslint-disable-next-line no-await-in-loop
+      await flushMicrotasks();
+    }
+
+    handle.dispose();
+
+    assert.equal(fake.evaluations.length, 30, "precondition: every tick took its reading");
+    assert.equal(countMessages(lines, "Video resolution recovered on its own"), 0, "no run was counted, so none healed");
   });
 
   test("bounds a read issued during a timeout streak by the short confirmation probe", async (t) => {
@@ -1003,11 +1175,13 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
 
   /* Builds a Page double that answers every read itself: the first sixteen readings at full size to establish the peak, every reading after them at 480x270, which
    * is fourteen percent of that peak by area. Navigations reject, so the ladder's first step completes as a failed reload and the second step becomes reachable.
+   * A row that climbs the picture past the peak flips its climbed reader, and every reading after that reports 1920x1080.
    * @param clock - The clock the double stamps its issue times from.
    * @param establishing - How many readings report the peak size before the drop begins.
+   * @param climbed - Whether the picture has climbed past the peak, read at every reading. A row that never climbs leaves it answering false.
    * @returns The Page double.
    */
-  function makeDegradingPage(clock: TestClock, establishing = 16): ReturnType<typeof makeFakePage> {
+  function makeDegradingPage(clock: TestClock, establishing = 16, climbed = (): boolean => false): ReturnType<typeof makeFakePage> {
 
     let reads = 0;
 
@@ -1017,6 +1191,13 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
       onEvaluate: (call): void => {
 
         const index = reads++;
+
+        if(climbed()) {
+
+          call.resolve({ ...readableState(index + 1), videoHeight: 1080, videoWidth: 1920 });
+
+          return;
+        }
 
         call.resolve((index < establishing) ? resolutionReadableState(index + 1) : { ...readableState(index + 1), videoHeight: 270, videoWidth: 480 });
       },
@@ -1080,6 +1261,50 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
     assert.equal(countMessages(messages, "Video resolution has been degraded to"), 1, "though its first step ran, so the drive did reach the ladder");
     assert.equal(countMessages(messages, "Video resolution remains degraded"), 1, "and it skipped to acceptance, which is what proves the decision point was reached");
     assert.equal(replacements, 0, "and the replacement handler was never called");
+    assert.deepEqual(handle.getMetrics().resolution, { ...NO_RESOLUTION_COUNTS, accepted: 1, pageReloads: 1 },
+      "and the ladder counted its page reload and its acceptance, with no tab replacement");
+
+    handle.dispose();
+  });
+
+  test("counts no restore when the picture climbs past the peak after an acceptance", async (t) => {
+
+    /* The skip row's drive to its acceptance, and then the picture climbs past the peak the ladder accepted against. The climb's reading replaces the peak record
+     * with one not accepted, so the restore count reads the acceptance from before the reading is folded in, and the climb counts nothing beyond the page reload
+     * and the acceptance. A guard that read the replaced record, or no guard at all, would count the climb as the tab replacement's restore.
+     */
+    const clock = new TestClock();
+
+    const messages = captureRenderedLogs(t);
+
+    let climbed = false;
+
+    const fake = makeDegradingPage(clock, 16, (): boolean => climbed);
+    const handle = startMonitor(fake.page, "impaired-resolution-2", 9105, clock, {
+
+      deps: makeImpairedDeps(clock),
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+    });
+
+    await runUntilSecondStep(clock, messages);
+
+    assert.equal(countMessages(messages, "Video resolution remains degraded"), 1, "precondition: the ladder skipped to its acceptance");
+
+    climbed = true;
+
+    for(let tick = 0; (tick < 10) && (countMessages(messages, "Video resolution restored to") === 0); tick++) {
+
+      // Sequential by definition: each tick's work must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+
+      // eslint-disable-next-line no-await-in-loop
+      await flushMicrotasks();
+    }
+
+    assert.equal(countMessages(messages, "Video resolution restored to"), 1, "precondition: the climb ended the episode with the restore line");
+    assert.deepEqual(handle.getMetrics().resolution, { ...NO_RESOLUTION_COUNTS, accepted: 1, pageReloads: 1 },
+      "and the climb counted no restore beyond the page reload and the acceptance");
 
     handle.dispose();
   });
@@ -1110,6 +1335,7 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
     assert.notEqual(reached, -1, "the ladder announced its second step");
     assert.equal(countMessages(messages, "Video resolution is still degraded at"), 1, "exactly once");
     assert.ok(replacements >= 1, "and the replacement handler was called");
+    assert.equal(handle.getMetrics().resolution.tabReplacements, 1, "and the ladder counted its tab replacement");
 
     handle.dispose();
   });

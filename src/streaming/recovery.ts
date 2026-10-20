@@ -42,6 +42,34 @@ export interface RecoveryMetrics {
 
   // Total recovery time in milliseconds, for calculating average.
   totalRecoveryTimeMs: number;
+
+  // The resolution recovery ladder's own counts, held apart from the stall counters above and read by the stream's end line alone.
+  readonly resolution: ResolutionRecoveryMetrics;
+}
+
+/**
+ * The resolution recovery ladder's own bookkeeping: the steps it issued, the restores that followed them and the degraded runs it accepted. These counts are read
+ * by the stream's end line alone and by none of the stall ladder's readers, because the ladder answers a picture that collapsed on a stream that is still
+ * progressing, and a count of its steps charged to the stall metrics would escalate that ladder past rungs it never tried and move the circuit breaker toward
+ * terminating a stream whose playback is fine. The ladder's tab replacement runs through the monitor's one replacement path, which records its own attempt in the
+ * stall counters as every replacement does, so the end line counts a replacement the ladder issues in its stall sentence as well as in its resolution sentence.
+ */
+export interface ResolutionRecoveryMetrics {
+
+  // Page reloads the ladder's first step issued.
+  pageReloads: number;
+
+  // Tab replacements the ladder's second step issued.
+  tabReplacements: number;
+
+  // Degraded runs whose picture climbed back after the ladder's page reload, counted as the monitor's restore line names the step.
+  restoredByPageReload: number;
+
+  // Degraded runs whose picture climbed back after the ladder's tab replacement, counted as the monitor's restore line names the step.
+  restoredByTabReplacement: number;
+
+  // Degraded runs the ladder accepted at reduced quality once its steps were spent.
+  accepted: number;
 }
 
 /**
@@ -103,6 +131,14 @@ const SUCCESS_FIELDS: Record<RecoveryMethodValue, keyof RecoveryMetrics> = {
   [RECOVERY_METHODS.tabReplacement]: "tabReplacementSuccesses"
 };
 
+// Maps the resolution ladder's step names, spelled as the monitor's restore line spells them, to the counter fields of the restores that followed each step, in
+// the order the ladder takes its steps.
+const RESOLUTION_RESTORE_FIELDS: Record<string, keyof ResolutionRecoveryMetrics> = {
+
+  "page reload": "restoredByPageReload",
+  "tab replacement": "restoredByTabReplacement"
+};
+
 /**
  * Creates a new RecoveryMetrics object with all counters initialized to zero.
  * @returns A fresh RecoveryMetrics object.
@@ -117,6 +153,14 @@ export function createRecoveryMetrics(): RecoveryMetrics {
     pageNavigationSuccesses: 0,
     playUnmuteAttempts: 0,
     playUnmuteSuccesses: 0,
+    resolution: {
+
+      accepted: 0,
+      pageReloads: 0,
+      restoredByPageReload: 0,
+      restoredByTabReplacement: 0,
+      tabReplacements: 0
+    },
     sourceReloadAttempts: 0,
     sourceReloadSuccesses: 0,
     tabReplacementAttempts: 0,
@@ -159,6 +203,27 @@ function getTotalRecoverySuccesses(metrics: RecoveryMetrics): number {
   }
 
   return total;
+}
+
+/**
+ * Gets the number of steps the resolution ladder issued, its page reloads and its tab replacements together.
+ * @param resolution - The resolution ladder's counts.
+ * @returns Total resolution steps issued.
+ */
+function getResolutionSteps(resolution: ResolutionRecoveryMetrics): number {
+
+  return resolution.pageReloads + resolution.tabReplacements;
+}
+
+/**
+ * Whether any recovery ladder acted on the stream: a stall recovery attempted, or a resolution step issued. The termination prologue reads this to decide
+ * whether the stream's end line carries the recovery summary, so a stream whose only recoveries were the resolution ladder's carries its sentence too.
+ * @param metrics - The recovery metrics object.
+ * @returns True when a stall recovery was attempted or a resolution step was issued.
+ */
+export function hasRecoveryActivity(metrics: RecoveryMetrics): boolean {
+
+  return (getTotalRecoveryAttempts(metrics) > 0) || (getResolutionSteps(metrics.resolution) > 0);
 }
 
 /**
@@ -278,18 +343,61 @@ export function recordRecoverySuccess(metrics: RecoveryMetrics, method: string, 
 }
 
 /**
- * Formats the recovery metrics summary for the termination log. Uses the SUCCESS_FIELDS mapping to iterate over all recovery methods, eliminating hardcoded
- * checks for each method type. This ensures new recovery methods are automatically included in the summary.
- * @param metrics - The recovery metrics object.
- * @returns Formatted summary string, or empty string if no recoveries occurred.
+ * Formats the resolution ladder's sentence of the summary, in the stall sentence's shape: the restores in total, broken down by the step each followed, then the
+ * degraded runs the ladder accepted at reduced quality.
+ * @param resolution - The resolution ladder's counts.
+ * @returns The resolution sentence, or null when the ladder issued no step.
  */
-export function formatRecoveryMetricsSummary(metrics: RecoveryMetrics): string {
+function formatResolutionRecoveries(resolution: ResolutionRecoveryMetrics): Nullable<string> {
+
+  const steps = getResolutionSteps(resolution);
+
+  if(steps === 0) {
+
+    return null;
+  }
+
+  const parts: string[] = [];
+
+  let restores = 0;
+
+  for(const [ stepName, fieldName ] of Object.entries(RESOLUTION_RESTORE_FIELDS)) {
+
+    const count = resolution[fieldName];
+
+    restores += count;
+
+    if(count > 0) {
+
+      parts.push(String(count) + "x " + stepName);
+    }
+  }
+
+  const acceptedTail = (resolution.accepted > 0) ? ", " + String(resolution.accepted) + " accepted at reduced quality" : "";
+
+  // Format: "Resolution recoveries: 2 (1x page reload, 1x tab replacement), 1 accepted at reduced quality."
+  if(parts.length > 0) {
+
+    return "Resolution recoveries: " + String(restores) + " (" + parts.join(", ") + ")" + acceptedTail + ".";
+  }
+
+  // Edge case, in the stall sentence's form: steps issued and no restore counted after any of them.
+  return "Resolution recoveries: " + String(steps) + " attempted, 0 succeeded" + acceptedTail + ".";
+}
+
+/**
+ * Formats the stall ladder's sentence of the summary. Uses the SUCCESS_FIELDS mapping to iterate over all recovery methods, eliminating hardcoded checks for each
+ * method type. This ensures new recovery methods are automatically included in the summary.
+ * @param metrics - The recovery metrics object.
+ * @returns The stall sentence, or null when the stall ladder attempted no recovery.
+ */
+function formatStallRecoveries(metrics: RecoveryMetrics): Nullable<string> {
 
   const totalAttempts = getTotalRecoveryAttempts(metrics);
 
   if(totalAttempts === 0) {
 
-    return "No recoveries needed.";
+    return null;
   }
 
   const totalSuccesses = getTotalRecoverySuccesses(metrics);
@@ -320,6 +428,19 @@ export function formatRecoveryMetricsSummary(metrics: RecoveryMetrics): string {
 
   // Edge case: attempts but no successes (stream terminated before recovery completed).
   return "Recoveries: " + String(totalAttempts) + " attempted, 0 succeeded.";
+}
+
+/**
+ * Formats the recovery metrics summary for the termination log as one sentence per recovery ladder that acted: the stall ladder's when it attempted a recovery,
+ * then the resolution ladder's when it issued a step. A stream no ladder acted on reads "No recoveries needed.".
+ * @param metrics - The recovery metrics object.
+ * @returns The summary sentences joined by a space, or "No recoveries needed." when no ladder acted.
+ */
+export function formatRecoveryMetricsSummary(metrics: RecoveryMetrics): string {
+
+  const sentences = [ formatStallRecoveries(metrics), formatResolutionRecoveries(metrics.resolution) ].filter((sentence) => sentence !== null);
+
+  return (sentences.length > 0) ? sentences.join(" ") : "No recoveries needed.";
 }
 
 /**
@@ -844,7 +965,7 @@ export function resolutionAreaRatio(inputs: { peak: ResolutionPeak; reading: Pix
 
 /**
  * Whether a reading counts as degraded against the stream's own peak. Judging by area rather than by either dimension is what makes the test catch the case it
- * exists for: a 416x234 rendition against an 800x450 peak is 27 percent of the picture but 52 percent of either dimension, so a per-dimension test at the same
+ * exists for: a 416x234 rendition against a 1280x720 peak is 11 percent of the picture but 33 percent of either dimension, so a per-dimension test at the same
  * threshold would call the field's stuck renditions healthy.
  * @param inputs - The peak record, the reading to judge, and the area fraction below which a reading is degraded.
  * @returns True when the reading's area is below the threshold share of the peak's.

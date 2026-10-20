@@ -46,7 +46,7 @@ const SURFACE: PixelSize = { height: 1080, width: 1920 };
 // page and stops.
 const TARGET_CLOSED = "Protocol error (Page.navigate): Target closed.";
 
-// The stub page a case's establishment opened, the controls over its pending navigation, and the URLs it was asked to navigate to.
+// The stub page a case's establishment opened and the controls over its pending navigation, whose targets gotoUrls records.
 interface StubPage {
 
   readonly closed: () => boolean;
@@ -202,14 +202,28 @@ describe("createPageWithCapture - a replacement's tune races its deaths", () => 
 
     /* The death the race exists for: the fresh recording completes while the replacement navigates. The session aborts its end signal, the wait on the tune
      * rejects with that reason at once, and the stack's disposal closes the page under the navigation, which the abandoned tune then dies on. The reason is
-     * evidence about neither the URL nor the browser, so the hint the tune navigated to stays persisted and no verdict is asked for.
+     * evidence about neither the URL nor the browser, so the hint the tune navigated to stays persisted and no verdict is asked for. The settlement read is what
+     * holds the fail-fast: with the tune's race removed, the navigation's own timeout ends the tune with every other assertion here still true.
      */
     const restore = assertNoUnhandledRejections();
+    const navigated = Promise.withResolvers<undefined>();
 
-    onNavigate = (): void => { recording.resolve(undefined); };
+    onNavigate = (): void => {
 
-    await assert.rejects(createPageWithCapture(makeOptions({ tabReplacement: true }), deps),
-      (error: unknown) => (error instanceof Error) && (error.message === "The capture's recording ended on its own."),
+      recording.resolve(undefined);
+      navigated.resolve(undefined);
+    };
+
+    const establishment = createPageWithCapture(makeOptions({ tabReplacement: true }), deps);
+    const settled = watchSettlement(establishment);
+
+    // The navigation has begun and the recording has ended, and a macrotask lets every continuation the end released run before the establishment is read.
+    await navigated.promise;
+    await immediate();
+
+    assert.equal(settled(), true, "the replacement fails the moment its recording's end lands");
+
+    await assert.rejects(establishment, (error: unknown) => (error instanceof Error) && (error.message === "The capture's recording ended on its own."),
       "the replacement fails with the recording's end as its reason");
 
     assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "precondition: the tune was navigating to the persisted hint when the recording ended");
@@ -225,14 +239,28 @@ describe("createPageWithCapture - a replacement's tune races its deaths", () => 
   test("rejects with the stream signal's reason once the stream is terminated mid-tune, keeping the hint", async () => {
 
     // The other death: the stream the replacement is for is terminated while it tunes. The wait rejects with the termination's own reason, which the catch
-    // answers ahead of the blame and the hand-off as it does the recording's end.
+    // answers ahead of the blame and the hand-off as it does the recording's end. The settlement read is what holds the fail-fast: with the tune's race removed,
+    // the navigation's own timeout ends the tune with every other assertion here still true.
     const restore = assertNoUnhandledRejections();
+    const navigated = Promise.withResolvers<undefined>();
     const stream = new AbortController();
 
-    onNavigate = (): void => { stream.abort(); };
+    onNavigate = (): void => {
 
-    await assert.rejects(createPageWithCapture(makeOptions({ signal: stream.signal, tabReplacement: true }), deps),
-      (error: unknown) => error === stream.signal.reason, "the replacement fails with the termination's reason");
+      stream.abort();
+      navigated.resolve(undefined);
+    };
+
+    const establishment = createPageWithCapture(makeOptions({ signal: stream.signal, tabReplacement: true }), deps);
+    const settled = watchSettlement(establishment);
+
+    // The navigation has begun and the stream has been terminated, and a macrotask lets every continuation the abort released run before the establishment is read.
+    await navigated.promise;
+    await immediate();
+
+    assert.equal(settled(), true, "the replacement fails the moment its stream's termination lands");
+
+    await assert.rejects(establishment, (error: unknown) => error === stream.signal.reason, "the replacement fails with the termination's reason");
 
     assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "precondition: the tune was navigating to the persisted hint when the stream was terminated");
     assert.equal(stub?.closed(), true, "the replacement's page is closed");
@@ -245,13 +273,27 @@ describe("createPageWithCapture - a replacement's tune races its deaths", () => 
 
   test("rejects the same way for a static-capture profile whose recording completes mid-goto", async () => {
 
-    // The static branch runs inside the same tune, so its one navigation is raced as the channel tune's is.
+    // The static branch runs inside the same tune, so its one navigation is raced as the channel tune's is. The settlement read is what holds the fail-fast:
+    // with the tune's race removed, the stub's goto holds until the runner's timeout cancels the row, and the read fails it at once instead.
     const restore = assertNoUnhandledRejections();
+    const navigated = Promise.withResolvers<undefined>();
 
-    onNavigate = (): void => { recording.resolve(undefined); };
+    onNavigate = (): void => {
 
-    await assert.rejects(createPageWithCapture(makeOptions({ profile: makeProfile({ staticCapture: true }), tabReplacement: true }), deps),
-      (error: unknown) => (error instanceof Error) && (error.message === "The capture's recording ended on its own."),
+      recording.resolve(undefined);
+      navigated.resolve(undefined);
+    };
+
+    const establishment = createPageWithCapture(makeOptions({ profile: makeProfile({ staticCapture: true }), tabReplacement: true }), deps);
+    const settled = watchSettlement(establishment);
+
+    // The goto has begun and the recording has ended, and a macrotask lets every continuation the end released run before the establishment is read.
+    await navigated.promise;
+    await immediate();
+
+    assert.equal(settled(), true, "the static replacement fails the moment its recording's end lands");
+
+    await assert.rejects(establishment, (error: unknown) => (error instanceof Error) && (error.message === "The capture's recording ended on its own."),
       "the static replacement fails with the recording's end as its reason");
 
     assert.deepEqual(gotoUrls, [GUIDE_URL], "precondition: the static branch was navigating when the recording ended");

@@ -21,6 +21,7 @@ import type { TestContext } from "node:test";
 import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
+import { createRecoveryMetrics } from "./recovery.ts";
 import { setGracefulShutdown } from "../browser/index.ts";
 
 // The reference instant the rows that measure a stream's lifetime count from, so their expected durations read as offsets rather than absolute epochs.
@@ -254,6 +255,35 @@ describe("terminateStream", () => {
     assert.equal(messages[0], "Stream ended after 1m 5s (test).", "the summary measures the entry's start against the supplied clock");
   });
 
+  test("carries the resolution ladder's sentence on the end line of a stream whose only recoveries were the ladder's", (t: TestContext) => {
+
+    // The stall ladder attempted nothing, and the resolution ladder issued one page reload that restored the picture. The end line carries the ladder's sentence
+    // only because the activity read counts the resolution ladder's steps beside the stall ladder's attempts, so a read of the stall attempts alone drops it.
+    const messages: string[] = [];
+    const metrics = createRecoveryMetrics();
+    const dispose = (): void => { /* The monitor double holds nothing to dispose. */ };
+
+    metrics.resolution.pageReloads = 1;
+    metrics.resolution.restoredByPageReload = 1;
+
+    const monitor: NonNullable<StreamRegistryEntry["monitor"]> = { dispose, getMetrics: () => metrics, [Symbol.dispose]: dispose };
+    const entry = makeRegistryEntry({ monitor, startTime: BASE - 65000 });
+
+    t.mock.method(LOG, "withStreamId", () => ({
+
+      debug: (): void => undefined,
+      error: (): void => undefined,
+      info: (message: string): void => { messages.push(message); },
+      warn: (): void => undefined
+    }));
+
+    registerStream(entry);
+    terminateStream(entry.id, entry.channelName ?? "", "test", new TestClock(BASE));
+
+    assert.equal(messages[0], "Stream ended after 1m 5s (test). Resolution recoveries: 1 (1x page reload).",
+      "the end line carries the resolution ladder's sentence though the stall ladder attempted nothing");
+  });
+
   test("cancels a pending preroll timer so it cannot fire after termination", () => {
 
     let timerFired = false;
@@ -344,6 +374,7 @@ describe("terminateStream", () => {
         pageNavigationSuccesses: 0,
         playUnmuteAttempts: 0,
         playUnmuteSuccesses: 0,
+        resolution: { accepted: 0, pageReloads: 0, restoredByPageReload: 0, restoredByTabReplacement: 0, tabReplacements: 0 },
         sourceReloadAttempts: 0,
         sourceReloadSuccesses: 0,
         tabReplacementAttempts: 0,

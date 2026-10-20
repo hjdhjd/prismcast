@@ -1397,7 +1397,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
  * because there is no outer handler. A failure that arrives after the stream's own termination is that termination's consequence and is only noted at debug.
  *
  * A browser refusal (isBrowserRefusal) is the exception in what it marks and what it logs: it marks no channel, because the refusal is the browser's state and the
- * channel did nothing, and it is noted at debug rather than warned about, because the mark's alarm already told the operator once and a client retries every few
+ * channel did nothing, and it is noted at debug rather than warned about, because the browser's own alarm already told the operator once and a client retries every few
  * seconds for as long as the browser refuses. The entry's recorded status, the termination and the status emit stand for every failure, a refusal included.
  *
  * Exported for unit-test coverage of the ordering the recorded status depends on. Production callers reach this only through the setup paths above, never directly.
@@ -1446,7 +1446,7 @@ export function handleSetupFailure(numericStreamId: number, channelName: string,
 
     if(error instanceof StreamSetupError) {
 
-      // A refusal is noted at debug: the mark's alarm told the operator once, and the client retries for as long as the browser refuses.
+      // A refusal is noted at debug: the browser's own alarm told the operator once, and the client retries for as long as the browser refuses.
       if(refused) {
 
         LOG.debug("streaming:setup", "The browser refused the tune for %s: %s.", channelName, formatError(error.cause));

@@ -102,7 +102,7 @@ describe("launchGovernor: health-gated reset", () => {
     assert.equal(state.cooldownLevel, 1);
 
     // A trial later succeeds and the browser becomes ready.
-    noteCaptureReady(state,1500);
+    noteCaptureReady(state, 1500);
 
     // Before the hold elapses, no reset.
     assert.equal(noteSustainedHealth(state, 1500 + 29999, POLICY), false, "a not-yet-sustained ready period does not reset");
@@ -125,7 +125,7 @@ describe("launchGovernor: health-gated reset", () => {
     noteLaunchFailure(state, 0, POLICY);
     noteLaunchFailure(state, 100, POLICY);
     noteLaunchFailure(state, 200, POLICY);
-    noteCaptureReady(state,1500);
+    noteCaptureReady(state, 1500);
 
     assert.equal(noteSustainedHealth(state, 1500 + 30000, POLICY), true, "the tick that performs the reset reports true");
     assert.equal(noteSustainedHealth(state, 1500 + 60000, POLICY), false, "a now-CLOSED governor reports no further reset");
@@ -137,7 +137,7 @@ describe("launchGovernor: health-gated reset", () => {
     // The common case: a browser launches cleanly and stays ready. noteSustainedHealth must stay false the whole time so the adapter never logs a spurious recovery.
     const state = createLaunchGovernorState();
 
-    noteCaptureReady(state,0);
+    noteCaptureReady(state, 0);
 
     assert.equal(noteSustainedHealth(state, 30000, POLICY), false, "no prior degradation means nothing to reset");
     assert.equal(noteSustainedHealth(state, 600000, POLICY), false, "still nothing to reset after ten minutes of continuous health");
@@ -154,7 +154,7 @@ describe("launchGovernor: health-gated reset", () => {
     assert.equal(state.cooldownLevel, 1);
 
     // The cooldown elapses, a trial briefly succeeds...
-    noteCaptureReady(state,1200);
+    noteCaptureReady(state, 1200);
 
     // ...but capture dies again before the health hold elapses. The failure must accrue against the un-reset window and escalate, not restart at level 1.
     const reflap = noteLaunchFailure(state, 1300, POLICY);
@@ -171,7 +171,7 @@ describe("launchGovernor: readiness loss", () => {
 
     const state = createLaunchGovernorState();
 
-    noteCaptureReady(state,0);
+    noteCaptureReady(state, 0);
     noteReadinessLost(state);
 
     assert.equal(state.readySince, null);
@@ -198,7 +198,7 @@ describe("launchGovernor: full HALF-OPEN trial cycle", () => {
     assert.equal(canAttemptLaunch(state, trialAt), true);
 
     // The trial succeeds; readiness then holds long enough to reset.
-    noteCaptureReady(state,trialAt);
+    noteCaptureReady(state, trialAt);
     assert.equal(noteSustainedHealth(state, trialAt + 30000, POLICY), true);
     assert.equal(state.cooldownLevel, 0, "recovered to CLOSED after a sustained, verified trial");
   });

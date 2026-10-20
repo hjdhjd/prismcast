@@ -4,6 +4,7 @@
  */
 import { LOG, formatError, resolveFFmpegPath, spawnMpegTsRemuxer } from "../utils/index.ts";
 import type { Request, Response } from "express";
+import { StreamSetupError, isBrowserRefusal } from "./setup.ts";
 import { describeSetupFailure, initializeStream, sendSetupFailure, sendValidationError, validateChannel } from "./hls.ts";
 import { getNamedInitSegment, waitForInitSegment } from "./hlsSegments.ts";
 import { getStream, updateLastAccess } from "./registry.ts";
@@ -11,7 +12,6 @@ import { registerClient, unregisterClient } from "./clients.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Nullable } from "../types/index.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
-import { StreamSetupError } from "./setup.ts";
 import { getChannelStreamId } from "./lifecycle.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -109,7 +109,15 @@ export async function handleMpegTsStream(req: Request, res: Response): Promise<v
 
     if(error instanceof StreamSetupError) {
 
-      LOG.warn("MPEG-TS stream startup failed for %s: %s.", channelName, error.userMessage);
+      // A refusal is the browser's state, noted at debug because the HDHomeRun client retries for as long as the browser refuses and the browser's own alarm told
+      // the operator once.
+      if(isBrowserRefusal(error)) {
+
+        LOG.debug("streaming:setup", "The browser refused the tune for %s: %s.", channelName, formatError(error.cause));
+      } else {
+
+        LOG.warn("MPEG-TS stream startup failed for %s: %s.", channelName, error.userMessage);
+      }
     } else {
 
       LOG.warn("MPEG-TS stream startup failed for %s: %s.", channelName, formatError(error));

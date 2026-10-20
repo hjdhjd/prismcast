@@ -6,12 +6,11 @@
  * already-disposed session stops it instead of wiring it. The composite is pure orchestration over the handles' own operations that are already safe to call
  * twice, so synthetic doubles fully exercise it without a real browser capture or fMP4 feed. The end signal and the ended flag that reads it are read the same
  * way: the capture stream double can complete its recording, fail and report its start skew on demand, so a row tells a recording that died under its session
- * from a teardown's own completion, and reads the reason the signal carries for each death. A
- * fault is read through the same double, whose destroy emits the error it is handed, so a row reads the fault's one report and the ended flag it raises. The
- * double reports an audio gap and a video gap on demand too, as the muxer emits each gap frame, so a row reads each gap's line, the capture's closing lines at
- * dispose, and the stream context each is written in, and it reports a repeated sample the same way, as the muxer emits each one it drops, so a row reads the
- * drop's line. It settles its video clock on demand, as the muxer does on the clock frame, so a row reads the clock's line at the level its method earns and
- * the stream context it is written in.
+ * from a teardown's own completion, and reads the reason the signal carries for each death. A fault is read through the same double, whose destroy emits the error it is
+ * handed, so a row reads the fault's one report and the ended flag it raises. The double reports an audio gap and a video gap on demand too, as the muxer emits each gap
+ * frame, so a row reads each gap's line, the capture's closing lines at dispose, and the stream context each is written in, and it reports a repeated sample the same
+ * way, as the muxer emits each one it drops, so a row reads the drop's line. It settles its video clock on demand, as the muxer does on the clock frame, so a row reads
+ * the clock's line at the level its method earns and the stream context it is written in.
  */
 import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT } from "../capture/index.ts";
 import type { AudioGap, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap } from "../capture/index.ts";

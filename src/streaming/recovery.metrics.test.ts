@@ -1,11 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * recovery.metrics.test.ts: Unit tests for recovery metrics tracking - createRecoveryMetrics, getTotalRecoveryAttempts, recordRecoveryAttempt,
- * recordRecoverySuccess, formatRecoveryDuration, and formatRecoveryMetricsSummary. Issue classification helpers live in recovery.test.ts; circuit-breaker
- * primitives live in recovery.circuitBreaker.test.ts.
+ * recordRecoverySuccess, formatRecoveryDuration, formatRecoveryMetricsSummary with the resolution ladder's sentence beside the stall ladder's, and
+ * hasRecoveryActivity. Issue classification helpers live in recovery.test.ts; circuit-breaker primitives live in recovery.circuitBreaker.test.ts.
  */
-import { RECOVERY_METHODS, createRecoveryMetrics, formatRecoveryDuration, formatRecoveryMetricsSummary, getTotalRecoveryAttempts, recordRecoveryAttempt,
-  recordRecoverySuccess } from "./recovery.ts";
+import { RECOVERY_METHODS, createRecoveryMetrics, formatRecoveryDuration, formatRecoveryMetricsSummary, getTotalRecoveryAttempts, hasRecoveryActivity,
+  recordRecoveryAttempt, recordRecoverySuccess } from "./recovery.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -29,6 +29,8 @@ describe("createRecoveryMetrics", () => {
     assert.equal(metrics.tabReplacementAttempts, 0);
     assert.equal(metrics.tabReplacementSuccesses, 0);
     assert.equal(metrics.totalRecoveryTimeMs, 0);
+    assert.deepEqual(metrics.resolution, { accepted: 0, pageReloads: 0, restoredByPageReload: 0, restoredByTabReplacement: 0, tabReplacements: 0 },
+      "every resolution ladder counter at zero");
   });
 
   test("returns a distinct object each call (no shared reference)", () => {
@@ -37,8 +39,10 @@ describe("createRecoveryMetrics", () => {
     const b = createRecoveryMetrics();
 
     a.pageNavigationAttempts = 5;
+    a.resolution.pageReloads = 2;
 
     assert.equal(b.pageNavigationAttempts, 0, "mutating one instance must not affect another");
+    assert.equal(b.resolution.pageReloads, 0, "and the resolution counts are each instance's own");
   });
 });
 
@@ -246,5 +250,82 @@ describe("formatRecoveryMetricsSummary", () => {
     metrics.tabReplacementAttempts = 1;
 
     assert.equal(formatRecoveryMetricsSummary(metrics), "Recoveries: 1 attempted, 0 succeeded.");
+  });
+});
+
+describe("formatRecoveryMetricsSummary: the resolution ladder's sentence, and hasRecoveryActivity", () => {
+
+  test("reads no activity on fresh metrics, which need no recovery", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    assert.equal(hasRecoveryActivity(metrics), false, "no ladder acted");
+    assert.equal(formatRecoveryMetricsSummary(metrics), "No recoveries needed.");
+  });
+
+  test("carries the stall sentence alone when only the stall ladder acted", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    metrics.playUnmuteAttempts = 2;
+    metrics.playUnmuteSuccesses = 2;
+    metrics.totalRecoveryTimeMs = 2000;
+
+    assert.equal(hasRecoveryActivity(metrics), true, "the stall ladder acted");
+    assert.equal(formatRecoveryMetricsSummary(metrics), "Recoveries: 2 (2x play/unmute), avg 1.0s.", "the stall sentence as it reads with no resolution step");
+  });
+
+  test("carries the resolution sentence alone when only the resolution ladder acted, its restore named by the step it followed", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    metrics.resolution.pageReloads = 1;
+    metrics.resolution.restoredByPageReload = 1;
+
+    assert.equal(getTotalRecoveryAttempts(metrics), 0, "precondition: the stall ladder attempted nothing");
+    assert.equal(hasRecoveryActivity(metrics), true, "the resolution ladder's step is activity the end line reports");
+    assert.equal(formatRecoveryMetricsSummary(metrics), "Resolution recoveries: 1 (1x page reload).");
+  });
+
+  test("names the restores by the step each followed, then the runs accepted at reduced quality", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    metrics.resolution.pageReloads = 1;
+    metrics.resolution.tabReplacements = 1;
+    metrics.resolution.restoredByTabReplacement = 1;
+    metrics.resolution.accepted = 1;
+
+    assert.equal(formatRecoveryMetricsSummary(metrics), "Resolution recoveries: 1 (1x tab replacement), 1 accepted at reduced quality.");
+  });
+
+  test("reports steps that no restore followed as attempted, with the acceptance tail when the ladder accepted", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    metrics.resolution.pageReloads = 1;
+
+    assert.equal(formatRecoveryMetricsSummary(metrics), "Resolution recoveries: 1 attempted, 0 succeeded.");
+
+    metrics.resolution.accepted = 1;
+
+    assert.equal(formatRecoveryMetricsSummary(metrics), "Resolution recoveries: 1 attempted, 0 succeeded, 1 accepted at reduced quality.",
+      "a reload the ladder followed with an acceptance, the case of a browser that cannot replace the tab");
+  });
+
+  test("joins the stall sentence and the resolution sentence when each ladder acted", () => {
+
+    // The ladder's tab replacement runs through the monitor's one replacement path, which records the attempt and its success in the stall counters as well, so
+    // the same replacement is named in each sentence.
+    const metrics = createRecoveryMetrics();
+
+    metrics.tabReplacementAttempts = 1;
+    metrics.tabReplacementSuccesses = 1;
+    metrics.totalRecoveryTimeMs = 3000;
+    metrics.resolution.pageReloads = 1;
+    metrics.resolution.tabReplacements = 1;
+    metrics.resolution.restoredByTabReplacement = 1;
+
+    assert.equal(formatRecoveryMetricsSummary(metrics), "Recoveries: 1 (1x tab replacement), avg 3.0s. Resolution recoveries: 1 (1x tab replacement).");
   });
 });

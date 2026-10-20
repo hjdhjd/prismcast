@@ -137,6 +137,12 @@ interface RecoveryState {
 interface ResolutionState {
 
   consecutiveDegradedReadings: number;
+
+  /* The reading the count was last incremented on, null until the first counted reading. It is current only while the count is positive, and the line that
+   * reports a run healing on its own reads it only then, so no site that zeroes the count has to clear it as well.
+   */
+  degradedReading: Nullable<PixelSize>;
+
   graceEnd: number;
 
   /* The largest-area intrinsic reading seen while playback was progressing, null until the first such reading and growing only, because the page's rendition ladder
@@ -357,11 +363,12 @@ export function monitorPlaybackHealth(
   const SEGMENT_STALENESS_TIMEOUT = 20000;
 
   // Resolution degradation detection. When the video element's intrinsic resolution falls well below the best the stream has delivered, the service's ABR is stuck
-  // on a low rendition. The threshold is a fraction of that best reading by pixel area. The field's stuck renditions read 16 to 27 percent of their peaks, while
-  // an ordinary one-rung adaptive downshift - 1600x900 to 1024x576 on CNN, 41 percent by area - is a service pacing its own bitrate and heals on its own. A third
-  // sits between the two: every stuck rendition on record fails it, a one-rung dip passes it, and a source whose best is 720p is never judged against a surface
-  // it cannot fill. Each recovery this detector drives is a capture restart, so the line is drawn where the picture has actually collapsed, not merely shrunk.
-  const RESOLUTION_RATIO_THRESHOLD = 1 / 3;
+  // on a low rendition. The threshold is a fraction of that best reading by pixel area. The field's stuck renditions read 3 to 11 percent of their peaks - 320x180
+  // and 416x234 against peaks from 1280x720 to 1920x1080 - while the one-rung downshift an adaptive player paces on its own reads 28 percent (1024x576 against
+  // 1920x1080) and 41 (against 1600x900) and heals on its own, as a live read of CNN's player showed with no frame dropped. A quarter sits between the two:
+  // every stuck rendition on record fails it, a one-rung dip passes it, and a source whose best is 720p is never judged against a surface it cannot fill. Each
+  // recovery this detector drives is a capture restart, so the line is drawn where the picture has collapsed, not merely shrunk.
+  const RESOLUTION_RATIO_THRESHOLD = 1 / 4;
 
   // Grace period in milliseconds after stream start and after each recovery action. Gives ABR time to ramp up before flagging degradation.
   const RESOLUTION_GRACE_PERIOD = 30000;
@@ -445,6 +452,7 @@ export function monitorPlaybackHealth(
   const resolutionState: ResolutionState = {
 
     consecutiveDegradedReadings: 0,
+    degradedReading: null,
     graceEnd: deps.clock.now() + RESOLUTION_GRACE_PERIOD,
     peak: null,
     recoveryAttempt: 0
@@ -811,7 +819,8 @@ export function monitorPlaybackHealth(
 
     /* An exhaustive switch rather than a chain, so a future outcome cannot be absorbed silently into a catch-all. No rejection handling wraps the await above:
      * executeTabReplacement's attempt helper answers a handler's throw as a failed attempt, so every answer a handler gives arrives here as an outcome, through
-     * the one success path or the exhaustion, and only a throw from the bookkeeping itself rejects, which the tick's backstop catches.
+     * the one success path or the exhaustion, and only a throw from the bookkeeping itself would reject. The success and exhaustion helpers are in-memory
+     * bookkeeping that throws nothing, so the void dispatch from the native health check holds no catch for one.
      */
     switch(outcome.outcome) {
 
@@ -1814,7 +1823,9 @@ export function monitorPlaybackHealth(
    * Monitors video resolution against the best resolution the stream has delivered and triggers recovery for sustained ABR degradation. Uses a two-step escalation:
    * page reload (forces ABR restart), then tab replacement (fresh page with new network connections). Acceptance after both attempts is recorded on the peak record
    * and ends with the episode, so the ladder runs at most once per level the source has demonstrated rather than looping on content that is simply low-resolution.
-   * Also detects and logs resolution restoration after successful recovery.
+   * Also logs how a counted degraded run ends when the picture climbs back: the restoration after a ladder step or an acceptance, and the recovery of a run that
+   * healed on its own with no step issued. The ladder's steps, the restores after them and its acceptances are counted on the resolution metrics the stream's
+   * end line reads, apart from the stall ladder's.
    *
    * @param now - Current timestamp for timing calculations.
    * @param state - Current video state with intrinsic resolution.
@@ -1831,17 +1842,30 @@ export function monitorPlaybackHealth(
     }
 
     const reading = { height: state.videoHeight, width: state.videoWidth };
+
+    // The acceptance is read before the reading is folded in, because a reading larger than an accepted peak replaces the record with one not accepted.
+    const acceptedBefore = resolutionState.peak?.accepted === true;
     const peak = updateResolutionPeak({ peak: resolutionState.peak, reading });
 
     resolutionState.peak = peak;
 
     const isDegraded = isResolutionDegraded({ peak, reading, threshold: RESOLUTION_RATIO_THRESHOLD });
 
-    /* The picture is back at or near its peak: the episode is over, whatever the ladder had reached. Say so once, then clear every trace of the episode - the
-     * accepted flag included - so a later drop starts a fresh ladder. The method the message names is read from the ladder step, which an unrelated recovery may
-     * have zeroed while the acceptance stood, so the sentence stays truthful in every case.
+    /* The picture is back above the degradation threshold: the episode is over, whatever the ladder had reached. Say so once, then clear every trace of the
+     * episode - the accepted flag included - so a later drop starts a fresh ladder. The method the restore line names is read from the ladder step, which an
+     * unrelated recovery may have zeroed while the acceptance stood, so the sentence stays truthful in every case.
      */
     if(!isDegraded) {
+
+      /* A counted run that ends here, with no ladder step issued and no acceptance standing, healed on its own, and this line is its only trace, because no step
+       * fired to leave one. A run cut short by a degraded reading inside the grace window after a recovery logs nothing, because it ended there with the picture
+       * still degraded rather than healed. A run the ladder acted on is reported by the restore line below instead.
+       */
+      if((resolutionState.consecutiveDegradedReadings > 0) && (resolutionState.degradedReading !== null) && !peak.accepted && (resolutionState.recoveryAttempt === 0)) {
+
+        LOG.info("Video resolution recovered on its own to %s after %d seconds at %s (peak %s).", formatResolution(state.videoWidth, state.videoHeight),
+          degradedSeconds(), formatResolution(resolutionState.degradedReading.width, resolutionState.degradedReading.height), formatResolution(peak.width, peak.height));
+      }
 
       // A reading above the degradation threshold ends any run of degraded readings, so the count stays one of consecutive readings and dips that heal on their
       // own between ad breaks never add up to a recovery.
@@ -1854,6 +1878,21 @@ export function monitorPlaybackHealth(
         const verb = describeResolutionOutcome({ peak, reading });
 
         LOG.info("Video resolution %s to %s\u00d7%s after %s.", verb, String(state.videoWidth), String(state.videoHeight), method);
+
+        /* The restore counts follow what the line above names: a climb after the ladder's page reload or its tab replacement counts as that step's restore, and a
+         * climb after an acceptance counts nothing more, because the ladder had given up there and its acceptance is already counted, the acceptance read before a
+         * larger reading replaces the peak record.
+         */
+        if(!acceptedBefore) {
+
+          if(resolutionState.recoveryAttempt === 1) {
+
+            metrics.resolution.restoredByPageReload++;
+          } else if(resolutionState.recoveryAttempt === 2) {
+
+            metrics.resolution.restoredByTabReplacement++;
+          }
+        }
 
         resolutionState.graceEnd = 0;
         resolutionState.peak = { ...peak, accepted: false };
@@ -1872,6 +1911,7 @@ export function monitorPlaybackHealth(
     if(now >= resolutionState.graceEnd) {
 
       resolutionState.consecutiveDegradedReadings++;
+      resolutionState.degradedReading = reading;
 
       LOG.debug("recovery:resolution", "Video resolution: %s\u00d7%s (peak: %s\u00d7%s, area: %s%%, consecutive: %s/%s).",
         String(state.videoWidth), String(state.videoHeight), String(peak.width), String(peak.height),
@@ -1904,6 +1944,10 @@ export function monitorPlaybackHealth(
 
         return true;
       }
+
+      // Count the page reload the ladder's first step issues. A reload the deferral above held back was never issued and is not counted, and counting before the
+      // await keeps the reload counted for a stream that ends while it runs.
+      metrics.resolution.pageReloads++;
 
       const recoveryResult = await performPageNavigationRecovery();
 
@@ -1958,6 +2002,9 @@ export function monitorPlaybackHealth(
         LOG.warn("Video resolution is still degraded at %s after %d seconds, so recovery will be attempted again by %s.",
           formatResolution(state.videoWidth, state.videoHeight), degradedSeconds(), RECOVERY_METHODS.tabReplacement);
 
+        // Count the tab replacement the ladder's second step issues, before the await as the page reload is counted.
+        metrics.resolution.tabReplacements++;
+
         await executeTabReplacement("resolution degraded");
 
         resolutionState.consecutiveDegradedReadings = 0;
@@ -1981,6 +2028,9 @@ export function monitorPlaybackHealth(
 
       resolutionState.consecutiveDegradedReadings = 0;
       resolutionState.peak = { ...peak, accepted: true };
+
+      // Count the degraded run the ladder accepts at reduced quality, once for the episode, because the acceptance on the peak record holds the ladder from here.
+      metrics.resolution.accepted++;
     }
 
     return false;

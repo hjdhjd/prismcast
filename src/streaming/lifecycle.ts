@@ -6,7 +6,7 @@ import type { KeyframeStats, SessionStats } from "./fmp4Segmenter.ts";
 import { LOG, formatDuration, formatError, getAbortController, unregisterAbortController } from "../utils/index.ts";
 import { cancelPrerollTimer, getStream, unregisterStream } from "./registry.ts";
 import { formatKeyframeStatsSummary, formatSessionStatsSummary } from "./fmp4Segmenter.ts";
-import { formatRecoveryMetricsSummary, getTotalRecoveryAttempts } from "./recovery.ts";
+import { formatRecoveryMetricsSummary, hasRecoveryActivity } from "./recovery.ts";
 import { isGracefulShutdown, restartBrowserIfImpairedAndIdle, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
@@ -246,7 +246,7 @@ export function terminateStream(streamId: number, channelName: string, reason: s
   // Build termination log message from optional summary components. Each component is appended only when it has meaningful content, avoiding combinatorial branching.
   const summaryParts = ["Stream ended after " + formatDuration(durationMs) + reasonSuffix + "."];
 
-  if(recoveryMetrics && (getTotalRecoveryAttempts(recoveryMetrics) > 0)) {
+  if(recoveryMetrics && hasRecoveryActivity(recoveryMetrics)) {
 
     summaryParts.push(formatRecoveryMetricsSummary(recoveryMetrics));
   }
