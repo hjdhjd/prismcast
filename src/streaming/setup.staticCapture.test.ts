@@ -21,6 +21,7 @@ import type { OpenSharedWindowTabContext } from "../browser/tabSelection.ts";
 import { PassThrough } from "node:stream";
 import type { PixelSize } from "../types/index.ts";
 import type { StartOverlayHandlingOptions } from "../browser/consent.ts";
+import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
 import { getCaptureCodecString } from "./codec.ts";
@@ -103,7 +104,7 @@ const deps: CreatePageWithCaptureDeps = {
     acquiredOptions.push(options);
 
     return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0),
-      stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
+      stop: async (): Promise<void> => undefined, stopped: Promise.resolve(), videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
   },
 
   // The acquisition these rows record always succeeds, so no verdict is ever asked for; the stub answers with none.

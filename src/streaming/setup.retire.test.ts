@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import { PassThrough } from "node:stream";
+import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { retireRawStream } from "./setup.ts";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
@@ -22,7 +23,7 @@ import { subscribeToLogs } from "../utils/logEmitter.ts";
 function makeStubCapture(stopped: Promise<void>): CaptureStream {
 
   return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0),
-    stop: async (): Promise<void> => undefined, stopped });
+    stop: async (): Promise<void> => undefined, stopped, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
 }
 
 describe("retireRawStream", () => {

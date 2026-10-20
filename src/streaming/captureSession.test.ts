@@ -9,10 +9,11 @@
  * fault is read through the same double, whose destroy emits the error it is handed, so a row reads the fault's one report and the ended flag it raises. The
  * double reports an audio gap and a video gap on demand too, as the muxer emits each gap frame, so a row reads each gap's line, the capture's closing lines at
  * dispose, and the stream context each is written in, and it reports a repeated sample the same way, as the muxer emits each one it drops, so a row reads the
- * drop's line.
+ * drop's line. It settles its video clock on demand, as the muxer does on the clock frame, so a row reads the clock's line at the level its method earns and
+ * the stream context it is written in.
  */
 import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT } from "../capture/index.ts";
-import type { AudioGap, ResolvedEncoder, SampleRepeat, VideoGap } from "../capture/index.ts";
+import type { AudioGap, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap } from "../capture/index.ts";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { describe, test } from "node:test";
 import type { CaptureStream } from "../browser/index.ts";
@@ -42,13 +43,14 @@ interface Rig {
   reportGap: (gap: AudioGap) => void;
   reportRepeat: (repeat: SampleRepeat) => void;
   reportSkew: (skewMs: number) => void;
+  reportVideoClock: (videoClock: VideoClock) => void;
   reportVideoGap: (gap: VideoGap) => void;
   segmenter: FMP4SegmenterResult;
 }
 
-/* createRig builds the two synthetic capture resources wired to a shared call record. The capture stream double holds its recording's completion and its start
- * skew as promises a row settles, and its error, its audio and video gaps and its repeated samples as events a row emits, the way a recording's socket closing,
- * its document's skew frame, a muxer refusal, the muxer's reading of a gap frame and its drop of a repeated sample would.
+/* createRig builds the two synthetic capture resources wired to a shared call record. The capture stream double holds its recording's completion, its start
+ * skew and its video clock as promises a row settles, and its error, its audio and video gaps and its repeated samples as events a row emits, the way a
+ * recording's socket closing, its document's skew and clock frames, a muxer refusal, the muxer's reading of a gap frame and its drop of a repeated sample would.
  * A destroy handed an error emits it on the next tick, as a Node stream's does, so a fault that ends the stream reaches the session's error listener the way it
  * would in production. startDestroyed seeds an already-destroyed capture stream to exercise the destroy guard, and encoder states the encoder the capture
  * resolved, a frozen variable-rate hardware encoder unless a row states its own.
@@ -62,12 +64,13 @@ function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolea
   const skew = Promise.withResolvers<number>();
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
   const stopped = Promise.withResolvers<void>();
+  const videoClock = Promise.withResolvers<VideoClock>();
 
   let destroyed = startDestroyed;
   let pipedTo: Nullable<CaptureStream> = null;
 
-  // The session only ever touches destroy(), destroyed, encoder, the error, audio gap, video gap and repeated sample listeners, stopped and startSkewMs, so the
-  // double carries just those (the cast satisfies the rest of the CaptureStream contract).
+  // The session only ever touches destroy(), destroyed, encoder, the error, audio gap, video gap and repeated sample listeners, stopped, startSkewMs and
+  // videoClock, so the double carries just those (the cast satisfies the rest of the CaptureStream contract).
   const rawCaptureStream = {
 
     destroy: (error?: Error): void => {
@@ -90,7 +93,8 @@ function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolea
     encoder,
     on: (event: string, listener: (payload: AudioGap | Error | SampleRepeat | VideoGap) => void): unknown => errors.on(event, listener),
     startSkewMs: skew.promise,
-    stopped: stopped.promise
+    stopped: stopped.promise,
+    videoClock: videoClock.promise
   } as unknown as CaptureStream;
 
   const segmenter = {
@@ -116,12 +120,13 @@ function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolea
     reportGap: (gap: AudioGap): void => { errors.emit(AUDIO_GAP_EVENT, gap); },
     reportRepeat: (repeat: SampleRepeat): void => { errors.emit(SAMPLE_REPEAT_EVENT, repeat); },
     reportSkew: (skewMs: number): void => { skew.resolve(skewMs); },
+    reportVideoClock: (clock: VideoClock): void => { videoClock.resolve(clock); },
     reportVideoGap: (gap: VideoGap): void => { errors.emit(VIDEO_GAP_EVENT, gap); },
     segmenter
   };
 }
 
-// Lets every promise continuation queued so far run, so a settled stopped or startSkewMs promise has reached the session's handler.
+// Lets every promise continuation queued so far run, so a settled stopped, startSkewMs or videoClock promise has reached the session's handler.
 async function settle(): Promise<void> {
 
   await new Promise<void>((resolve) => { setImmediate(resolve); });
@@ -349,6 +354,58 @@ describe("createCaptureSession - the recording's end", () => {
     assert.equal(lines.length, 1, "one line per recording");
     assert.equal(lines[0]?.arguments[2], -12, "carrying the skew the document measured");
   });
+});
+
+describe("createCaptureSession - the video clock", () => {
+
+  test("logs a clock the host's reading placed once at debug level under streaming:setup with the first frame's latency, rounded, in the stream's context",
+    async (t) => {
+
+      // The recording settles its clock from its socket's callbacks, outside the stream's context, and the line reads the context the session was created in
+      // through the promise's continuation. The latency falls between two milliseconds, so a line that cut the figure short rather than rounding it reads another.
+      const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+      const info = t.mock.method(LOG, "info", () => undefined);
+
+      t.mock.method(LOG, "debug", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
+
+      const rig = createRig();
+
+      await runWithStreamContext({ streamId: "nbc-clock" }, async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+
+      rig.reportVideoClock({ latencyMs: 33.6, method: "bridge" });
+      await settle();
+
+      const clockLines = lines.filter((line) => line.args[0] === "streaming:setup");
+
+      assert.equal(clockLines.length, 1, "one line per recording");
+      assert.equal(clockLines[0]?.streamId, "nbc-clock", "in the stream's own context");
+      assert.equal(format(...clockLines[0].args.slice(1)), "Capture video clock placed by the host's clock reading; the first frame arrived 34 ms after its capture.",
+        "naming the method and the latency, rounded to the millisecond");
+      assert.equal(info.mock.callCount(), 0, "and nothing at information level, the reading being the default");
+    });
+
+  test("logs a clock the arrival skew placed once at information level, naming the latency that ruled the host's reading out, in the stream's context",
+    async (t) => {
+
+      // The fallback is a deviation from the default, so its line is information rather than debug, and its latency is the implausible one the reading implied.
+      const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+      const debug = t.mock.method(LOG, "debug", () => undefined);
+
+      t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
+
+      const rig = createRig();
+
+      await runWithStreamContext({ streamId: "nbc-arrival" }, async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+
+      rig.reportVideoClock({ latencyMs: 10021.4, method: "arrival" });
+      await settle();
+
+      assert.equal(lines.length, 1, "one line per recording");
+      assert.equal(lines[0]?.streamId, "nbc-arrival", "in the stream's own context");
+      assert.equal(format(...lines[0].args), "The capture placed its video clock by the tracks' arrival skew, because the host's clock reading implied a first-frame " +
+        "latency of 10021 ms.", "naming the fallback and the latency, rounded to the millisecond, the whole line one sentence");
+      assert.equal(debug.mock.calls.filter((call) => call.arguments[0] === "streaming:setup").length, 0, "and no debug line of the bridge's");
+    });
 });
 
 describe("createCaptureSession - the audio gaps", () => {

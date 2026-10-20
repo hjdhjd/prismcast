@@ -25,6 +25,7 @@ import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
+import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
@@ -85,7 +86,7 @@ const deps: CreatePageWithCaptureDeps = {
     }
 
     return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0),
-      stop: async (): Promise<void> => undefined, stopped: Promise.resolve() });
+      stop: async (): Promise<void> => undefined, stopped: Promise.resolve(), videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
   },
   awaitCaptureVerdict: (): Promise<Nullable<CaptureProbeOutcome>> => {
 

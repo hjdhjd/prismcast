@@ -51,6 +51,24 @@ export interface VideoConstraints {
 export type VideoBitrateMode = "constant" | "variable";
 
 /**
+ * The host's clock reading at a recording's start, read back to back. monotonicUs is the host's boot-relative monotonic clock in microseconds, the clock
+ * Chrome stamps a tab capture's video frames with, and wallMs is the host's wall clock in milliseconds since the epoch, the instant the offscreen document maps
+ * onto its own clock through a pairing of its own wall and monotonic clocks, so the document can carry the video's timestamps onto its clock.
+ */
+export interface HostClockReading {
+
+  readonly monotonicUs: number;
+  readonly wallMs: number;
+}
+
+/**
+ * How the offscreen document placed a recording's video timestamps on its own clock. "bridge" is the host's clock reading, used when the first video frame's
+ * delivery latency it implies is plausible, and "arrival" is the tracks' arrival skew, the fallback when that latency is not. The union is spelled here
+ * because the document sends the method and the host reads it.
+ */
+export type VideoClockMethod = "arrival" | "bridge";
+
+/**
  * One recording's settings. The index names the recording on the host's server and in the offscreen document, the tab id names the tab Chrome captures, and the
  * rest configure the encoders. The codec is the WebCodecs codec string the video encoder is configured with, an avc1. or an hvc1. string naming its profile and
  * level, and the audio is AAC-LC at audioBitsPerSecond. keyFrameIntervalUs is the media time between keyframes in microseconds rather than a frame count, because
@@ -58,7 +76,8 @@ export type VideoBitrateMode = "constant" | "variable";
  * past which an arriving frame is dropped unencoded, so an encoder that falls behind the tab sheds frames rather than holding the capture back. videoConstraints
  * is required because it is the only thing tying the encoder to the emulated surface, and a recording made without it would compose whatever the window was
  * presenting. bitrateMode is the rate control the video encoder is asked for first: the document falls back to variable where the platform refuses it, and
- * answers the mode it configured on the start's reply.
+ * answers the mode it configured on the start's reply. hostClock is the host's clock reading at the recording's start, which the document places the video's
+ * timestamps on its own clock by.
  */
 export interface RecordingSettings {
 
@@ -66,6 +85,7 @@ export interface RecordingSettings {
   readonly bitrateMode: VideoBitrateMode;
   readonly codec: string;
   readonly frameRate: number;
+  readonly hostClock: HostClockReading;
   readonly index: number;
   readonly keyFrameIntervalUs: number;
   readonly shedBoundFrames: number;
@@ -86,20 +106,26 @@ export interface ResolvedEncoder {
 
 /**
  * The framing of one binary message on a recording socket, stated as the literal offsets each program spells for itself: the document writes it in
- * extension/encoder/frames.ts and the host reads it in mux/frames.ts, each constant held to this type with satisfies, so the two cannot drift apart. A message
- * is a fixed header followed by its payload:
+ * extension/encoder/frames.ts and the host reads it in mux/frames.ts, each constant held to this type with satisfies, so the two cannot drift apart. Every
+ * sample timestamp that crosses the socket is on the document's clock: an audio chunk's as the tab capture stamped its buffer, and a video chunk's shifted by
+ * the offset the document decided for the recording, so the host compares and rebases the tracks without any clock arithmetic of its own. A message is a
+ * fixed header followed by its payload:
  *
  * - byte kindOffset: the kind, one of the values kinds names. A video or audio sample carries one encoded chunk, a description carries the decoder configuration
  *   the encoder reported with its first chunk (an avcC or hvcC record for video, the AudioSpecificConfig for audio), the start skew is sent once with an empty
- *   payload, an audio gap frame is sent once per gap the audio pump met in its buffers' capture timestamps, and a video gap frame is sent once per pause the
- *   video pump met in its frames' capture timestamps, each gap frame's payload empty too.
+ *   payload, a video clock frame is sent once per recording when the document decides the video's clock, ahead of every video chunk, its kind naming the
+ *   method that placed it and its payload empty, an audio gap frame is sent once per gap the audio pump met in its buffers' capture timestamps, and a video gap
+ *   frame is sent once per pause the video pump met in its frames' capture timestamps, each gap frame's payload empty too.
  * - byte keyOffset: 1 for a video key chunk, 0 otherwise.
  * - bytes timestampOffset to timestampOffset + 7: the chunk's timestamp in microseconds as a signed 64-bit big-endian integer. For the start skew it is the
  *   signed difference, in microseconds on the document's own clock, between the audio track processor's first data and the video track processor's first frame.
- *   For an audio gap it is the signed gap in microseconds, the arriving buffer's capture timestamp less the one expected from its predecessor. For a video gap
- *   it is the pause in microseconds, the arriving frame's capture timestamp less its predecessor's.
+ *   For a video clock frame, whichever its kind, it is the first video frame's delivery latency the host's clock reading implied, in signed microseconds: the
+ *   frame's arrival less its capture time as the reading places it, the figure the document's plausibility window judged. For an audio gap it is the signed gap
+ *   in microseconds, the arriving buffer's capture timestamp less the one expected from its predecessor. For a video gap it is the pause in microseconds, the
+ *   arriving frame's capture timestamp less its predecessor's.
  * - bytes durationOffset to durationOffset + 3: the chunk's duration in microseconds as an unsigned 32-bit big-endian integer, 0 when the encoder gave none. For
- *   an audio gap it is the microseconds of silence the pump inserted ahead of that buffer, 0 when it inserted none, and for a video gap it is 0.
+ *   an audio gap it is the microseconds of silence the pump inserted ahead of that buffer, 0 when it inserted none, and for a video gap or a video clock frame it
+ *   is 0.
  * - bytes payloadLengthOffset to payloadLengthOffset + 3: the payload's length as an unsigned 32-bit big-endian integer.
  * - bytes headerLength onward: the payload. The bytes between the key flag and the timestamp are zero.
  */
@@ -115,6 +141,8 @@ export interface SampleFrameLayout {
     readonly audioGap: 6;
     readonly audioSample: 2;
     readonly startSkew: 5;
+    readonly videoClockArrival: 9;
+    readonly videoClockBridge: 8;
     readonly videoDescription: 3;
     readonly videoGap: 7;
     readonly videoSample: 1;

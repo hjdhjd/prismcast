@@ -13,13 +13,21 @@
  * no logger and no stream to name, but it holds one silent error listener on the muxer from its creation: a muxer refusal during the start rejects the start,
  * which unwinds it like any other failed start, and one after the start is reported by the owner's own listener while this one keeps the event from ever going
  * unhandled.
+ *
+ * The start carries the host's clock reading: its boot-relative monotonic clock and its wall clock, read back to back as the start goes out. The monotonic
+ * value is on the clock Chrome stamps a tab capture's video frames with, which the offscreen document has no way to read, and the wall value is the instant the
+ * document maps onto its own clock through a pairing of its own, so the document can place the video's timestamps on the clock its audio reads. It is taken
+ * here, in the host, because only the host's process reads that boot clock, and at each start, so the document's pairing follows it by seconds at most. The
+ * wall read goes through the caller's Clock port, and the monotonic read through process.hrtime, which the port does not carry.
  */
-import type { CaptureWorker, RecordingSettings, ResolvedEncoder } from "./protocol.ts";
+import type { CaptureWorker, HostClockReading, RecordingSettings, ResolvedEncoder } from "./protocol.ts";
 import type { RawData, WebSocket } from "ws";
 import type { Browser } from "puppeteer-core";
 import type { CaptureExtension } from "./launch/launcher.ts";
 import type { CaptureServer } from "./launch/server.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import type { Readable } from "node:stream";
+import type { VideoClock } from "./mux/muxer.ts";
 import { createSampleMuxer } from "./mux/muxer.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
 
@@ -33,12 +41,15 @@ declare const stopCapture: CaptureWorker["stopCapture"];
 // sized to hold a fragment or more before a reader that has not attached yet is behind.
 export const CAPTURE_STREAM_HIGH_WATER_MARK = 8 * 1024 * 1024;
 
+// Nanoseconds in a microsecond, the unit process.hrtime reads in against the one the clock reading carries.
+const NANOSECONDS_PER_MICROSECOND = 1000n;
+
 /**
  * A live recording: the readable stream of its fragmented MP4, plus the members that let an owner end it, know when the ending is complete, and read the encoder
- * the document resolved and the startup skew it measured. Beside the startup skew, the stream emits AUDIO_GAP_EVENT with an AudioGap for each gap the document's
- * audio pump met in its buffers' capture timestamps, VIDEO_GAP_EVENT with a VideoGap for each pause the document's video pump met in its frames' capture
- * timestamps, and SAMPLE_REPEAT_EVENT with a SampleRepeat for each sample the muxer dropped because its timestamp repeated its predecessor's, each of which an
- * owner reads from the moment its listener is attached.
+ * the document resolved, the startup skew it measured and the video clock it placed from the clock the host read. Beside the startup skew and the video clock,
+ * the stream emits AUDIO_GAP_EVENT with an AudioGap for each gap the document's audio pump met in its buffers' capture timestamps, VIDEO_GAP_EVENT with a
+ * VideoGap for each pause the document's video pump met in its frames' capture timestamps, and SAMPLE_REPEAT_EVENT with a SampleRepeat for each sample the
+ * muxer dropped because its timestamp repeated its predecessor's, each of which an owner reads from the moment its listener is attached.
  */
 export interface CaptureStream extends Readable {
 
@@ -56,18 +67,23 @@ export interface CaptureStream extends Readable {
   // Resolves once the recording has finished: the document closed its socket after the encoders stopped, its tracks stopped and its sends drained. It never
   // rejects, so a caller bounds it rather than catching it.
   readonly stopped: Promise<void>;
+
+  // Settles with the video clock the offscreen document placed from the host's clock reading, the method that placed it and the first video frame's delivery
+  // latency the reading implied in milliseconds. A recording that ends before the document sent it leaves the promise unsettled.
+  readonly videoClock: Promise<VideoClock>;
 }
 
 /**
- * What a recording is started with: the browser, its extension and its server, the recording's settings less the index the recording assigns itself, and the
- * caller's signal bounding the start.
+ * What a recording is started with: the browser, its extension and its server, the clock the host's wall read goes through, the recording's settings less the
+ * host's clock reading and the index the recording takes itself, and the caller's signal bounding the start.
  */
 export interface StartTabCaptureOptions {
 
   readonly browser: Browser;
+  readonly clock: Clock;
   readonly extension: CaptureExtension;
   readonly server: CaptureServer;
-  readonly settings: Omit<RecordingSettings, "index">;
+  readonly settings: Omit<RecordingSettings, "hostClock" | "index">;
   readonly signal: AbortSignal;
 }
 
@@ -77,14 +93,14 @@ let nextIndex = 0;
 
 /**
  * Starts a recording of a tab and answers it once its socket is in hand.
- * @param options - The browser, extension, server, settings and signal the recording starts with.
+ * @param options - The browser, clock, extension, server, settings and signal the recording starts with.
  * @returns The started recording.
  * @throws Chrome's own refusal, unchanged, the muxer's refusal of a frame that arrived during the start, or the signal's reason when it aborts first. Nothing of a
  * start that failed outlives the call.
  */
 export async function startTabCapture(options: StartTabCaptureOptions): Promise<CaptureStream> {
 
-  const { browser, extension, server, settings, signal } = options;
+  const { browser, clock, extension, server, settings, signal } = options;
   const index = nextIndex++;
   const { maxHeight: height, maxWidth: width } = settings.videoConstraints.mandatory;
   const muxer = createSampleMuxer({ audioBitsPerSecond: settings.audioBitsPerSecond, codec: settings.codec, height, highWaterMark: CAPTURE_STREAM_HIGH_WATER_MARK,
@@ -126,12 +142,15 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
     arrived.resolve(connected);
   });
 
+  // The host's clock reading, its monotonic and wall clocks read back to back as the start goes out.
+  const hostClock: HostClockReading = { monotonicUs: Number(process.hrtime.bigint() / NANOSECONDS_PER_MICROSECOND), wallMs: clock.now() };
+
   let encoder: ResolvedEncoder;
 
   try {
 
-    const started = Promise.race([ Promise.all([ extension.evaluate(signal, (recording: RecordingSettings) => startCapture(recording), { ...settings, index }),
-      arrived.promise ]), refused.promise ]);
+    const started = Promise.race([ Promise.all([ extension.evaluate(signal, (recording: RecordingSettings) => startCapture(recording),
+      { ...settings, hostClock, index }), arrived.promise ]), refused.promise ]);
 
     [encoder] = await waitWithSignal(started, signal);
   } catch(error) {

@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * frames.ts: The host's reading of a sample frame, the binary message the offscreen document sends on a recording socket for each encoded chunk, each decoder
- * description, the start skew, each audio gap and each video gap.
+ * description, the start skew, the video clock whichever its method, each audio gap and each video gap.
  *
  * The layout is the protocol's SampleFrameLayout, spelled here for this program and held to the protocol's literals by satisfies, so the reading cannot drift
  * from the document's writing without failing this program's compile. A message that does not read as a frame - shorter than its header, carrying a payload
@@ -17,7 +17,8 @@ export const SAMPLE_FRAME = {
   headerLength: 20,
   keyOffset: 1,
   kindOffset: 0,
-  kinds: { audioDescription: 4, audioGap: 6, audioSample: 2, startSkew: 5, videoDescription: 3, videoGap: 7, videoSample: 1 },
+  kinds: { audioDescription: 4, audioGap: 6, audioSample: 2, startSkew: 5, videoClockArrival: 9, videoClockBridge: 8, videoDescription: 3, videoGap: 7,
+    videoSample: 1 },
   payloadLengthOffset: 16,
   timestampOffset: 4
 } as const satisfies SampleFrameLayout;

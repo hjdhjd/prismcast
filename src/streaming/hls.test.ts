@@ -30,6 +30,7 @@ import { StreamSetupError } from "./setup.ts";
 import type { StreamSetupResult } from "./setup.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
+import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
@@ -856,7 +857,8 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
    */
 
   /**
-   * Builds a recording double over a real readable stream, carrying the members a capture session reads: its resolved encoder, its completion and its start skew.
+   * Builds a recording double over a real readable stream, carrying the members a capture session reads: its resolved encoder, its completion, its start skew
+   * and its video clock.
    * @returns The stream and a handle that completes its recording, the way the recording's socket closing would.
    */
   function makeRecording(): { complete: () => void; stream: CaptureStream } {
@@ -864,7 +866,8 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
     const stopped = Promise.withResolvers<void>();
     const stream = Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
-      startSkewMs: Promise.withResolvers<number>().promise, stopped: stopped.promise }) as unknown as CaptureStream;
+      startSkewMs: Promise.withResolvers<number>().promise, stopped: stopped.promise,
+      videoClock: Promise.withResolvers<VideoClock>().promise }) as unknown as CaptureStream;
 
     return { complete: (): void => { stopped.resolve(); }, stream };
   }

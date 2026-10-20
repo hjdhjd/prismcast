@@ -37,7 +37,7 @@
  * FULL-teardown entry point: tab replacement disposes the old session and constructs a fresh one rather than mutating a live session in place.
  */
 import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT } from "../capture/index.ts";
-import type { AudioGap, RepeatBytes, ResolvedEncoder, SampleRepeat, VideoGap } from "../capture/index.ts";
+import type { AudioGap, RepeatBytes, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap } from "../capture/index.ts";
 import { LOG, formatError } from "../utils/index.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CaptureStream } from "../browser/index.ts";
@@ -172,6 +172,24 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
   void rawCaptureStream.startSkewMs.then((skewMs: number) => {
 
     LOG.debug("streaming:setup", "Capture start skew between the audio and video tracks: %d ms.", skewMs);
+  });
+
+  /* The video clock the capture extension placed, logged once per recording with the first frame's latency the host's clock reading implied. The reading is
+   * the default, so its line is debug; the arrival fallback is a deviation from it, so its line is information and names the latency that ruled the reading
+   * out. The continuation inherits the session's context through the promise, as the skew's does.
+   */
+  void rawCaptureStream.videoClock.then((videoClock: VideoClock) => {
+
+    if(videoClock.method === "bridge") {
+
+      LOG.debug("streaming:setup", "Capture video clock placed by the host's clock reading; the first frame arrived %d ms after its capture.",
+        Math.round(videoClock.latencyMs));
+
+      return;
+    }
+
+    LOG.info("The capture placed its video clock by the tracks' arrival skew, because the host's clock reading implied a first-frame latency of %d ms.",
+      Math.round(videoClock.latencyMs));
   });
 
   /* Each gap the capture extension's audio pump met in its input, one line per gap, the gaps that inserted silence counted and summed for the capture's closing

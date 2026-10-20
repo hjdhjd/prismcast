@@ -2,7 +2,7 @@
  *
  * tabCapture.test.ts: Unit tests for PrismCast's acquisition of a tab capture. The recording itself is the capture module's, so what is asserted here is the
  * acquisition around it as a sequence of observable acts: the page's tab identified through the browser's capture extension, one start for that tab by id carrying
- * the caller's settings, the one warning a refusal earns, and the one warning a start whose encoder settled on another bitrate mode earns beside the acquired
+ * the caller's settings and clock, the one warning a refusal earns, and the one warning a start whose encoder settled on another bitrate mode earns beside the acquired
  * line naming that encoder.
  *
  * Everything is faked in this file rather than mocked at the loader, following the convention the bespoke page doubles in browser/tuning use: a capture module
@@ -10,7 +10,7 @@
  * read a refusal takes, and an identification that records the page and extension it was handed rather than talking to a browser.
  */
 import type { Browser, Page } from "puppeteer-core";
-import type { CaptureBrowser, CaptureExtension, CaptureStream, ResolvedEncoder, StartTabCaptureOptions } from "../capture/index.ts";
+import type { CaptureBrowser, CaptureExtension, CaptureStream, ResolvedEncoder, StartTabCaptureOptions, VideoClock } from "../capture/index.ts";
 import type { CaptureStreamOptions, TabCaptureDeps } from "./tabCapture.ts";
 import { describe, test } from "node:test";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
@@ -105,7 +105,8 @@ function makeFakeRecording(fake: FakeCapture, encoder: ResolvedEncoder = ENCODER
     return stopped.promise;
   };
 
-  return Object.assign(new PassThrough(), { encoder, startSkewMs: Promise.resolve(0), stop, stopped: stopped.promise });
+  return Object.assign(new PassThrough(), { encoder, startSkewMs: Promise.resolve(0), stop, stopped: stopped.promise,
+    videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
 }
 
 /**
@@ -215,11 +216,11 @@ const BOUND = new AbortController().signal;
 
 describe("acquireCaptureStream", () => {
 
-  test("identifies the page's tab and makes one start for it by id with the caller's settings", async () => {
+  test("identifies the page's tab and makes one start for it by id with the caller's settings and clock", async () => {
 
     /* The whole acquisition is the identification and the start, in that order and nothing beside them: the start names its tab by id, so no selection is taken
      * and no key is sent. The identification is asked about this page through the browser's own capture extension, and the id it names is the one the start
-     * carries.
+     * carries. The start reads its wall clock through the acquisition's own clock, so the host's clock reading goes through the port the caller handed in.
      */
     const fake = makeFakeCapture();
     const page = makeFakePage();
@@ -239,6 +240,7 @@ describe("acquireCaptureStream", () => {
     assert.equal(start.extension, fake.capture.extension, "through that browser's capture extension");
     assert.equal(start.server, fake.capture.server, "with its recordings arriving on that browser's server");
     assert.deepEqual(start.settings, { ...OPTIONS, tabId: 42 }, "the settings are the caller's, carried unchanged, for the tab the identification named");
+    assert.equal(start.clock, clock, "the start reads the acquisition's clock");
     assert.equal(fake.identifications[0].signal, BOUND, "the identification runs under the caller's bound");
     assert.equal(start.signal, BOUND, "and so does the start");
   });

@@ -3,6 +3,12 @@
  * muxer.ts: The capture muxer, a Transform from a recording's sample frames to the fragmented MP4 the segmenter reads: the init once the video and audio
  * decoder descriptions have arrived, then one fragment per group of pictures.
  *
+ * Every track is written from one origin, the first video key's timestamp, which that key's group takes and every group after it inherits, so a fragment is
+ * written with its origin in hand and every run converts from it. The offscreen document has already placed the video's timestamps on the clock its audio
+ * reads, so the video track opens at zero and the audio track at its distance from the key, and every comparison between the tracks reads their timestamps
+ * directly. Audio captured before the first key is not written: under the host's clock reading that is whatever sound the capture delivered ahead of its first
+ * picture, and under the arrival fallback up to the arrival skew bound of it, when the audio arrived first.
+ *
  * A fragment spans from its opening video key to the next key. It emits once that closing key has arrived and an audio sample starting at or past the closing
  * key has arrived, so every audio sample of its span is known and the AAC encoder's delay never lands one in the wrong fragment. When the key after the closing
  * key arrives first, the audio track has stalled, and the fragment emits with every held audio sample but the last: that one has no successor yet and so no
@@ -15,21 +21,22 @@
  * is earlier than its predecessor's - by destroying the stream with an Error naming the fault, which emits error and no end. A repeated description is ignored
  * and the first is kept, because the init is written once and a second init mid-stream is something the segmenter cannot read, and a sample whose timestamp
  * repeats its predecessor's is dropped and the first kept, because it carries no new time, with its report saying whether its bytes copy the kept predecessor's,
- * which tells a frame the capture delivered twice from a second encode. The start-skew frame settles startSkewMs, so an owner that attaches
- * after the recording started still reads it, and the muxer itself stays free of any logger. An audio gap frame writes nothing to the readable side and is
- * emitted as AUDIO_GAP_EVENT with its AudioGap instead, a video gap frame likewise as VIDEO_GAP_EVENT with its VideoGap, and a dropped repeat as
- * SAMPLE_REPEAT_EVENT with its SampleRepeat, each an event where the skew is a promise because a recording can meet any number of them and has one skew, so an
- * owner reads those that arrive once its listener is attached.
+ * which tells a frame the capture delivered twice from a second encode. The start-skew frame settles startSkewMs and the video clock frame, whichever its method,
+ * settles videoClock, so an owner that attaches after the recording started still reads each, and the muxer itself stays free of any logger. An audio gap frame
+ * writes nothing to the readable side and is emitted as AUDIO_GAP_EVENT with its AudioGap instead, a video gap frame likewise as VIDEO_GAP_EVENT with its
+ * VideoGap, and a dropped repeat as SAMPLE_REPEAT_EVENT with its SampleRepeat, each an event where the skew and the clock are promises because a recording can
+ * meet any number of them and has one skew and one clock, so an owner reads those that arrive once its listener is attached.
  */
 import { SAMPLE_FRAME, readSampleFrame } from "./frames.ts";
-import type { TimelineSample, Track } from "./fragment.ts";
+import type { Sample, Track } from "./fragment.ts";
 import { createTrack, writeFragment } from "./fragment.ts";
 import { videoSampleEntryOf, writeInit } from "./init.ts";
 import type { SampleFrame } from "./frames.ts";
 import { Transform } from "node:stream";
 import type { TransformCallback } from "node:stream";
+import type { VideoClockMethod } from "../protocol.ts";
 
-// Microseconds in a millisecond, the unit startSkewMs, each AudioGap and each VideoGap answer in.
+// Microseconds in a millisecond, the unit startSkewMs, each AudioGap, each VideoGap and the VideoClock's latency answer in.
 const MICROSECONDS_PER_MILLISECOND = 1000;
 
 /**
@@ -62,7 +69,7 @@ export interface SampleRepeat {
   // Whether the dropped sample's bytes copy its kept predecessor's, differ from them, or went uncompared for want of a held predecessor.
   readonly bytes: RepeatBytes;
 
-  // The dropped sample's timestamp in microseconds on its encoder's clock, which is its kept predecessor's too.
+  // The dropped sample's timestamp in microseconds on the recording's one clock, which is its kept predecessor's too.
   readonly timestampUs: number;
 
   // The track the sample arrived on.
@@ -85,6 +92,19 @@ export interface VideoGap {
 export const VIDEO_GAP_EVENT = "videoGap";
 
 /**
+ * How the offscreen document placed a recording's video timestamps on its own clock, as the video clock frame reports it, the latency in milliseconds.
+ */
+export interface VideoClock {
+
+  // The first video frame's delivery latency the host's clock reading implied: its arrival less its capture time as the reading places it. Under the bridge it
+  // is the latency the reading was believed by, and under the arrival fallback the implausible one that ruled the reading out.
+  readonly latencyMs: number;
+
+  // Whether the host's clock reading placed the video's timestamps or the tracks' arrival skew did.
+  readonly method: VideoClockMethod;
+}
+
+/**
  * What a muxer is constructed with: the audio bitrate the esds declares, the codec string whose family picks the video sample entry, the capture's surface the
  * video track header and sample entry carry, and the mark the readable side buffers to.
  */
@@ -105,13 +125,31 @@ export interface SampleMuxer extends Transform {
   // Settles with the startup skew the offscreen document measured on its own clock - the audio track's first data less the video track's first frame, in
   // milliseconds - once the start-skew frame arrives. A recording that ends before sending it leaves the promise unsettled.
   readonly startSkewMs: Promise<number>;
+
+  // Settles with the recording's video clock - the method the offscreen document placed the video's timestamps on its own clock by, and the first frame's
+  // delivery latency the host's clock reading implied, in milliseconds - once the video clock frame arrives. A recording that ends before sending it, one whose
+  // first video frame never arrived, leaves the promise unsettled.
+  readonly videoClock: Promise<VideoClock>;
 }
 
-// A group of pictures whose closing key has arrived, waiting on the audio of its span: its video samples and the closing key's rebased start.
-interface ClosedFragment {
+// A group of pictures as emit reads it, closed or open: its video samples and the recording's origin, the first key's timestamp, which the first group takes
+// and every group after it inherits.
+interface GroupOfPictures {
+
+  readonly originUs: number;
+  readonly samples: readonly Sample[];
+}
+
+// A group of pictures whose closing key has arrived, waiting on the audio of its span, with the closing key's timestamp.
+interface ClosedFragment extends GroupOfPictures {
 
   readonly closingUs: number;
-  readonly samples: readonly TimelineSample[];
+}
+
+// The group of pictures still open, whose video samples grow as its deltas arrive.
+interface OpenFragment extends GroupOfPictures {
+
+  readonly samples: Sample[];
 }
 
 /**
@@ -127,34 +165,44 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
   const audio: Track = createTrack("audio");
   const video: Track = createTrack("video");
   const skew = Promise.withResolvers<number>();
+  const videoClock = Promise.withResolvers<VideoClock>();
 
   // The audio samples not yet written, in order, and the groups of pictures closed and waiting on their audio, oldest first.
-  const heldAudio: TimelineSample[] = [];
+  const heldAudio: Sample[] = [];
   const closed: ClosedFragment[] = [];
 
   let audioDescription: Buffer | null = null;
   let ended = false;
   let initWritten = false;
-  let open: TimelineSample[] | null = null;
+  let open: OpenFragment | null = null;
   let sequence = 0;
   let videoDescription: Buffer | null = null;
 
-  /* Writes one fragment: its video samples, and the held audio samples whose start falls before the span's end. A held sample that has no successor yet stays
-   * held, so it is written once its duration is known, unless the recording has ended and none ever will be. endUs is null for the open fragment at the end,
-   * whose span runs without end.
+  /* Writes one fragment from the group of pictures it is handed, closed or open, and the end of its span: the group's video samples, and the held audio samples
+   * whose timestamp falls before the span's end, every run converting from the recording's origin the group carries. A held sample that has no successor yet
+   * stays held, so it is written once its duration is known, unless the recording has ended and none ever will be. endUs is the closing key's timestamp for a
+   * closed group, and null for the open group at the end, whose span runs without end.
    */
-  const emit = (samples: readonly TimelineSample[], endUs: number | null): void => {
+  const emit = (fragment: GroupOfPictures, endUs: number | null): void => {
 
-    const spanAudio: TimelineSample[] = [];
+    const { originUs, samples } = fragment;
+    const spanAudio: Sample[] = [];
 
-    for(let next = heldAudio[0]; next && ((endUs === null) || (next.startUs < endUs)) && ((heldAudio.length > 1) || ended); next = heldAudio[0]) {
+    // Audio captured before the origin is not written, so no audio decode time precedes the first picture. Each such sample is dropped from the front once it
+    // has a successor held or the recording has ended, the held-last rule the gather below keeps, so a repeat of the last held sample still finds it to compare.
+    for(let next = heldAudio[0]; next && (next.timestampUs < originUs) && ((heldAudio.length > 1) || ended); next = heldAudio[0]) {
+
+      heldAudio.shift();
+    }
+
+    for(let next = heldAudio[0]; next && ((endUs === null) || (next.timestampUs < endUs)) && ((heldAudio.length > 1) || ended); next = heldAudio[0]) {
 
       spanAudio.push(next);
       heldAudio.shift();
     }
 
     sequence++;
-    muxer.push(writeFragment({ audio: audio.run(spanAudio, heldAudio[0]?.startUs ?? null), sequence, video: video.run(samples, endUs) }));
+    muxer.push(writeFragment({ audio: audio.run(spanAudio, heldAudio[0]?.timestampUs ?? null, originUs), sequence, video: video.run(samples, endUs, originUs) }));
   };
 
   // Emits every closed fragment whose audio is complete, oldest first: its span's audio has all arrived, the next key closed the fragment after it, or the
@@ -165,13 +213,13 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
 
       const lastAudio = heldAudio.at(-1);
 
-      if(!ended && (closed.length < 2) && (!lastAudio || (lastAudio.startUs < front.closingUs))) {
+      if(!ended && (closed.length < 2) && (!lastAudio || (lastAudio.timestampUs < front.closingUs))) {
 
         return;
       }
 
       closed.shift();
-      emit(front.samples, front.closingUs);
+      emit(front, front.closingUs);
     }
   };
 
@@ -245,11 +293,8 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
           break;
         }
 
-        if(placed !== "beforeKey") {
-
-          heldAudio.push(placed);
-          drain();
-        }
+        heldAudio.push(placed);
+        drain();
 
         break;
       }
@@ -257,6 +302,20 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
       case SAMPLE_FRAME.kinds.startSkew: {
 
         skew.resolve(frame.timestampUs / MICROSECONDS_PER_MILLISECOND);
+
+        break;
+      }
+
+      case SAMPLE_FRAME.kinds.videoClockArrival: {
+
+        videoClock.resolve({ latencyMs: frame.timestampUs / MICROSECONDS_PER_MILLISECOND, method: "arrival" });
+
+        break;
+      }
+
+      case SAMPLE_FRAME.kinds.videoClockBridge: {
+
+        videoClock.resolve({ latencyMs: frame.timestampUs / MICROSECONDS_PER_MILLISECOND, method: "bridge" });
 
         break;
       }
@@ -289,31 +348,32 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
 
         if(placed === "repeat") {
 
-          reportRepeat("video", frame, open?.at(-1)?.payload);
+          reportRepeat("video", frame, open?.samples.at(-1)?.payload);
 
           break;
         }
 
-        if(placed === "beforeKey") {
-
-          break;
-        }
-
-        // A key sample closes the open group of pictures and opens the next, so every fragment opens on a sync sample.
+        // A key sample closes the open group of pictures and opens the next, so every fragment opens on a sync sample. The first key is the recording's origin
+        // and every group after it inherits it, so a fragment is never written without one.
         if(placed.key) {
 
           if(open) {
 
-            closed.push({ closingUs: placed.startUs, samples: open });
+            closed.push({ closingUs: placed.timestampUs, originUs: open.originUs, samples: open.samples });
           }
 
-          open = [placed];
+          open = { originUs: open ? open.originUs : placed.timestampUs, samples: [placed] };
           drain();
 
           break;
         }
 
-        open?.push(placed);
+        // A delta ahead of the first key is not written, because a fragment opens on a sync sample. The open group is the one record of whether that key has
+        // arrived, so a delta joins the group when one is open and is dropped when none is.
+        if(open) {
+
+          open.samples.push(placed);
+        }
 
         break;
       }
@@ -365,5 +425,5 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
     writableObjectMode: true
   });
 
-  return Object.assign(muxer, { startSkewMs: skew.promise });
+  return Object.assign(muxer, { startSkewMs: skew.promise, videoClock: videoClock.promise });
 }

@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * recording.test.ts: Unit tests for one recording's host side: a route registered on the launch's server before the worker is asked to start, a start that
- * resolves only once both the worker's answer and the recording's socket are in hand, the sample frames delivered in order to the muxer whose fragmented MP4
- * the stream yields, a muxer refusal that rejects a start still waiting and is never unhandled after it, the start skew settling on the stream, the encoder
- * the worker's start answered carried on the stream, and a stop that goes out once and completes when the document closes its socket.
+ * recording.test.ts: Unit tests for one recording's host side: a route registered on the launch's server before the worker is asked to start, the host's clock
+ * reading carried in the settings the worker is asked with, a start that resolves only once both the worker's answer and the recording's socket are in hand,
+ * the sample frames delivered in order to the muxer whose fragmented MP4 the stream yields, a muxer refusal that rejects a start still waiting and is never
+ * unhandled after it, the start skew and the video clock settling on the stream, the encoder the worker's start answered carried on the stream, and a stop
+ * that goes out once and completes when the document closes its socket.
  *
  * Every double but one target wait is built in this file: a server that records the routes registered on it and hands a socket double to one on demand, a
  * socket double over an emitter, an extension whose worker evaluate dispatches on the source text of the callback it is handed, and a browser that reports
@@ -19,6 +20,7 @@ import { FRAME_KIND, audioFrame, descriptionFrames, makeSampleFrame, videoFrame,
 import type { RecordingSettings, ResolvedEncoder } from "./protocol.ts";
 import { describe, test } from "node:test";
 import { EventEmitter } from "node:events";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import { Transform } from "node:stream";
 import type { WebSocket } from "ws";
 import assert from "node:assert/strict";
@@ -26,8 +28,9 @@ import { setImmediate as immediate } from "node:timers/promises";
 import { launchWithCaptureExtension } from "./index.ts";
 import { makeTargetWait } from "../testing.helpers.ts";
 
-// The settings every row starts with, less the index the recording assigns itself. The numbers are incidental - what matters is that they arrive unchanged.
-const SETTINGS: Omit<RecordingSettings, "index"> = {
+// The settings every row starts with, less the host's clock reading and the index the recording takes itself. The numbers are incidental - what matters is that
+// they arrive unchanged.
+const SETTINGS: Omit<RecordingSettings, "hostClock" | "index"> = {
 
   audioBitsPerSecond: 128000,
   bitrateMode: "variable",
@@ -44,10 +47,13 @@ const SETTINGS: Omit<RecordingSettings, "index"> = {
 const ENCODER: ResolvedEncoder = Object.freeze({ bitrateMode: "variable", hardware: true });
 
 // A frame the muxer refuses: a kind outside the frame table.
-const REFUSED_FRAME = makeSampleFrame({ kind: 9 });
+const REFUSED_FRAME = makeSampleFrame({ kind: 10 });
 
 // The signal a row hands a start whose bound is not what the row reads. Nothing aborts it.
 const NEVER_ABORTS = new AbortController().signal;
+
+// The clock a row's start reads its wall clock through when the reading is not what the row reads.
+const CLOCK = new TestClock();
 
 // A socket double: the emitter the row drives, and how often the recording closed it.
 interface FakeSocket {
@@ -187,11 +193,13 @@ function makeWorld(options: { encoder?: ResolvedEncoder; onStart?: () => Promise
 /**
  * Starts a recording in a world and delivers its socket once the worker was asked, the way the document's socket arrives in the ordinary case.
  * @param world - The world.
+ * @param clock - The clock the start reads its wall clock through. CLOCK by default.
  * @returns The recording and the socket it holds.
  */
-async function startWithSocket(world: World): Promise<{ socket: FakeSocket; stream: CaptureStream }> {
+async function startWithSocket(world: World, clock: TestClock = CLOCK): Promise<{ socket: FakeSocket; stream: CaptureStream }> {
 
-  const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
+  const starting = startTabCapture({ browser: world.browser, clock, extension: world.extension, server: world.server, settings: SETTINGS,
+    signal: NEVER_ABORTS });
 
   await immediate();
 
@@ -280,20 +288,27 @@ async function launchOverWorkers(targets: () => Target[]): Promise<{ capture: Ca
 
 describe("startTabCapture", () => {
 
-  test("registers its route before asking the worker to start, and asks with the caller's settings and an index of its own", async () => {
+  test("registers its route before asking the worker to start, and asks with the caller's settings, the host's clock reading and an index of its own",
+    async (t) => {
 
-    // The order is the protocol, not a preference: the document's socket can reach the server before the worker's answer reaches the host, so a route
-    // registered afterwards would miss it.
-    const world = makeWorld();
+      /* The order is the protocol, not a preference: the document's socket can reach the server before the worker's answer reaches the host, so a route
+       * registered afterwards would miss it. The boot clock reads some 16.47 days and half a microsecond, so a reading that rounded the nanoseconds rather than
+       * truncating them reads another value, and the wall clock is the injected clock's, so a reading taken anywhere but through the port does too.
+       */
+      const clock = new TestClock(1760788800000);
+      const world = makeWorld();
 
-    await startWithSocket(world);
+      t.mock.method(process.hrtime, "bigint", (): bigint => 1423152967900500n);
 
-    assert.deepEqual(world.timeline, [ "route", "start" ], "the route is on the server before the worker is asked");
+      await startWithSocket(world, clock);
 
-    const [start] = world.starts;
+      assert.deepEqual(world.timeline, [ "route", "start" ], "the route is on the server before the worker is asked");
 
-    assert.deepEqual(start, { ...SETTINGS, index: start?.index }, "the worker receives the caller's settings unchanged, with the recording's index");
-  });
+      const [start] = world.starts;
+
+      assert.deepEqual(start, { ...SETTINGS, hostClock: { monotonicUs: 1423152967900, wallMs: 1760788800000 }, index: start?.index },
+        "the worker receives the caller's settings unchanged, with the host's clock reading and the recording's index");
+    });
 
   test("resolves only once both the worker's answer and the recording's socket are in hand, whichever arrives first", async () => {
 
@@ -303,7 +318,8 @@ describe("startTabCapture", () => {
 
     let started = false;
 
-    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
+    const starting = startTabCapture({ browser: world.browser, clock: CLOCK, extension: world.extension, server: world.server, settings: SETTINGS,
+      signal: NEVER_ABORTS });
 
     void starting.then(() => { started = true; });
 
@@ -317,7 +333,7 @@ describe("startTabCapture", () => {
     await starting;
 
     const answerFirst = makeWorld();
-    const pending = startTabCapture({ browser: answerFirst.browser, extension: answerFirst.extension, server: answerFirst.server, settings: SETTINGS,
+    const pending = startTabCapture({ browser: answerFirst.browser, clock: CLOCK, extension: answerFirst.extension, server: answerFirst.server, settings: SETTINGS,
       signal: NEVER_ABORTS });
 
     let answeredFirst = false;
@@ -374,7 +390,8 @@ describe("startTabCapture", () => {
     // The document sends its first frames before the worker's answer reaches the host, so a refusal can land while the start still waits on that answer.
     const answered = Promise.withResolvers<undefined>();
     const world = makeWorld({ onStart: async (): Promise<void> => { await answered.promise; } });
-    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
+    const starting = startTabCapture({ browser: world.browser, clock: CLOCK, extension: world.extension, server: world.server, settings: SETTINGS,
+      signal: NEVER_ABORTS });
 
     await immediate();
 
@@ -382,7 +399,7 @@ describe("startTabCapture", () => {
 
     socket.emitMessage(REFUSED_FRAME);
 
-    await assert.rejects(starting, /kind 9, outside the frame table/, "the muxer's refusal is the start's rejection");
+    await assert.rejects(starting, /kind 10, outside the frame table/, "the muxer's refusal is the start's rejection");
     await immediate();
 
     assert.equal(socket.closes, 1, "the socket that arrived was closed");
@@ -404,7 +421,7 @@ describe("startTabCapture", () => {
     await immediate();
 
     assert.equal(stream.destroyed, true, "the refusal destroyed the stream");
-    assert.match(stream.errored?.message ?? "", /kind 9, outside the frame table/, "with the muxer's error");
+    assert.match(stream.errored?.message ?? "", /kind 10, outside the frame table/, "with the muxer's error");
   });
 
   test("settles startSkewMs on the stream with the skew the document measured, for an owner that reads it after the start", async () => {
@@ -415,6 +432,16 @@ describe("startTabCapture", () => {
     socket.emitMessage(makeSampleFrame({ kind: FRAME_KIND.startSkew, timestampUs: 8250 }));
 
     assert.equal(await stream.startSkewMs, 8.25, "the skew in milliseconds");
+  });
+
+  test("settles videoClock on the stream with the clock the document placed, for an owner that reads it after the start", async () => {
+
+    const world = makeWorld();
+    const { socket, stream } = await startWithSocket(world);
+
+    socket.emitMessage(makeSampleFrame({ kind: FRAME_KIND.videoClockBridge, timestampUs: 34000 }));
+
+    assert.deepEqual(await stream.videoClock, { latencyMs: 34, method: "bridge" }, "the method the frame's kind names and its latency in milliseconds");
   });
 
   test("carries the encoder the worker's start answered on the stream, settled by the time the start resolves", async () => {
@@ -510,7 +537,8 @@ describe("startTabCapture", () => {
 
     try {
 
-      const starting = startTabCapture({ browser: capture.browser, extension: capture.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
+      const starting = startTabCapture({ browser: capture.browser, clock: CLOCK, extension: capture.extension, server: world.server, settings: SETTINGS,
+        signal: NEVER_ABORTS });
 
       await immediate();
 
@@ -546,7 +574,8 @@ describe("startTabCapture", () => {
     const destroy = t.mock.method(Transform.prototype, "destroy");
     const refusal = new Error("Cannot capture a tab with an active stream.");
     const world = makeWorld({ onStart: async (): Promise<void> => { throw refusal; } });
-    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: NEVER_ABORTS });
+    const starting = startTabCapture({ browser: world.browser, clock: CLOCK, extension: world.extension, server: world.server, settings: SETTINGS,
+      signal: NEVER_ABORTS });
 
     await assert.rejects(starting, (error: unknown) => error === refusal, "Chrome's refusal is the start's own rejection");
 
@@ -567,7 +596,8 @@ describe("startTabCapture", () => {
     const world = makeWorld({ onStart: async (): Promise<void> => { await answered.promise; } });
     const deadline = new AbortController();
     const lapse = new Error("The capture start's deadline passed.");
-    const starting = startTabCapture({ browser: world.browser, extension: world.extension, server: world.server, settings: SETTINGS, signal: deadline.signal });
+    const starting = startTabCapture({ browser: world.browser, clock: CLOCK, extension: world.extension, server: world.server, settings: SETTINGS,
+      signal: deadline.signal });
 
     await immediate();
 

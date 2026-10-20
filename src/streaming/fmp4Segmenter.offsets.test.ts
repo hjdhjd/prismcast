@@ -1,28 +1,32 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * fmp4Segmenter.offsets.test.ts: Per-track PTS-offset application tests for the fMP4 segmenter's moof handler. The segmenter rewrites each traf's tfdt
- * baseMediaDecodeTime by a constant per-track offset so Chrome's real-content PTS continues from the preroll/resume timeline. The offset for a track is finalized the
- * first moof that track appears in; the risk this file asserts is double application, where a moof mixing an already-offset track with a newly initializing track
- * re-walks the whole moof and offsets the known track twice. These tests drive createFMP4Segmenter with synthetic ftyp/moov/moof/mdat boxes and a nonzero
- * initialTrackTimestamps basis, then parse the emitted segment bytes and assert each track's tfdt carries exactly one offset application.
+ * baseMediaDecodeTime by a constant per-track offset so the capture's real-content PTS continues from the preroll/resume timeline. The offset for a track is
+ * finalized the first moof that track appears in; the risk this file asserts is double application, where a moof mixing an already-offset track with a newly
+ * initializing track re-walks the whole moof and offsets the known track twice. These tests drive createFMP4Segmenter with synthetic ftyp/moov/moof/mdat boxes and
+ * a nonzero initialTrackTimestamps basis, then parse the emitted segment bytes and assert each track's tfdt carries exactly one offset application.
  *
  * The double-application rows build a deliberately trackless moov (zero trak children), so state.trackTimescales stays empty and the offset computation keeps the
- * per-track initialValue-minus-originalTfdt formula engaged - the expected tfdt values are derived from that formula. The shared-reference rows declare tracks
- * instead, to reach the shared reference position computeTimelinePosition converts the counters to: a row whose counters name the declared tracks, so every track
- * anchors to that one position, and a row whose counters name no declared track, so the conversion finds nothing and the reference stays unset. A preroll row
- * declares them too, for a segmenter behind a readied preroll variant: the reference is that variant's total duration, so the first real tfdts land where the
- * preroll ended. A resume row continues counters a stored initialization counted in other timescales, so the counters are rescaled to the live moov's before
- * the reference is taken. Every box is written through the testing barrel's makeBox, and the builders of the particular boxes on top of it are this file's own.
+ * per-track initialValue-minus-originalTfdt formula engaged - the expected tfdt values are derived from that formula. anchoredTrackOffsets is read on its own
+ * first, over plain maps: tracks that all open at zero, tracks that open apart, a single track, and a track with no timescale. The shared-reference rows declare
+ * tracks instead, to reach the shared reference position computeTimelinePosition converts the counters to, and their first moof opens the audio 0.694 ms before
+ * the video, each at a non-zero decode time: a row whose counters name the declared tracks, so the earlier audio anchors at that one position and the video keeps its
+ * distance from it, and a row whose counters name no declared track, so the conversion finds nothing and the reference stays unset. A preroll row declares them
+ * too, for a segmenter behind a readied preroll variant: the reference is that variant's total duration, so the earlier first real tfdt lands where the preroll
+ * ended. A resume row continues counters a stored initialization counted in other timescales, so the counters are rescaled to the live moov's before the
+ * reference is taken, and a pass-through row continues nothing and follows no preroll. Every box is written through the testing barrel's makeBox, and the
+ * builders of the particular boxes on top of it are this file's own.
  */
 import { afterEach, before, beforeEach, describe, mock, test } from "node:test";
+import { anchoredTrackOffsets, createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { ensurePrerollVariant, getPrerollTotalDurationSec, isPrerollReady } from "./preroll.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "./preroll.helpers.ts";
 import { registerStream, unregisterStream } from "./registry.ts";
 import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
 import type { PrerollVariantKey } from "./preroll.ts";
+import type { SegmenterContinuity } from "./fmp4Segmenter.ts";
 import assert from "node:assert/strict";
-import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
 import { getSegment } from "./hlsSegments.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { makeBox } from "../testing.helpers.ts";
@@ -340,6 +344,44 @@ describe("fMP4 segmenter per-track offset application", () => {
   });
 });
 
+describe("anchoredTrackOffsets", () => {
+
+  // The declared tracks' timescales, video as track 1 and audio as track 2, and the reference every row anchors to, 123.5 seconds.
+  const TIMESCALES: ReadonlyMap<number, number> = new Map([ [ 1, VIDEO_TIMESCALE ], [ 2, AUDIO_TIMESCALE ] ]);
+  const REFERENCE_SEC = 123.5;
+
+  test("anchors tracks whose first decode times are all zero where the reference alone places each", () => {
+
+    // The reference is 11115000 units of 90000 and 5928000 of 48000, and a track opening at zero is offset by exactly that much.
+    assert.deepEqual(anchoredTrackOffsets({ firstTfdts: new Map([ [ 1, 0n ], [ 2, 0n ] ]), referenceSec: REFERENCE_SEC, timescales: TIMESCALES }),
+      new Map([ [ 1, 11115000n ], [ 2, 5928000n ] ]));
+  });
+
+  test("lands the earlier track on the reference and keeps the later one at its distance from it", () => {
+
+    /* The video opens at 1000 of 90000, 11.111 ms, and the audio at 500 of 48000, 10.417 ms, so the audio is the earlier and lands on the reference, 5928000 of
+     * 48000, while the video keeps its 0.694 ms after it, 62.5 units of 90000 rounded to 63, so it lands at 11115063.
+     */
+    const offsets = anchoredTrackOffsets({ firstTfdts: new Map([ [ 1, 1000n ], [ 2, 500n ] ]), referenceSec: REFERENCE_SEC, timescales: TIMESCALES });
+
+    assert.equal(500n + (offsets.get(2) ?? 0n), 5928000n, "the audio lands on the reference");
+    assert.equal(1000n + (offsets.get(1) ?? 0n), 11115063n, "the video lands 63 units past it, its 0.694 ms rounded to the nearest unit");
+  });
+
+  test("lands a single track on the reference whatever its own first decode time", () => {
+
+    assert.deepEqual(anchoredTrackOffsets({ firstTfdts: new Map([[ 1, 1000n ]]), referenceSec: REFERENCE_SEC, timescales: TIMESCALES }), new Map([[ 1, 11114000n ]]),
+      "the video's 1000 is offset to the reference's 11115000");
+  });
+
+  test("leaves out a track whose timescale is unknown, which neither anchors nor moves the earliest", () => {
+
+    // Track 3 opens at zero, earlier than the video, but has no timescale to place it by, so the video alone anchors and lands on the reference.
+    assert.deepEqual(anchoredTrackOffsets({ firstTfdts: new Map([ [ 1, 1000n ], [ 3, 0n ] ]), referenceSec: REFERENCE_SEC, timescales: TIMESCALES }),
+      new Map([[ 1, 11114000n ]]));
+  });
+});
+
 describe("fMP4 segmenter shared reference position", () => {
 
   // The variant the preroll row carries, at a surface other than the preset's, and the fragment durations it is readied from.
@@ -366,19 +408,33 @@ describe("fMP4 segmenter shared reference position", () => {
     unregisterStream(streamId);
   });
 
+  // The first moof's audio opens at 500 of 48000 and its video at 1000 of 90000, so the audio is the earlier by 0.694 ms.
+  const FIRST_DISTANCE_SEC = (1000 / VIDEO_TIMESCALE) - (500 / AUDIO_TIMESCALE);
+
   /**
-   * Continues a segmenter on the track-declaring moov from the given counters, feeds it one moof carrying the video track at a tfdt of 1000 and the audio track
+   * The first moof's tfdts once anchored to a reference, restated from anchoredTrackOffsets's arithmetic: the earlier audio on the reference and the video its
+   * distance past it, each rounded to its track's nearest unit.
+   * @param referenceSec - The reference position in seconds.
+   * @returns Each track's expected tfdt.
+   */
+  function anchoredTfdts(referenceSec: number): Map<number, bigint> {
+
+    return new Map([ [ 1, BigInt(Math.round((referenceSec + FIRST_DISTANCE_SEC) * VIDEO_TIMESCALE)) ], [ 2, BigInt(Math.round(referenceSec * AUDIO_TIMESCALE)) ] ]);
+  }
+
+  /**
+   * Starts a segmenter on the track-declaring moov with the given continuity, feeds it one moof carrying the video track at a tfdt of 1000 and the audio track
    * at 500, cuts that moof as the first segment with a second moof, and reads the first segment's tfdts back.
-   * @param initialTrackTimestamps - The counters the segmenter continues from.
-   * @param previousInitSegment - The initialization the counters were counted under, when the row continues one.
+   * @param continuity - What the segmenter continues from: the counters, and the initialization they were counted under when the row continues one. Absent
+   * for a segmenter that continues nothing.
    * @returns Each track's tfdt in the first segment.
    */
-  async function firstSegmentTfdts(initialTrackTimestamps: Map<number, bigint>, previousInitSegment?: Buffer): Promise<Map<number, bigint>> {
+  async function firstSegmentTfdts(continuity?: SegmenterContinuity): Promise<Map<number, bigint>> {
 
     const onError = mock.fn();
     const segmenter = createFMP4Segmenter({
 
-      continuity: { initialTrackTimestamps, previousInitSegment },
+      continuity,
       onError,
       onStop: mock.fn(),
       prerollVariant: null,
@@ -405,51 +461,63 @@ describe("fMP4 segmenter shared reference position", () => {
     return readTrackTfdts(firstSegment);
   }
 
-  test("anchors every track to the one position the counters convert to over the moov's timescales", async () => {
+  test("anchors the earlier track to the one position the counters convert to over the moov's timescales and keeps the other at its distance from it", async () => {
 
-    // The video counter is 120.5 seconds at its timescale and the audio counter 126.5 at its own, so the shared position is their mean, 123.5 seconds, and each
-    // track's first tfdt lands at that position in its own timescale rather than at its own counter.
+    /* The video counter is 120.5 seconds at its timescale and the audio counter 126.5 at its own, so the shared position is their mean, 123.5 seconds. The
+     * earlier audio's first tfdt lands at that position in its own timescale rather than at its own counter, and the video's lands 0.694 ms past it, 63 units
+     * of 90000, so the capture's own alignment survives the handoff.
+     */
     const videoCounter = 10845000n;
     const audioCounter = 6072000n;
     const positionSec = ((Number(videoCounter) / VIDEO_TIMESCALE) + (Number(audioCounter) / AUDIO_TIMESCALE)) / 2;
-    const tfdts = await firstSegmentTfdts(new Map([ [ 1, videoCounter ], [ 2, audioCounter ] ]));
+    const tfdts = await firstSegmentTfdts({ initialTrackTimestamps: new Map([ [ 1, videoCounter ], [ 2, audioCounter ] ]) });
 
-    assert.equal(tfdts.get(1), BigInt(Math.round(positionSec * VIDEO_TIMESCALE)), "the video tfdt is the shared position in the video timescale");
-    assert.equal(tfdts.get(2), BigInt(Math.round(positionSec * AUDIO_TIMESCALE)), "the audio tfdt is the shared position in the audio timescale");
+    assert.equal(tfdts.get(2), anchoredTfdts(positionSec).get(2), "the audio tfdt is the shared position in the audio timescale");
+    assert.equal(tfdts.get(1), anchoredTfdts(positionSec).get(1), "the video tfdt is the shared position plus its distance from the audio, in the video timescale");
+    assert.equal((tfdts.get(1) ?? 0n) - BigInt(Math.round(positionSec * VIDEO_TIMESCALE)), 63n, "which is 63 units past the position");
   });
 
-  test("rescales a resume's counters from its stored initialization's timescales to the live moov's before anchoring every track", async (t) => {
+  test("rescales a resume's counters from its stored initialization's timescales to the live moov's before anchoring the earlier track", async (t) => {
 
     /* The stored initialization counted the video at 16000 where the live moov reads 90000, so the video counter of 120.5 seconds is 1928000 in the stored scale.
-     * Rescaled to 90000 it is the same 120.5 seconds the first row continues from, so the tracks anchor to the same 123.5-second position; converted at the
-     * live scale without the rescale, the video counter would read 21.4 seconds and pull the shared position far back.
+     * Rescaled to 90000 it is the same 120.5 seconds the first row continues from, so the earlier audio anchors to the same 123.5-second position and the video
+     * keeps its distance from it; converted at the live scale without the rescale, the video counter would read 21.4 seconds and pull the shared position far
+     * back.
      */
     const debug = t.mock.method(LOG, "debug", () => undefined);
     const storedInit = Buffer.concat([ makeFtyp(), makeTrackMoov(16000) ]);
     const positionSec = ((10845000 / VIDEO_TIMESCALE) + (6072000 / AUDIO_TIMESCALE)) / 2;
-    const tfdts = await firstSegmentTfdts(new Map([ [ 1, 1928000n ], [ 2, 6072000n ] ]), storedInit);
+    const tfdts = await firstSegmentTfdts({ initialTrackTimestamps: new Map([ [ 1, 1928000n ], [ 2, 6072000n ] ]), previousInitSegment: storedInit });
     const rescaleLines = debug.mock.calls.filter((call) => String(call.arguments[1]).startsWith("Rescaled the continued track counters"));
 
-    assert.equal(tfdts.get(1), BigInt(Math.round(positionSec * VIDEO_TIMESCALE)), "the video tfdt is the shared position in the video timescale");
-    assert.equal(tfdts.get(2), BigInt(Math.round(positionSec * AUDIO_TIMESCALE)), "the audio tfdt is the shared position in the audio timescale");
+    assert.equal(tfdts.get(2), anchoredTfdts(positionSec).get(2), "the audio tfdt is the shared position in the audio timescale");
+    assert.equal(tfdts.get(1), anchoredTfdts(positionSec).get(1), "the video tfdt is the shared position plus its distance from the audio, in the video timescale");
     assert.equal(rescaleLines.length, 1, "one debug line names the two timescale sets");
     assert.deepEqual(rescaleLines[0]?.arguments.slice(2), [ "track 1=16000, track 2=48000", "track 1=90000, track 2=48000" ]);
   });
 
   test("leaves the reference unset when no counter names a declared track, so each track keeps its own tfdt", async () => {
 
-    const tfdts = await firstSegmentTfdts(new Map([[ 3, 10845000n ]]));
+    const tfdts = await firstSegmentTfdts({ initialTrackTimestamps: new Map([[ 3, 10845000n ]]) });
 
     assert.equal(tfdts.get(1), 1000n, "the video tfdt passes through");
     assert.equal(tfdts.get(2), 500n, "the audio tfdt passes through");
   });
 
-  test("anchors every track to the end of the preroll variant it carries, offsetting each by the variant's total in its timescale less its own tfdt", async () => {
+  test("writes every tfdt unchanged for a segmenter that continues nothing and follows no preroll", async () => {
+
+    const tfdts = await firstSegmentTfdts();
+
+    assert.equal(tfdts.get(1), 1000n, "the video tfdt passes through");
+    assert.equal(tfdts.get(2), 500n, "the audio tfdt passes through, its distance from the video intact");
+  });
+
+  test("anchors the earlier track to the end of the preroll variant it carries, offsetting the other to keep its distance from it", async () => {
 
     /* The variant is readied on the synthetic encoder at a surface other than the preset's, from fragments whose durations the describe declares, and the segmenter
-     * carries it behind the preroll's segments the way a fresh stream's capture segmenter does. Each track's offset is the variant's total duration in the track's
-     * timescale minus the track's first tfdt, so the first real segment's tfdts read the original plus that offset: real content continues from where the preroll
-     * ended rather than from zero.
+     * carries it behind the preroll's segments the way a fresh stream's capture segmenter does. The earlier audio's offset is the variant's total duration in its
+     * timescale minus its first tfdt, and the video's places it its distance past that, so the first real segment's tfdts read the original plus each offset:
+     * real content continues from where the preroll ended rather than from zero, with the capture's own alignment.
      */
     const prerollVariant = PREROLL_VARIANT;
     const fragmentDurations = PREROLL_FRAGMENT_DURATIONS;
@@ -491,10 +559,8 @@ describe("fMP4 segmenter shared reference position", () => {
     assert.equal(onError.mock.calls.length, 0, "no malformed-moof errors");
 
     const tfdts = readTrackTfdts(firstSegment);
-    const videoOffset = BigInt(Math.round(totalSec * VIDEO_TIMESCALE)) - 1000n;
-    const audioOffset = BigInt(Math.round(totalSec * AUDIO_TIMESCALE)) - 500n;
 
-    assert.equal(tfdts.get(1), 1000n + videoOffset, "the video tfdt is offset by the variant's total in the video timescale less its original tfdt");
-    assert.equal(tfdts.get(2), 500n + audioOffset, "the audio tfdt is offset by the variant's total in the audio timescale less its original tfdt");
+    assert.equal(tfdts.get(2), anchoredTfdts(totalSec).get(2), "the audio tfdt is the variant's total in the audio timescale");
+    assert.equal(tfdts.get(1), anchoredTfdts(totalSec).get(1), "the video tfdt is the variant's total plus its distance from the audio, in the video timescale");
   });
 });

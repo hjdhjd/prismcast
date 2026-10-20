@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * video.ts: The offscreen document's video encoding: the tab's video track read through a track processor into a WebCodecs VideoEncoder, every output chunk
- * written to the recording's socket.
+ * handed to the recording's frame writer.
  *
  * The encoder runs at the configuration the host asked for - the codec string, the surface, the frame rate, the bitrate and the bitrate mode - in realtime
  * latency mode, resolved along a ladder that puts acceleration before the mode: a hardware encoder preferred at the requested mode and then at variable, and only
@@ -63,7 +63,7 @@ export const VIDEO_GAP_REPORT_US = 500000;
  */
 export interface VideoEncoding {
 
-  // Resolves once the first key chunk has been written to the socket.
+  // Resolves once the first key chunk has been handed to the frame writer, which sends it once the recording's video clock is decided.
   readonly firstKey: Promise<void>;
 
   // Stops the track processor and closes the encoder. Safe to call more than once.
@@ -175,8 +175,8 @@ export interface StartVideoEncodingOptions {
   // Called with the encoder's or the track processor's failure.
   readonly onError: (error: unknown) => void;
 
-  // Called once, when the track processor delivers its first frame.
-  readonly onFirstFrame: () => void;
+  // Called once, when the track processor delivers its first frame, with that frame's timestamp in microseconds on the clock Chrome stamps video frames with.
+  readonly onFirstFrame: (timestampUs: number) => void;
 
   // The most frames the encoder's queue may hold before an arriving frame is dropped unencoded.
   readonly shedBoundFrames: number;
@@ -245,7 +245,7 @@ export function startVideoEncoding(options: StartVideoEncodingOptions): VideoEnc
     if(!seenFirstFrame) {
 
       seenFirstFrame = true;
-      onFirstFrame();
+      onFirstFrame(frame.timestamp);
     }
 
     // The pause is read ahead of the shed, on every frame the track delivers, so a frame the shed drops still moves the predecessor, and a pause the capture

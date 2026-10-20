@@ -33,9 +33,10 @@ export type { CaptureStream } from "../capture/index.ts";
 // Types.
 
 /**
- * What a caller asks a capture for: a recording's settings, less the index the recording assigns itself and the tab the identification names.
+ * What a caller asks a capture for: a recording's settings, less the host's clock reading and the index the recording takes itself and the tab the
+ * identification names.
  */
-export type CaptureStreamOptions = Omit<RecordingSettings, "index" | "tabId">;
+export type CaptureStreamOptions = Omit<RecordingSettings, "hostClock" | "index" | "tabId">;
 
 /**
  * The collaborators this module talks through, injected so a test can drive the whole acquisition without a browser or a listening socket: the capture module's
@@ -49,11 +50,13 @@ export interface TabCaptureDeps {
 }
 
 /**
- * Per-call context for an acquisition: the clock its elapsed measurement reads, the collaborators it talks through, and the signal that bounds it.
+ * Per-call context for an acquisition: the clock its elapsed measurement and its recording's wall read go through, the collaborators it talks through, and the
+ * signal that bounds it.
  */
 export interface AcquireCaptureStreamContext {
 
-  // The time port the elapsed measurements read. Defaults to the system clock; tests inject a virtual clock.
+  // The time port the elapsed measurements read and the recording's start reads its wall clock through, for the host's clock reading. Defaults to the system
+  // clock; tests inject a virtual clock.
   readonly clock?: Clock;
 
   // The capture module's functions and the tab identification. Defaults to the real ones.
@@ -120,7 +123,7 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
 
   try {
 
-    stream = await deps.startTabCapture({ ...capture, settings: { ...options, tabId }, signal });
+    stream = await deps.startTabCapture({ ...capture, clock, settings: { ...options, tabId }, signal });
   } catch(error) {
 
     /* Every rejection of the start becomes this acquisition's verdict here, normalized where it crosses from the browser, so a refusal that arrives as a bare

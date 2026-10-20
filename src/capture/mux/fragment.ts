@@ -1,14 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * fragment.ts: The capture muxer's tracks and fragments: each track's samples placed on a timeline of its own, and one moof with its mdat written per group of
- * pictures.
+ * fragment.ts: The capture muxer's tracks and fragments: each track's samples placed on the recording's one timeline, and one moof with its mdat written per
+ * group of pictures.
  *
- * Each track is rebased to its own first sample, so each track's first decode time reads zero. A single origin for the video and audio tracks would not do:
- * the video encoder stamps its chunks on the capture clock and the audio encoder on a clock of the stream's own, so their timestamps share no zero. The video
- * track's origin is its first key sample, and a video sample before it is not written, because a fragment has to open on a sync sample. A timestamp converts
- * from microseconds to the track's timescale by rounding to nearest, and a sample's duration is the difference between its converted start and its
- * successor's, so a fragment's durations sum exactly to the next fragment's decode time with no remainder carried. Only a track's last sample at the end of the
- * recording has no successor; it takes the duration its frame carried, or its predecessor's when the frame carried none.
+ * The tracks share one origin, the first video key, so the video track's first decode time reads zero and the audio track's first decode time is its distance
+ * from that key. The tracks' timestamps can share an origin because they share a clock: the offscreen document places the video's timestamps on its own clock,
+ * the clock the audio buffers read, before any crosses the socket. A video sample before the first key is not written, because a fragment has to open on a
+ * sync sample, and the muxer writes no audio captured before that key. A timestamp converts from microseconds to the track's timescale by subtracting
+ * the origin and then rounding to nearest, and a sample's duration is the difference between its converted start and its successor's, so a fragment's
+ * durations sum exactly to the next fragment's decode time with no remainder carried. Only a track's last sample at the end of the recording has no successor;
+ * it takes the duration its frame carried, or its predecessor's when the frame carried none.
  *
  * A sample whose timestamp is earlier than its predecessor's on the same track is refused here, where its bytes would be placed, because the segmenter offsets
  * every decode time by a constant and a decode time that went backward would be served as one. A sample whose timestamp repeats its predecessor's is dropped
@@ -18,7 +19,8 @@
  *
  * Every fragment carries a video traf and an audio traf, each a tfhd naming its track with the base at the moof, a version 1 tfdt and a trun carrying every
  * sample's duration, size and flags. A fragment whose span holds no audio sample still carries its audio traf, with a run of no samples at the audio track's next
- * decode time, so the consumer's audio counter stays exact and every fragment carries each track.
+ * decode time, so the consumer's audio counter stays exact and every fragment carries each track. A run of no samples ahead of the audio's first sample sits at
+ * zero, and the audio's first sample then opens at its distance from the key, a forward jump with no sample in it.
  */
 import { AUDIO_TRACK, VIDEO_TRACK } from "./init.ts";
 import { BOX_HEADER_LENGTH, box, fullBox, i32, u32, u64 } from "./boxes.ts";
@@ -38,9 +40,9 @@ const TRUN_FLAGS = 0x000001 | 0x000100 | 0x000200 | 0x000400;
 const MICROSECONDS_PER_SECOND = 1000000;
 
 /**
- * One frame's sample as it arrives: its times in microseconds on the encoder's clock, its key flag and its bytes.
+ * One frame's sample: its timestamp on the recording's one clock and the duration its frame carried, each in microseconds, its key flag and its bytes.
  */
-export interface ArrivingSample {
+export interface Sample {
 
   readonly durationUs: number;
   readonly key: boolean;
@@ -49,22 +51,10 @@ export interface ArrivingSample {
 }
 
 /**
- * A sample placed on its track's timeline: its start rebased to the track's origin and the duration its frame carried, each in microseconds, its key flag and
- * its bytes.
+ * What a track answers for an arriving sample: the sample itself, placed on the track, or "repeat" for a sample whose timestamp equals its predecessor's,
+ * which is dropped and does not move the predecessor.
  */
-export interface TimelineSample {
-
-  readonly durationUs: number;
-  readonly key: boolean;
-  readonly payload: Buffer;
-  readonly startUs: number;
-}
-
-/**
- * What a track answers for an arriving sample: the sample placed on its timeline, "beforeKey" for a video sample ahead of the track's first key sample, which is
- * not written, or "repeat" for a sample whose timestamp equals its predecessor's, which is dropped and does not move the predecessor.
- */
-export type Placement = TimelineSample | "beforeKey" | "repeat";
+export type Placement = Sample | "repeat";
 
 /**
  * One traf's contents: the decode time its tfdt carries and its samples' durations, flags and bytes, in the track's timescale.
@@ -86,15 +76,16 @@ export interface Track {
    * @returns The sample's placement.
    * @throws When the sample's timestamp is earlier than its predecessor's.
    */
-  place(sample: ArrivingSample): Placement;
+  place(sample: Sample): Placement;
 
   /**
    * Converts placed samples into one traf's run and moves the track's decode time past them.
    * @param samples - The samples, in order, empty for a fragment whose span holds none.
-   * @param successorUs - The rebased start of the sample that follows the last of them on this track, or null when none ever will.
+   * @param successorUs - The timestamp of the sample that follows the last of them on this track, or null when none ever will.
+   * @param originUs - The recording's origin, the first video key's timestamp, which every time the run converts is measured from.
    * @returns The run.
    */
-  run(samples: readonly TimelineSample[], successorUs: number | null): TrackRun;
+  run(samples: readonly Sample[], successorUs: number | null, originUs: number): TrackRun;
 }
 
 /**
@@ -109,8 +100,8 @@ function toTicks(microseconds: number, timescale: number): number {
 }
 
 /**
- * Creates one track's timeline. The video track's origin is its first key sample and its samples are flagged by their key flags; the audio track's origin is
- * its first sample and every audio sample is a key sample.
+ * Creates one track. The video track's samples are flagged by their key flags and the muxer opens it on its first key sample, while every audio sample is a key
+ * sample. Each run converts its times from the origin the muxer hands it, the recording's one origin for every track.
  * @param kind - The track, which also names it in a refusal's text.
  * @returns The track.
  */
@@ -122,9 +113,8 @@ export function createTrack(kind: "audio" | "video"): Track {
   let lastDurationTicks = 0;
   let lastTimestampUs: number | null = null;
   let nextDecodeTicks = 0;
-  let originUs: number | null = null;
 
-  const place = (sample: ArrivingSample): Placement => {
+  const place = (sample: Sample): Placement => {
 
     if((lastTimestampUs !== null) && (sample.timestampUs < lastTimestampUs)) {
 
@@ -132,7 +122,7 @@ export function createTrack(kind: "audio" | "video"): Track {
         String(lastTimestampUs) + " microseconds.");
     }
 
-    // A repeat is answered ahead of the origin and the rebase, so it never opens the video track's timeline and the kept predecessor stays the one compared.
+    // A repeat is answered ahead of the muxer's key gate, so it never opens the video track and the kept predecessor stays the one compared.
     if(sample.timestampUs === lastTimestampUs) {
 
       return "repeat";
@@ -140,35 +130,26 @@ export function createTrack(kind: "audio" | "video"): Track {
 
     lastTimestampUs = sample.timestampUs;
 
-    if(originUs === null) {
-
-      if(video && !sample.key) {
-
-        return "beforeKey";
-      }
-
-      originUs = sample.timestampUs;
-    }
-
-    return { durationUs: sample.durationUs, key: sample.key, payload: sample.payload, startUs: sample.timestampUs - originUs };
+    return sample;
   };
 
-  const run = (samples: readonly TimelineSample[], successorUs: number | null): TrackRun => {
+  const run = (samples: readonly Sample[], successorUs: number | null, originUs: number): TrackRun => {
 
-    const baseTicks = (samples.length > 0) ? toTicks(samples[0]?.startUs ?? 0, timescale) : nextDecodeTicks;
+    const [first] = samples;
+    const baseTicks = first ? toTicks(first.timestampUs - originUs, timescale) : nextDecodeTicks;
     const entries: { durationTicks: number; flags: number; payload: Buffer }[] = [];
 
     for(const [ index, sample ] of samples.entries()) {
 
-      const startTicks = toTicks(sample.startUs, timescale);
-      const nextUs = samples[index + 1]?.startUs ?? successorUs;
+      const startTicks = toTicks(sample.timestampUs - originUs, timescale);
+      const nextUs = samples[index + 1]?.timestampUs ?? successorUs;
 
       // Every duration but the last sample's at the recording's end is the gap to the next start, so a run's durations sum exactly to the next run's decode time.
       let durationTicks = lastDurationTicks;
 
       if(nextUs !== null) {
 
-        durationTicks = toTicks(nextUs, timescale) - startTicks;
+        durationTicks = toTicks(nextUs - originUs, timescale) - startTicks;
       } else if(sample.durationUs > 0) {
 
         durationTicks = toTicks(sample.durationUs, timescale);

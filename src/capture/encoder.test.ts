@@ -1,11 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * encoder.test.ts: Unit tests for the capture extension's video encoder ladder and the one builder its capability ask and its configure share, for the video
- * pump's reading of a pause in its input, and for the audio pump's timeline functions beside them. The ladder puts the acceleration before the bitrate mode, so
- * its order is read step by step for each mode, and the builder is read whole for the step's mode and acceleration beside the codec family's bitstream block. The
- * video pump's pause is read on plain timestamps, on each side of its bound and at it. The audio pump's functions are read on plain timings and layouts, with
- * no AudioData: the expectation each buffer leaves for the next, the gap a buffer reads against it and the tolerance around it, the plan of the silence that
- * fills a gap, and the init of a slice of silence in each sample format.
+ * pump's reading of a pause in its input, for the audio pump's timeline functions beside them, and for the frame writer's hold of the video until its clock is
+ * placed. The ladder puts the acceleration before the bitrate mode, so its order is read step by step for each mode, and the builder is read whole for the
+ * step's mode and acceleration beside the codec family's bitstream block. The video pump's pause is read on plain timestamps, on each side of its bound and at
+ * it. The audio pump's functions are read on plain timings and layouts, with no AudioData: the expectation each buffer leaves for the next, the gap a buffer
+ * reads against it and the tolerance around it, the plan of the silence that fills a gap, and the init of a slice of silence in each sample format. The writer
+ * is read over a socket double and chunk-shaped objects, each frame it sends read back through the host's own reader.
  *
  * The suite sits at the capture module's root rather than beside the encoder, because the host's program excludes the extension's directory and the extension's
  * own program includes only the sources Chrome runs, so a suite beside the encoder would sit in no typecheck or lint program. The encoder's source reaches this
@@ -16,10 +17,13 @@
 /// <reference path="./extension/encoder/platform.d.ts" />
 import type { AudioBufferLayout, AudioBufferTiming } from "./extension/encoder/audio.ts";
 import type { EncoderStep, VideoCapture } from "./extension/encoder/video.ts";
+import { SAMPLE_FRAME, readSampleFrame } from "./mux/frames.ts";
 import { audioGapUs, expectedNextUs, silenceInit, silenceSlices } from "./extension/encoder/audio.ts";
 import { describe, test } from "node:test";
 import { encoderAttempts, videoEncoderConfig, videoInputGapUs } from "./extension/encoder/video.ts";
+import type { SampleFrame } from "./mux/frames.ts";
 import assert from "node:assert/strict";
+import { createSampleFrameWriter } from "./extension/encoder/frames.ts";
 
 // The capture every builder row configures, less the codec string the row states. The numbers are incidental - what matters is that they arrive unchanged.
 const CAPTURE: Omit<VideoCapture, "codec"> = { bitrate: 8000000, frameRate: 60, height: 1080, width: 1920 };
@@ -251,4 +255,71 @@ describe("silenceInit", () => {
     assert.ok(float instanceof Uint8Array, "the data is a byte array");
     assert.ok(float.every((byte) => byte === 0), "f32 silence is zero");
   });
+});
+
+/**
+ * Builds a chunk-shaped object: the members the frame writer reads of an encoded chunk, its bytes the payload's text so a frame names the chunk it carries.
+ * @param timestamp - The chunk's timestamp in microseconds.
+ * @param type - Whether it is a key chunk or a delta chunk.
+ * @param payload - The text its bytes carry.
+ * @returns The chunk.
+ */
+function chunkOf(timestamp: number, type: EncodedVideoChunkType, payload: string): EncodedAudioChunk & EncodedVideoChunk {
+
+  const bytes = Buffer.from(payload);
+
+  return { byteLength: bytes.length, copyTo: (destination: Uint8Array): void => { destination.set(bytes); }, duration: 20000, timestamp, type };
+}
+
+/**
+ * Reads a sent frame as plain values a row compares whole, its payload as text.
+ * @param frame - The frame, as the host's reader read it.
+ * @returns Its fields.
+ */
+function plainFrame(frame: SampleFrame): { durationUs: number; key: boolean; kind: number; payload: string; timestampUs: number } {
+
+  return { durationUs: frame.durationUs, key: frame.key, kind: frame.kind, payload: frame.payload.toString(), timestampUs: frame.timestampUs };
+}
+
+describe("createSampleFrameWriter", () => {
+
+  test("holds video chunks until the video clock is placed, then sends the clock frame and the held chunks in order on the document's clock, audio unshifted",
+    () => {
+
+      /* Video chunks are handed over before the clock is decided, the first carrying the track's description, and an audio chunk between them goes out at
+       * once. Placing the clock sends its frame first and then the held chunks in order, each and the description shifted by the offset onto the document's
+       * clock; a second placement is ignored, the next video chunk takes the first offset at once, and audio is never shifted.
+       */
+      const frames: SampleFrame[] = [];
+      const socket = { readyState: WebSocket.OPEN, send: (message: Uint8Array): void => { frames.push(readSampleFrame(Buffer.from(message))); } };
+      const writer = createSampleFrameWriter(socket as unknown as WebSocket);
+      const sent = (): ReturnType<typeof plainFrame>[] => frames.splice(0).map(plainFrame);
+
+      writer.sendVideo(chunkOf(1423152997900, "key", "k0"), { decoderConfig: { codec: "avc1.64002A", description: Buffer.from("avcC") } });
+      writer.sendAudio(chunkOf(1563000, "key", "a0"));
+      writer.sendVideo(chunkOf(1423153017900, "delta", "d1"));
+
+      assert.deepEqual(sent(), [{ durationUs: 20000, key: false, kind: SAMPLE_FRAME.kinds.audioSample, payload: "a0", timestampUs: 1563000 }],
+        "only the audio goes out while the clock is undecided");
+
+      writer.placeVideoClock({ latencyUs: 34000, method: "bridge", offsetUs: -1423151438400 });
+
+      assert.deepEqual(sent(), [
+
+        { durationUs: 0, key: false, kind: SAMPLE_FRAME.kinds.videoClockBridge, payload: "", timestampUs: 34000 },
+        { durationUs: 0, key: false, kind: SAMPLE_FRAME.kinds.videoDescription, payload: "avcC", timestampUs: 1559500 },
+        { durationUs: 20000, key: true, kind: SAMPLE_FRAME.kinds.videoSample, payload: "k0", timestampUs: 1559500 },
+        { durationUs: 20000, key: false, kind: SAMPLE_FRAME.kinds.videoSample, payload: "d1", timestampUs: 1579500 }
+      ], "the clock frame with the latency, then the held chunks in order on the document's clock, the description stamped the same");
+
+      writer.placeVideoClock({ latencyUs: 99000, method: "arrival", offsetUs: 0 });
+      writer.sendVideo(chunkOf(1423153037900, "delta", "d2"));
+      writer.sendAudio(chunkOf(1583000, "key", "a1"));
+
+      assert.deepEqual(sent(), [
+
+        { durationUs: 20000, key: false, kind: SAMPLE_FRAME.kinds.videoSample, payload: "d2", timestampUs: 1599500 },
+        { durationUs: 20000, key: false, kind: SAMPLE_FRAME.kinds.audioSample, payload: "a1", timestampUs: 1583000 }
+      ], "a second placement is ignored, the next video chunk goes out at once at the first offset, and the audio as stamped");
+    });
 });

@@ -18,6 +18,7 @@ import type { NativeProxy } from "../native/proxy.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
+import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { setGracefulShutdown } from "../browser/index.ts";
@@ -77,14 +78,14 @@ interface CaptureSessionParts {
 
 /* makeCaptureSession builds a real CaptureSession over synthetic capture handles so the lifecycle tests exercise the production teardown path: terminateStream
  * disposes the session, which destroys the capture stream and stops the segmenter in order. Omitted parts get inert defaults. The capture stream is an event
- * emitter carrying its destroy members, the encoder its capture resolved, and a recording completion and start skew that never settle, because the session
- * listens for the stream's error and reads the encoder, the completion and the skew.
+ * emitter carrying its destroy members, the encoder its capture resolved, and a recording completion, start skew and video clock that never settle, because the
+ * session listens for the stream's error and reads the encoder, the completion, the skew and the clock.
  */
 function makeCaptureSession(parts: CaptureSessionParts = {}): CaptureSession {
 
   const rawStream = parts.rawStream ?? { destroy: (): void => { /* inert default */ }, destroyed: false };
   const pending = { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.withResolvers<number>().promise,
-    stopped: Promise.withResolvers<undefined>().promise };
+    stopped: Promise.withResolvers<undefined>().promise, videoClock: Promise.withResolvers<VideoClock>().promise };
   const rawCaptureStream = Object.assign(new EventEmitter(), rawStream, pending) as unknown as CaptureStream;
   const session = createCaptureSession({ rawCaptureStream });
 

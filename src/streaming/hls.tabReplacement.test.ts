@@ -14,6 +14,7 @@
 import type { CreatePageWithCaptureOptions, CreatePageWithCaptureResult } from "./setup.ts";
 import type { FMP4SegmenterResult, SegmentHistory, SegmenterContinuity } from "./fmp4Segmenter.ts";
 import { LOG, registerAbortController, unregisterAbortController } from "../utils/index.ts";
+import type { ResolvedEncoder, VideoClock } from "../capture/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
@@ -22,7 +23,6 @@ import type { CaptureStream } from "../browser/index.ts";
 import { EventEmitter } from "node:events";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
-import type { ResolvedEncoder } from "../capture/index.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { TabReplacementDeps } from "./hls.ts";
 import assert from "node:assert/strict";
@@ -280,7 +280,8 @@ function makeLiveEstablishment(): LiveEstablishment {
     },
     encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
     startSkewMs: Promise.withResolvers<number>().promise,
-    stopped: stopped.promise
+    stopped: stopped.promise,
+    videoClock: Promise.withResolvers<VideoClock>().promise
   });
   Object.defineProperty(stream, "destroyed", { get: (): boolean => destroyed });
 

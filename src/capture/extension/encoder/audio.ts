@@ -105,8 +105,8 @@ export function expectedNextUs(timing: AudioBufferTiming): number {
  * Returns the gap between a buffer's capture timestamp and the one expected from its predecessor. A difference within half the buffer's own duration is no
  * gap, the tolerance that admits the platform's rounding of each timestamp and never a whole buffer lost or repeated. The expectation is taken afresh from every
  * real buffer, so a slow drift between the buffers' timestamps and their frame counts, under half a buffer at each step, would never read as a gap, and none is
- * looked for: the tab capture generates its audio and stamps each buffer from the one monotonic clock the video frames carry, so the frames a buffer holds and
- * the time its timestamp advances come from one source.
+ * looked for: the tab capture generates its audio and stamps each buffer from one clock, the document's own, the clock the video's timestamps are carried onto
+ * before they cross the socket, so the frames a buffer holds and the time its timestamp advances come from one source.
  * @param expectedUs - The timestamp expected from the predecessor, or null for a recording's first buffer, which has none.
  * @param timing - The buffer.
  * @returns The signed gap in microseconds, positive when the buffer's timestamp lies past the expectation, or 0 when no expectation stands or the difference lies
@@ -175,8 +175,8 @@ export interface StartAudioEncodingOptions {
   // Called with the encoder's or the track processor's failure.
   readonly onError: (error: unknown) => void;
 
-  // Called once, when the track processor delivers its first audio buffer.
-  readonly onFirstData: () => void;
+  // Called once, when the track processor delivers its first audio buffer, with that buffer's capture timestamp in microseconds on the document's clock.
+  readonly onFirstData: (timestampUs: number) => void;
 
   // The audio track.
   readonly track: MediaStreamTrack;
@@ -254,7 +254,7 @@ export function startAudioEncoding(options: StartAudioEncodingOptions): AudioEnc
     if(!seenFirstData) {
 
       seenFirstData = true;
-      onFirstData();
+      onFirstData(data.timestamp);
     }
 
     if(stopped || (encoder.state !== "configured")) {

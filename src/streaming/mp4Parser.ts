@@ -16,8 +16,8 @@ import type { Nullable } from "../types/index.ts";
  *
  * Container boxes like moof and traf contain child boxes in their payload. The iterateChildBoxes() function walks these children, and detectMoofKeyframe() uses it to
  * parse traf -> tfhd/trun structures for keyframe detection. This supports the fMP4 segmenter's ability to track keyframe frequency and verify that segments start with
- * sync samples. The offsetMoofTimestamps() function applies a constant per-track offset to Chrome's original timestamps, preserving Chrome's wall-clock-based
- * inter-track synchronization while bridging PTS discontinuities at tab replacement boundaries.
+ * sync samples. The offsetMoofTimestamps() function applies a constant per-track offset to the capture's original timestamps, preserving the capture's own
+ * inter-track alignment while bridging PTS discontinuities at tab replacement boundaries.
  */
 
 // Types.
@@ -675,25 +675,28 @@ export interface OffsetTrackResult {
   // Total duration of all samples in this track's trun(s), in timescale units. Used for EXTINF computation and "next expected" tracking.
   duration: bigint;
 
-  // Chrome's original baseMediaDecodeTime read from the tfdt before the offset was applied. Used by the caller for lazy offset initialization on the first moof per
-  // track, against the shared timeline position when the timescales are known, or as the fallback offset = initialTrackTimestamp - originalTfdt when they are not.
+  // The capture's original baseMediaDecodeTime read from the tfdt before the offset was applied. Used by the caller for lazy offset initialization on the first
+  // moof per track, against the shared timeline position when the timescales are known, the earliest of the tracks first seen together anchored there and every
+  // other kept at its distance from it, or as the fallback offset = initialTrackTimestamp - originalTfdt when they are not.
   originalTfdt: bigint;
 }
 
 /**
- * Applies a constant per-track offset to Chrome's original tfdt.baseMediaDecodeTime values. Reads Chrome's original tfdt, adds the per-track offset, and writes back.
- * During normal playback the offset is 0 (pure pass-through of Chrome's wall-clock-based timestamps). At tab replacement boundaries the offset bridges the PTS
- * discontinuity. The caller computes it once per track from the shared timeline position computeTimelinePosition derives, so the tracks share one reference, and
- * falls back to the per-track difference between the previous segmenter's "next expected" value and Chrome's new starting tfdt (offset = initialTrackTimestamp -
- * originalTfdt) when the timescales are unavailable.
+ * Applies a constant per-track offset to the capture's original tfdt.baseMediaDecodeTime values. Reads the capture's original tfdt, adds the per-track offset, and
+ * writes back. During normal playback the offset is 0 (pure pass-through of the capture's timestamps). At tab replacement boundaries the offset bridges the PTS
+ * discontinuity. The caller computes it once per track from the shared timeline position computeTimelinePosition derives, the earliest track anchored at that
+ * position and every other kept at its distance from it, so the tracks share one reference without losing their alignment, and falls back to the per-track
+ * difference between the previous segmenter's "next expected" value and the capture's new starting tfdt (offset = initialTrackTimestamp - originalTfdt) when the
+ * timescales are unavailable.
  *
- * This approach preserves Chrome's inter-track synchronization. Chrome uses wall-clock-based timestamps that keep audio and video aligned regardless of frame drops.
+ * This approach preserves the capture's inter-track alignment. The capture's timestamps keep audio and video aligned regardless of frame drops, and a constant
+ * offset per track carries that alignment through unchanged.
  *
  * The rewrite is done in-place on the moof buffer. This is safe because the buffer is an owned copy created by the MP4 box parser (Buffer.from() in
  * createMP4BoxParser).
  *
  * @param moofData - The complete moof box buffer including its 8-byte header. Modified in place.
- * @param trackOffsets - Map from track_ID to the constant offset (in timescale units) to add to Chrome's original tfdt. Entries may be absent for tracks whose
+ * @param trackOffsets - Map from track_ID to the constant offset (in timescale units) to add to the capture's original tfdt. Entries may be absent for tracks whose
  * offsets have not been initialized yet - the caller initializes them lazily from the returned originalTfdt values.
  * @returns Map from track_ID to { originalTfdt, duration }. The caller uses originalTfdt for lazy offset initialization and duration for EXTINF and "next expected"
  * tracking. Each entry corresponds to a traf box whose tfhd was successfully parsed; a traf with a malformed or missing tfhd produces no entry.
@@ -726,7 +729,7 @@ export function offsetMoofTimestamps(moofData: Buffer, trackOffsets: Map<number,
         tfhdInfo = parseTfhd(childData, childOffset, childSize);
       } else if(childType === "tfdt") {
 
-        // Read Chrome's original baseMediaDecodeTime, then write the offset version back. The tfhd must precede tfdt per the ISO 14496-12 box ordering, so
+        // Read the capture's original baseMediaDecodeTime, then write the offset version back. The tfhd must precede tfdt per the ISO 14496-12 box ordering, so
         // tfhdInfo is available here.
         if(!tfhdInfo) {
 
@@ -959,8 +962,9 @@ export interface TimelinePositionOptions {
 
 /**
  * Converts per-track decode-time counters into one position on the timeline the tracks share, in seconds: each counter over its track's timescale, averaged
- * across the tracks that carry both. A continuing segmenter derives every track's offset from this one position, so the tracks share a reference rather than
- * freezing the jitter between them, and the resume line reports the same position from the counters a previous session persisted.
+ * across the tracks that carry both. A continuing segmenter anchors the earliest of its capture's tracks at this one position and keeps every other at its
+ * distance from it, so the tracks share a reference rather than freezing the drift between the counters, and the resume line reports the same position from the
+ * counters a previous session persisted.
  * @param options - The tracks' timescales and counters.
  * @returns The position in seconds, or null when no track carries both a counter and a positive timescale.
  */

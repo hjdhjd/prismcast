@@ -4,24 +4,29 @@
  *
  * This extension's recording sequence derives from puppeteer-stream by Samuel Scheit, used under the MIT license.
  *
- * The document is the extension's one long-lived context. It reads its host's address from its own URL, opens the control connection and says hello with the
- * launch's token, and then records whichever tabs the worker relays starts for. A recording's parts start and end together: the tab's media stream, the socket
- * its sample frames travel on, and the two WebCodecs encoders between them. The start's order is what lets a refused start leave nothing behind - the capture
- * comes first, the socket opens only once there is something to send on it, and the encoders start only once the socket is open. The start resolves only once
- * both encoder configurations passed isConfigSupported, both encoders are configured and the first video key chunk has been sent, so a resolved start has proved
- * the encoding rather than its acceptance, and a recording that ends or fails before then rejects the start rather than leaving it waiting. The ending runs the
- * same way whatever ends the recording - the host's stop, the tab closing under the capture, the host closing the socket, or an encoder failing: the track
- * processors stop and both encoders close, every track stops, and the socket closes behind the last frame the encoders output, which is the host's signal that
- * the recording is complete. The encoders close without a flush, so a frame still inside one at the end is dropped. A resolved start answers the step of the
- * video encoder's ladder the platform accepted, which the start's reply carries to the host as the capture's resolved encoder.
+ * The document is the extension's one long-lived context, living as long as the browser, which is why each recording pairs the document's wall and monotonic
+ * clocks afresh at its start rather than reading the document's creation-time origin, whose relation to the wall clock drifts over the browser's life. It reads
+ * its host's address from its own URL, opens the control connection and says hello with the launch's token, and then records whichever tabs the worker relays
+ * starts for. A recording's parts start and end together: the tab's media stream, the socket its sample frames travel on, and the two WebCodecs encoders
+ * between them. The start's order is what lets a refused start leave nothing behind - the capture comes first, the socket opens only once there is something to
+ * send on it, and the encoders start only once the socket is open. The start resolves only once both encoder configurations passed isConfigSupported, both
+ * encoders are configured and the first video key chunk has been handed to the frame writer, which sends it once the recording's video clock is decided, so a
+ * resolved start has proved the encoder produces rather than merely accepted its configuration, and a recording that ends or fails before then rejects the
+ * start rather than leaving it waiting. The ending runs the same way whatever ends the recording - the host's stop, the tab closing under the capture, the host
+ * closing the socket, or an encoder failing: the track processors stop and both encoders close, every track stops, and the socket closes behind the last frame
+ * the writer sent, which is the host's signal that the recording is complete. The encoders close without a flush, so a frame still inside one at the end is
+ * dropped, and so is any video chunk the writer still holds for a clock never decided. A resolved start answers the step of the video encoder's ladder the
+ * platform accepted, which the start's reply carries to the host as the capture's resolved encoder.
  */
 import { AUDIO_CODEC, isAudioEncodingSupported, startAudioEncoding } from "./encoder/audio.ts";
 import type { CaptureHost, DocumentReply, DocumentRequest, HardwareSupport, HardwareSupportQuery, Hello, RecordingSettings, StartReply,
   SupportReply } from "../protocol.ts";
+import type { ClockPair, FirstMedia } from "./clock.ts";
 import type { EncoderStep, ResolvedVideoEncoderConfig, VideoEncoding } from "./encoder/video.ts";
 import { isVideoCaptureSupported, resolveVideoEncoderConfig, startVideoEncoding } from "./encoder/video.ts";
 import type { AudioEncoding } from "./encoder/audio.ts";
 import { createSampleFrameWriter } from "./encoder/frames.ts";
+import { decideVideoClock } from "./clock.ts";
 
 // The loopback address the host's server binds, held to the protocol's literal.
 const CAPTURE_HOST: CaptureHost = "127.0.0.1";
@@ -136,7 +141,8 @@ async function resolveEncoderConfig(settings: RecordingSettings): Promise<Resolv
 }
 
 /**
- * Starts one recording: the tab's stream, then its socket, then the encoders between them, resolving once the first video key chunk has been sent.
+ * Starts one recording: the tab's stream, then its socket, then the encoders between them, resolving once the first video key chunk has been handed to the frame
+ * writer.
  * @param settings - The recording's settings.
  * @param streamId - The stream id the worker obtained for the recording's tab.
  * @returns The step of the video encoder's ladder the platform accepted, the one the encoder was configured at.
@@ -145,6 +151,11 @@ async function resolveEncoderConfig(settings: RecordingSettings): Promise<Resolv
  */
 async function start(settings: RecordingSettings, streamId: string): Promise<EncoderStep> {
 
+  /* The document's own clocks, read back to back the moment the settings arrive: the pairing the host's clock reading is mapped through to place the video's
+   * timestamps on this document's clock. The wall read is the one the extension makes, and it is the clock bridge's mechanism rather than a time read the host's
+   * Clock port could serve, because the document's monotonic clock is what the mapping lands on and only a pairing taken here relates it to the wall clock.
+   */
+  const pair: ClockPair = { monotonicMs: performance.now(), wallMs: Date.now() };
   const source = { chromeMediaSource: "tab", chromeMediaSourceId: streamId };
   const audio: TabTrackConstraints = { mandatory: source };
   const video: TabTrackConstraints = { mandatory: { ...source, ...settings.videoConstraints.mandatory } };
@@ -171,8 +182,9 @@ async function start(settings: RecordingSettings, streamId: string): Promise<Enc
   let videoEncoding: VideoEncoding | null = null;
 
   /* The one ending. A start still waiting is rejected first - a no-op once it resolved - so a recording that ends before its first keyframe never leaves the
-   * host's start waiting on it. Every frame is sent synchronously as its encoder outputs it, so the socket's close is queued behind the last frame the encoders
-   * output, and a frame still inside an encoder at the end is dropped because the encoders close without a flush.
+   * host's start waiting on it. Every frame the writer sends goes out synchronously, as its encoder outputs it or as the video clock's placement releases it, so
+   * the socket's close is queued behind the last frame sent. A frame still inside an encoder at the end is dropped because the encoders close without a flush,
+   * and a video chunk the writer still holds for an undecided clock is dropped unsent.
    */
   const end = (): void => {
 
@@ -228,7 +240,9 @@ async function start(settings: RecordingSettings, streamId: string): Promise<Enc
   }
 
   const writer = createSampleFrameWriter(socket);
-  const firstArrivals: { audio: number | null; video: number | null } = { audio: null, video: null };
+  const first: { audio: FirstMedia | null; video: FirstMedia | null } = { audio: null, video: null };
+
+  let videoClockPlaced = false;
 
   // An encoder's failure, or its track processor's: before the start resolved it rejects the start with the failure's own text, and either way it ends the
   // recording, so a failure mid-recording reaches the host exactly as a closed tab does, through the socket's close.
@@ -238,20 +252,37 @@ async function start(settings: RecordingSettings, streamId: string): Promise<Enc
     end();
   };
 
-  // The startup skew, measured on this document's clock as each track processor delivers its first media, sent once both are in.
-  const arrive = (track: "audio" | "video"): void => {
+  /* Each track's first media, its arrival measured on this document's clock as the track processor delivers it. The startup skew is sent once both are in, and
+   * the recording's video clock is decided as soon as what has arrived allows and placed once: at the first video frame when the host's clock reading is
+   * believed, before any video chunk exists, and otherwise once the audio's first buffer is in too.
+   */
+  const arrive = (track: "audio" | "video", timestampUs: number): void => {
 
-    firstArrivals[track] = performance.now();
+    first[track] = { arrivalMs: performance.now(), timestampUs };
 
-    if((firstArrivals.audio !== null) && (firstArrivals.video !== null)) {
+    if((first.audio !== null) && (first.video !== null)) {
 
-      writer.sendStartSkew(firstArrivals.audio, firstArrivals.video);
+      writer.sendStartSkew(first.audio.arrivalMs, first.video.arrivalMs);
+    }
+
+    if(videoClockPlaced) {
+
+      return;
+    }
+
+    const decision = decideVideoClock({ audio: first.audio, pair, reading: settings.hostClock, video: first.video });
+
+    if(decision) {
+
+      videoClockPlaced = true;
+      writer.placeVideoClock(decision);
     }
   };
 
   videoEncoding = startVideoEncoding({ config: resolved.config, keyFrameIntervalUs: settings.keyFrameIntervalUs, onError: fail,
-    onFirstFrame: () => { arrive("video"); }, shedBoundFrames: settings.shedBoundFrames, track: videoTrack, writer });
-  audioEncoding = startAudioEncoding({ bitrate: settings.audioBitsPerSecond, onError: fail, onFirstData: () => { arrive("audio"); }, track: audioTrack, writer });
+    onFirstFrame: (timestampUs: number) => { arrive("video", timestampUs); }, shedBoundFrames: settings.shedBoundFrames, track: videoTrack, writer });
+  audioEncoding = startAudioEncoding({ bitrate: settings.audioBitsPerSecond, onError: fail, onFirstData: (timestampUs: number) => { arrive("audio", timestampUs); },
+    track: audioTrack, writer });
 
   void videoEncoding.firstKey.then(() => { started.resolve(resolved.step); });
 

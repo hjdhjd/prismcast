@@ -3,13 +3,15 @@
  * muxer.test.ts: Unit tests for the capture muxer: a recording's sample frames in, the fragmented MP4 the segmenter reads out. The rows feed synthetic frames
  * and read the output with the suites' own box walker, asserting the consumer's contract - the init once and ahead of every fragment, every box at its exact
  * size, each moof followed by its own mdat and opening on a video sync sample with both trafs, each traf's tfhd, version 1 tfdt and trun in that order, decode
- * times monotonic from zero on both tracks, every duration in the trun and each time rounded to the nearest unit, and the init's bitrate and surface fields -
- * and each streaming choice the muxer makes: the emit trigger waiting for the audio past the closing key, the stall bound and the carried audio sample, the
- * empty audio traf, the video rebased to its first key, nothing ahead of the init, the end's flush, the start skew, the audio gap's event, the video gap's
- * event, the repeated sample's drop and its event, and the refusals.
+ * times monotonic on each track from the shared origin, every duration in the trun and each time rounded to the nearest unit, and the init's bitrate and
+ * surface fields - and each streaming choice the muxer makes: the emit trigger waiting for the audio past the closing key, the stall bound and the carried
+ * audio sample, the empty audio traf, both tracks written from the first video key with nothing captured ahead of it, nothing ahead of the init, the end's
+ * flush, the start skew, the video clock, the audio gap's event, the video gap's event, the repeated sample's drop and its event, and the refusals.
  *
- * Every frame's time but the rounding row's is chosen so its conversion is exact: video every 20 ms is 1800 units of the 90 kHz video timescale, and audio
- * every 20 ms is 960 units of the 48 kHz audio timescale. The two tracks open at unrelated non-zero timestamps, as the encoders' two clocks do.
+ * Every frame's time but the rounding row's is chosen so its conversion is exact: video every 20 ms is 1800 units of the 90 kHz video timescale, audio every
+ * 20 ms is 960 units of the 48 kHz audio timescale, and the 13 ms distance between the tracks is 624 audio units. The tracks' timestamps are on the
+ * recording's one clock, as the offscreen document sends them: the video's first key sits at FIRST_KEY_US, and the audio's first sample at the key for every
+ * row that does not read the distance between the tracks and AUDIO_DISTANCE_US after it for the rows that do.
  */
 import { AUDIO_DESCRIPTION, FRAME_KIND, VIDEO_DESCRIPTION, audioFrame, boxAt, childBox, descriptionFrames, makeSampleFrame, readTraf, videoFrame,
   walkBoxes } from "./mux.helpers.ts";
@@ -20,9 +22,10 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 
-// The two tracks' first timestamps, on the capture clock for video and a stream-relative clock for audio.
-const VIDEO_ORIGIN_US = 1231632000000;
-const AUDIO_ORIGIN_US = 7000000;
+// The video's first key on the recording's one clock, the origin every track is written from, and the distance after it the audio opens at in the rows that
+// read the distance between the tracks.
+const FIRST_KEY_US = 4531000;
+const AUDIO_DISTANCE_US = 13000;
 
 // The spacing of every synthetic frame, and its conversions to each timescale.
 const STEP_US = 20000;
@@ -114,24 +117,25 @@ function createDriver(codec = "avc1.64002A"): Driver {
 }
 
 /**
- * Builds the frames of a recording: the two descriptions, then a video frame and an audio frame every step, rebased time from zero up to but not including the
+ * Builds the frames of a recording: the two descriptions, then a video frame and an audio frame every step, time from the first key up to but not including the
  * end, video keys every second.
  * @param options - The recording's span and its tracks' spans.
- * @param options.audioUntilUs - The rebased time the audio stops at. Defaults to the end.
- * @param options.endUs - The rebased time the recording runs to.
+ * @param options.audioDistanceUs - How far after the first key the audio opens. Defaults to 0, the audio's first sample at the key.
+ * @param options.audioUntilUs - The time past the first key the audio stops at. Defaults to the end.
+ * @param options.endUs - The time past the first key the recording runs to.
  * @returns The frames, in send order.
  */
-function recording(options: { audioUntilUs?: number; endUs: number }): Buffer[] {
+function recording({ audioDistanceUs = 0, audioUntilUs, endUs }: { audioDistanceUs?: number; audioUntilUs?: number; endUs: number }): Buffer[] {
 
   const frames = descriptionFrames();
 
-  for(let at = 0; at < options.endUs; at += STEP_US) {
+  for(let at = 0; at < endUs; at += STEP_US) {
 
-    frames.push(videoFrame(VIDEO_ORIGIN_US + at, (at % SECOND_US) === 0, STEP_US));
+    frames.push(videoFrame(FIRST_KEY_US + at, (at % SECOND_US) === 0, STEP_US));
 
-    if(at < (options.audioUntilUs ?? options.endUs)) {
+    if(at < (audioUntilUs ?? endUs)) {
 
-      frames.push(audioFrame(AUDIO_ORIGIN_US + at, STEP_US));
+      frames.push(audioFrame(FIRST_KEY_US + audioDistanceUs + at, STEP_US));
     }
   }
 
@@ -249,20 +253,22 @@ describe("createSampleMuxer - the consumer's contract", () => {
       }
     });
 
-  test("writes decode times monotonic from zero on both tracks whose first samples sit at unrelated non-zero timestamps, each the last plus its durations",
+  test("writes the video's decode times from zero and the audio's from its distance after the first key, each monotonic and the last plus its durations",
     async () => {
 
+      // The audio opens 13 ms after the first key on the recording's one clock, so its first decode time is that distance, 624 units of 48000.
       const driver = createDriver();
 
-      await driver.write(...recording({ endUs: 3 * SECOND_US }));
+      await driver.write(...recording({ audioDistanceUs: AUDIO_DISTANCE_US, endUs: 3 * SECOND_US }));
       await driver.end();
 
       const fragments = fragmentsOf(driver.output());
       const [first] = fragments;
 
+      assert.deepEqual(driver.errors, [], "the recording muxes without a refusal");
       assert.ok(first);
-      assert.equal(first.video.baseTime, 0n, "the video track opens at zero");
-      assert.equal(first.audio.baseTime, 0n, "and so does the audio track");
+      assert.equal(first.video.baseTime, 0n, "the video track opens at zero on the first key");
+      assert.equal(first.audio.baseTime, 624n, "and the audio track at its 13 ms distance from the key");
 
       for(const [ index, fragment ] of fragments.entries()) {
 
@@ -277,7 +283,7 @@ describe("createSampleMuxer - the consumer's contract", () => {
       }
 
       assert.deepEqual(fragments.map((fragment) => fragment.video.baseTime), [ 0n, 90000n, 180000n ], "a second of video is 90000 units");
-      assert.deepEqual(fragments.map((fragment) => fragment.audio.baseTime), [ 0n, 48000n, 96000n ], "a second of audio is 48000 units");
+      assert.deepEqual(fragments.map((fragment) => fragment.audio.baseTime), [ 624n, 48624n, 96624n ], "a second of audio is 48000 units, past the distance");
       assert.ok(fragments.every((fragment) => fragment.video.samples.every((sample) => sample.duration === VIDEO_STEP_TICKS)),
         "every video duration is the gap to its successor");
       assert.ok(fragments.every((fragment) => fragment.audio.samples.every((sample) => sample.duration === AUDIO_STEP_TICKS)),
@@ -294,9 +300,9 @@ describe("createSampleMuxer - the consumer's contract", () => {
       const videoFrameUs = 33333;
       const audioFrameUs = 21333;
       const driver = createDriver();
-      const timed = [ ...Array.from({ length: 7 }, (_, index) => ({ at: index * videoFrameUs, frame: videoFrame(VIDEO_ORIGIN_US + (index * videoFrameUs),
+      const timed = [ ...Array.from({ length: 7 }, (_, index) => ({ at: index * videoFrameUs, frame: videoFrame(FIRST_KEY_US + (index * videoFrameUs),
         (index % 3) === 0, videoFrameUs) })), ...Array.from({ length: 11 }, (_, index) => ({ at: index * audioFrameUs,
-        frame: audioFrame(AUDIO_ORIGIN_US + (index * audioFrameUs), audioFrameUs) })) ].sort((left, right) => left.at - right.at);
+        frame: audioFrame(FIRST_KEY_US + (index * audioFrameUs), audioFrameUs) })) ].sort((left, right) => left.at - right.at);
 
       await driver.write(...descriptionFrames(), ...timed.map((entry) => entry.frame));
       await driver.end();
@@ -312,23 +318,52 @@ describe("createSampleMuxer - the consumer's contract", () => {
         [ 1024, 1024, 1024, 1024, 1024 ], [1024] ], "every audio duration is the gap between rounded starts, and the last its frame's duration rounded");
     });
 
-  test("rebases the video track to its first key sample and writes no video sample before it", async () => {
+  test("writes every track from the first video key, the audio opening at its distance from it and nothing captured ahead of it written on any track",
+    async () => {
 
+      /* Video deltas and audio samples are captured ahead of the first key, and the audio after them opens 13 ms past it. The key is the video track's
+       * zero and the audio opens at its distance, 624 units of 48000, while neither track's samples ahead of the key reach a traf or the mdat.
+       */
+      const keyUs = FIRST_KEY_US + (2 * STEP_US);
+      const driver = createDriver();
+
+      await driver.write(...descriptionFrames(), videoFrame(FIRST_KEY_US), audioFrame(FIRST_KEY_US, STEP_US), videoFrame(FIRST_KEY_US + STEP_US),
+        audioFrame(FIRST_KEY_US + STEP_US, STEP_US), videoFrame(keyUs, true, STEP_US), audioFrame(keyUs + AUDIO_DISTANCE_US, STEP_US),
+        videoFrame(keyUs + STEP_US, false, STEP_US), audioFrame(keyUs + AUDIO_DISTANCE_US + STEP_US, STEP_US));
+      await driver.end();
+
+      const [fragment] = fragmentsOf(driver.output());
+
+      assert.deepEqual(driver.errors, [], "the recording muxes without a refusal");
+      assert.ok(fragment);
+      assert.equal(fragment.video.baseTime, 0n, "the first key sample is the video track's zero");
+      assert.equal(fragment.video.samples.length, 2, "the delta samples ahead of it are not written");
+      assert.equal(fragment.video.samples[0]?.flags, KEY_FLAGS, "the fragment opens on the key sample");
+      assert.equal(fragment.mdat.body.subarray(0, String(keyUs).length + 1).toString(), "v" + String(keyUs), "the mdat's payload opens on the key sample's bytes");
+      assert.equal(fragment.audio.baseTime, 624n, "the audio track opens at its 13 ms distance from the key");
+      assert.equal(fragment.audio.samples.length, 2, "with the samples captured after the key alone");
+      assert.ok([ FIRST_KEY_US, FIRST_KEY_US + STEP_US ].every((atUs) => !fragment.mdat.body.includes("a" + String(atUs))),
+        "and neither audio sample captured ahead of the key in the mdat");
+    });
+
+  test("writes an audio sample at the first key's own timestamp at the audio track's zero", async () => {
+
+    // The sample at the key is the first one captured at or after the origin, so it is written and opens the audio track at zero, while the one ahead of it is
+    // not.
     const driver = createDriver();
 
-    await driver.write(...descriptionFrames(), videoFrame(VIDEO_ORIGIN_US), videoFrame(VIDEO_ORIGIN_US + STEP_US), audioFrame(AUDIO_ORIGIN_US, STEP_US),
-      videoFrame(VIDEO_ORIGIN_US + (2 * STEP_US), true, STEP_US), audioFrame(AUDIO_ORIGIN_US + STEP_US, STEP_US),
-      videoFrame(VIDEO_ORIGIN_US + (3 * STEP_US), false, STEP_US));
+    await driver.write(...descriptionFrames(), audioFrame(FIRST_KEY_US - STEP_US, STEP_US), audioFrame(FIRST_KEY_US, STEP_US), videoFrame(FIRST_KEY_US, true,
+      STEP_US), audioFrame(FIRST_KEY_US + STEP_US, STEP_US), videoFrame(FIRST_KEY_US + STEP_US, false, STEP_US));
     await driver.end();
 
     const [fragment] = fragmentsOf(driver.output());
 
+    assert.deepEqual(driver.errors, [], "the recording muxes without a refusal");
     assert.ok(fragment);
-    assert.equal(fragment.video.baseTime, 0n, "the first key sample is the video track's zero");
-    assert.equal(fragment.video.samples.length, 2, "the two delta samples ahead of it are not written");
-    assert.equal(fragment.video.samples[0]?.flags, KEY_FLAGS, "the fragment opens on the key sample");
-    assert.equal(fragment.mdat.body.subarray(0, String(VIDEO_ORIGIN_US + (2 * STEP_US)).length + 1).toString(), "v" + String(VIDEO_ORIGIN_US + (2 * STEP_US)),
-      "the mdat's payload opens on the key sample's bytes");
+    assert.equal(fragment.audio.baseTime, 0n, "the audio track opens at zero on the sample at the key");
+    assert.equal(fragment.audio.samples.length, 2, "with it and the sample after it");
+    assert.ok(fragment.mdat.body.includes("a" + String(FIRST_KEY_US)), "the sample at the key is in the mdat");
+    assert.equal(fragment.mdat.body.includes("a" + String(FIRST_KEY_US - STEP_US)), false, "and the sample ahead of it is not");
   });
 });
 
@@ -461,15 +496,15 @@ describe("createSampleMuxer - the emit trigger", () => {
     const driver = createDriver();
 
     await driver.write(...recording({ audioUntilUs: SECOND_US - STEP_US, endUs: SECOND_US }));
-    await driver.write(videoFrame(VIDEO_ORIGIN_US + SECOND_US, true, STEP_US));
+    await driver.write(videoFrame(FIRST_KEY_US + SECOND_US, true, STEP_US));
 
     assert.equal(fragmentsOf(driver.output()).length, 0, "the closing key alone does not emit the fragment");
 
-    await driver.write(audioFrame(AUDIO_ORIGIN_US + SECOND_US - STEP_US, STEP_US));
+    await driver.write(audioFrame(FIRST_KEY_US + SECOND_US - STEP_US, STEP_US));
 
     assert.equal(fragmentsOf(driver.output()).length, 0, "nor does an audio sample still inside the span");
 
-    await driver.write(audioFrame(AUDIO_ORIGIN_US + SECOND_US, STEP_US));
+    await driver.write(audioFrame(FIRST_KEY_US + SECOND_US, STEP_US));
 
     const [fragment] = fragmentsOf(driver.output());
 
@@ -487,7 +522,7 @@ describe("createSampleMuxer - the emit trigger", () => {
 
       assert.equal(fragmentsOf(driver.output()).length, 0, "the first fragment waits while the audio may still catch up");
 
-      await driver.write(videoFrame(VIDEO_ORIGIN_US + (2 * SECOND_US), true, STEP_US));
+      await driver.write(videoFrame(FIRST_KEY_US + (2 * SECOND_US), true, STEP_US));
 
       const [stalled] = fragmentsOf(driver.output());
 
@@ -496,7 +531,7 @@ describe("createSampleMuxer - the emit trigger", () => {
       assert.ok(stalled.audio.samples.every((sample) => sample.duration === AUDIO_STEP_TICKS), "every written duration is a gap");
 
       // The audio resumes inside the second fragment's span and reaches its closing key.
-      await driver.write(...Array.from({ length: 26 }, (_, step) => audioFrame(AUDIO_ORIGIN_US + ((3 * SECOND_US) / 2) + (step * STEP_US), STEP_US)));
+      await driver.write(...Array.from({ length: 26 }, (_, step) => audioFrame(FIRST_KEY_US + ((3 * SECOND_US) / 2) + (step * STEP_US), STEP_US)));
 
       const second = fragmentsOf(driver.output())[1];
 
@@ -513,7 +548,7 @@ describe("createSampleMuxer - the emit trigger", () => {
     const driver = createDriver();
 
     await driver.write(makeSampleFrame({ kind: FRAME_KIND.videoDescription, payload: VIDEO_DESCRIPTION }),
-      ...[ 0, 1, 2 ].map((second) => videoFrame(VIDEO_ORIGIN_US + (second * SECOND_US), true, STEP_US)));
+      ...[ 0, 1, 2 ].map((second) => videoFrame(FIRST_KEY_US + (second * SECOND_US), true, STEP_US)));
 
     assert.equal(driver.output().length, 0, "nothing is pushed while the init waits on the audio description");
 
@@ -528,7 +563,7 @@ describe("createSampleMuxer - the emit trigger", () => {
 
     const driver = createDriver();
 
-    await driver.write(...recording({ audioUntilUs: SECOND_US / 2, endUs: 3 * SECOND_US }), videoFrame(VIDEO_ORIGIN_US + (3 * SECOND_US), true, STEP_US));
+    await driver.write(...recording({ audioUntilUs: SECOND_US / 2, endUs: 3 * SECOND_US }), videoFrame(FIRST_KEY_US + (3 * SECOND_US), true, STEP_US));
     await driver.end();
 
     // The audio stops after its 480 ms sample. The first fragment emits at the second key with all of it but that last sample, the second at the third key
@@ -552,8 +587,8 @@ describe("createSampleMuxer - the emit trigger", () => {
 
       const driver = createDriver();
 
-      await driver.write(...descriptionFrames(), videoFrame(VIDEO_ORIGIN_US, true, STEP_US), audioFrame(AUDIO_ORIGIN_US, STEP_US),
-        videoFrame(VIDEO_ORIGIN_US + STEP_US, false, 30000), audioFrame(AUDIO_ORIGIN_US + STEP_US, 0));
+      await driver.write(...descriptionFrames(), videoFrame(FIRST_KEY_US, true, STEP_US), audioFrame(FIRST_KEY_US, STEP_US),
+        videoFrame(FIRST_KEY_US + STEP_US, false, 30000), audioFrame(FIRST_KEY_US + STEP_US, 0));
       await driver.end();
 
       const [fragment] = fragmentsOf(driver.output());
@@ -574,6 +609,30 @@ describe("createSampleMuxer - the start skew", () => {
     await driver.write(makeSampleFrame({ kind: FRAME_KIND.startSkew, timestampUs: -12500 }));
 
     assert.equal(await driver.muxer.startSkewMs, -12.5, "the skew is the frame's, in milliseconds");
+  });
+});
+
+describe("createSampleMuxer - the video clock", () => {
+
+  test("settles videoClock with the bridge method and the frame's microseconds in milliseconds on a videoClockBridge frame, pushing nothing", async () => {
+
+    const driver = createDriver();
+
+    await driver.write(makeSampleFrame({ kind: FRAME_KIND.videoClockBridge, timestampUs: 34000 }));
+
+    assert.deepEqual(await driver.muxer.videoClock, { latencyMs: 34, method: "bridge" }, "the method the kind names and the latency in milliseconds");
+    assert.equal(driver.output().length, 0, "nothing pushed to the readable side");
+    assert.deepEqual(driver.errors, [], "and no refusal");
+  });
+
+  test("settles videoClock with the arrival method and the frame's signed microseconds in milliseconds on a videoClockArrival frame", async () => {
+
+    // The latency that ruled the host's reading out can sit below the window or above it, so the frame's timestamp is read signed.
+    const driver = createDriver();
+
+    await driver.write(makeSampleFrame({ kind: FRAME_KIND.videoClockArrival, timestampUs: -2500000 }));
+
+    assert.deepEqual(await driver.muxer.videoClock, { latencyMs: -2500, method: "arrival" }, "the method the kind names and the signed latency in milliseconds");
   });
 });
 
@@ -647,14 +706,14 @@ describe("createSampleMuxer - a repeated sample", () => {
 
   test("drops a video sample repeating its predecessor's timestamp and keeps the first, with one SAMPLE_REPEAT_EVENT and no refusal", async () => {
 
-    // A key and then a delta at the key's own timestamp, whose payloads each name it, so the repeat sits at the video track's origin and copies the key's bytes.
+    // A key and then a delta at the key's own timestamp, whose payloads each name it, so the repeat sits at the recording's origin and copies the key's bytes.
     const driver = createDriver();
     const repeats = repeatsOf(driver);
     let ended = false;
 
     driver.muxer.on("end", () => { ended = true; });
 
-    await driver.write(...descriptionFrames(), videoFrame(VIDEO_ORIGIN_US, true), videoFrame(VIDEO_ORIGIN_US));
+    await driver.write(...descriptionFrames(), videoFrame(FIRST_KEY_US, true), videoFrame(FIRST_KEY_US));
     await driver.end();
 
     const fragments = fragmentsOf(driver.output());
@@ -663,7 +722,7 @@ describe("createSampleMuxer - a repeated sample", () => {
     assert.equal(ended, true, "and the recording runs to its own end");
     assert.equal(fragments.length, 1, "which emits the one open fragment");
     assert.deepEqual(fragments[0]?.video.samples.map((sample) => sample.flags), [KEY_FLAGS], "carrying one video sample, the first, a key");
-    assert.deepEqual(repeats, [{ bytes: "copy", timestampUs: VIDEO_ORIGIN_US, track: "video" }], "one event, naming the track, the repeated timestamp and the copy");
+    assert.deepEqual(repeats, [{ bytes: "copy", timestampUs: FIRST_KEY_US, track: "video" }], "one event, naming the track, the repeated timestamp and the copy");
   });
 
   test("drops an audio sample repeating its predecessor's timestamp and keeps the first, with one SAMPLE_REPEAT_EVENT and no refusal", async () => {
@@ -672,9 +731,9 @@ describe("createSampleMuxer - a repeated sample", () => {
     const driver = createDriver();
     const repeats = repeatsOf(driver);
 
-    await driver.write(...descriptionFrames(), videoFrame(VIDEO_ORIGIN_US, true, STEP_US), audioFrame(AUDIO_ORIGIN_US, STEP_US),
-      makeSampleFrame({ durationUs: STEP_US, kind: FRAME_KIND.audioSample, payload: Buffer.from("repeat"), timestampUs: AUDIO_ORIGIN_US }),
-      audioFrame(AUDIO_ORIGIN_US + STEP_US, STEP_US));
+    await driver.write(...descriptionFrames(), videoFrame(FIRST_KEY_US, true, STEP_US), audioFrame(FIRST_KEY_US, STEP_US),
+      makeSampleFrame({ durationUs: STEP_US, kind: FRAME_KIND.audioSample, payload: Buffer.from("repeat"), timestampUs: FIRST_KEY_US }),
+      audioFrame(FIRST_KEY_US + STEP_US, STEP_US));
     await driver.end();
 
     const [fragment] = fragmentsOf(driver.output());
@@ -684,8 +743,8 @@ describe("createSampleMuxer - a repeated sample", () => {
     assert.deepEqual(fragment.audio.samples.map((sample) => sample.duration), [ AUDIO_STEP_TICKS, AUDIO_STEP_TICKS ],
       "the repeat takes no entry in the trun, and its predecessor's duration is the gap to the next advancing start");
     assert.equal(fragment.mdat.body.includes("repeat"), false, "the repeat's bytes are not written");
-    assert.ok(fragment.mdat.body.includes("a" + String(AUDIO_ORIGIN_US)), "and its predecessor's are");
-    assert.deepEqual(repeats, [{ bytes: "encode", timestampUs: AUDIO_ORIGIN_US, track: "audio" }],
+    assert.ok(fragment.mdat.body.includes("a" + String(FIRST_KEY_US)), "and its predecessor's are");
+    assert.deepEqual(repeats, [{ bytes: "encode", timestampUs: FIRST_KEY_US, track: "audio" }],
       "one event, naming the track, the repeated timestamp and the second encode");
   });
 
@@ -695,13 +754,13 @@ describe("createSampleMuxer - a repeated sample", () => {
     const driver = createDriver();
     const repeats = repeatsOf(driver);
 
-    await driver.write(...descriptionFrames(), videoFrame(VIDEO_ORIGIN_US, true, STEP_US), audioFrame(AUDIO_ORIGIN_US, STEP_US),
-      videoFrame(VIDEO_ORIGIN_US + STEP_US, false, STEP_US), audioFrame(AUDIO_ORIGIN_US + STEP_US, STEP_US), videoFrame(VIDEO_ORIGIN_US + STEP_US, true, STEP_US),
-      audioFrame(AUDIO_ORIGIN_US + (2 * STEP_US), STEP_US), audioFrame(AUDIO_ORIGIN_US + (3 * STEP_US), STEP_US));
+    await driver.write(...descriptionFrames(), videoFrame(FIRST_KEY_US, true, STEP_US), audioFrame(FIRST_KEY_US, STEP_US),
+      videoFrame(FIRST_KEY_US + STEP_US, false, STEP_US), audioFrame(FIRST_KEY_US + STEP_US, STEP_US), videoFrame(FIRST_KEY_US + STEP_US, true, STEP_US),
+      audioFrame(FIRST_KEY_US + (2 * STEP_US), STEP_US), audioFrame(FIRST_KEY_US + (3 * STEP_US), STEP_US));
 
     assert.equal(fragmentsOf(driver.output()).length, 0, "the repeated key closes no fragment");
 
-    await driver.write(videoFrame(VIDEO_ORIGIN_US + (2 * STEP_US), false, STEP_US), videoFrame(VIDEO_ORIGIN_US + (3 * STEP_US), true, STEP_US));
+    await driver.write(videoFrame(FIRST_KEY_US + (2 * STEP_US), false, STEP_US), videoFrame(FIRST_KEY_US + (3 * STEP_US), true, STEP_US));
 
     const [fragment] = fragmentsOf(driver.output());
 
@@ -710,7 +769,7 @@ describe("createSampleMuxer - a repeated sample", () => {
       "with the opening key, its delta and the delta after the repeat");
     assert.deepEqual(fragment.video.samples.map((sample) => sample.duration), [ VIDEO_STEP_TICKS, VIDEO_STEP_TICKS, VIDEO_STEP_TICKS ],
       "each duration the gap to the next advancing start");
-    assert.deepEqual(repeats, [{ bytes: "copy", timestampUs: VIDEO_ORIGIN_US + STEP_US, track: "video" }], "one event for the dropped key, a copy of the delta");
+    assert.deepEqual(repeats, [{ bytes: "copy", timestampUs: FIRST_KEY_US + STEP_US, track: "video" }], "one event for the dropped key, a copy of the delta");
     assert.deepEqual(driver.errors, [], "and no refusal");
   });
 
@@ -718,11 +777,11 @@ describe("createSampleMuxer - a repeated sample", () => {
 
     // The repeat's payload has its predecessor's length and other bytes, so only the bytes themselves tell it from a copy, and the twin recording that never
     // met it is what the output has to equal byte for byte.
-    const repeatedUs = VIDEO_ORIGIN_US + STEP_US;
+    const repeatedUs = FIRST_KEY_US + STEP_US;
     const encoded = Buffer.from("e" + String(repeatedUs));
-    const before = [ ...descriptionFrames(), videoFrame(VIDEO_ORIGIN_US, true, STEP_US), audioFrame(AUDIO_ORIGIN_US, STEP_US),
+    const before = [ ...descriptionFrames(), videoFrame(FIRST_KEY_US, true, STEP_US), audioFrame(FIRST_KEY_US, STEP_US),
       videoFrame(repeatedUs, false, STEP_US) ];
-    const after = [ audioFrame(AUDIO_ORIGIN_US + STEP_US, STEP_US), videoFrame(VIDEO_ORIGIN_US + (2 * STEP_US), false, STEP_US) ];
+    const after = [ audioFrame(FIRST_KEY_US + STEP_US, STEP_US), videoFrame(FIRST_KEY_US + (2 * STEP_US), false, STEP_US) ];
     const driver = createDriver();
     const twin = createDriver();
     const repeats = repeatsOf(driver);
@@ -741,14 +800,14 @@ describe("createSampleMuxer - a repeated sample", () => {
 
   test("reports a key repeating a delta ahead of the first key as unread, and writes the video from the later key", async () => {
 
-    // The delta ahead of the first key is never placed, so no group of pictures holds a predecessor to compare when the key at its timestamp is dropped, and
-    // the delta after that key is still ahead of the track's origin.
-    const openingUs = VIDEO_ORIGIN_US + (2 * STEP_US);
+    // The delta ahead of the first key finds no group of pictures open and is not written, so no group of pictures holds a predecessor to compare when the key at
+    // its timestamp is dropped, and the delta after that key is still ahead of the recording's origin, the later key.
+    const openingUs = FIRST_KEY_US + (2 * STEP_US);
     const driver = createDriver();
     const repeats = repeatsOf(driver);
 
-    await driver.write(...descriptionFrames(), videoFrame(VIDEO_ORIGIN_US, false, STEP_US), videoFrame(VIDEO_ORIGIN_US, true, STEP_US),
-      videoFrame(VIDEO_ORIGIN_US + STEP_US, false, STEP_US), videoFrame(openingUs, true, STEP_US));
+    await driver.write(...descriptionFrames(), videoFrame(FIRST_KEY_US, false, STEP_US), videoFrame(FIRST_KEY_US, true, STEP_US),
+      videoFrame(FIRST_KEY_US + STEP_US, false, STEP_US), videoFrame(openingUs, true, STEP_US));
     await driver.end();
 
     const fragments = fragmentsOf(driver.output());
@@ -758,7 +817,7 @@ describe("createSampleMuxer - a repeated sample", () => {
     assert.deepEqual(fragments[0]?.video.samples.map((sample) => sample.flags), [KEY_FLAGS], "written from the later key alone");
     assert.equal(fragments[0].video.baseTime, 0n, "which opens the video track at zero");
     assert.equal(fragments[0].mdat.body.toString(), "v" + String(openingUs), "and whose bytes are the mdat's");
-    assert.deepEqual(repeats, [{ bytes: "unread", timestampUs: VIDEO_ORIGIN_US, track: "video" }], "one event, with no predecessor held to compare");
+    assert.deepEqual(repeats, [{ bytes: "unread", timestampUs: FIRST_KEY_US, track: "video" }], "one event, with no predecessor held to compare");
   });
 
   test("compares an audio repeat after a fragment has emitted with the held sample the emit kept, and reads a copy", async () => {
@@ -768,16 +827,39 @@ describe("createSampleMuxer - a repeated sample", () => {
     const driver = createDriver();
     const repeats = repeatsOf(driver);
 
-    await driver.write(...recording({ endUs: SECOND_US }), videoFrame(VIDEO_ORIGIN_US + SECOND_US, true, STEP_US),
-      audioFrame(AUDIO_ORIGIN_US + SECOND_US, STEP_US));
+    await driver.write(...recording({ endUs: SECOND_US }), videoFrame(FIRST_KEY_US + SECOND_US, true, STEP_US),
+      audioFrame(FIRST_KEY_US + SECOND_US, STEP_US));
 
     assert.equal(fragmentsOf(driver.output()).length, 1, "precondition: a fragment has emitted");
 
-    await driver.write(audioFrame(AUDIO_ORIGIN_US + SECOND_US, STEP_US));
+    await driver.write(audioFrame(FIRST_KEY_US + SECOND_US, STEP_US));
     await driver.end();
 
     assert.deepEqual(driver.errors, [], "the repeat is no fault");
-    assert.deepEqual(repeats, [{ bytes: "copy", timestampUs: AUDIO_ORIGIN_US + SECOND_US, track: "audio" }], "one event, a copy of the held sample");
+    assert.deepEqual(repeats, [{ bytes: "copy", timestampUs: FIRST_KEY_US + SECOND_US, track: "audio" }], "one event, a copy of the held sample");
+  });
+
+  test("keeps a lone pre-origin audio sample through a fragment the stall bound emitted, so its repeat reads a copy", async () => {
+
+    // The one audio sample is captured ahead of the first key and none follows it, so the third key makes the stall bound emit the first fragment with no audio
+    // sample. The emit keeps that lone sample held while the recording runs, so its repeat has a predecessor to compare, and the end drops it unwritten.
+    const driver = createDriver();
+    const repeats = repeatsOf(driver);
+
+    await driver.write(...descriptionFrames(), audioFrame(FIRST_KEY_US - STEP_US),
+      ...[ 0, 1, 2 ].map((second) => videoFrame(FIRST_KEY_US + (second * SECOND_US), true, STEP_US)));
+
+    const emitted = fragmentsOf(driver.output());
+
+    assert.equal(emitted.length, 1, "precondition: the stall bound has emitted one fragment");
+    assert.deepEqual(emitted[0]?.audio.samples, [], "precondition: whose audio trun carries no sample");
+
+    await driver.write(audioFrame(FIRST_KEY_US - STEP_US));
+    await driver.end();
+
+    assert.deepEqual(driver.errors, [], "the repeat is no fault");
+    assert.deepEqual(repeats, [{ bytes: "copy", timestampUs: FIRST_KEY_US - STEP_US, track: "audio" }], "one event, a copy of the held pre-origin sample");
+    assert.ok(fragmentsOf(driver.output()).every((fragment) => fragment.audio.samples.length === 0), "and no audio sample in any fragment's trun");
   });
 });
 
@@ -786,17 +868,17 @@ describe("createSampleMuxer - refusals", () => {
   // Each row's frames end in the fault, and the muxer has to destroy its stream with an Error naming it, which emits error and no end.
   const refusals: { expected: RegExp; frames: () => Buffer[]; name: string }[] = [
 
-    { expected: /video sample before its description/, frames: () => [videoFrame(VIDEO_ORIGIN_US, true)], name: "a video sample ahead of its description" },
+    { expected: /video sample before its description/, frames: () => [videoFrame(FIRST_KEY_US, true)], name: "a video sample ahead of its description" },
     { expected: /audio sample before its description/, frames: () => [ makeSampleFrame({ kind: FRAME_KIND.videoDescription, payload: VIDEO_DESCRIPTION }),
-      audioFrame(AUDIO_ORIGIN_US) ], name: "an audio sample ahead of its description" },
+      audioFrame(FIRST_KEY_US) ], name: "an audio sample ahead of its description" },
     { expected: /shorter than its 20-byte header/, frames: () => [Buffer.alloc(12)], name: "a frame shorter than its header" },
     { expected: /declaring a 9-byte payload that carries 3 bytes/, frames: () => [Buffer.concat([ makeSampleFrame({ kind: FRAME_KIND.videoSample,
       payload: Buffer.alloc(9) }).subarray(0, 20), Buffer.alloc(3) ])], name: "a frame whose declared payload length differs from its message's" },
-    { expected: /kind 9, outside the frame table/, frames: () => [makeSampleFrame({ kind: 9 })], name: "a kind outside the table" },
-    { expected: /video sample at 1231631980000 microseconds does not follow its predecessor at 1231632000000 microseconds/, frames: () => [
-      ...descriptionFrames(), videoFrame(VIDEO_ORIGIN_US, true), videoFrame(VIDEO_ORIGIN_US - STEP_US) ], name: "a video sample earlier than its predecessor" },
-    { expected: /audio sample at 6980000 microseconds does not follow its predecessor at 7000000 microseconds/, frames: () => [ ...descriptionFrames(),
-      audioFrame(AUDIO_ORIGIN_US), audioFrame(AUDIO_ORIGIN_US - STEP_US) ], name: "an audio sample earlier than its predecessor" }
+    { expected: /kind 10, outside the frame table/, frames: () => [makeSampleFrame({ kind: 10 })], name: "a kind outside the table" },
+    { expected: /video sample at 4511000 microseconds does not follow its predecessor at 4531000 microseconds/, frames: () => [
+      ...descriptionFrames(), videoFrame(FIRST_KEY_US, true), videoFrame(FIRST_KEY_US - STEP_US) ], name: "a video sample earlier than its predecessor" },
+    { expected: /audio sample at 4511000 microseconds does not follow its predecessor at 4531000 microseconds/, frames: () => [ ...descriptionFrames(),
+      audioFrame(FIRST_KEY_US), audioFrame(FIRST_KEY_US - STEP_US) ], name: "an audio sample earlier than its predecessor" }
   ];
 
   for(const refusal of refusals) {
@@ -823,7 +905,7 @@ describe("createSampleMuxer - refusals", () => {
     const driver = createDriver();
 
     await driver.write(...descriptionFrames(), makeSampleFrame({ kind: FRAME_KIND.videoDescription, payload: Buffer.from([ 0x01, 0x42 ]) }),
-      videoFrame(VIDEO_ORIGIN_US, true, STEP_US), audioFrame(AUDIO_ORIGIN_US, STEP_US));
+      videoFrame(FIRST_KEY_US, true, STEP_US), audioFrame(FIRST_KEY_US, STEP_US));
     await driver.end();
 
     const stsd = boxAt(childBox(walkBoxes(boxAt(driver.output(), ["moov"]).body).find((box) => box.type === "trak")?.body ?? Buffer.alloc(0), "mdia").body,

@@ -299,8 +299,10 @@ interface SegmenterState {
 
   // Normalized reference position in seconds the per-track offsets derive from, computed once when the moov is parsed. It is set from the continued counters (a
   // tab replacement or a resume) by converting initialTrackTimestamps to seconds via timescales and averaging across tracks, and overridden by the preroll's total
-  // duration when a preroll precedes. Deriving every per-track offset from this single position eliminates the inter-track bias that independent offsets would
-  // freeze from the old segmenter's A-V jitter at the handoff. Null when the segmenter continues no counters and has no preroll, which leaves every offset at 0.
+  // duration when a preroll precedes. Deriving every per-track offset from this single position removes the drift independent per-track counters would freeze at
+  // the handoff, while the difference between the tracks' first decode times is the capture's own alignment and is kept: the earliest track anchors at this
+  // position and every other at its distance from it, as anchoredTrackOffsets derives. Null when the segmenter continues no counters and has no preroll, which
+  // leaves every offset at 0.
   normalizedReferencePositionSec: Nullable<number>;
 
   // Whether the next segment should have a discontinuity marker (consumed when the next segment is output).
@@ -367,8 +369,8 @@ interface SegmenterState {
   totalKeyframeIntervalMs: number;
 
   // Per-track constant offsets applied to the capture's original tfdt values. Zero when the segmenter continues no counters and has no preroll (pure pass-through).
-  // Otherwise derived from normalizedReferencePositionSec so all tracks anchor to the same second-position, eliminating inter-track bias, or from the track's own
-  // continued counter when no reference is available. Computed lazily on first moof per track.
+  // Otherwise derived from normalizedReferencePositionSec, the earliest of the tracks first seen together anchored at that position and every other kept at its
+  // distance from it, or from the track's own continued counter when no reference is available. Computed lazily on first moof per track.
   trackOffsets: Map<number, bigint>;
 
   // Tracks which track IDs have had their offset computed. Offsets are computed lazily on the first moof per track because the capture's first tfdt value isn't
@@ -608,6 +610,33 @@ export function rescaleTrackCounters({ counters, from, to }: { counters: Readonl
 function formatTimescales(timescales: ReadonlyMap<number, number>): string {
 
   return Array.from(timescales, ([ trackId, timescale ]) => "track " + String(trackId) + "=" + String(timescale)).join(", ");
+}
+
+/**
+ * Derives the offsets that anchor the tracks first seen together to one reference position: the earliest of their first decode times, in seconds, lands on the
+ * reference, and every other track keeps its distance from that earliest one. The shared reference removes the drift independent per-track counters would
+ * freeze, while the difference between the tracks' first decode times is the capture's own alignment, so it is kept rather than flattened. The earliest track's
+ * term is the reference plus a difference of zero, so tracks whose first decode times are all zero anchor exactly where the reference alone places each. A track
+ * whose timescale is unknown is left out of the answer, and a single track anchors on the reference.
+ * @param options - The tracks' first decode times, the reference and the tracks' timescales.
+ * @param options.firstTfdts - Each track's first baseMediaDecodeTime in the capture, in its own timescale, keyed by track id.
+ * @param options.referenceSec - The position in seconds the earliest track anchors to.
+ * @param options.timescales - Each track's timescale, in units per second, keyed by track id.
+ * @returns Each anchored track's offset in its own timescale, keyed by track id.
+ */
+export function anchoredTrackOffsets({ firstTfdts, referenceSec, timescales }: { firstTfdts: ReadonlyMap<number, bigint>; referenceSec: number;
+  timescales: ReadonlyMap<number, number>; }): Map<number, bigint> {
+
+  const tracks = Array.from(firstTfdts).flatMap(([ trackId, firstTfdt ]) => {
+
+    const timescale = timescales.get(trackId);
+
+    return ((timescale === undefined) || (timescale <= 0)) ? [] : [{ firstSec: Number(firstTfdt) / timescale, firstTfdt, timescale, trackId }];
+  });
+  const earliestSec = Math.min(...tracks.map((track) => track.firstSec));
+
+  return new Map(tracks.map(({ firstSec, firstTfdt, timescale, trackId }): [ number, bigint ] => [ trackId,
+    BigInt(Math.round((referenceSec + (firstSec - earliestSec)) * timescale)) - firstTfdt ]));
 }
 
 /**
@@ -1148,8 +1177,9 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           // Compute the normalized reference position the per-track offsets derive from when this segmenter continues earlier counters. computeTimelinePosition,
           // the timeline conversion in the parser module, converts the counters to seconds via the new moov's timescales (the stored counters having been
           // rescaled to them above), then averages across tracks to produce a single shared position - the same position the resume line reports from persisted counters.
-          // Deriving all per-track offsets from this shared reference eliminates the inter-track bias that per-track independent offsets would freeze from the old
-          // segmenter's A-V jitter at the moment of replacement. A null result, when no track carries both a counter and a timescale, leaves the reference unset.
+          // Deriving every per-track offset from this shared reference removes the drift independent per-track counters would freeze at the moment of replacement,
+          // while the distance between the capture's first decode times, its own alignment, is kept. A null result, when no track carries both a counter and a
+          // timescale, leaves the reference unset.
           if(continuedTrackTimestamps) {
 
             state.normalizedReferencePositionSec = computeTimelinePosition({ timescales: state.trackTimescales, trackTimestamps: continuedTrackTimestamps });
@@ -1204,16 +1234,34 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
         }
       }
 
-      // Rewrite tfdt.baseMediaDecodeTime in each traf by adding a constant per-track offset to the capture's original values. This preserves the capture's
-      // wall-clock-based inter-track sync rather than regenerating timestamps from trun durations (which accumulates drift). The offset is 0 when the segmenter
-      // continues no counters and has no preroll (pure pass-through). When it continues earlier counters (a tab replacement or a resume) or follows a preroll,
-      // offsets are derived from a normalized reference position (the shared position in seconds every track anchors to) to eliminate inter-track bias - see
-      // normalizedReferencePositionSec.
+      // Rewrite tfdt.baseMediaDecodeTime in each traf by adding a constant per-track offset to the capture's original values. This preserves the capture's own
+      // inter-track alignment rather than regenerating timestamps from trun durations (which accumulates drift). The offset is 0 when the segmenter continues no
+      // counters and has no preroll (pure pass-through). When it continues earlier counters (a tab replacement or a resume) or follows a preroll, offsets are
+      // derived from a normalized reference position, the shared position in seconds the earliest track anchors to while every other keeps its distance from it -
+      // see normalizedReferencePositionSec and anchoredTrackOffsets.
       // Wrapped in try/catch so a malformed moof never crashes the segmenter - the segment passes through with the capture's original timestamps, which is better
       // than dropping it entirely.
       try {
 
         const trackResults = offsetMoofTimestamps(box.data, state.trackOffsets);
+
+        // The tracks first seen in this moof, each with its first decode time, so they anchor together and a track first seen alone in a later moof anchors on
+        // itself.
+        const firstTfdts = new Map<number, bigint>();
+
+        for(const [ trackId, result ] of trackResults) {
+
+          if(!state.trackOffsetsInitialized.has(trackId)) {
+
+            firstTfdts.set(trackId, result.originalTfdt);
+          }
+        }
+
+        // When a normalized reference position is available (continued counters or a preroll), the tracks first seen here anchor to it together: the earliest
+        // lands on the reference and every other keeps its distance from it. A track the anchoring leaves out, its timescale unknown, falls back to its own
+        // continued counter, or to 0 when it has none.
+        const anchored = ((firstTfdts.size > 0) && (state.normalizedReferencePositionSec !== null)) ?
+          anchoredTrackOffsets({ firstTfdts, referenceSec: state.normalizedReferencePositionSec, timescales: state.trackTimescales }) : null;
 
         // Two-pass offset handling. The first call above applied every already-known track's stored offset in place, leaving any track first seen in this moof at the
         // capture's original tfdt (an absent trackId is a 0n no-op write). This loop computes and stores each newly seen track's offset and records it in newOffsets -
@@ -1224,36 +1272,22 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
         let needsRewrite = false;
 
-        for(const [ trackId, result ] of trackResults) {
+        for(const [ trackId, firstTfdt ] of firstTfdts) {
 
-          if(!state.trackOffsetsInitialized.has(trackId)) {
+          const initialValue = continuedTrackTimestamps?.get(trackId);
+          const offset = anchored?.get(trackId) ?? ((initialValue !== undefined) ? (initialValue - firstTfdt) : 0n);
 
-            const initialValue = continuedTrackTimestamps?.get(trackId);
-            const timescale = state.trackTimescales.get(trackId);
-            let offset = 0n;
+          state.trackOffsets.set(trackId, offset);
+          state.trackOffsetsInitialized.add(trackId);
+          newOffsets.set(trackId, offset);
 
-            // Compute the per-track offset. When a normalized reference position is available (continued counters or a preroll, with valid timescales), derive
-            // the offset from the shared reference to eliminate inter-track bias. Otherwise fall back to the track's own continued counter, or to 0 when it has none.
-            if((state.normalizedReferencePositionSec !== null) && timescale) {
+          if(offset !== 0n) {
 
-              offset = BigInt(Math.round(state.normalizedReferencePositionSec * timescale)) - result.originalTfdt;
-            } else if(initialValue !== undefined) {
-
-              offset = initialValue - result.originalTfdt;
-            }
-
-            state.trackOffsets.set(trackId, offset);
-            state.trackOffsetsInitialized.add(trackId);
-            newOffsets.set(trackId, offset);
-
-            if(offset !== 0n) {
-
-              needsRewrite = true;
-            }
-
-            LOG.debug("streaming:segmenter", "Initialized offset for track %d: %s (initial=%s, capture=%s).",
-              trackId, String(offset), String(initialValue ?? 0n), String(result.originalTfdt));
+            needsRewrite = true;
           }
+
+          LOG.debug("streaming:segmenter", "Initialized offset for track %d: %s (initial=%s, capture=%s).",
+            trackId, String(offset), String(initialValue ?? 0n), String(firstTfdt));
         }
 
         // Corrective rewrite, scoped to the tracks initialized this moof. Those tracks still hold the capture's original tfdt (the first call left them at 0n), so
