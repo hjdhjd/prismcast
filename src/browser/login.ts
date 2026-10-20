@@ -48,9 +48,9 @@ let loginTimeoutHandle: Nullable<Disposable> = null;
 // Login timeout duration (15 minutes).
 const LOGIN_TIMEOUT_MS = 15 * 60 * 1000;
 
-// Login's injected dependency set, supplied by browser/index.ts via setLoginDeps(). This avoids a circular dependency - login.ts needs getBrowserInstance and the
-// window-visibility sync from index.ts, which imports login functions. The setter/getter pattern matches setChromeUserAgent in chromeFetch.ts and
-// registerProviderModuleProfile in sites.ts.
+// Login's injected dependency set, supplied by browser/index.ts via setLoginDeps(). This avoids a circular dependency - login.ts needs getBrowserInstance, the
+// window-visibility sync and the idle relaunch of a marked browser from index.ts, which imports login functions. The setter/getter pattern matches
+// setChromeUserAgent in chromeFetch.ts and registerProviderModuleProfile in sites.ts.
 interface LoginDeps {
 
   // The clock the login start instant and the fifteen-minute timeout read. Defaults to the system clock, so a caller that holds no clock supplies nothing; a test
@@ -58,6 +58,11 @@ interface LoginDeps {
   readonly clock?: Clock;
 
   readonly getBrowserInstance: () => Nullable<Browser>;
+
+  // The idle relaunch of a browser marked unable to start captures. A login session holds that relaunch off, so the session's end is the earliest moment it can
+  // run, and endLoginMode asks for it there.
+  readonly restartBrowserIfImpairedAndIdle: () => Promise<void>;
+
   readonly syncWindowVisibility: (page?: Page) => Promise<void>;
 }
 
@@ -225,7 +230,8 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
 }
 
 /**
- * Ends login mode by closing the login tab (if still open) and settling the browser window against the visibility policy, which minimizes it.
+ * Ends login mode by closing the login tab (if still open) and settling the browser window against the visibility policy, which minimizes it. A browser still
+ * marked unable to start captures, its mark not yet cleared by a re-check, is then handed to its idle relaunch, which the session held off.
  * This function is safe to call multiple times or when login mode is not active.
  *
  * Called by:
@@ -287,6 +293,12 @@ export async function endLoginMode(): Promise<void> {
         LOG.warn("The login-end observer failed: %s.", formatError(error));
       }
     }
+
+    /* A marked browser's idle relaunch skips while a login session is active, so the session's end is the earliest moment it can run. The wasActive latch runs it
+     * once per session, and it runs after resetLoginState(), so the relaunch's own login guard reads the session as over. clearLoginState, the disconnect path,
+     * has no browser left to relaunch, so it asks for nothing.
+     */
+    void loginDeps?.restartBrowserIfImpairedAndIdle();
   }
 }
 

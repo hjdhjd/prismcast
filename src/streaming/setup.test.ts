@@ -6,10 +6,13 @@
  * reestablishChannelManifest, setupStream, verifyCaptureSystem) drive a real Chrome browser and its capture extension via Puppeteer; their happy paths require
  * integration fixtures and are deferred to e2e - for the re-establishment that means its step bounds, its conditional log-context wrap, and its settlement-
  * attached re-mute are diff-read facts, with the consequences a caller can observe asserted in native/index.refresh.test.ts. We cover every throw reachable from
- * the synchronous surface (StreamSetupError construction and validateStreamUrl rejections).
+ * the synchronous surface (StreamSetupError construction and validateStreamUrl rejections). isBrowserRefusal, the predicate that tells the browser's refusal of
+ * a tune from a failure the channel can be judged by, is covered here as well.
  */
+import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError } from "../browser/index.ts";
 import { CaptureDeadlineError, CaptureTurnTimeoutError } from "./captureLock.ts";
-import { StreamSetupError, classifyCaptureProbeFailure, generateStreamId, validateStreamUrl, verifyManifestSelection, withSignInGuidance } from "./setup.ts";
+import { StreamSetupError, classifyCaptureProbeFailure, generateStreamId, isBrowserRefusal, validateStreamUrl, verifyManifestSelection,
+  withSignInGuidance } from "./setup.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { loadHealthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -56,6 +59,29 @@ describe("StreamSetupError", () => {
     const err = new StreamSetupError("capacity reached", 503, "Maximum streams reached.");
 
     assert.equal(err.statusCode, 503);
+  });
+});
+
+describe("isBrowserRefusal", () => {
+
+  // The refusals setupStream's catch builds ahead of its classifier, each wrapped as the cause of the setup error the client reads.
+  const refusal = (cause: unknown): StreamSetupError => new StreamSetupError("Browser temporarily unavailable.", 503, "Please retry shortly.", { cause });
+
+  test("reads true for a setup error whose cause is each of the browser's refusals", () => {
+
+    assert.equal(isBrowserRefusal(refusal(new BrowserUnavailableError(0))), true, "a browser unavailable while its governor cools or shutdown begins");
+    assert.equal(isBrowserRefusal(refusal(new BrowserSupersededError())), true, "a launch superseded by a readiness loss");
+    assert.equal(isBrowserRefusal(refusal(new BrowserCaptureImpairedError({ reason: "Could not start video source", since: 0 }))), true,
+      "a browser marked unable to start captures");
+  });
+
+  test("reads false for a setup error with another cause or none, and for a plain error", () => {
+
+    assert.equal(isBrowserRefusal(refusal(new Error("navigation refused"))), false, "another cause is a failure the channel can be judged by");
+    assert.equal(isBrowserRefusal(new StreamSetupError("Stream error.", 500, "Failed to start stream.")), false, "a setup error with no cause");
+    assert.equal(isBrowserRefusal(new BrowserCaptureImpairedError({ reason: "Could not start video source", since: 0 })), false,
+      "a refusal that never became a setup error");
+    assert.equal(isBrowserRefusal(new Error("Browser temporarily unavailable.")), false, "a plain error");
   });
 });
 

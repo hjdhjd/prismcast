@@ -131,9 +131,10 @@ function requireAdapter(): BrowserAdapter {
 /**
  * Observes supervisor lifecycle transitions purely for operator-visible signals; it never affects the transition (the supervisor treats it as best-effort, so a
  * throwing logger cannot corrupt the lifecycle). It raises the loud degraded alarm when the relaunch governor trips, the capture-impairment alarm when a published
- * browser is marked as unable to start captures, an info notice when capture readiness is restored after a degraded period, and emits the SSE system status
- * whenever a ready browser is published. It reports rather than acts: the caller holding a verdict is what drives any recovery from it, because a restart begun
- * from inside this observer would re-enter the supervisor while the transition that notified it is still on the stack.
+ * browser is marked as unable to start captures, an info notice when capture readiness is restored after a degraded period, an info notice when a re-check
+ * clears a mark on the published browser, and emits the SSE system status whenever a ready browser is published. It reports rather than acts: the caller
+ * holding a verdict is what drives any recovery from it, because a restart begun from inside this observer would re-enter the supervisor while the transition
+ * that notified it is still on the stack.
  * @param next - The state being entered.
  * @param previous - The state being left.
  */
@@ -154,11 +155,17 @@ function onSupervisorStateChange(next: BrowserLifecycle, previous: BrowserLifecy
     LOG.info("The browser capture system has recovered and is serving captures again.");
   } else if((next.kind === "ready") && (next.impairment !== null) && ((previous.kind !== "ready") || (previous.impairment === null))) {
 
-    // The published browser has been marked as unable to start captures. The transition carrying the mark happens once per instance, so the alarm fires once per
-    // instance too, and it says what an operator watching a stalled tune needs: the running captures are unaffected, new requests back off, and the cure arrives
-    // on its own as soon as nothing on this browser holds a page.
-    LOG.error("The browser can no longer start captures (%s). Its running captures continue, new stream requests receive a 503 back-off, and it will relaunch as " +
-      "soon as nothing holds a page on it.", next.impairment.reason);
+    // The published browser has been marked as unable to start captures. The transition carrying a mark happens once per mark, whichever way that mark later ends -
+    // a re-check's clear, a relaunch, a readiness loss - so the alarm fires once per mark too, and it says what an operator watching a stalled tune needs: the
+    // running captures are unaffected, new requests back off, and the cure arrives on its own, by a re-check that captures or by the relaunch.
+    LOG.error("The browser could not start a capture (%s). Its running captures continue, new stream requests receive a 503 back-off, it is re-checked " +
+      "periodically while they run, and it will relaunch as soon as nothing holds a page on it.", next.impairment.reason);
+  } else if((next.kind === "ready") && (next.impairment === null) && (previous.kind === "ready") && (previous.impairment !== null)) {
+
+    // A re-check started a capture on the marked browser and cleared the mark in place. The alarm told the operator tunes were refused, so the clear tells them
+    // they are served again, naming the failure the mark recorded.
+    LOG.info("The browser can start captures again: a re-check succeeded where a capture start had failed (%s). New tunes are served, and no relaunch waits on it.",
+      previous.impairment.reason);
   }
 
   // The browser's connectivity is part of the SSE system status, so emit when a ready browser is published. Readiness-loss emits are owned by the adapter's
@@ -430,8 +437,8 @@ export { endLoginMode, getLoginPage, getLoginStatus, setLoginModeEndObserver, st
 // Re-export the supervisor's acquire() rejection classes through the browser surface so the stream-setup layer can map them to a 503 back-off without reaching into
 // the supervisor module directly. Each signals a transient "retry me" condition: BrowserUnavailableError while the relaunch governor is cooling or once shutdown
 // has begun with no browser published, BrowserSupersededError when a launch was abandoned mid-flight by a readiness-loss, and BrowserCaptureImpairedError when the
-// published browser can no longer start captures and is waiting for its streams to end. The purpose and impairment types cross the same boundary, so a caller
-// declares what it needs the browser for and reads the mark without importing the supervisor.
+// published browser can no longer start captures and is re-checked while its streams run and relaunched once they end. The purpose and impairment types cross
+// the same boundary, so a caller declares what it needs the browser for and reads the mark without importing the supervisor.
 export { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError } from "./browserSupervisor.ts";
 export type { BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
 
@@ -531,10 +538,11 @@ export async function syncWindowVisibility(page?: Page): Promise<void> {
   return windowVisibilitySync(page);
 }
 
-// Inject login's dependency set. This breaks the circular dependency (login needs getBrowserInstance and the window sync, index needs login functions) using the
-// same setter/getter pattern as setChromeUserAgent in chromeFetch.ts. Both accessors are hoisted function declarations, so this call reads them at module
-// evaluation time regardless of where they sit in the file. No clock is supplied, so login runs on the system clock the port defaults to.
-setLoginDeps({ getBrowserInstance, syncWindowVisibility });
+// Inject login's dependency set. This breaks the circular dependency (login needs the browser accessor, the window sync and the idle relaunch of a marked
+// browser, index needs login functions) using the same setter/getter pattern as setChromeUserAgent in chromeFetch.ts. Every accessor is a hoisted function
+// declaration, so this call reads each at module evaluation time regardless of where it sits in the file. No clock is supplied, so login runs on the system
+// clock the port defaults to.
+setLoginDeps({ getBrowserInstance, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
 
 /**
  * The facts a system status is composed from: the browser and capture state, and the process and registry readings taken beside them. One shape, read by
@@ -1897,9 +1905,10 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
 /* The browser adapter: the lifecycle core of the shared Chrome as one object, built from stated ports. Its Chrome-facing ports are the mechanics of starting,
  * probing and ending one Chrome on this machine, which this module exports as defaultBrowserAdapterPorts; its cross-layer ports are the collaborators from the
- * layers above this one - the capture probe, the stream terminator and the ready observer - which the composition root hands in, so the browser layer imports
- * none of them and the dependency runs one way. app.ts builds the one production instance and installs it before the warm-up launch, and the exported functions
- * below reach it through that installed instance. A suite builds an adapter over recording ports and drives a launch, a restart or a close without a Chrome.
+ * layers above this one - the capture probe, the capture re-check, the stream terminator and the ready observer - which the composition root hands in, so the
+ * browser layer imports none of them and the dependency runs one way. app.ts builds the one production instance and installs it before the warm-up launch, and
+ * the exported functions below reach it through that installed instance. A suite builds an adapter over recording ports and drives a launch, a restart or a
+ * close without a Chrome.
  *
  * The supervisor, the launch sequence, the restart chain, the disconnect and close paths and the instance metadata live inside the adapter. Page tracking, the
  * restart timers, the window sync, the user agent and the shutdown flag are process-wide, so they stay module state the adapter reaches.
@@ -1937,8 +1946,13 @@ export interface BrowserAdapter {
   // Marks the published browser unable to start captures and settles once the relaunch the mark triggered has settled. noteBrowserCaptureImpaired delegates here.
   readonly noteCaptureImpaired: (browser: Browser, reason: string) => Promise<void>;
 
-  // Relaunches a marked browser once nothing depends on it, settling once the relaunch has. restartBrowserIfImpairedAndIdle delegates here.
-  readonly restartIfImpairedAndIdle: () => Promise<void>;
+  // Clears the mark a re-check was for on the instance it captured on, through the supervisor, and reports whether it cleared. noteBrowserCaptureRestored
+  // delegates here.
+  readonly noteCaptureRestored: (browser: Browser, mark: CaptureImpairment) => boolean;
+
+  // Relaunches a marked browser once nothing depends on it, settling once the relaunch has. It answers true when it handed the browser to the restart and false
+  // when no mark stands or the browser is not idle. restartBrowserIfImpairedAndIdle delegates here.
+  readonly restartIfImpairedAndIdle: () => Promise<boolean>;
 }
 
 /**
@@ -1988,6 +2002,12 @@ export interface BrowserAdapterPorts extends BrowserAdapterChromePorts {
    * defers its own work until after publication: at the root it requests a precache cycle, because a launched browser starts with every provider cache empty.
    */
   readonly readyObserver: () => void;
+
+  /* The mid-life re-check of a marked browser: one capture probe run through the verdict slot in streaming/setup.ts, which clears the mark itself when the probe
+   * captures, so the clear reaches the supervisor from the slot rather than from here. It is a port for the reason captureProbe is one: streaming/setup.ts
+   * value-imports this module, so an import of the slot here would close a cycle, and the composition root hands it in beside the probe.
+   */
+  readonly recheckCapture: () => Promise<void>;
 
   /* Tears down one stream and everything it owns: terminateStream in streaming/lifecycle.ts, the sequence every other termination path runs, so a readiness loss
    * cleans up exactly as they do. Its optional clock parameter is left off this type because the browser layer takes the streaming layer's default.
@@ -2332,12 +2352,15 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     await teardown;
   }
 
-  // The body behind restartBrowserIfImpairedAndIdle, whose comment states its contract.
-  async function restartIfImpairedAndIdle(): Promise<void> {
+  /* The body behind restartBrowserIfImpairedAndIdle, whose comment states its contract. It answers true when it handed the browser to the restart, which on the
+   * restart tick's path means the relaunch ran, because the tick's own skips are the ones the restart's final guard would decline on, and false when no mark
+   * stands or the browser is not idle.
+   */
+  async function restartIfImpairedAndIdle(): Promise<boolean> {
 
     if(browserSupervisor.captureImpairment() === null) {
 
-      return;
+      return false;
     }
 
     // A marked browser's restart belongs to this path, so a maintenance quiet period pending from before the mark is retired the first time any trigger observes the
@@ -2346,16 +2369,38 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
     if(!isBrowserIdleForRestart("impairment", readRestartFacts())) {
 
-      return;
+      return false;
     }
 
     await executeBrowserRestart("impairment");
+
+    return true;
+  }
+
+  /**
+   * Tends a marked browser on the restart tick: the relaunch first, and the re-check only when the browser's streams held the relaunch off. One call per tick is
+   * the bound on the re-checks, and the verdict slot's single-flight joins a re-check that outlasts a tick rather than starting a second. The tick's login and
+   * shutdown skips cover the re-check, because the tick reaches this helper only past them. The clear a capturing re-check makes reaches the supervisor from the
+   * slot rather than from here, so this helper reads no verdict.
+   * @param impairment - The mark the tick read, which the re-check's debug line names.
+   */
+  async function tendImpairedBrowser(impairment: CaptureImpairment): Promise<void> {
+
+    if(await restartIfImpairedAndIdle()) {
+
+      return;
+    }
+
+    LOG.debug("browser:lifecycle", "The marked browser still serves streams, so it is re-checked for a capture start (%s).", impairment.reason);
+
+    await ports.recheckCapture();
   }
 
   /**
    * Checks whether the browser qualifies for a restart. Called periodically by the restart check interval. The check skips when any of these conditions hold:
-   * graceful shutdown in progress, login mode active, browser not ready. A marked browser is handed to the impairment path and the tick ends there. Otherwise the
-   * tick drives the supervisor's health-gated governor reset and carries out what decideRestartQuietPeriod decides about the maintenance quiet period.
+   * graceful shutdown in progress, login mode active, browser not ready. A marked browser is handed to the impairment path, which relaunches it once nothing
+   * depends on it and otherwise re-checks whether it can start a capture again. Otherwise the tick drives the supervisor's health-gated governor reset and
+   * carries out what decideRestartQuietPeriod decides about the maintenance quiet period.
    * @param timers - The restart owner's registry, whose quiet period this check arms and reads. Handed in by the interval closure, so the check never reads the
    * nullable module binding and needs no null branch of its own.
    * @param clock - The clock the check was started with, which the browser's age is measured on.
@@ -2378,13 +2423,16 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     }
 
     /* A marked browser waits for idleness rather than for age, so the maintenance rules below have nothing to say about it. It is not evidence of sustained health
-     * either - the governor's reset waits for the fresh browser - so this tick neither feeds the health hold nor logs the recovery notice for it. The stream-end
-     * trigger normally restarts it well before this tick runs; the tick is the backstop for a trigger that could not act, a login session active at the time above
-     * all. The quiet period this tick would otherwise cancel below is retired inside the call, so the early return leaves no timer unobserved.
+     * either - a clear re-anchors the governor's hold, and the supervisor declines a marked span of its own accord - so this tick neither feeds the health hold
+     * nor logs the recovery notice for it. The stream-end trigger and the end of login mode normally restart an idle one well before this tick runs, so for the
+     * relaunch the tick is the backstop for a trigger that could not act; while streams still hold the browser, the tick is the cadence of the re-check that can
+     * clear the mark in place. The quiet period this tick would otherwise cancel below is retired inside the call, so the early return leaves no timer unobserved.
      */
-    if(browserSupervisor.captureImpairment() !== null) {
+    const impairment = browserSupervisor.captureImpairment();
 
-      void restartIfImpairedAndIdle();
+    if(impairment !== null) {
+
+      void tendImpairedBrowser(impairment);
 
       return;
     }
@@ -2536,6 +2584,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     currentLaunchTime: browserSupervisor.currentLaunchTime,
     inspect: browserSupervisor.inspect,
     noteCaptureImpaired,
+    noteCaptureRestored: browserSupervisor.noteCaptureRestored,
     restartIfImpairedAndIdle
   };
 }
@@ -2558,9 +2607,10 @@ export const defaultBrowserAdapterPorts: BrowserAdapterChromePorts = {
 
 /**
  * Records that a still-connected browser can no longer start captures - a mid-life capture death that no "disconnected" event would surface - and runs the
- * relaunch that cures it. This is the single recovery action for a browser that is alive and still serving: the mark lives on the supervisor's ready state, so its
- * running captures continue untouched, new stream requests are refused at acquire() with a 503 back-off, the recovery ladder stops offering tab replacement, and
- * the relaunch waits until nothing depends on the browser. Exported for the streaming layer to call once its probe or its wedge has produced the verdict.
+ * relaunch that cures it once nothing depends on it. The mark lives on the supervisor's ready state, so its running captures continue untouched, new stream
+ * requests are refused at acquire() with a 503 back-off, and the recovery ladder stops offering tab replacement. It ends at the relaunch, which waits until
+ * nothing depends on the browser, or at a clear, when a re-check on the same instance starts a capture again (noteBrowserCaptureRestored). Exported for the
+ * streaming layer to call once its probe or its wedge has produced the verdict.
  *
  * The returned promise settles once the relaunch this mark triggered has settled, which is what a caller that means to use the fresh browser awaits: the teardown
  * holds the supervisor in its draining state, where acquire() rejects rather than joins, so acquiring any earlier draws that rejection instead of the new
@@ -2578,6 +2628,21 @@ export const defaultBrowserAdapterPorts: BrowserAdapterChromePorts = {
 export async function noteBrowserCaptureImpaired(browser: Browser, reason: string): Promise<void> {
 
   return requireAdapter().noteCaptureImpaired(browser, reason);
+}
+
+/**
+ * Clears the capture-impairment mark a re-check was for, once that re-check has started a capture on the instance it probed: the mark's other end, beside
+ * noteBrowserCaptureImpaired. The supervisor clears only the standing mark on the published instance, compared by identity, so a verdict that lands after a
+ * relaunch replaced the instance, or after the mark it was for gave way to another, clears nothing. Exported for the verdict slot in the streaming layer.
+ *
+ * The clear goes through the installed adapter, and with none installed there is no mark to clear, so it declines.
+ * @param browser - The specific browser instance the re-check captured on.
+ * @param mark - The mark the re-check read when it began.
+ * @returns True when this call cleared the mark, false when it declined.
+ */
+export function noteBrowserCaptureRestored(browser: Browser, mark: CaptureImpairment): boolean {
+
+  return installed?.noteCaptureRestored(browser, mark) ?? false;
 }
 
 /**
@@ -2993,8 +3058,8 @@ registerConfigChangeHandler("recovery.stalePageCleanupInterval", applyStalePageC
  * browser is closed and immediately re-launched.
  *
  * The impairment cause is a repair rather than hygiene: a browser that can no longer start captures is unusable for new tunes no matter how young it is, so age and
- * the quiet period do not apply to it. It relaunches the moment nothing depends on the browser any more, which the mark itself, every stream end, and the periodic
- * tick each check for.
+ * the quiet period do not apply to it. It relaunches the moment nothing depends on the browser any more, which the mark itself, every stream end, the end of login
+ * mode and the periodic tick each check for.
  */
 
 /**
@@ -3097,7 +3162,7 @@ export function decideRestartQuietPeriod(facts: QuietPeriodFacts): QuietPeriodAc
 
 /**
  * Relaunches a browser that can no longer start captures, as soon as nothing depends on it. Every trigger routes here - the mark itself, each stream termination,
- * and the periodic restart check as the backstop for a moment when the other two could not act (login mode above all) - so the decision lives in one place rather
+ * the end of login mode, and the periodic restart check as the backstop for a moment when the others could not act - so the decision lives in one place rather
  * than being re-derived by each. Idleness rather than age is the condition, because the mark makes the browser useless for new tunes immediately while its running
  * captures are still worth finishing, so the earliest safe moment is exactly the moment the last thing depending on this browser lets go of it.
  *

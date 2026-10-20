@@ -8,15 +8,18 @@
  * rather than a dozen of each. The second is the settlement point: a failed verdict starts a browser restart, and the restart holds the supervisor in its draining
  * state where acquire() rejects rather than joins - so a verdict that settled ahead of its own restart would send every waiting tune into that drain. Both are
  * asserted here, against the real single-flight slot, with the collaborators injected so no capture lock, browser, or Chrome is involved.
+ *
+ * The same slot is the mark's other end, the restart tick's re-check of a marked browser, so its rows sit here too: a re-check that captures clears the mark it
+ * read as it began on the instance it probed, one that fails leaves the mark standing, and a re-check that outlasts a tick is joined rather than doubled.
  */
 import type { CaptureProbeOutcome, CaptureVerdictDeps } from "./setup.ts";
 import { beforeEach, describe, test } from "node:test";
+import { noteCaptureInfrastructureFailure, recheckCaptureCapability } from "./setup.ts";
 import type { Browser } from "puppeteer-core";
 import type { CaptureImpairment } from "../browser/index.ts";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
-import { noteCaptureInfrastructureFailure } from "./setup.ts";
 
 // The instance every case probes. Its only job is to be recognisable when the mark reports which browser it was handed.
 const BROWSER = { connected: true } as unknown as Browser;
@@ -38,6 +41,10 @@ let probedBrowsers: Browser[] = [];
 let markAnswer: () => Promise<void> = async (): Promise<void> => undefined;
 let markCalls: { browser: Browser; reason: string }[] = [];
 
+// What the clear was told, each call naming the instance and the mark object it was handed, and what it answers.
+let restoreAnswer = true;
+let restoreCalls: { browser: Browser; mark: CaptureImpairment }[] = [];
+
 // What the two reads answer for the current case: the published browser, and any mark already recorded against it.
 let publishedBrowser: Nullable<Browser> = BROWSER;
 let recordedImpairment: Nullable<CaptureImpairment> = null;
@@ -51,6 +58,12 @@ const deps: CaptureVerdictDeps = {
     markCalls.push({ browser, reason });
 
     await markAnswer();
+  },
+  noteBrowserCaptureRestored: (browser: Browser, mark: CaptureImpairment): boolean => {
+
+    restoreCalls.push({ browser, mark });
+
+    return restoreAnswer;
   },
   probe: async (browser: Browser): Promise<CaptureProbeOutcome> => {
 
@@ -70,6 +83,8 @@ beforeEach(() => {
   probedBrowsers = [];
   publishedBrowser = BROWSER;
   recordedImpairment = null;
+  restoreAnswer = true;
+  restoreCalls = [];
 });
 
 describe("noteCaptureInfrastructureFailure", () => {
@@ -147,7 +162,27 @@ describe("noteCaptureInfrastructureFailure", () => {
 
     assert.deepEqual(await noteCaptureInfrastructureFailure(deps), { kind: "captured" }, "the browser proved itself");
     assert.deepEqual(markCalls, [], "and nothing was marked");
+    assert.deepEqual(restoreCalls, [], "nor cleared, with no mark standing as the probe began");
     assert.deepEqual(probedBrowsers, [BROWSER], "the probe ran against the published instance");
+  });
+
+  test("clears nothing when it captures after a mark landed mid-probe, the verdict having started with none", async () => {
+
+    /* The realistic entry to the race the clear is keyed against: a setup failure's verdict starts on an unmarked browser, and another path marks it while the
+     * probe runs - the wedge, or the extension's closed document. The probe then captures, but the mark that landed is not the one this verdict was for, since it
+     * was for none, so the clear is never asked: a verdict reads its mark when it begins, never when it settles.
+     */
+    const held = Promise.withResolvers<CaptureProbeOutcome>();
+
+    probeAnswer = (): Promise<CaptureProbeOutcome> => held.promise;
+
+    const verdict = noteCaptureInfrastructureFailure(deps);
+
+    recordedImpairment = { reason: "capture initialization wedged past the recovery bound", since: 5000 };
+    held.resolve({ kind: "captured" });
+
+    assert.deepEqual(await verdict, { kind: "captured" }, "the probe captured");
+    assert.deepEqual(restoreCalls, [], "and the mark that landed mid-probe was not cleared");
   });
 
   test("asks the browser afresh once the previous verdict has settled", async () => {
@@ -158,5 +193,82 @@ describe("noteCaptureInfrastructureFailure", () => {
     await noteCaptureInfrastructureFailure(deps);
 
     assert.equal(probeCalls, 2, "the second failure started a probe of its own");
+  });
+});
+
+describe("recheckCaptureCapability", () => {
+
+  // The mark a re-check runs against: the impairment the restart tick found standing on the published browser.
+  const STANDING_MARK: CaptureImpairment = { reason: PROBE_REASON, since: 1000 };
+
+  test("probes a marked browser once and, on a capture, clears that mark on the instance it probed", async () => {
+
+    // The mark's other end. The clear is handed the very mark object the re-check read when it began, because the supervisor compares it by identity.
+    recordedImpairment = STANDING_MARK;
+
+    await recheckCaptureCapability(deps);
+
+    assert.equal(probeCalls, 1, "one probe ran");
+    assert.equal(restoreCalls.length, 1, "and the clear was asked once");
+
+    const [restore] = restoreCalls;
+
+    assert.ok(restore, "precondition: the clear's call was recorded");
+    assert.equal(restore.browser, BROWSER, "for the instance probed");
+    assert.equal(restore.mark, STANDING_MARK, "and the mark object it read, not a copy of it");
+    assert.deepEqual(markCalls, [], "with nothing marked");
+  });
+
+  test("on a failed probe asks for the mark once and clears nothing", async () => {
+
+    // A failed re-check meets the mark it was for: the supervisor declines the second mark, the first winning, so the mark, its reason and its alarm stand.
+    recordedImpairment = STANDING_MARK;
+    probeAnswer = async (): Promise<CaptureProbeOutcome> => ({ kind: "failed", reason: "The capture probe could not start a capture again." });
+
+    await recheckCaptureCapability(deps);
+
+    assert.deepEqual(markCalls, [{ browser: BROWSER, reason: "The capture probe could not start a capture again." }], "the mark is asked for once");
+    assert.deepEqual(restoreCalls, [], "and nothing is cleared");
+  });
+
+  test("joins a re-check still in flight, so a second call during an unsettled probe probes once and settles with the first", async () => {
+
+    // A re-check that outlasts a tick meets the next tick's call. The slot's single-flight hands that call the unsettled verdict rather than a second probe.
+    const held = Promise.withResolvers<CaptureProbeOutcome>();
+
+    recordedImpairment = STANDING_MARK;
+    probeAnswer = (): Promise<CaptureProbeOutcome> => held.promise;
+
+    const first = recheckCaptureCapability(deps);
+    const second = recheckCaptureCapability(deps);
+
+    await immediate();
+
+    assert.equal(await Promise.race([ second, Promise.resolve(STILL_PENDING) ]), STILL_PENDING, "the second call waits on the first's probe");
+
+    held.resolve({ kind: "captured" });
+
+    await Promise.all([ first, second ]);
+
+    assert.equal(probeCalls, 1, "one probe answered both calls");
+  });
+
+  test("resolves at once with no probe when no mark stands", async () => {
+
+    // A re-check that captured in the tick's own await can have cleared the mark before this call, and the port's contract is the re-check of a marked browser.
+    await recheckCaptureCapability(deps);
+
+    assert.equal(probeCalls, 0, "no probe was spent on an unmarked browser");
+    assert.deepEqual(restoreCalls, [], "and nothing was cleared");
+  });
+
+  test("resolves at once with no probe when no browser is published", async () => {
+
+    publishedBrowser = null;
+    recordedImpairment = STANDING_MARK;
+
+    await recheckCaptureCapability(deps);
+
+    assert.equal(probeCalls, 0, "no probe was spent with nothing published to probe");
   });
 });

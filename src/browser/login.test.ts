@@ -99,21 +99,26 @@ function makeBrowserStub(options: { connected?: boolean; newPageError?: Error; p
   } as unknown as Browser;
 }
 
-/* installLoginDeps installs a minimal login dependency set and returns the record of window-sync calls a caller reads to verify them. The browser reference is
- * captured in a closure so tests can flip its connected flag mid-test by mutating the returned object. A row that drives login's timing passes a clock; the rest
- * pass none and run on the system clock the port defaults to.
+/* installLoginDeps installs a minimal login dependency set and returns the record of window-sync calls and idle-relaunch requests a caller reads to verify them.
+ * The browser reference is captured in a closure so tests can flip its connected flag mid-test by mutating the returned object. A row that drives login's timing
+ * passes a clock; the rest pass none and run on the system clock the port defaults to. The relaunch request is counted because the end of a session asks for
+ * the idle relaunch of a browser marked unable to start captures, which the session held off, beside the relaunch the mark's other triggers ask for.
  *
  * The fake reads the module's live login state at the instant it is invoked and appends it to loginStateAtSync. That is what lets a test tell "state assigned,
  * then sync" apart from the reverse ordering: a bare call counter is identical under both, whereas the recorded flag is true under one and false under the other.
  */
-function installLoginDeps(browser: Nullable<Browser>, clock?: Clock): { loginStateAtSync: boolean[]; syncCalls: number } {
+function installLoginDeps(browser: Nullable<Browser>, clock?: Clock): { loginStateAtSync: boolean[]; relaunchCalls: number; syncCalls: number } {
 
-  const counters: { loginStateAtSync: boolean[]; syncCalls: number } = { loginStateAtSync: [], syncCalls: 0 };
+  const counters: { loginStateAtSync: boolean[]; relaunchCalls: number; syncCalls: number } = { loginStateAtSync: [], relaunchCalls: 0, syncCalls: 0 };
 
   setLoginDeps({
 
     clock,
     getBrowserInstance: (): Nullable<Browser> => browser,
+    restartBrowserIfImpairedAndIdle: async (): Promise<void> => {
+
+      counters.relaunchCalls++;
+    },
     syncWindowVisibility: async (): Promise<void> => {
 
       counters.syncCalls++;
@@ -300,10 +305,15 @@ describe("startLoginMode", () => {
     // The page argument is what lets the executor prefer this tab's CDP session over an arbitrary open page.
     const pageStub = makePageStub();
     const pages: unknown[] = [];
+    const relaunches: string[] = [];
 
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => makeBrowserStub({ pageStub }),
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => {
+
+        relaunches.push("relaunch");
+      },
       syncWindowVisibility: async (page?: Page): Promise<void> => {
 
         pages.push(page);
@@ -313,6 +323,7 @@ describe("startLoginMode", () => {
     await startLoginMode("https://example.test/login");
 
     assert.deepEqual(pages, [pageStub as unknown as Page], "the sync received the login page");
+    assert.deepEqual(relaunches, [], "and a session's start asks for no relaunch");
   });
 
   test("returns failure when login mode is already active (refuses to start a second session)", async () => {
@@ -332,9 +343,15 @@ describe("startLoginMode", () => {
 
   test("returns failure when no browser accessors have been installed (browser unavailable)", async () => {
 
+    const relaunches: string[] = [];
+
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => null,
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => {
+
+        relaunches.push("relaunch");
+      },
       syncWindowVisibility: async (): Promise<void> => Promise.resolve()
     });
 
@@ -343,6 +360,7 @@ describe("startLoginMode", () => {
     assert.equal(result.success, false, "no browser -> failure");
     assert.equal(result.error, "Browser is not connected.", "diagnostic reason surfaces");
     assert.equal(isLoginModeActive(), false, "no state was committed");
+    assert.deepEqual(relaunches, [], "and a failed start asks for no relaunch");
   });
 
   test("returns failure when the browser is disconnected", async () => {
@@ -737,6 +755,69 @@ describe("setLoginModeEndObserver / login-end notification", () => {
 
     await assert.doesNotReject(() => endLoginMode(), "a throwing observer must not break teardown");
     assert.equal(isLoginModeActive(), false, "state still reset");
+  });
+});
+
+describe("endLoginMode / the idle relaunch of a marked browser", () => {
+
+  beforeEach(() => {
+
+    clearLoginState();
+  });
+
+  afterEach(() => {
+
+    clearLoginState();
+  });
+
+  test("asks for the idle relaunch once when it ends an active session", async () => {
+
+    // A login session holds a marked browser's idle relaunch off, so the session's end is the earliest moment it can run, and the end asks for it there.
+    const counters = installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }));
+
+    await startLoginMode("https://example.test/relaunch");
+    await endLoginMode();
+
+    assert.equal(counters.relaunchCalls, 1, "the session's end asks for the relaunch once");
+  });
+
+  test("asks for it once in total when the page close re-enters endLoginMode through the close handler", async () => {
+
+    // The re-entrant rig the observer rows use: the stub's close dispatches the close handlers synchronously, which call endLoginMode again. The wasActive latch
+    // admits one invocation, so the relaunch is asked for once whichever invocation wins it.
+    const pageStub = makePageStub();
+
+    pageStub.close = async function(this: PageStub): Promise<void> {
+
+      this.closeCalls++;
+      this.isClosedReturn = true;
+
+      for(const handler of this.onCloseHandlers) {
+
+        handler();
+      }
+    };
+
+    const counters = installLoginDeps(makeBrowserStub({ pageStub }));
+
+    await startLoginMode("https://example.test/relaunch-reentrant");
+    await endLoginMode();
+
+    // Drain the microtask queue so the re-entrant void endLoginMode() promise settles before asserting.
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(counters.relaunchCalls, 1, "exactly one request despite the re-entrant close path");
+  });
+
+  test("asks for nothing when no session is active", async () => {
+
+    const counters = installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }));
+
+    await endLoginMode();
+
+    assert.equal(counters.relaunchCalls, 0, "no session, no relaunch request");
   });
 });
 

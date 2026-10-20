@@ -259,6 +259,7 @@ describe("revalidateDomainAuth", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
       syncWindowVisibility: async (): Promise<void> => { /* Not measured here. */ }
     });
 
@@ -426,6 +427,7 @@ describe("precacheService - window sync after the discovery page opens and at it
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
       syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test. */ }
     });
 
@@ -996,6 +998,7 @@ describe("the deferred discovery re-attempt", () => {
       setLoginDeps({
 
         getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+        restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
         syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test here. */ }
       });
 

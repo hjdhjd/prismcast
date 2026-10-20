@@ -18,8 +18,8 @@ import { recordFailure, resetFailureWindow } from "../streaming/recovery.ts";
  *     `degraded` state. The cooldown duration escalates along a ladder on each successive trip, so a persistent failure backs off rather than thrashing Chrome.
  *   - HALF-OPEN (trial): when the cooldown elapses, one launch is allowed again - the supervisor's `trialing` state. A trial failure trips the window again and
  *     escalates the cooldown; a trial success enters `ready`.
- *   - Reset is health-gated, not success-gated: the failure window and the cooldown escalation clear only after the browser has been continuously ready for
- *     healthHoldMs. A momentary success does not reset, so flapping (ready -> dies -> ready) still accrues toward a trip exactly like a hard failure.
+ *   - Reset is health-gated, not success-gated: the failure window and the cooldown escalation clear only after the browser has been continuously capture-ready
+ *     for healthHoldMs. A momentary success does not reset, so flapping (ready -> dies -> ready) still accrues toward a trip exactly like a hard failure.
  *
  * The governor never decides to exit the process or to relaunch on its own - it only answers "may a launch be attempted now, and what does this outcome do to the
  * throttle?" The supervisor maps those answers onto the lifecycle states and performs the actual Chrome work.
@@ -39,7 +39,8 @@ export interface LaunchGovernorState {
   // The shared failure-accrual window over failed launch attempts.
   failure: FailureWindowState;
 
-  // The timestamp at which the browser most recently became ready, or null when not ready. Anchors the sustained-health reset; cleared whenever readiness is lost.
+  // The timestamp at which the browser most recently became capture-ready, or null when not ready. Anchors the sustained-health reset; cleared whenever readiness
+  // is lost.
   readySince: number | null;
 }
 
@@ -59,7 +60,7 @@ export interface LaunchGovernorPolicy {
   // The sliding window over launch failures, in milliseconds.
   readonly failureWindowMs: number;
 
-  // How long the browser must remain continuously ready before the failure window and cooldown escalation reset to CLOSED.
+  // How long the browser must remain continuously capture-ready before the failure window and cooldown escalation reset to CLOSED.
   readonly healthHoldMs: number;
 }
 
@@ -136,12 +137,14 @@ export function noteLaunchFailure(state: LaunchGovernorState, now: number, polic
 }
 
 /**
- * Records that a launch succeeded and the browser is ready. Anchors the sustained-health clock but does NOT reset the failure window or cooldown escalation - that
- * is deliberately health-gated (see noteSustainedHealth) so a momentary success cannot wipe out accrued failures and let flapping evade the trip.
+ * Records the instant the browser became capture-ready: at a launch's success, and again when a mark recording that it could not start a capture clears on it.
+ * The sustained-health hold is measured from here, so it measures continuous capture-readiness, and a span the browser spent marked never counts toward it.
+ * Anchors the sustained-health clock but does NOT reset the failure window or cooldown escalation - that is deliberately health-gated (see noteSustainedHealth)
+ * so a momentary success cannot wipe out accrued failures and let flapping evade the trip.
  * @param state - The governor state to update.
  * @param now - The current timestamp in milliseconds.
  */
-export function noteLaunchSuccess(state: LaunchGovernorState, now: number): void {
+export function noteCaptureReady(state: LaunchGovernorState, now: number): void {
 
   state.readySince = now;
 }
@@ -158,15 +161,16 @@ export function noteReadinessLost(state: LaunchGovernorState): void {
 }
 
 /**
- * Resets the governor to CLOSED if the browser has been continuously ready for at least healthHoldMs and there is something to reset. Called on the supervisor's
- * periodic health tick. Returns whether this call performed the reset, so the caller can log the recovery exactly once. The hold is what makes the reset
- * health-gated rather than success-gated: only sustained readiness - not a brief success between failures - clears the accrued failures and the cooldown escalation.
+ * Resets the governor to CLOSED if the browser has been continuously capture-ready for at least healthHoldMs and there is something to reset. Called on the
+ * supervisor's periodic health tick. Returns whether this call performed the reset, so the caller can log the recovery exactly once. The hold is what makes the
+ * reset health-gated rather than success-gated: only sustained readiness - not a brief success between failures - clears the accrued failures and the cooldown
+ * escalation.
  *
  * The "something to reset" guard is what makes it safe to call this on every tick without side effects beyond the first reset. Because readySince stays
- * anchored for the browser's whole ready life, without the guard the hold would stay satisfied on every subsequent tick and the function would keep returning
- * true - spamming the caller's recovery log every tick, including in the common case of a browser that simply launched cleanly and never degraded. Once the
- * governor is back to its default CLOSED shape (no accrued failures, no cooldown escalation, not cooling), there is nothing to reset, so the function returns
- * false and the recovery is reported exactly once per degradation-and-recovery cycle.
+ * anchored at the instant the browser last became capture-ready, without the guard the hold would stay satisfied on every subsequent tick and the function
+ * would keep returning true - spamming the caller's recovery log every tick, including in the common case of a browser that simply launched cleanly and never
+ * degraded. Once the governor is back to its default CLOSED shape (no accrued failures, no cooldown escalation, not cooling), there is nothing to reset, so the
+ * function returns false and the recovery is reported exactly once per degradation-and-recovery cycle.
  * @param state - The governor state to update.
  * @param now - The current timestamp in milliseconds.
  * @param policy - The policy bounds.

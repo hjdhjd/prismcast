@@ -5,7 +5,7 @@
 import type { Browser, Frame, Page } from "puppeteer-core";
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, acquireCaptureStream,
   emulateCaptureSurface, emulateLayoutSurface, getBrowserInstance, getCaptureImpairment, getCurrentBrowser, installActivationHeal, noteBrowserCaptureImpaired,
-  reaffirmCaptureSurface, registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
+  noteBrowserCaptureRestored, reaffirmCaptureSurface, registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
 import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSelectionProfile } from "../types/index.ts";
 import { CaptureAbandonedError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
@@ -329,6 +329,24 @@ export class StreamSetupError extends Error {
     this.statusCode = statusCode;
     this.userMessage = userMessage;
   }
+}
+
+/**
+ * Answers whether a setup failure is the browser refusing the tune: a StreamSetupError whose cause is one of the refusals setupStream's catch builds ahead of
+ * its classifier - the browser unavailable while its governor cools or shutdown begins, a launch superseded by a readiness loss, or a browser marked unable to
+ * start captures. Such a refusal is the browser's state and no evidence about the channel, which did nothing. The predicate reads the refusal classes this
+ * module already imports, so a caller judging a failure needs none of them.
+ * @param error - The setup failure.
+ * @returns True when the failure is a browser refusal.
+ */
+export function isBrowserRefusal(error: unknown): boolean {
+
+  if(!(error instanceof StreamSetupError)) {
+
+    return false;
+  }
+
+  return [ BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError ].some((refusal) => error.cause instanceof refusal);
 }
 
 /**
@@ -1408,13 +1426,15 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
         throw new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.", { cause: error });
       }
 
-      // The browser is alive and still serving the captures it started, but it can no longer start another, so this tune is refused before a page is even opened.
-      // Quiet like its sibling above, because the alarm fired once when the mark was recorded. The message differs because the wait ends differently: the client is
-      // waiting on the browser to be released by whatever still holds it rather than on a cooldown to elapse.
+      /* The browser is alive and still serving the captures it started, but it can no longer start another, so this tune is refused before a page is even opened.
+       * Quiet like its sibling above, because the alarm fired once when the mark was recorded. The message differs because the wait ends differently: the client is
+       * waiting on a re-check that captures, or on the relaunch once nothing holds the browser, rather than on a cooldown to elapse. The re-check runs on the
+       * restart tick, not from here, so a refused tune starts nothing and answers at once.
+       */
       if(error instanceof BrowserCaptureImpairedError) {
 
-        throw new StreamSetupError("Browser temporarily unavailable.", 503, "The browser can no longer start captures and will relaunch as soon as nothing is " +
-          "using it. Please retry shortly.", { cause: error });
+        throw new StreamSetupError("Browser temporarily unavailable.", 503, "The browser could not start a capture. It is re-checked periodically and will relaunch " +
+          "as soon as nothing is using it. Please retry shortly.", { cause: error });
       }
 
       // createPageWithCapture disposes everything it acquired on failure (the capture session, the interceptor, and the page), so nothing is
@@ -1922,6 +1942,11 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
  * is that caller: it has nothing to serve until the browser's fate is settled, and a relaunched browser is exactly what would serve it. Every other failure hands
  * its error over and walks on, so no healthy response is ever delayed by a probe. One slot holds the verdict for as long as it is unsettled, which is what makes
  * a burst cheap: a dozen tunes refused in the same second share one probe, one verdict, and one relaunch.
+ *
+ * The same slot is the mark's other end. While a marked browser's streams hold its relaunch off, the restart tick asks the slot to re-check it, and a probe that
+ * captures clears the mark it was for on the instance it probed, so new tunes and tab replacements are served again with no relaunch at all. The re-check and a
+ * setup failure's verdict share the one slot, so a re-check that outlasts a tick, or that arrives while a verdict is being reached, joins that verdict rather
+ * than spending the capture lock twice, and the mark a verdict reads as it begins is the only one its captured answer can clear.
  */
 
 // The verdict being reached right now, or null when none is. Every caller that arrives while one is unsettled is handed this same promise.
@@ -2022,20 +2047,22 @@ async function noteClassifiedCaptureFailure(error: unknown): Promise<Nullable<Ca
 }
 
 /**
- * The collaborators the verdict is reached through: the published-browser read, the mark already recorded against it, the mark this verdict may record, and the
- * probe that decides. Injected as a default parameter in the shape CreatePageWithCaptureDeps uses, so a test drives the one shared slot and the awaited mark
- * without a capture lock, a browser, or a Chrome behind them.
+ * The collaborators the verdict is reached through, whichever entry started it, a setup failure or the restart tick's re-check: the published-browser read, the
+ * mark already recorded against it, the mark this verdict may record, the clear a captured re-check makes, and the probe that decides. Injected as a default
+ * parameter in the shape CreatePageWithCaptureDeps uses, so a test drives the one shared slot, the awaited mark and the clear without a capture lock, a browser,
+ * or a Chrome behind them.
  */
 export interface CaptureVerdictDeps {
 
   readonly getBrowserInstance: typeof getBrowserInstance;
   readonly getCaptureImpairment: typeof getCaptureImpairment;
   readonly noteBrowserCaptureImpaired: typeof noteBrowserCaptureImpaired;
+  readonly noteBrowserCaptureRestored: typeof noteBrowserCaptureRestored;
   readonly probe: (browser: Browser) => Promise<CaptureProbeOutcome>;
 }
 
 // The production collaborators, with the probe bound to the criterion every mid-life verdict is judged against.
-const defaultCaptureVerdictDeps: CaptureVerdictDeps = { getBrowserInstance, getCaptureImpairment, noteBrowserCaptureImpaired,
+const defaultCaptureVerdictDeps: CaptureVerdictDeps = { getBrowserInstance, getCaptureImpairment, noteBrowserCaptureImpaired, noteBrowserCaptureRestored,
   probe: (browser: Browser): Promise<CaptureProbeOutcome> => probeCaptureSerialized(browser, CAPTURE_PROBE_TIMEOUT_MS) };
 
 /**
@@ -2050,9 +2077,9 @@ const defaultCaptureVerdictDeps: CaptureVerdictDeps = { getBrowserInstance, getC
  * rather than joins, while one that waits for this promise meets the fresh browser or a refusal that means what it says. The promise never rejects; the absence of
  * a verdict is a null rather than a throw.
  *
- * It is deliberately not async: every caller in a burst has to hand back the SAME promise object, because what they are waiting on is the browser's one verdict
- * rather than their own call's. An async wrapper would give each caller a distinct promise that merely adopts it, and the shared identity the single-flight slot
- * exists to provide would stop being observable at this boundary.
+ * It is deliberately not async, and neither is startCaptureVerdict, which reaches the verdict for it: every caller in a burst has to hand back the SAME promise
+ * object, because what they are waiting on is the browser's one verdict rather than their own call's. An async wrapper would give each caller a distinct promise
+ * that merely adopts it, and the shared identity the single-flight slot exists to provide would stop being observable at this boundary.
  * @param deps - The injected collaborators; defaults to the production ones.
  * @returns The verdict, or null when no browser is published to reach one about.
  */
@@ -2084,6 +2111,49 @@ export function noteCaptureInfrastructureFailure(deps: CaptureVerdictDeps = defa
     return Promise.resolve({ kind: "failed", reason: impairment.reason });
   }
 
+  return startCaptureVerdict(browser, deps);
+}
+
+/**
+ * The restart tick's re-check of a marked browser, which the composition root hands the browser adapter as its recheckCapture port. It runs one probe through the
+ * verdict slot, and the mark it reads at its start is the one a captured answer clears, on the instance it probed. A verdict already being reached is joined
+ * rather than doubled, a re-check that outlasts a tick included. With no browser published or no mark standing it resolves at once, because a re-check that
+ * captured during the tick's own await can have cleared the mark before this call, and the port's contract is the re-check of a marked browser. A refused tune
+ * never reaches it: the refusal answers its 503 at once and starts nothing.
+ * @param deps - The injected collaborators; defaults to the production ones.
+ * @returns A promise settling once the re-check, or the verdict it joined, has settled.
+ */
+export async function recheckCaptureCapability(deps: CaptureVerdictDeps = defaultCaptureVerdictDeps): Promise<void> {
+
+  if(captureVerdictInFlight) {
+
+    await captureVerdictInFlight;
+
+    return;
+  }
+
+  const browser = deps.getBrowserInstance();
+
+  if(!browser || (deps.getCaptureImpairment() === null)) {
+
+    return;
+  }
+
+  await startCaptureVerdict(browser, deps);
+}
+
+/**
+ * Reaches one verdict on the browser in the single-flight slot, the body every entry shares: it fills the slot, probes, acts on the outcome and empties the slot
+ * as the verdict settles. The mark standing as the probe starts is read before the probe, so a captured answer clears that mark alone - a mark that lands
+ * mid-probe, after a verdict started with none, is never erased by it. Deliberately not async, for the identity reason noteCaptureInfrastructureFailure states.
+ * @param browser - The published instance the verdict is about.
+ * @param deps - The injected collaborators.
+ * @returns The slot's promise, which settles with the outcome once everything it set in motion has settled.
+ */
+function startCaptureVerdict(browser: Browser, deps: CaptureVerdictDeps): Promise<Nullable<CaptureProbeOutcome>> {
+
+  const standing = deps.getCaptureImpairment();
+
   captureVerdictInFlight = (async (): Promise<Nullable<CaptureProbeOutcome>> => {
 
     try {
@@ -2095,8 +2165,10 @@ export function noteCaptureInfrastructureFailure(deps: CaptureVerdictDeps = defa
         case "failed": {
 
           /* The probe confirmed the browser cannot start a capture though it is still connected. We pass the exact instance we probed, so a disconnect and
-           * relaunch during the probe leaves the fresh browser unmarked. The mark is awaited rather than fired off, because the relaunch it starts is the thing a
-           * waiting tune is waiting for: settling this promise ahead of that relaunch would hand the tune a browser mid-teardown.
+           * relaunch during the probe leaves the fresh browser unmarked. The mark is awaited rather than fired off, because the relaunch it can start is the thing a
+           * waiting tune is waiting for: settling this promise ahead of that relaunch would hand the tune a browser mid-teardown. A re-check that fails meets the
+           * mark it was for: the supervisor declines the second mark, the first winning, and the adapter returns before its idle check, so the mark, its reason
+           * and its alarm stand as they were.
            */
           await deps.noteBrowserCaptureImpaired(browser, outcome.reason);
 
@@ -2112,7 +2184,15 @@ export function noteCaptureInfrastructureFailure(deps: CaptureVerdictDeps = defa
 
         case "captured": {
 
-          // The browser started a capture, so it is healthy and the setup failure that brought us here belonged to the stream rather than to the browser.
+          /* The browser started a capture, so it is healthy. For a setup failure's verdict, the failure that brought us here belonged to the stream rather than to
+           * the browser; for a re-check, the mark it was for is cleared on the instance probed. The supervisor declines a clear whose mark is gone - replaced, or
+           * ended by a relaunch while the probe ran - and that is the one case worth a line.
+           */
+          if(standing && !deps.noteBrowserCaptureRestored(browser, standing)) {
+
+            LOG.debug("streaming:setup", "The re-check captured, but the mark it was for is gone, so nothing is cleared.");
+          }
+
           break;
         }
       }

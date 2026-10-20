@@ -407,6 +407,69 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     assert.equal(replacements, attemptsAtFailure, "with no further attempt made, because none could start");
   });
 
+  test("a mark cleared after the marking attempt's exhaustion lets the next strike replace the tab again", async (t) => {
+
+    /* The other half of the markable row above, built on its rig. A re-check that captures clears the mark in place, and the replacement gate reads the mark on
+     * each decision, so the next strike reaches the handler again rather than the no-replacement arm. The exhaustion that marked the browser armed no grace
+     * window, so that strike is free to attempt at once. The row above is this one's control: the same strike on a browser still marked terminates the stream,
+     * because every no-replacement arm a marked stream reaches terminates it.
+     */
+    const clock = new TestClock();
+
+    entry = makeEntry(9305);
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const fake = makeFakePage({ clock });
+
+    let impairment: Nullable<CaptureImpairment> = null;
+    let replacements = 0;
+    let breaks = 0;
+
+    // The deps every row starts from, with the impairment read made live so the mark the replacement lands, and the clear the row makes, reach every later read.
+    const markableDeps: MonitorDeps = {
+
+      clock,
+      getCaptureImpairment: (): Nullable<CaptureImpairment> => impairment,
+      syncWindowVisibility: async (): Promise<void> => { syncs++; }
+    };
+
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-cleared-1", streamInfo(9305, clock), {
+
+      onCircuitBreak: (): void => { breaks++; },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+
+        // Chrome refusing the capture start mid-attempt marks the browser, as in the row above.
+        impairment = { reason: "Could not start video source", since: clock.now() };
+
+        return null;
+      }
+    }, markableDeps);
+
+    // Three unanswered reads take the tab past its timeout streak and fire the first replacement, which marks the browser and exhausts.
+    await driveTimeoutStrike(clock, true);
+    await driveTimeoutStrike(clock, false);
+    await driveTimeoutStrike(clock, false);
+
+    assert.equal(countMessages(messages, "Tab replacement was unsuccessful"), 1, "precondition: the attempt was exhausted, on the browser it had just marked");
+
+    const attemptsAtFailure = replacements;
+
+    // A re-check captured on the marked browser and cleared the mark, before the next strike.
+    impairment = null;
+
+    await driveTimeoutStrike(clock, false);
+
+    assert.equal(replacements, attemptsAtFailure + 1, "the next strike reached the handler again");
+    assert.equal(countMessages(messages, "Tab unresponsive and tab replacement is unavailable"), 0, "rather than the arm that terminates");
+    assert.equal(breaks, 0, "and the stream was not terminated");
+  });
+
   /**
    * Drives one evaluate timeout strike against a page that never answers. The first strike of a streak lapses at the evaluate wrapper's full bound; every strike
    * after it lapses at the short confirmation probe the streak arms, which is the cadence a genuinely hung tab produces.

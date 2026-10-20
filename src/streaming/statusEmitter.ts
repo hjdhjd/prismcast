@@ -77,8 +77,8 @@ export interface SystemStatus {
 
   browser: {
 
-    // True while the browser is waiting to relaunch because it can no longer start captures. Its running captures continue and new stream requests receive a 503
-    // back-off until the relaunch completes.
+    // True while the browser is marked unable to start captures. Its running captures continue and new stream requests receive a 503 back-off until a periodic
+    // re-check starts a capture again or the relaunch completes.
     captureImpaired: boolean;
 
     connected: boolean;
@@ -105,7 +105,7 @@ export interface SystemStatus {
  */
 export interface RenderedSystemStatus {
 
-  // Whether the browser is connected, and whether it is waiting to relaunch because it can no longer start captures.
+  // Whether the browser is connected, and whether it is marked unable to start captures until a re-check clears the mark or the relaunch completes.
   readonly browser: Readonly<Pick<SystemStatus["browser"], "captureImpaired" | "connected">>;
 
   // The active stream count and the stream limit the header shows beside it.

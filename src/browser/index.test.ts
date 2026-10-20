@@ -53,12 +53,14 @@ import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChange
   emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
   getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, healActivatedCaptureTab, installActivationHeal,
   installBrowserAdapter,
-  isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteSharedWindow,
+  isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteBrowserCaptureRestored,
+  noteSharedWindow,
   observeCaptureExtensionClosed, pickCarrierPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, restartBrowserIfImpairedAndIdle,
   seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
   unregisterManagedPage } from "./index.ts";
 import type { Config, Nullable, StreamingMode } from "../types/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
+import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { firstOf, makeCaptureBrowserDouble, nthOf, withTempDir } from "../testing.helpers.ts";
@@ -86,7 +88,6 @@ import { makeGpuCapabilities } from "./display.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { subscribeToStatus } from "../streaming/statusEmitter.ts";
-import { systemClock } from "homebridge-plugin-utils";
 
 /* The data directory must be initialized before buildLaunchOptions() can resolve the Chrome user-data-dir path (it derives from the data dir via getChromeDataDir).
  * We create a temp directory once for the whole file, point initializeDataDir at it, and clean it up after every test has run. The path is deterministic per test
@@ -2332,6 +2333,9 @@ interface AdapterWorld {
   // A hold the capture probe awaits while it is set, so a row can stand a launch past the closed reader's install and short of publication.
   probeHold: Nullable<Promise<void>>;
 
+  // How many times the restart tick asked the capture re-check port to re-check a marked browser.
+  recheckCalls: number;
+
   // A hold the teardown awaits while it is set, so a row can stand a close or a restart inside its drain.
   teardownHold: Nullable<Promise<void>>;
 }
@@ -2410,6 +2414,10 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
 
       latest().timeline.push("readyObserver");
     },
+    recheckCapture: async (): Promise<void> => {
+
+      world.recheckCalls++;
+    },
     seedProfile: (): void => {
 
       upcoming().timeline.push("seedProfile");
@@ -2429,7 +2437,7 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
     }
   };
 
-  const world: AdapterWorld = { adapter: createBrowserAdapter(ports), doubles, launched: 0, probeHold: null, teardownHold: null };
+  const world: AdapterWorld = { adapter: createBrowserAdapter(ports), doubles, launched: 0, probeHold: null, recheckCalls: 0, teardownHold: null };
 
   return world;
 }
@@ -2744,6 +2752,150 @@ describe("createBrowserAdapter", () => {
     assert.equal(world.adapter.chromeVersion(), null, "and recorded no version");
     assert.equal(world.launched, 1, "after its one launch");
   });
+
+  /* The marked browser on the restart tick. A registered entry defaults to no page, and the idleness test reads only what a teardown would destroy, so the rows
+   * below hold the relaunch off with a page held in flight. The world exposes no registry, so each tick runs on a registry over a clock the row holds, and the
+   * tick's tending is voided, so a macrotask lets it settle before the row reads it.
+   */
+  const tickRestartCheck = async (world: AdapterWorld): Promise<void> => {
+
+    const clock = new TestClock(systemClock.now());
+
+    using timers = new TimerRegistry({ clock });
+
+    world.adapter.checkRestart(timers, clock);
+
+    await immediate();
+  };
+
+  // A terminator for the rows below, none of which registers a stream, so a readiness loss reaching it terminates nothing.
+  const NO_STREAMS = { streamTerminator: (): void => { /* These rows register no stream. */ } };
+
+  test("a tick re-checks a marked browser whose streams hold its relaunch off, once, and tears nothing down", async () => {
+
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const marked = firstOf(world.doubles);
+    const held = fakePage();
+
+    await world.adapter.acquire("page");
+    registerManagedPage(held, { inFlight: true });
+
+    try {
+
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+      await tickRestartCheck(world);
+
+      assert.equal(world.recheckCalls, 1, "the tick re-checked the marked browser once");
+      assert.ok(!marked.timeline.includes("terminateChrome"), "and tore nothing down");
+      assert.equal(world.launched, 1, "with no relaunch");
+    } finally {
+
+      unregisterManagedPage(held);
+    }
+  });
+
+  test("a tick relaunches a marked browser once its hold is released, and re-checks nothing", async () => {
+
+    // The release runs no idle check of its own, so the relaunch is the tick's to run, and the tick tries the relaunch before any re-check.
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const marked = firstOf(world.doubles);
+    const relaunched = nthOf(world.doubles, 1);
+    const held = fakePage();
+
+    await world.adapter.acquire("page");
+    registerManagedPage(held, { inFlight: true });
+    await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+    unregisterManagedPage(held);
+
+    await tickRestartCheck(world);
+    await until(() => world.adapter.current() === relaunched.browser, "the relaunched browser's publication");
+
+    assert.ok(marked.timeline.includes("terminateChrome"), "the tick relaunched the marked browser");
+    assert.equal(world.recheckCalls, 0, "and re-checked nothing");
+  });
+
+  test("a tick once shutdown has begun neither re-checks nor relaunches a marked browser", async () => {
+
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const marked = firstOf(world.doubles);
+    const held = fakePage();
+    const wasShuttingDown = isGracefulShutdown();
+
+    await world.adapter.acquire("page");
+
+    setGracefulShutdown(true);
+    registerManagedPage(held, { inFlight: true });
+
+    try {
+
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+      await tickRestartCheck(world);
+
+      assert.equal(world.recheckCalls, 0, "the shutdown skip covers the re-check");
+      assert.ok(!marked.timeline.includes("terminateChrome"), "and the relaunch");
+    } finally {
+
+      setGracefulShutdown(wasShuttingDown);
+      unregisterManagedPage(held);
+    }
+  });
+
+  test("a clear of the standing mark lifts it in place and logs the clear's line once", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const marked = firstOf(world.doubles);
+    const held = fakePage();
+
+    await world.adapter.acquire("page");
+    registerManagedPage(held, { inFlight: true });
+
+    try {
+
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+
+      const mark = world.adapter.captureImpairment();
+
+      assert.ok(mark, "precondition: the published browser carries a mark");
+      assert.equal(world.adapter.noteCaptureRestored(marked.browser, mark), true, "the clear records");
+      assert.equal(world.adapter.captureImpairment(), null, "the mark is gone");
+      assert.equal(world.adapter.current(), marked.browser, "from the same published browser");
+
+      const clears = info.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The browser can start captures again"));
+
+      assert.equal(clears.length, 1, "the clear's line is logged once");
+      assert.equal(clears[0]?.arguments[1], MARK_REASON, "naming the failure the mark recorded");
+    } finally {
+
+      unregisterManagedPage(held);
+    }
+  });
+
+  test("a mark raises the alarm's sentence once", async (t) => {
+
+    const alarm = "The browser could not start a capture (%s). Its running captures continue, new stream requests receive a 503 back-off, it is re-checked " +
+      "periodically while they run, and it will relaunch as soon as nothing holds a page on it.";
+    const error = t.mock.method(LOG, "error", () => undefined);
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const marked = firstOf(world.doubles);
+    const held = fakePage();
+
+    await world.adapter.acquire("page");
+    registerManagedPage(held, { inFlight: true });
+
+    try {
+
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+
+      const alarms = error.mock.calls.filter((call) => call.arguments[0] === alarm);
+
+      assert.equal(alarms.length, 1, "the alarm is logged once");
+      assert.equal(alarms[0]?.arguments[1], MARK_REASON, "naming the failure behind the mark");
+    } finally {
+
+      unregisterManagedPage(held);
+    }
+  });
 });
 
 describe("the facades with no adapter installed", () => {
@@ -2762,6 +2914,8 @@ describe("the facades with no adapter installed", () => {
     await assert.rejects(getCurrentBrowser("page"), /The browser adapter is not installed/, "a launch names the missing installation");
     await assert.rejects(noteBrowserCaptureImpaired({ connected: true } as unknown as Browser, "a verdict"), /The browser adapter is not installed/,
       "and so does a mark");
+    assert.equal(noteBrowserCaptureRestored({ connected: true } as unknown as Browser, { reason: "a verdict", since: 0 }), false,
+      "while a clear has no mark to clear and declines");
   });
 });
 

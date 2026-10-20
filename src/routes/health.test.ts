@@ -461,7 +461,7 @@ describe("setupHealthEndpoint - GET /health (browser connected, capture-impaired
 
     assert.equal(res.status, 200, "a marked browser is degraded, not unhealthy - it is still serving what it started");
     assert.equal(body.status, "degraded");
-    assert.equal(body.message, "The browser can no longer start captures and will relaunch once it is idle.");
+    assert.equal(body.message, "The browser could not start a capture; it is re-checked periodically and will relaunch once it is idle.");
     assert.equal(body.browser.captureImpaired, true, "and the mark is reported field by field for a monitor to read");
   });
 });
@@ -588,7 +588,7 @@ describe("deriveHealthStatus - the pure decision core", () => {
     // The mark's own branch. An idle browser reads healthy on every other input, so a decision that ignored the mark would return healthy here and the endpoint
     // would report nothing while every tune was being refused.
     assert.deepEqual(deriveHealthStatus({ browserConnected: true, captureImpaired: true, streamUtilization: 0 }),
-      { httpStatus: 200, message: "The browser can no longer start captures and will relaunch once it is idle.", status: "degraded" });
+      { httpStatus: 200, message: "The browser could not start a capture; it is re-checked periodically and will relaunch once it is idle.", status: "degraded" });
   });
 
   test("the mark outranks utilization, so a busy marked browser reports the mark", () => {
@@ -596,7 +596,7 @@ describe("deriveHealthStatus - the pure decision core", () => {
     // Both conditions are degraded, so only the message tells them apart - and the mark is the one an operator has to act on, since capacity resolves itself as
     // streams end while the mark is what is refusing the next tune.
     assert.deepEqual(deriveHealthStatus({ browserConnected: true, captureImpaired: true, streamUtilization: 0.9 }),
-      { httpStatus: 200, message: "The browser can no longer start captures and will relaunch once it is idle.", status: "degraded" });
+      { httpStatus: 200, message: "The browser could not start a capture; it is re-checked periodically and will relaunch once it is idle.", status: "degraded" });
   });
 
   test("disconnection outranks the mark, so a disconnected marked browser is still unhealthy", () => {

@@ -142,8 +142,8 @@ export interface HealthStatus {
   // Browser connection information.
   browser: {
 
-    // Whether the browser is waiting to relaunch because it can no longer start captures. Its running captures continue and new stream requests are refused with a
-    // 503 back-off until nothing depends on it and the relaunch runs.
+    // Whether the browser is marked unable to start captures. Its running captures continue and new stream requests are refused with a 503 back-off until a
+    // periodic re-check starts a capture again or, once nothing depends on it, the relaunch runs.
     captureImpaired: boolean;
 
     // Whether the Puppeteer browser instance is currently connected. False indicates the browser crashed or was closed.
@@ -188,8 +188,8 @@ export interface HealthStatus {
   // Human-readable status message, present when status is not "healthy".
   message?: string;
 
-  // Overall health status: "healthy" when everything works, "degraded" when the browser can no longer start captures and is waiting to relaunch or when streams
-  // approach capacity, "unhealthy" when the browser is disconnected.
+  // Overall health status: "healthy" when everything works, "degraded" when the browser is marked unable to start captures, re-checked periodically and waiting
+  // to relaunch, or when streams approach capacity, "unhealthy" when the browser is disconnected.
   status: "degraded" | "healthy" | "unhealthy";
 
   // Active stream information.

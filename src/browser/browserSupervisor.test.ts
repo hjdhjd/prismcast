@@ -624,6 +624,154 @@ describe("browserSupervisor: capture impairment", () => {
 
     assert.equal(h.sup.captureImpairment(), null, "the browser the launch published is unmarked");
   });
+
+  test("a clear of the standing mark on the published instance lifts it, and a capture acquire is then served without a launch", async () => {
+
+    // The mark's other end. A re-check that started a capture hands back the instance it probed and the mark it read, and the clear lands in place: the same
+    // browser stays published, unmarked, and the capture purpose it refused is served again from that instance.
+    const h = makeHarness();
+
+    await h.sup.acquire("page");
+    h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
+
+    const mark = h.sup.captureImpairment();
+    const before = h.transitions.length;
+    const launches = h.env.launchCalls;
+
+    assert.ok(mark, "precondition: the published browser carries a mark");
+    assert.equal(h.sup.noteCaptureRestored(stubBrowser, mark), true, "the clear of the standing mark records");
+    assert.equal(h.sup.captureImpairment(), null, "the mark is gone");
+    assert.deepEqual(h.transitions.slice(before), ["ready"], "the observer fired once, for the unmarked ready state");
+    assert.equal(await h.sup.acquire("capture"), stubBrowser, "a capture acquire is served by the same instance");
+    assert.equal(h.env.launchCalls, launches, "with no launch");
+  });
+
+  test("declines a clear aimed at an instance that is no longer the published one", async () => {
+
+    // The identity guard the mark carries, mirrored. The standing mark is real, but the clear names a foreign browser - a state no production path reaches, since a
+    // relaunch publishes a fresh, unmarked ready state - so this row holds the guard's shape rather than a production sequence.
+    const h = makeHarness();
+
+    await h.sup.acquire("page");
+    h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
+
+    const mark = h.sup.captureImpairment();
+
+    assert.ok(mark, "precondition: the published browser carries a mark");
+    assert.equal(h.sup.noteCaptureRestored(otherBrowser, mark), false, "a clear aimed elsewhere does not record");
+    assert.equal(h.sup.captureImpairment(), mark, "and the standing mark is untouched");
+  });
+
+  test("declines a clear for a mark that is not the standing one, even with the same fields", async () => {
+
+    // Each mark is a fresh record, compared by identity, so a verdict for an earlier episode cannot clear a later one that happens to carry the same reason.
+    const h = makeHarness();
+
+    await h.sup.acquire("page");
+
+    h.env.clock = 5000;
+    h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
+
+    const mark = h.sup.captureImpairment();
+
+    assert.ok(mark, "precondition: the published browser carries a mark");
+    assert.equal(h.sup.noteCaptureRestored(stubBrowser, { ...mark }), false, "a second object with the same fields does not clear");
+    assert.equal(h.sup.captureImpairment(), mark, "and the standing mark is untouched");
+  });
+
+  test("declines a clear on an unmarked browser and while nothing is published", async () => {
+
+    const h = makeHarness();
+    const mark = { reason: "Could not start video source", since: 0 };
+
+    assert.equal(h.sup.noteCaptureRestored(stubBrowser, mark), false, "nothing published, nothing to clear");
+
+    await h.sup.acquire("page");
+
+    const before = h.transitions.length;
+
+    assert.equal(h.sup.noteCaptureRestored(stubBrowser, mark), false, "an unmarked browser has nothing to clear");
+    assert.equal(h.transitions.length, before, "and no transition fired");
+  });
+
+  test("records a second mark after a clear, as a new episode on the same instance", async () => {
+
+    // First-mark-wins holds while a mark stands. A clear ends the episode, so a later failure on the same instance is a new mark whose alarm fires again.
+    const h = makeHarness();
+
+    await h.sup.acquire("page");
+    h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
+
+    const first = h.sup.captureImpairment();
+
+    assert.ok(first, "precondition: the published browser carries a mark");
+    h.sup.noteCaptureRestored(stubBrowser, first);
+
+    h.env.clock = 9000;
+
+    assert.equal(h.sup.noteCaptureImpaired(stubBrowser, "a later failure"), true, "the second mark records");
+    assert.deepEqual(h.sup.captureImpairment(), { reason: "a later failure", since: 9000 }, "carrying its own reason and clock");
+  });
+
+  test("a marked span never counts as sustained readiness, while the same timeline unmarked does", async () => {
+
+    /* The governor has something to reset only once a failure has accrued, so each harness first fails one launch, below the threshold, and then launches
+     * cleanly. Past the hold, the unmarked control resets while the marked browser declines: a marked span is not capture-readiness.
+     */
+    const accrue = async (h: ReturnType<typeof makeHarness>): Promise<void> => {
+
+      h.env.launchImpl = failLaunch;
+      await assert.rejects(h.sup.acquire("page"), /extension dead/);
+      h.env.launchImpl = (): Promise<Browser> => Promise.resolve(stubBrowser);
+      h.env.clock = 1000;
+      await h.sup.acquire("page");
+    };
+
+    const marked = makeHarness();
+    const unmarked = makeHarness();
+
+    await accrue(marked);
+    await accrue(unmarked);
+
+    marked.env.clock = 2000;
+    marked.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
+
+    marked.env.clock = 1000 + POLICY.healthHoldMs + 1;
+    unmarked.env.clock = 1000 + POLICY.healthHoldMs + 1;
+
+    assert.equal(marked.sup.noteSustainedHealth(), false, "the marked browser declines the reset past the hold");
+    assert.equal(unmarked.sup.noteSustainedHealth(), true, "while the same timeline unmarked resets, the control");
+  });
+
+  test("a clear re-anchors the health hold, so the hold measures from the clear rather than from the launch", async () => {
+
+    // A launch's success at t, a mark at t + 1000 and a clear at t + 5000: the hold of 30000 is measured from the clear, so it has not elapsed at t + 31000,
+    // which a hold measured from the launch would read as elapsed, and it has at t + 35000.
+    const h = makeHarness();
+    const t = 1000;
+
+    h.env.launchImpl = failLaunch;
+    await assert.rejects(h.sup.acquire("page"), /extension dead/);
+    h.env.launchImpl = (): Promise<Browser> => Promise.resolve(stubBrowser);
+    h.env.clock = t;
+    await h.sup.acquire("page");
+
+    h.env.clock = t + 1000;
+    h.sup.noteCaptureImpaired(stubBrowser, "Could not start video source");
+
+    const mark = h.sup.captureImpairment();
+
+    assert.ok(mark, "precondition: the published browser carries a mark");
+
+    h.env.clock = t + 5000;
+    h.sup.noteCaptureRestored(stubBrowser, mark);
+
+    h.env.clock = t + 31000;
+    assert.equal(h.sup.noteSustainedHealth(), false, "the hold has not elapsed from the clear");
+
+    h.env.clock = t + 35000;
+    assert.equal(h.sup.noteSustainedHealth(), true, "and it has once the hold is measured out from the clear");
+  });
 });
 
 describe("browserSupervisor: the shutdown refusal", () => {

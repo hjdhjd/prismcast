@@ -17,6 +17,7 @@ import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/prero
 import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
 import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChannels.ts";
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
+import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
 import { revalidateDomainAuth, startPrecaching } from "./browser/precaching.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
 import { startPretunePolling, stopPretunePolling } from "./streaming/pretune.ts";
@@ -44,7 +45,6 @@ import { startHdhrServer } from "./hdhr/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { terminateStream } from "./streaming/lifecycle.ts";
 import { validateProfiles } from "./config/profiles.ts";
-import { verifyCaptureSystem } from "./streaming/setup.ts";
 
 // The repeating callback timer the idle stream cleanup runs on, armed through the port and disposed through its handle.
 let idleCleanupInterval: Nullable<Disposable> = null;
@@ -774,11 +774,12 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   setLoginModeEndObserver((url) => void revalidateDomainAuth(url));
 
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
-   * layers above that module - the capture-readiness probe every launch gate runs, the stream terminator a readiness loss tears streams down through, and the
-   * ready observer, with which each launch that yields a capture-ready browser requests a precache cycle over every listed service, since a new browser starts
-   * with every provider cache empty, and asks for its startup pictures. Composition-root wiring - the browser module imports none of those layers, so the
-   * dependency runs one way. The observer's body keeps its no-argument signature apart from startPrecaching's injected-dependencies parameter, and the install
-   * precedes the warm-up launch below, the first thing to reach the adapter.
+   * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams
+   * hold its relaunch off, the stream terminator a readiness loss tears streams down through, and the ready observer, with which each launch that yields a
+   * capture-ready browser requests a precache cycle over every listed service, since a new browser starts with every provider cache empty, and asks for its
+   * startup pictures. Composition-root wiring - the browser module imports none of those layers, so the dependency runs one way. The observer's body keeps its
+   * no-argument signature apart from startPrecaching's injected-dependencies parameter, and the install precedes the warm-up launch below, the first thing to
+   * reach the adapter.
    */
   installBrowserAdapter(createBrowserAdapter({
 
@@ -795,6 +796,7 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
       void generatePreroll(snapshotStreamSettings(CONFIG));
       void ensureLearnedPrerollVariants();
     },
+    recheckCapture: recheckCaptureCapability,
     streamTerminator: terminateStream
   }));
 

@@ -55,7 +55,7 @@ interface HealthDecision {
  * is serving nothing. Pure and total - no I/O - so the branch precedence and the threshold live in exactly one place.
  * @param options - The decision inputs.
  * @param options.browserConnected - Whether the shared browser is currently connected.
- * @param options.captureImpaired - Whether the browser can no longer start captures and is waiting to relaunch.
+ * @param options.captureImpaired - Whether the browser is marked unable to start captures, re-checked periodically and waiting to relaunch.
  * @param options.streamUtilization - Active streams divided by the configured concurrency limit.
  * @returns The tri-state decision consumed by the /health handler.
  */
@@ -68,7 +68,7 @@ export function deriveHealthStatus(options: { browserConnected: boolean; capture
 
   if(options.captureImpaired) {
 
-    return { httpStatus: 200, message: "The browser can no longer start captures and will relaunch once it is idle.", status: "degraded" };
+    return { httpStatus: 200, message: "The browser could not start a capture; it is re-checked periodically and will relaunch once it is idle.", status: "degraded" };
   }
 
   if(options.streamUtilization >= 0.8) {

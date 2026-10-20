@@ -987,7 +987,11 @@ describe("status.handlers: updateSystemStatus (DOM mutator)", () => {
 
       assert.match(healthEl?.innerHTML ?? "", /var\(--stream-recovering\)/, "the relaunch-pending state must use the recovering color");
       assert.match(healthEl?.innerHTML ?? "", /Browser relaunch pending/);
-      assert.match(healthEl?.innerHTML ?? "", /title="[^"]*can no longer start captures/, "the label carries a tooltip explaining the refusal");
+
+      const tooltip = "The browser could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes are " +
+        "refused until it can start one.";
+
+      assert.ok((healthEl?.innerHTML ?? "").includes("title=\"" + tooltip + "\""), "the label carries a tooltip explaining the refusal");
       assert.doesNotMatch(healthEl?.innerHTML ?? "", /Browser offline/, "a marked but connected browser is not offline");
     })();
   });

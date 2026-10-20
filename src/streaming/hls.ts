@@ -11,7 +11,7 @@ import { LOG, formatCaptureRate, formatError, formatMegabits, formatResolution, 
 import type { Nullable, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
-import { StreamSetupError, createPageWithCapture, generateStreamId, reestablishChannelManifest, setupStream, validateStreamUrl } from "./setup.ts";
+import { StreamSetupError, createPageWithCapture, generateStreamId, isBrowserRefusal, reestablishChannelManifest, setupStream, validateStreamUrl } from "./setup.ts";
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
   makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
@@ -1396,6 +1396,10 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
  * error. The blocking path (initializeStream) skips logging because it re-throws for callers to handle. The non-blocking path (ensureChannelStream .catch) logs
  * because there is no outer handler. A failure that arrives after the stream's own termination is that termination's consequence and is only noted at debug.
  *
+ * A browser refusal (isBrowserRefusal) is the exception in what it marks and what it logs: it marks no channel, because the refusal is the browser's state and the
+ * channel did nothing, and it is noted at debug rather than warned about, because the mark's alarm already told the operator once and a client retries every few
+ * seconds for as long as the browser refuses. The entry's recorded status, the termination and the status emit stand for every failure, a refusal included.
+ *
  * Exported for unit-test coverage of the ordering the recorded status depends on. Production callers reach this only through the setup paths above, never directly.
  * @param numericStreamId - The pending entry's numeric stream ID.
  * @param channelName - The channel key for health tracking and termination.
@@ -1424,8 +1428,11 @@ export function handleSetupFailure(numericStreamId: number, channelName: string,
    */
   entry.hls.setupFailure = describeSetupFailure(error);
 
-  // Mark channel health as failed. Only for predefined channels (channel is defined). Ad-hoc URL streams have no persistent channel identity.
-  if(channel) {
+  const refused = isBrowserRefusal(error);
+
+  // Mark channel health as failed. Only for predefined channels (channel is defined), since ad-hoc URL streams have no persistent channel identity, and never for
+  // a browser refusal, which marks no channel because the channel did nothing.
+  if(channel && !refused) {
 
     markChannelFailure(channelName, resolveChannelAuthDomain(channelName));
   }
@@ -1439,7 +1446,14 @@ export function handleSetupFailure(numericStreamId: number, channelName: string,
 
     if(error instanceof StreamSetupError) {
 
-      LOG.warn("Stream setup failed for %s: %s.", channelName, error.userMessage);
+      // A refusal is noted at debug: the mark's alarm told the operator once, and the client retries for as long as the browser refuses.
+      if(refused) {
+
+        LOG.debug("streaming:setup", "The browser refused the tune for %s: %s.", channelName, formatError(error.cause));
+      } else {
+
+        LOG.warn("Stream setup failed for %s: %s.", channelName, error.userMessage);
+      }
     } else {
 
       LOG.error("Unexpected error during stream setup for %s: %s.", channelName, formatError(error));

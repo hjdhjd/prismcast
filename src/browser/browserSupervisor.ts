@@ -3,7 +3,7 @@
  * browserSupervisor.ts: The browser capture-readiness supervisor - the testable lifecycle state machine that owns "a published browser is capture-ready."
  */
 import type { LaunchGovernorPolicy, LaunchGovernorState } from "./launchGovernor.ts";
-import { canAttemptLaunch, createLaunchGovernorState, noteLaunchFailure, noteLaunchSuccess, noteReadinessLost, noteSustainedHealth } from "./launchGovernor.ts";
+import { canAttemptLaunch, createLaunchGovernorState, noteCaptureReady, noteLaunchFailure, noteReadinessLost, noteSustainedHealth } from "./launchGovernor.ts";
 import type { Browser } from "puppeteer-core";
 import type { Nullable } from "../types/index.ts";
 import { assertNever } from "../utils/index.ts";
@@ -46,8 +46,9 @@ export type BrowserPurpose = "capture" | "page";
  * is the conservative bound that requests rejected mid-drain carry as their retry horizon.
  *
  * The `ready` variant's `impairment` is the guarantee's second half: a published browser is capture-ready, or it carries the record that says it no longer is.
- * Because only `ready` can hold that member, the mark cannot outlive the instance it describes - a relaunch publishes a fresh `ready` whose impairment is null, and
- * no state reached in between can carry one forward.
+ * Because only `ready` can hold that member, the mark cannot outlive the instance it describes: a mark ends when a relaunch publishes a fresh `ready` browser whose
+ * impairment is null, or when a re-check on the same instance proves it can start a capture again and clears it in place, and no state reached in between can
+ * carry one forward.
  */
 export type BrowserLifecycle =
   { readonly kind: "absent" } |
@@ -108,12 +109,17 @@ export interface BrowserSupervisor {
   // the published one, when nothing is published, or when a mark is already held; returns whether this call is the one that recorded it.
   readonly noteCaptureImpaired: (browser: Browser, reason: string) => boolean;
 
+  // The mark's other end: clears the mark a re-check was for, on the exact instance the re-check captured on, once that re-check has started a capture. Declines
+  // when nothing is published, when that instance is no longer the published one, or when the standing mark is not the one handed in; returns whether this call
+  // is the one that cleared it.
+  readonly noteCaptureRestored: (browser: Browser, mark: CaptureImpairment) => boolean;
+
   // Records that readiness was lost - an unexpected disconnect or an intentional close (scheduled restart). Transitions to absent and clears the governor's health
   // anchor. Not a launch failure: failures are counted only when a launch attempt fails, never on a disconnect.
   readonly noteReadinessLost: () => void;
 
-  // Periodic health tick. Resets the governor to CLOSED once the browser has been continuously ready for the policy's hold. Returns true when this tick performed
-  // the reset, so the adapter can log the recovery.
+  // Periodic health tick. Resets the governor to CLOSED once the browser has been continuously capture-ready for the policy's hold, so a tick that finds the ready
+  // browser marked declines. Returns true when this tick performed the reset, so the adapter can log the recovery.
   readonly noteSustainedHealth: () => boolean;
 
   // Records that the adapter has begun tearing down the retired session's still-running Chrome, after noteReadinessLost. The lifecycle holds in closing - acquire
@@ -158,7 +164,8 @@ export class BrowserSupersededError extends Error {
 
 /**
  * Thrown by acquire() for a capture purpose on a browser that can no longer start captures. The caller maps it to the same 503 back-off class as
- * BrowserUnavailableError, and it carries no retry horizon because the relaunch that cures it waits on the browser's own streams draining rather than on a clock.
+ * BrowserUnavailableError, and it carries no retry horizon because the mark ends on an event rather than a clock: a re-check that captures, or the relaunch once
+ * the browser's streams drain.
  */
 export class BrowserCaptureImpairedError extends Error {
 
@@ -166,7 +173,7 @@ export class BrowserCaptureImpairedError extends Error {
 
   constructor(impairment: CaptureImpairment) {
 
-    super("The browser can no longer start captures and is waiting to relaunch.");
+    super("The browser could not start a capture. It is re-checked periodically, and it relaunches once nothing is using it.");
 
     this.impairment = impairment;
     this.name = "BrowserCaptureImpairedError";
@@ -248,7 +255,7 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
       throw new BrowserSupersededError();
     }
 
-    noteLaunchSuccess(governor, ports.now());
+    noteCaptureReady(governor, ports.now());
     transition({ browser, impairment: null, kind: "ready", launchTime: ports.now() });
 
     return browser;
@@ -352,9 +359,9 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
   /* Records the capture impairment against the published ready browser, and reports whether this call is the one that recorded it.
    *
    * The identity guard is what makes a verdict safe to act on late: the caller confirmed a specific instance, and a disconnect plus relaunch during that
-   * confirmation can have replaced it, so a mark aimed at a superseded instance is dropped rather than applied to the healthy browser that took its place. The
-   * first mark wins for a reason of its own - the adapter's alarm and its status emit both belong to this transition, so a second verdict against the same
-   * instance must not fire either of them again.
+   * confirmation can have replaced it, so a mark aimed at a superseded instance is dropped rather than applied to the healthy browser that took its place. While a
+   * mark stands, the first mark wins for a reason of its own - the adapter's alarm and its status emit both belong to this transition, so a second verdict against
+   * the same instance must not fire either of them again. A mark recorded after a clear is a new episode on the instance, and its alarm fires again.
    */
   function handleCaptureImpaired(browser: Browser, reason: string): boolean {
 
@@ -364,6 +371,26 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
     }
 
     transition({ ...state, impairment: { reason, since: ports.now() } });
+
+    return true;
+  }
+
+  /* Clears the capture impairment a re-check was for, and reports whether this call is the one that cleared it.
+   *
+   * The guard mirrors the mark's, for the same reason: a re-check's verdict can land after a relaunch replaced the instance it probed, so a clear aimed at a
+   * superseded instance is dropped. Its third clause compares the standing mark with the one the re-check read when it began, by identity: each mark is a fresh
+   * record, so the comparison fixes the instance and the episode alike, and a verdict that captures after the mark it was for gave way to another clears nothing.
+   * The clear re-anchors the governor's sustained-health hold, so the hold measures from the moment the browser could start captures again.
+   */
+  function handleCaptureRestored(browser: Browser, mark: CaptureImpairment): boolean {
+
+    if((state.kind !== "ready") || (state.browser !== browser) || (state.impairment !== mark)) {
+
+      return false;
+    }
+
+    noteCaptureReady(governor, ports.now());
+    transition({ ...state, impairment: null });
 
     return true;
   }
@@ -425,9 +452,11 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
     void teardown.then(exit, exit);
   }
 
+  // A marked browser is not capture-ready, so a marked span never counts as sustained readiness. The decline lives here rather than with the adapter's caller,
+  // so the guarantee holds whatever order the adapter's calls take.
   function noteSustainedHealthTick(): boolean {
 
-    if(state.kind !== "ready") {
+    if((state.kind !== "ready") || (state.impairment !== null)) {
 
       return false;
     }
@@ -436,5 +465,6 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
   }
 
   return { acquire, captureImpairment, current, currentLaunchTime, inspect: () => state, noteCaptureImpaired: handleCaptureImpaired,
-    noteReadinessLost: handleReadinessLost, noteSustainedHealth: noteSustainedHealthTick, noteTeardownBegun: handleTeardownBegun };
+    noteCaptureRestored: handleCaptureRestored, noteReadinessLost: handleReadinessLost, noteSustainedHealth: noteSustainedHealthTick,
+    noteTeardownBegun: handleTeardownBegun };
 }

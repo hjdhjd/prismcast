@@ -10,6 +10,7 @@
  * The login-mode 503 branch lives in a sibling file (hls.loginMode.test.ts), which drives the real isLoginModeActive() flag through the setLoginDeps()
  * dependency injection point - the same one browser/index.ts wires at startup - with a stub browser and page, rather than substituting the accessor.
  */
+import { BrowserCaptureImpairedError, BrowserUnavailableError } from "../browser/index.ts";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality,
@@ -846,6 +847,92 @@ describe("handleSetupFailure: a failure that follows the stream's own terminatio
       unsubscribe();
       await rm(tempDir, { force: true, recursive: true });
     }
+  });
+});
+
+describe("handleSetupFailure: a tune the browser refused", () => {
+
+  /**
+   * Runs one setup failure for a predefined channel on a registered pending entry, over a health store loaded on a test clock in a scratch data directory, and
+   * reads what the failure did: the status it recorded on the entry, whether it terminated the entry, the channels the health store's own events marked, and the
+   * lines it logged at debug and at warn.
+   * @param t - The test context whose mock registry restores the log methods at row end.
+   * @param failure - The setup failure the row hands over.
+   * @returns What the failure did.
+   */
+  async function runFailure(t: TestContext, failure: StreamSetupError): Promise<{ debugLines: unknown[][]; marks: string[]; recorded: boolean; terminated: boolean;
+    warnings: number; }> {
+
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "prismcast-hls-refusal-"));
+
+    initializeDataDir(tempDir);
+    await loadHealthState(null, new TestClock());
+
+    const marks: string[] = [];
+    const unsubscribe = subscribeToHealth((event) => { marks.push(event.channelKey); });
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const entry = makeRegistryEntry({ channelName: "refused-tune-channel" });
+
+    captureTerminations(t);
+    registerStream(entry);
+
+    try {
+
+      handleSetupFailure(entry.id, "refused-tune-channel", makeChannel({ name: "Refused Tune" }), failure);
+
+      return {
+
+        debugLines: debug.mock.calls.filter((call) => call.arguments[0] === "streaming:setup").map((call) => call.arguments),
+        marks,
+        recorded: entry.hls.setupFailure !== null,
+        terminated: getStream(entry.id) === undefined,
+        warnings: warn.mock.callCount()
+      };
+    } finally {
+
+      unregisterStream(entry.id);
+      unsubscribe();
+      await rm(tempDir, { force: true, recursive: true });
+    }
+  }
+
+  test("a refusal by a browser marked unable to start captures marks no channel and is noted at debug, its status and termination standing", async (t) => {
+
+    // The browser's state is no evidence about the channel, which did nothing, and the mark's alarm already told the operator once, so a refusal that recurs on
+    // every client retry marks nothing and warns about nothing. What the client reads, and the entry's end, stand as for every failure.
+    const outcome = await runFailure(t, new StreamSetupError("Browser temporarily unavailable.", 503, "Please retry shortly.",
+      { cause: new BrowserCaptureImpairedError({ reason: "Could not start video source", since: 0 }) }));
+
+    assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
+    assert.equal(outcome.terminated, true, "the entry is terminated");
+    assert.deepEqual(outcome.marks, [], "no channel was marked failed");
+    assert.equal(outcome.warnings, 0, "no warning was logged");
+    assert.equal(outcome.debugLines.length, 1, "the refusal was noted once, at debug");
+    assert.equal(outcome.debugLines[0]?.[1], "The browser refused the tune for %s: %s.", "in the refusal's own line");
+  });
+
+  test("a refusal by a browser that is unavailable reads the same", async (t) => {
+
+    const outcome = await runFailure(t, new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.",
+      { cause: new BrowserUnavailableError(0) }));
+
+    assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
+    assert.equal(outcome.terminated, true, "the entry is terminated");
+    assert.deepEqual(outcome.marks, [], "no channel was marked failed");
+    assert.equal(outcome.warnings, 0, "no warning was logged");
+    assert.equal(outcome.debugLines.length, 1, "the refusal was noted once, at debug");
+  });
+
+  test("a setup failure with no refusal behind it still marks the channel and warns, the control", async (t) => {
+
+    const outcome = await runFailure(t, new StreamSetupError("Stream error.", 500, "Failed to start stream.", { cause: new Error("navigation refused") }));
+
+    assert.equal(outcome.recorded, true, "the failure's status is recorded on the entry");
+    assert.equal(outcome.terminated, true, "the entry is terminated");
+    assert.deepEqual(outcome.marks, ["refused-tune-channel"], "the channel was marked failed");
+    assert.equal(outcome.warnings, 1, "and the failure was warned about once");
+    assert.equal(outcome.debugLines.length, 0, "with no refusal line");
   });
 });
 

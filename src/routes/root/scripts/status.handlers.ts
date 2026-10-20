@@ -537,9 +537,9 @@ function renderDetailStarted(s: StreamSummary): string {
 // or stub documents.
 
 // Update the system-status display in the page header. The browser's indicator shows one state at a time, in precedence order: disconnected, which outranks
-// everything else and shows a red dot with "Browser offline"; connected but waiting to relaunch because it can no longer start captures, which shows the
-// recovering-state dot and a "Browser relaunch pending" label whose tooltip explains why a tune is being refused; and connected and able to start captures, which
-// shows the plain green dot. A stream count summary follows it.
+// everything else and shows a red dot with "Browser offline"; connected but marked unable to start a capture, re-checked periodically and waiting to relaunch,
+// which shows the recovering-state dot and a "Browser relaunch pending" label whose tooltip explains why a tune is being refused and what ends it; and connected
+// and able to start captures, which shows the plain green dot. A stream count summary follows it.
 function updateSystemStatus(ctx: HandlerContext): void {
 
   if(!ctx.state.systemData) {
@@ -560,8 +560,9 @@ function updateSystemStatus(ctx: HandlerContext): void {
     healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: var(--stream-error);\">&#9679;</span> Browser offline";
   } else if(ctx.state.systemData.browser.captureImpaired) {
 
-    healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: var(--stream-recovering);\">&#9679;</span> <span title=\"The browser can no longer " +
-      "start captures. It relaunches as soon as no stream is active, and new tunes are refused until then.\">Browser relaunch pending</span>";
+    healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: var(--stream-recovering);\">&#9679;</span> <span title=\"The browser could not start a " +
+      "capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes are refused until it can start one." +
+      "\">Browser relaunch pending</span>";
   } else {
 
     healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: var(--stream-healthy);\">&#9679;</span>";
