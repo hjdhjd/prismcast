@@ -2,7 +2,8 @@
  *
  * video.ts: Video context and playback handling for PrismCast.
  */
-import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, pollUntil, startTimer, waitWithTimeout } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, isNavigationTimeoutError, pollUntil, startTimer,
+  waitWithTimeout } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { Nullable, ResolvedSiteProfile, TuneResult, VideoSelectorType } from "../types/index.ts";
 import { getProvidersForDomain, getStrategyNavigator, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
@@ -589,6 +590,20 @@ export async function findVideoContext(page: Page, profile: ResolvedSiteProfile,
 }
 
 /**
+ * Options for waitForVideoReady().
+ */
+interface WaitForVideoReadyOptions {
+
+  /** The clock the wait's one deadline is measured on. Defaults to the system clock. */
+  readonly clock?: Clock;
+
+  /** An abort signal; when aborted the wait is abandoned without emitting the timeout warning, so the caller can supersede it after accepting an embedded-player
+   * consent gate that triggers a reload.
+   */
+  readonly signal?: AbortSignal;
+}
+
+/**
  * Waits for the video element to reach a ready state indicating it has loaded enough data to begin playback. We use readyState >= 3 (HAVE_FUTURE_DATA) as the
  * threshold because:
  *
@@ -600,42 +615,57 @@ export async function findVideoContext(page: Page, profile: ResolvedSiteProfile,
  *
  * Live streams continuously receive data and may never reach readyState 4, so we use >= 3 as the threshold. The health monitor handles any subsequent buffering
  * or playback issues.
+ *
+ * One deadline bounds the whole wait: the element wait and the playable wait share the one timeout, the playable wait taking whatever the element wait left of
+ * it, so a wait lapses within the timeout it names whichever phase lapses. The warning fires once, naming the phase that lapsed, and only for a timeout: a
+ * closed page or a destroyed context rejects a wait with its own error, which is the normal end of a tune its owner abandoned, and rethrows with nothing logged.
  * @param context - The frame or page containing the video element.
  * @param profile - The site profile with video selection preferences.
- * @param signal - Optional abort signal; when aborted the wait is abandoned without emitting the timeout warning, so the caller can supersede it after accepting an
- * embedded-player consent gate that triggers a reload.
+ * @param options - The clock the deadline is measured on and an optional abort signal (see WaitForVideoReadyOptions).
  */
-export async function waitForVideoReady(context: Frame | Page, profile: ResolvedSiteProfile, signal?: AbortSignal): Promise<void> {
+export async function waitForVideoReady(context: Frame | Page, profile: ResolvedSiteProfile, options: WaitForVideoReadyOptions = {}): Promise<void> {
+
+  const { clock = systemClock, signal } = options;
 
   // Use the per-domain video timeout if configured, otherwise fall back to the global default.
   const timeout = profile.videoTimeout ?? CONFIG.streaming.videoTimeout;
 
-  // First, wait for any video element to appear in the DOM. This catches cases where the video element is created dynamically by JavaScript. The optional abort
-  // signal lets a caller abandon the wait cleanly - used when an embedded-player consent gate is accepted and the page is about to be reloaded.
-  await context.waitForSelector("video", { signal, timeout });
+  // The time left of the one deadline, read as each wait is issued. The floor of 1 ms is there because Puppeteer reads a timeout of 0 as no timeout at all, which
+  // would turn a spent deadline into an unbounded wait.
+  const elapsed = startTimer(clock);
+  const remaining = (): number => Math.max(1, timeout - elapsed());
 
-  // Scroll the video into view to satisfy Chrome's Intersection Observer autoplay policy. Chrome suppresses autoplay for offscreen videos, preventing them from
-  // buffering and reaching readyState >= 3. Scrolling the video into the viewport unblocks autoplay. This is a no-op when the video is already visible.
-  const postScrollState = await context.evaluate((): string => {
-
-    const video = document.querySelector("video");
-
-    if(!video) {
-
-      return "no video element";
-    }
-
-    video.scrollIntoView({ behavior: "instant", block: "center" });
-
-    const src = video.src ? (video.src.slice(0, 60) + (video.src.length > 60 ? "..." : "")) : (video.currentSrc ? "currentSrc" : "none");
-
-    return "readyState=" + String(video.readyState) + ", paused=" + String(video.paused) + ", muted=" + String(video.muted) +
-      ", " + String(video.videoWidth) + "x" + String(video.videoHeight) + ", src=" + src;
-  });
-
-  LOG.debug("browser:video", "Video state after scroll: %s.", postScrollState);
+  // The phase a lapse belongs to, for the warning: the element wait's until it resolves, the playable wait's from then on.
+  let lapse = "no video element appeared";
 
   try {
+
+    // First, wait for any video element to appear in the DOM. This catches cases where the video element is created dynamically by JavaScript. The optional abort
+    // signal lets a caller abandon the wait cleanly - used when an embedded-player consent gate is accepted and the page is about to be reloaded.
+    await context.waitForSelector("video", { signal, timeout: remaining() });
+
+    lapse = "the video element never became playable";
+
+    // Scroll the video into view to satisfy Chrome's Intersection Observer autoplay policy. Chrome suppresses autoplay for offscreen videos, preventing them from
+    // buffering and reaching readyState >= 3. Scrolling the video into the viewport unblocks autoplay. This is a no-op when the video is already visible.
+    const postScrollState = await context.evaluate((): string => {
+
+      const video = document.querySelector("video");
+
+      if(!video) {
+
+        return "no video element";
+      }
+
+      video.scrollIntoView({ behavior: "instant", block: "center" });
+
+      const src = video.src ? (video.src.slice(0, 60) + (video.src.length > 60 ? "..." : "")) : (video.currentSrc ? "currentSrc" : "none");
+
+      return "readyState=" + String(video.readyState) + ", paused=" + String(video.paused) + ", muted=" + String(video.muted) +
+        ", " + String(video.videoWidth) + "x" + String(video.videoHeight) + ", src=" + src;
+    });
+
+    LOG.debug("browser:video", "Video state after scroll: %s.", postScrollState);
 
     if(profile.selectReadyVideo) {
 
@@ -651,7 +681,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
             return v.readyState >= 3;
           });
         },
-        { signal, timeout }
+        { signal, timeout: remaining() }
       );
     } else {
 
@@ -663,7 +693,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
 
           return !!video && (video.readyState >= 3);
         },
-        { signal, timeout }
+        { signal, timeout: remaining() }
       );
     }
   } catch(error) {
@@ -671,6 +701,13 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
     // An aborted wait is not a genuine readiness failure - the caller deliberately abandoned it (for example, after accepting an embedded-player consent gate that
     // triggers a reload). Rethrow without the misleading timeout diagnostics so it can be ignored upstream.
     if(signal?.aborted) {
+
+      throw error;
+    }
+
+    // Only a lapsed deadline is a readiness failure. A closed page or a destroyed context rejects the waits with its own error, the normal end of a tune whose
+    // page its owner closed, so it rethrows raw with no warning beside it.
+    if(!isNavigationTimeoutError(error)) {
 
       throw error;
     }
@@ -694,7 +731,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
       }).join("; ");
     }).catch((): string => "unable to query video state");
 
-    LOG.warn("Video did not reach a playable state within %sms.", timeout);
+    LOG.warn("Video did not reach a playable state within %sms: %s.", timeout, lapse);
     LOG.debug("browser:video", "Video state at timeout: %s.", timeoutState);
 
     throw error;
@@ -1757,7 +1794,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
     // Race the video wait against an embed-gate acceptance. A present gate is accepted within a few seconds, so it reliably wins against the much longer video
     // timeout; a plain successful tune resolves "video" with the overlay poll a cheap no-op. A genuine readiness timeout rejects the race and is handled below.
-    const outcome = await Promise.race([ waitForVideoReady(context, profile, waitController.signal).then((): "video" => "video"), embedGate.promise ]);
+    const outcome = await Promise.race([ waitForVideoReady(context, profile, { clock: deps.clock, signal: waitController.signal }).then((): "video" => "video"),
+      embedGate.promise ]);
 
     if(outcome === "gate") {
 
@@ -1779,7 +1817,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
         const reloadedContext = await findVideoContext(page, profile, deps.clock);
 
-        await waitForVideoReady(reloadedContext, profile);
+        await waitForVideoReady(reloadedContext, profile, { clock: deps.clock });
 
         return reloadedContext;
       });

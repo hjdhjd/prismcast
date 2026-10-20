@@ -68,7 +68,7 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
 
     acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
       { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
-        stopped: Promise.resolve(), videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
+        stopped: Promise.withResolvers<undefined>().promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
 
     // The refusal lands at the browser accessor, before any capture is attempted, so no verdict is ever asked for; the stub answers with none.
     awaitCaptureVerdict: async (): Promise<null> => null,

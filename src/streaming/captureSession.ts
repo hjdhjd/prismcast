@@ -26,9 +26,10 @@
  * A recording that finishes on its own is a dead recording rather than a teardown, and the session reads it from the recording's own signals, not the stream's end,
  * which a stream nobody reads - a replacement before its swap - never emits. The first is the recording's own completion, CaptureStream.stopped, resolving while
  * the session stands: a lost offscreen document, a closed tab or an encoder failure closes the recording's socket, and disposal is the only other path that
- * completes it. The second is the stream's error, a muxer refusal, which ends the recording whatever the session's state. Either sets ended, and the monitor
- * answers it on its next tick the way it answers a stalled pipeline. A segmenter that cannot parse what it was fed reports the fault through the session, which
- * ends the stream with it, so that death raises the same flag through the stream's own error, and the monitor's ladder answers the flag for every death alike.
+ * completes it. The second is the stream's error, a muxer refusal, which ends the recording whatever the session's state. Either aborts the session's end
+ * signal, whose aborted state is what ended reads, so the two are one reading: the monitor answers ended on its next tick the way it answers a stalled pipeline,
+ * and a tab replacement's tune ends at the signal the moment it aborts. A segmenter that cannot parse what it was fed reports the fault through the session,
+ * which ends the stream with it, so that death aborts the same signal through the stream's own error, and the monitor's ladder answers it for every death alike.
  * The session reports each fault once, whichever reaches it first: its own error listener while no segmenter is attached, or the segmenter through fault.
  *
  * Scope: the composite owns ONLY the pipeline's resources. It deliberately does NOT own the browser page or the managed-page registration - those are the stream owner's
@@ -80,8 +81,13 @@ export interface CaptureSession extends Disposable {
   // hardware-acceleration mark from it each time the identity is written.
   readonly encoder: ResolvedEncoder;
 
-  // Whether the recording completed while the session stood, or the capture stream failed, either of which means the recording died under the stream. The
-  // monitor reads it as a dead pipeline, and a tab replacement discards a replacement that reads it before its swap.
+  // Aborted once the recording died under the stream: with the stream's error as its reason when the capture stream failed, or with an error naming the
+  // completion when the recording completed while the session stood. A disposal never aborts it, while a stream error arriving after a disposal still does, as
+  // ended reads. A tab replacement's tune races it, so a replacement whose fresh recording dies mid-tune fails at once rather than tuning a dead capture.
+  readonly end: AbortSignal;
+
+  // Whether the recording died under the stream, the end signal's aborted state. The monitor reads it as a dead pipeline, and a tab replacement discards a
+  // replacement that reads it before its swap.
   readonly ended: boolean;
 
   // Reports a fault in the pipeline the capture stream feeds and ends the stream with it, unless the stream is already destroyed, so ended rises through the
@@ -119,9 +125,9 @@ export interface CreateCaptureSessionOptions {
 export function createCaptureSession(options: CreateCaptureSessionOptions): CaptureSession {
 
   const { rawCaptureStream } = options;
+  const endController = new AbortController();
 
   let disposed = false;
-  let ended = false;
   let filledGaps = 0;
   let filledMs = 0;
   let reported = false;
@@ -135,7 +141,7 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
 
     if(!disposed) {
 
-      ended = true;
+      endController.abort(new Error("The capture's recording ended on its own."));
     }
   });
 
@@ -160,7 +166,7 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
   // segmenter hands every error it meets to fault. The recording's own listener already keeps the event from ever going unhandled, so this one only reads it.
   rawCaptureStream.on("error", (error: Error): void => {
 
-    ended = true;
+    endController.abort(error);
 
     if(!segmenter) {
 
@@ -320,10 +326,11 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
     },
 
     encoder: rawCaptureStream.encoder,
+    end: endController.signal,
 
     get ended(): boolean {
 
-      return ended;
+      return endController.signal.aborted;
     },
 
     fault,

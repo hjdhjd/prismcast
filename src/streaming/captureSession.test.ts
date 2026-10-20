@@ -4,8 +4,9 @@
  * segmenter) and exposes a single Disposable whose teardown runs destroy -> stop. These tests assert that order against synthetic doubles, the repeated-dispose
  * safety, the segmenter-less (setup-phase / native-upgrade) shape, the "using" scope-bound path, and the orphaned-segmenter fold where attaching a segmenter to an
  * already-disposed session stops it instead of wiring it. The composite is pure orchestration over the handles' own operations that are already safe to call
- * twice, so synthetic doubles fully exercise it without a real browser capture or fMP4 feed. The ended flag is read the same way: the capture stream double can
- * complete its recording, fail and report its start skew on demand, so a row tells a recording that died under its session from a teardown's own completion. A
+ * twice, so synthetic doubles fully exercise it without a real browser capture or fMP4 feed. The end signal and the ended flag that reads it are read the same
+ * way: the capture stream double can complete its recording, fail and report its start skew on demand, so a row tells a recording that died under its session
+ * from a teardown's own completion, and reads the reason the signal carries for each death. A
  * fault is read through the same double, whose destroy emits the error it is handed, so a row reads the fault's one report and the ended flag it raises. The
  * double reports an audio gap and a video gap on demand too, as the muxer emits each gap frame, so a row reads each gap's line, the capture's closing lines at
  * dispose, and the stream context each is written in, and it reports a repeated sample the same way, as the muxer emits each one it drops, so a row reads the
@@ -353,6 +354,70 @@ describe("createCaptureSession - the recording's end", () => {
 
     assert.equal(lines.length, 1, "one line per recording");
     assert.equal(lines[0]?.arguments[2], -12, "carrying the skew the document measured");
+  });
+});
+
+describe("createCaptureSession - the end signal", () => {
+
+  test("aborts with an error naming the completion once the recording completes while the session stands", async () => {
+
+    // The signal a replacement's tune races. A recording that completed under a standing session died, so the signal aborts with a reason that says so, and
+    // ended reads the same answer off it.
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    assert.equal(session.end.aborted, false, "a recording still running has not ended");
+    assert.equal(session.ended, session.end.aborted, "and ended reads the signal");
+
+    rig.complete();
+    await settle();
+
+    assert.equal(session.end.aborted, true, "the completion under a standing session aborts the signal");
+    assert.ok(session.end.reason instanceof Error, "with an error as its reason");
+    assert.equal(session.end.reason.message, "The capture's recording ended on its own.", "naming the recording's completion");
+    assert.equal(session.ended, session.end.aborted, "and ended reads the signal");
+  });
+
+  test("stays unaborted after a dispose, even when the recording's completion arrives behind it", async () => {
+
+    // A teardown completes the recording through the stop the stream's close sends, so a completion behind it is the teardown's own and must not read as a
+    // death, which would end a tune whose session its own owner disposed.
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    session.dispose();
+    rig.complete();
+    await settle();
+
+    assert.equal(session.end.aborted, false, "a completion behind the teardown does not abort the signal");
+    assert.equal(session.ended, session.end.aborted, "and ended reads the signal");
+  });
+
+  test("aborts with the stream's error, before a dispose and after one", (t) => {
+
+    // A failed stream is a dead recording whatever the session's state, so its error is the signal's reason on either side of a teardown.
+    t.mock.method(LOG, "error", () => undefined);
+
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+    const failure = new Error("The capture muxer refused a sample out of order.");
+
+    rig.fail(failure);
+
+    assert.equal(session.end.aborted, true, "the stream's error aborts the signal");
+    assert.equal(session.end.reason, failure, "with that error as its reason");
+    assert.equal(session.ended, session.end.aborted, "and ended reads the signal");
+
+    const disposedRig = createRig();
+    const disposedSession = createCaptureSession({ rawCaptureStream: disposedRig.rawCaptureStream });
+    const lateFailure = new Error("The capture muxer refused a frame shorter than its header.");
+
+    disposedSession.dispose();
+    disposedRig.fail(lateFailure);
+
+    assert.equal(disposedSession.end.aborted, true, "a failure behind a teardown still aborts the signal");
+    assert.equal(disposedSession.end.reason, lateFailure, "with that error as its reason");
+    assert.equal(disposedSession.ended, disposedSession.end.aborted, "and ended reads the signal");
   });
 });
 

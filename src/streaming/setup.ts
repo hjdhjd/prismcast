@@ -383,7 +383,7 @@ export interface CreatePageWithCaptureOptions {
 
   // The stream's termination signal, the one setupStream registers for the stream and terminateStream aborts. The capture verdict's wait ends at it and the
   // closed-page recursion checks it before re-entering, so an establishment whose stream was terminated mid-tune stops rather than starting another page and
-  // capture for a stream nobody holds.
+  // capture for a stream nobody holds. A replacement's tune itself ends at it too, so a replacement whose stream is terminated mid-tune stops tuning at once.
   readonly signal: AbortSignal;
 
   // When true, the direct watch URL is not resolved at all and the establishment navigates to the guide URL. Set by setupStream's guide fallback, whose whole
@@ -400,7 +400,8 @@ export interface CreatePageWithCaptureOptions {
   surface: PixelSize;
 
   // When true, this establishment is replacing the page of a stream that is already running rather than starting a new one. It gates manifest interception: a
-  // replacement has nothing to adjudicate, because the channel was verified on the tune that first established the stream.
+  // replacement has nothing to adjudicate, because the channel was verified on the tune that first established the stream. It also races the replacement's tune
+  // against the end of its fresh capture, so a recording that dies mid-tune fails the replacement at once rather than leaving it to tune a dead capture.
   tabReplacement?: boolean;
 
   // The URL to navigate to and capture.
@@ -605,8 +606,9 @@ const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCap
  * function without a live Chrome.
  * @returns The page, context, and capture session (which owns the capture stream).
  * @throws DirectUrlEstablishmentError when a resolved direct watch URL failed on evidence against it (the hint is already evicted); the browser supervisor's own
- *   refusal errors from the browser accessor unchanged; a plain Error when Chrome crashed during capture initialization more times than the retry cap allows;
- *   otherwise the page-creation, capture-initialization, or navigation failure as it was raised.
+ *   refusal errors from the browser accessor unchanged; a plain Error when Chrome crashed during capture initialization more times than the retry cap allows; for
+ *   a replacement whose tune was ended, the stream signal's reason when its stream was terminated mid-tune, or the capture session's end reason when its fresh
+ *   recording died mid-tune; otherwise the page-creation, capture-initialization, or navigation failure as it was raised.
  */
 export async function createPageWithCapture(options: CreatePageWithCaptureOptions,
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<CreatePageWithCaptureResult> {
@@ -805,10 +807,13 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
     throw error;
   }
 
-  // Navigate and set up playback. For static capture profiles, just navigate without video setup.
+  /* Navigate and set up playback. For static capture profiles, just navigate without video setup. Whether the tune navigated to a resolved direct watch URL is
+   * set inside the tune once the resolution answers, and the catch reads it whether or not the tune got further. Its declaration is widened to boolean because
+   * the compiler cannot see an assignment made inside the tune's closure, and would otherwise read the catch's direct-URL check as always false.
+   */
   let context: Frame | Page;
-  let strategyDirectTune = false;
-  let usedDirectUrl = false;
+  let strategyDirectTune: boolean;
+  let usedDirectUrl = false as boolean;
 
   // Install the CDP manifest interceptor immediately before the navigate-and-tune fork, so its observation window opens after the capture-lock and acquisition
   // (which the observer would otherwise idle through) and spans exactly the phases that produce manifests: navigation with retry, channel selection, and video
@@ -834,53 +839,63 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
     resources.use(manifestInterception);
   }
 
+  /* A replacement's tune ends on its stream's termination and on its own fresh recording dying under it, which the capture session's end signal carries. Each
+   * death leaves the tune nothing to finish, so the wait below ends the moment one lands, and the DisposableStack's disposal of the session and the page as that
+   * failure unwinds is what ends the tune's inner steps, each of which then dies on the closed page. A first tune takes no race: its dead capture is answered
+   * when the segmenter attaches, with the stream terminated and no health mark written, and a native-eligible stream never reads its capture, so a race there
+   * would turn each into a failed setup.
+   */
+  const tuneSignal = options.tabReplacement ? AbortSignal.any([ options.signal, captureSession.end ]) : null;
+
   try {
 
-    if(!profile.staticCapture) {
+    // Both establishment branches run inside the one tune, so a replacement's race covers whichever branch its profile takes.
+    const tune = async (): Promise<{ context: Frame | Page; strategyDirectTune: boolean }> => {
 
-      // Check for a direct watch URL, unless the caller has asked for the guide path outright. When one is available, navigate directly to it and skip channel
-      // selection, avoiding guide page navigation entirely. On a failure the coordinator blames the URL for, the catch block below evicts the hint and leaves this
-      // function typed, and setupStream re-invokes once with the resolution skipped so the tune still gets its guide attempt.
-      const directUrl = options.skipDirectUrl ? null : await resolveDirectUrl(profile, page);
+      if(!profile.staticCapture) {
 
-      usedDirectUrl = !!directUrl;
+        // Check for a direct watch URL, unless the caller has asked for the guide path outright. When one is available, navigate directly to it and skip channel
+        // selection, avoiding guide page navigation entirely. On a failure the coordinator blames the URL for, the catch block below evicts the hint and leaves this
+        // function typed, and setupStream re-invokes once with the resolution skipped so the tune still gets its guide attempt.
+        const directUrl = options.skipDirectUrl ? null : await resolveDirectUrl(profile, page);
 
-      const navigationUrl = directUrl ?? url;
+        usedDirectUrl = !!directUrl;
 
-      /* Phase 1 (navigation) and phase 2 (channel selection + video setup) run through the shared establishment composition, so the step order this path uses -
-       * navigate, stamp the observation epoch, initialize playback under the module-scope PLAYBACK_INIT_TIMEOUT safety net - is the same order the
-       * re-establishment path runs. When navigating to a cached direct URL, channel selection is skipped because the URL already targets the correct channel.
-       * The composition places no outer timeout around channel selection: each sub-step (selectChannel, waitForVideoReady, etc.) carries its own internal
-       * timeout via videoTimeout and the click retry constants.
-       */
-      const tuneResult = await establishChannelPlayback(page, profile, manifestInterception, {
+        const navigationUrl = directUrl ?? url;
 
-        initOptions: { persistResolution: options.persistResolution, requestedUrl: navigationUrl, skipChannelSelection: usedDirectUrl },
+        /* Phase 1 (navigation) and phase 2 (channel selection + video setup) run through the shared establishment composition, so the step order this path uses -
+         * navigate, stamp the observation epoch, initialize playback under the module-scope PLAYBACK_INIT_TIMEOUT safety net - is the same order the
+         * re-establishment path runs. When navigating to a cached direct URL, channel selection is skipped because the URL already targets the correct channel.
+         * The composition places no outer timeout around channel selection: each sub-step (selectChannel, waitForVideoReady, etc.) carries its own internal
+         * timeout via videoTimeout and the click retry constants.
+         */
+        const tuneResult = await establishChannelPlayback(page, profile, manifestInterception, {
 
-        // Navigate with retry. The configured navigationTimeout bounds each page load, and retryOperation reloads the page on genuine navigation failures. The
-        // retry ladder is this path's own policy, kept separate from channel selection so its timeout does not race the internal click retry loops
-        // in channel selection strategies (guideGrid can take 15-20 seconds for binary search + click retries).
-        navigate: async (): Promise<void> => {
+          initOptions: { persistResolution: options.persistResolution, requestedUrl: navigationUrl, skipChannelSelection: usedDirectUrl },
 
-          await retryOperation({
+          // Navigate with retry. The configured navigationTimeout bounds each page load, and retryOperation reloads the page on genuine navigation failures. The
+          // retry ladder is this path's own policy, kept separate from channel selection so its timeout does not race the internal click retry loops
+          // in channel selection strategies (guideGrid can take 15-20 seconds for binary search + click retries).
+          navigate: async (): Promise<void> => {
 
-            backoffJitter: CONFIG.recovery.backoffJitter,
-            description: "page navigation for " + navigationUrl,
-            maxAttempts: CONFIG.streaming.maxNavigationRetries,
-            maxBackoffDelay: CONFIG.recovery.maxBackoffDelay,
-            operation: async (): Promise<void> => {
+            await retryOperation({
 
-              await navigateToPage(page, navigationUrl, profile);
-            },
-            shouldAbort: () => page.isClosed(),
-            timeoutMs: CONFIG.streaming.navigationTimeout
-          });
-        }
-      });
+              backoffJitter: CONFIG.recovery.backoffJitter,
+              description: "page navigation for " + navigationUrl,
+              maxAttempts: CONFIG.streaming.maxNavigationRetries,
+              maxBackoffDelay: CONFIG.recovery.maxBackoffDelay,
+              operation: async (): Promise<void> => {
 
-      strategyDirectTune = tuneResult.directTune ?? false;
-      context = tuneResult.context;
-    } else {
+                await navigateToPage(page, navigationUrl, profile);
+              },
+              shouldAbort: () => page.isClosed(),
+              timeoutMs: CONFIG.streaming.navigationTimeout
+            });
+          }
+        });
+
+        return { context: tuneResult.context, strategyDirectTune: tuneResult.directTune ?? false };
+      }
 
       await page.goto(url);
 
@@ -889,9 +904,18 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
       // a closed page stops it via the tick-error taxonomy. Any dismissal click lands in the captured pixels, which is exactly the intent for a static capture.
       void deps.startOverlayHandling(page, profile, { phase: "staticCapture" });
 
-      context = page;
-    }
+      return { context: page, strategyDirectTune: false };
+    };
+
+    ({ context, strategyDirectTune } = await (tuneSignal ? waitWithSignal(tune(), tuneSignal) : tune()));
   } catch(error) {
+
+    // A tune the signal ended is evidence about neither the URL it navigated to nor the browser's capture start: its stream was terminated, or its fresh
+    // recording died under it. Its reason leaves as it arrived, ahead of the direct-URL blame and the verdict hand-off below.
+    if(tuneSignal?.aborted) {
+
+      throw tuneSignal.reason;
+    }
 
     // If a direct watch URL was used, offer the failure to the cache coordinator, which evicts the live and persisted hints when the failure is evidence against
     // the URL and reports that verdict back. The retention policy lives there and is read from there - this file never re-derives which failures count.

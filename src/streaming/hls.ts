@@ -849,7 +849,7 @@ interface SpliceReplacementCaptureOptions {
  *
  * Keeping it a separate function rather than a block inside the handler is what protects that: an await added here is a syntax error rather than a review catch.
  *
- * The continuity read lives here, at the swap, and not at the top of the replacement. The old segmenter keeps producing throughout the minute or more the
+ * The continuity read lives here, at the swap, and not at the top of the replacement. The old segmenter keeps producing throughout the seconds the
  * replacement page spends navigating and tuning, so its segment index, track timestamps, session statistics, and segment history all advance across that window -
  * a read taken before the tune would seed the new segmenter with a stale sequence and rewind the playlist.
  * @param options - The entry, the fresh pipeline, the outgoing page, and the codec label carried forward.
@@ -947,8 +947,8 @@ export function createTabReplacementHandler(
 
     const tabElapsed = startTimer();
 
-    /* Get the current stream entry and its termination signal, which the establishment carries so a stream terminated mid-replacement stops at its verdict wait
-     * and its re-entries rather than tuning a page nobody will hold. The signal's controller is registered for the life of the stream and released by its
+    /* Get the current stream entry and its termination signal, which the establishment carries so a stream terminated mid-replacement stops at its tune, its
+     * verdict wait and its re-entries rather than tuning a page nobody will hold. The signal's controller is registered for the life of the stream and released by its
      * termination, so a stream without one has ended just as surely as a stream whose entry is gone.
      */
     const stream = getStream(numericStreamId);

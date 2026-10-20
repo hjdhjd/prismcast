@@ -223,8 +223,8 @@ function isGatedResolutionReading({ isProgressing, state, withinRecoveryGrace }:
  * recovery attempts on fundamentally broken streams.
  *
  * Tab replacement recovery: When the browser tab becomes unresponsive (3+ consecutive evaluate timeouts), the monitor triggers tab replacement via the
- * onTabReplacement callback. This closes the hung tab, creates a fresh one with new capture, and continues the stream. This is more reliable than page.goto-based
- * recovery because a hung tab may not respond to navigation commands.
+ * onTabReplacement callback. A fresh tab with its own capture is tuned while the hung one keeps serving, then swapped in, and the stream continues. This is more
+ * reliable than page.goto-based recovery because a hung tab may not respond to navigation commands.
  *
  * The first-minute observation: a capture stream given an onDeliveredSize callback reports the largest size its first healthy minute delivered once that minute
  * closes with no recovery begun inside it, and every larger size a later reading shows after that.
@@ -406,10 +406,10 @@ export function monitorPlaybackHealth(
     totalAttempts: 0
   };
 
-  /* Whether the ladder can offer tab replacement at this moment. A replacement starts a fresh capture, which a browser marked as unable to start captures refuses,
-   * and the handler disposes the working pipeline before it asks - so on a marked browser the ladder treats replacement as unavailable and every decline site keeps
-   * the behavior it already has for a stream that was given no handler. The mark is read on each decision rather than captured once, because it can land at any
-   * point in a stream's life.
+  /* Whether the ladder can offer tab replacement at this moment. The handler builds the replacement before it disposes anything, and a browser marked as unable
+   * to start captures refuses the fresh capture at its acquisition - so on a marked browser an attempt can only fail, the ladder treats replacement as unavailable,
+   * and every decline site keeps the behavior it already has for a stream that was given no handler. The mark is read on each decision rather than captured once,
+   * because it can land at any point in a stream's life.
    */
   const canReplaceTab = (): boolean => (onTabReplacement !== undefined) && (deps.getCaptureImpairment() === null);
 
@@ -810,7 +810,8 @@ export function monitorPlaybackHealth(
     const outcome = await executeTabReplacement("native fallback to capture");
 
     /* An exhaustive switch rather than a chain, so a future outcome cannot be absorbed silently into a catch-all. No rejection handling wraps the await above:
-     * executeTabReplacement converts every throw into an outcome in its own catch, so there is no rejection to arm for.
+     * executeTabReplacement's attempt helper answers a handler's throw as a failed attempt, so every answer a handler gives arrives here as an outcome, through
+     * the one success path or the exhaustion, and only a throw from the bookkeeping itself rejects, which the tick's backstop catches.
      */
     switch(outcome.outcome) {
 
@@ -1207,7 +1208,8 @@ export function monitorPlaybackHealth(
 
   /**
    * Applies successful tab replacement state. Updates page and context references, logs recovery duration, records metrics, and resets all failure/escalation state
-   * for the fresh tab. Consolidated here so the try and catch paths in executeTabReplacement share a single implementation.
+   * for the fresh tab. Consolidated here so executeTabReplacement's success path is one, whichever attempt produced the result: its attempt helper answers a
+   * handler's throw as a failed attempt, so a result reaches this one path alone.
    * @param result - The successful tab replacement result containing the new page and context.
    */
   function applyTabReplacementSuccess(result: TabReplacementResult): void {
@@ -1303,8 +1305,11 @@ export function monitorPlaybackHealth(
    *
    * The handler builds the replacement capture before disposing anything: it creates a fresh page, acquires its capture, and tunes it while the existing pipeline
    * keeps producing, and only then swaps in one synchronous frame. So a failed attempt costs the stream nothing - the old capture is still running and still
-   * serving the recording - and the single retry below is a second chance rather than the last one. The retry re-reads continuity from the still-live old
-   * segmenter, and its own fresh resources are discarded on failure the same way the first attempt's were.
+   * serving the recording - and the single retry below is a second chance rather than the last one. The retry runs only while the monitor still runs and the
+   * browser can still start a capture, because a stopped monitor has no stream left to retry for and a marked browser refuses a second capture start as surely as
+   * it refused the first. The retry re-reads continuity from the still-live old segmenter, and its own fresh resources are discarded on failure the same way the
+   * first attempt's were. The attempt helper answers a handler's throw as a failed attempt, while a throw from the bookkeeping around the attempts rejects the
+   * call, which the tick's backstop catches.
    *
    * Every entry runs through the grace check below, which is what keeps a persistently degraded stream from spending its life re-attempting.
    * @param issueType - Description of what triggered the replacement (for logging and UI display).
@@ -1340,27 +1345,47 @@ export function monitorPlaybackHealth(
 
     recordRecoveryAttempt(metrics, RECOVERY_METHODS.tabReplacement, deps.clock.now());
 
+    // One attempt of the handler, a throw answered as a failed attempt, so every attempt reaches the one success path and the one exhaustion below.
+    const attempt = async (label: string): Promise<Nullable<TabReplacementResult>> => {
+
+      try {
+
+        return await onTabReplacement();
+      } catch(error) {
+
+        LOG.debug("recovery:tab", "Tab replacement attempt %s failed: %s.", label, formatError(error));
+
+        return null;
+      }
+    };
+
     try {
 
-      let result = await onTabReplacement();
+      let result = await attempt("1/2");
 
-      // First attempt failed - retry once. See the safe-to-retry notes in the JSDoc above.
+      // First attempt failed - retry once, but only while the monitor still runs and the browser can still start a capture. See the safe-to-retry notes in the
+      // JSDoc above.
       if(!result) {
 
-        LOG.debug("recovery:tab", "Tab replacement attempt 1/2 failed. Retrying...");
+        if(intervalCleared) {
 
-        try {
+          return { outcome: "stopped" };
+        }
 
-          result = await onTabReplacement();
-        } catch(retryError) {
+        if(!canReplaceTab()) {
 
-          LOG.debug("recovery:tab", "Tab replacement attempt 2/2 failed: %s.", formatError(retryError));
+          LOG.debug("recovery:tab", "Tab replacement attempt 1/2 failed and the browser can no longer start captures, so no retry is made.");
+        } else {
+
+          LOG.debug("recovery:tab", "Retrying the tab replacement once.");
+
+          result = await attempt("2/2");
         }
       }
 
       if(result) {
 
-        // The stream can terminate during the awaited onTabReplacement above; a settlement that resumed after the monitor stopped must not adopt the fresh capture
+        // The stream can terminate during the awaited attempts above; a settlement that resumed after the monitor stopped must not adopt the fresh capture
         // resources or reset recovery state. Report the stop and apply nothing - the fresh page and capture session were already torn down at the source by the
         // hls.ts handler's own post-await re-check, so there is nothing to clean up here.
         if(intervalCleared) {
@@ -1374,34 +1399,6 @@ export function monitorPlaybackHealth(
       }
 
       return handleExhaustedTabReplacement("tab replacement unsuccessful");
-    } catch(error) {
-
-      // Unexpected error (not from onTabReplacement - those are caught internally by the handler in hls.ts and return null). Guard against registry corruption,
-      // capture-acquisition failures, or other unexpected errors.
-      LOG.debug("recovery:tab", "Tab replacement attempt 1/2 failed: %s. Retrying...", formatError(error));
-
-      try {
-
-        const retryResult = await onTabReplacement();
-
-        if(retryResult) {
-
-          // Same post-await stop check as the try path: a settlement that resumed after the monitor stopped applies nothing and reports the stop.
-          if(intervalCleared) {
-
-            return { outcome: "stopped" };
-          }
-
-          applyTabReplacementSuccess(retryResult);
-
-          return { outcome: "success" };
-        }
-      } catch(retryError) {
-
-        LOG.debug("recovery:tab", "Tab replacement attempt 2/2 failed: %s.", formatError(retryError));
-      }
-
-      return handleExhaustedTabReplacement("tab replacement error");
     } finally {
 
       LOG.debug("timing:recovery", "Tab replacement completed. Total: %sms.", tabRecoveryElapsed());

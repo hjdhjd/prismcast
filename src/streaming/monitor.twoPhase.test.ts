@@ -8,7 +8,9 @@
  * the stop calls are counted. So every row here counts, and every throttle row carries its own positive control - a later pass, outside the window, that shows the
  * trigger was still satisfied all along and the throttle is what held it.
  *
- * The file also holds the monitor's reading of the stream's settings: its tick interval, which only a running monitor's cadence shows.
+ * The file also holds the monitor's reading of the stream's settings: its tick interval, which only a running monitor's cadence shows. And it holds the
+ * replacement's one retry, counted the same way: made once on a browser that can still start a capture, a handler's throw included, and declined on a marked
+ * browser or a stopped monitor.
  */
 import type { MonitorDeps, MonitorStreamInfo } from "./monitor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
@@ -31,6 +33,7 @@ import type { StreamStatus } from "./statusEmitter.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { format } from "node:util";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
@@ -200,6 +203,7 @@ function makeSwappedSession(encoder: ResolvedEncoder = Object.freeze({ bitrateMo
     dispose: (): void => { /* Nothing to tear down. */ },
     disposed: false,
     encoder,
+    end: new AbortController().signal,
     ended: false,
     fault: (): void => { /* Nothing to fault on a double. */ },
     segmenter: null,
@@ -311,7 +315,8 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     await driveTimeoutStrike(clock, false);
 
     assert.equal(episodes(), 1, "the hung tab was replaced, once");
-    assert.ok(replacements > 0, "and the replacement handler was reached");
+    assert.equal(replacements, 2, "and the replacement handler was reached twice, the one retry made on a browser that can still start a capture");
+    assert.equal(handle.getMetrics().tabReplacementAttempts, 1, "for one logical attempt in the metrics");
 
     const openedAt = clock.now();
     const attemptsAtFirstEscalation = replacements;
@@ -345,6 +350,10 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     registerStream(entry);
 
     const messages = captureLogs(t);
+    const breadcrumbs: string[] = [];
+
+    t.mock.method(LOG, "debug", (_category: string, message: string) => { breadcrumbs.push(message); });
+
     const fake = makeFakePage({ clock });
 
     let impairment: Nullable<CaptureImpairment> = null;
@@ -381,7 +390,9 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     await driveTimeoutStrike(clock, false);
 
     assert.equal(countMessages(messages, "Tab unresponsive - recovering via"), 1, "the hung tab was replaced, once");
-    assert.ok(replacements > 0, "and the replacement handler was reached");
+    assert.equal(replacements, 1, "and the replacement handler was reached once, with no retry on the browser that attempt had just marked");
+    assert.equal(countMessages(breadcrumbs, "Tab replacement attempt 1/2 failed and the browser can no longer start captures, so no retry is made."), 1,
+      "the declined retry is noted once");
     assert.equal(countMessages(messages, "Tab replacement was unsuccessful"), 1, "the attempt was exhausted, on the browser it had just marked");
 
     const failedAt = clock.now();
@@ -407,6 +418,51 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     await advance(clock, MONITOR_INTERVAL);
     await advance(clock, first ? DEFAULT_EVALUATE_TIMEOUT : UNRESPONSIVE_PROBE_TIMEOUT);
   }
+});
+
+describe("monitorPlaybackHealth: the replacement's one retry", () => {
+
+  test("a handler that throws is answered as a failed attempt, named in its debug line, and retried once", async (t) => {
+
+    /* The attempt helper answers a handler's throw the way it answers a null result, so the throw neither escapes the replacement nor costs it its retry on a
+     * browser that can still start a capture. The dead relay's fast path is the trigger, because it reaches the replacement on its first tick.
+     */
+    const clock = new TestClock();
+    const relay = makeProxyDouble({ errored: true });
+
+    entry = { ...makeEntry(9304), identity: makeNativeIdentity({ nativeProxy: relay.proxy }) };
+    registerStream(entry);
+
+    const breadcrumbs: string[] = [];
+
+    t.mock.method(LOG, "debug", (_category: string, message: string, ...args: unknown[]) => { breadcrumbs.push(format(message, ...args)); });
+
+    const fake = makeFakePage({ clock });
+
+    let replacements = 0;
+
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "retry-throw-1", streamInfo(9304, clock), {
+
+      onCircuitBreak: (): void => { /* The breaker does not trip on a single failure. */ },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
+
+        if(replacements === 1) {
+
+          throw new Error("The stream's registry entry could not be read.");
+        }
+
+        return null;
+      }
+    }, makeUnmarkedDeps(clock));
+
+    await advance(clock, MONITOR_INTERVAL * 2);
+
+    assert.equal(countMessages(breadcrumbs, "Tab replacement attempt 1/2 failed: The stream's registry entry could not be read."), 1,
+      "the throw is noted once, naming the attempt it ended");
+    assert.equal(replacements, 2, "and the retry was made");
+  });
 });
 
 describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no replacement", () => {
@@ -1751,10 +1807,14 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     const fake = makeFakePage({ clock });
 
+    let replacements = 0;
+
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-stopped-1", streamInfo(9313, clock), {
 
       onCircuitBreak: (): void => { /* The breaker is not what ends this stream. */ },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replacements++;
 
         // The stream terminates while the replacement is in flight, which stops the monitor.
         handle?.dispose();
@@ -1766,6 +1826,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     await advance(clock, MONITOR_INTERVAL * 2);
 
     assert.equal(relay.stops(), 1, "the relay is released exactly once on the orphan exit");
+    assert.equal(replacements, 1, "and the stopped monitor made no retry for the stream it no longer runs for");
   });
 
   test("a fallback that ends in termination releases the relay exactly once", async () => {
