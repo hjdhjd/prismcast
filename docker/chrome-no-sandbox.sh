@@ -23,4 +23,14 @@ for arg in "$@"; do
   esac
 done
 
-exec /usr/bin/google-chrome-stable --no-sandbox --disable-setuid-sandbox --disable-gpu-sandbox --ignore-gpu-blocklist "--enable-features=${features}" "${args[@]}"
+# The container's Xvfb display has no window manager, so nothing moves, resizes or maximizes the Chrome window, and without a size Chrome falls back to its default
+# or to a stale placement saved in the profile. When the entrypoint hands the wrapper the display size, the window is placed at the display's origin and sized to
+# fill it, so it fits noVNC and VNC clients. Window arguments passed after these still take precedence.
+window=()
+
+if [ -n "$SCREEN_WIDTH" ] && [ -n "$SCREEN_HEIGHT" ]; then
+  window=("--window-position=0,0" "--window-size=${SCREEN_WIDTH},${SCREEN_HEIGHT}")
+fi
+
+exec /usr/bin/google-chrome-stable --no-sandbox --disable-setuid-sandbox --disable-gpu-sandbox --ignore-gpu-blocklist "--enable-features=${features}" "${window[@]}" \
+  "${args[@]}"
