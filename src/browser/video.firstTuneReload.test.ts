@@ -1,0 +1,578 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * video.firstTuneReload.test.ts: Unit tests for a first tune's one reload inside initializePlayback's video wait. A stream's first tune that ran no channel
+ * selection reloads its page once when the player's own first load failed: when the first manifest it observed was refused and the video is still not playable
+ * MANIFEST_REFUSAL_GRACE_MS later, or when its readiness wait lapses on a page that classifies as unknown. The rows assert each trigger, the exclusions (no
+ * first-tune option, a channel-selection profile, a terminated stream or a bound a reload cannot fit, each on a lapse and on a refusal, a sign-in wall, a
+ * consent overlay), the one-reload limit across triggers, and the timing: the grace is cancelled when the video plays first, and the post-reload wait takes a
+ * fresh full deadline.
+ *
+ * The rows drive initializePlayback through its VideoTuneDeps injection point on the doubles video.diagnosis.test.ts uses - a recording overlay poll, a scripted
+ * classifier, a page stub - with a TestClock in the deps, so the grace, the fit's elapsed time and the playback step's fullscreen settle all run on one virtual
+ * timeline the row advances. Each video readiness wait the page is asked for is answered by the next entry of the row's script: a wait that pends until its
+ * signal aborts it, one that lapses with Puppeteer's TimeoutError after advancing the clock by the video timeout, or one that resolves.
+ */
+import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
+import type { ChannelSelectorResult, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
+import type { FirstTuneReload, VideoTuneDeps } from "./video.ts";
+import { MANIFEST_REFUSAL_GRACE_MS, POST_RELOAD_ALLOWANCE_MS, firstTuneReloadFits, initializePlayback } from "./video.ts";
+import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { CONFIG } from "../config/index.ts";
+import { LOG } from "../utils/index.ts";
+import type { OverlayPhase } from "./consent.ts";
+import type { Page } from "puppeteer-core";
+import assert from "node:assert/strict";
+import { makeProfile } from "../config/profiles.helpers.ts";
+import { useHealthStoreOnClock } from "../config/health.helpers.ts";
+
+// The timeout every row's profile names, and the bound every first-tune option carries unless a row states its own.
+const VIDEO_TIMEOUT = 10000;
+const BOUND_MS = 45000;
+
+// The format strings of the reload warnings and of the debug line a skipped reload writes.
+const REFUSAL_WARNING = "The first manifest this tune observed was refused with HTTP %s and the video is not playing %s seconds later, so the page is reloaded once.";
+const LAPSE_WARNING = "The video did not become playable on this tune's first load, so the page is reloaded once.";
+const SKIPPED_LINE = "The first tune's reload is skipped because %s, with %sms left of the establishment bound and %sms needed for a reload.";
+
+// The teardown for the health store establishment each describe below holds, assigned by that describe's setup.
+let disposeHealthStore: () => Promise<void>;
+
+// The mutable state the doubles read and record, reset per row: the classification the classifier answers, the order of the page events and classifications,
+// and the phase of every overlay poll the tune launched.
+let classifyResult: BlockedPageClassification = { kind: "unknown" };
+let events: string[] = [];
+let phases: OverlayPhase[] = [];
+
+/**
+ * Builds the injected tune collaborators over a row's clock. Channel selection succeeds, the provider lookup finds none, the classifier records its call into the
+ * event log and answers the row's classification, and the overlay poll records its phase.
+ * @param clock - The row's virtual clock.
+ * @returns The deps.
+ */
+function makeDeps(clock: TestClock): VideoTuneDeps {
+
+  return {
+
+    classifyBlockedPage: async (_page: Page, _options: ClassifyBlockedPageOptions): Promise<BlockedPageClassification> => {
+
+      events.push("classify");
+
+      return classifyResult;
+    },
+    clock,
+    getProvidersForDomain: (): ProviderModule[] => [],
+    selectChannel: async (): Promise<ChannelSelectorResult> => ({ success: true }),
+    startOverlayHandling: async (_page, _profile, options): Promise<void> => {
+
+      phases.push(options.phase);
+    }
+  };
+}
+
+// The options a video readiness wait is issued with.
+interface WaitOptions {
+
+  readonly signal?: AbortSignal;
+  readonly timeout?: number;
+}
+
+// One scripted answer to a video readiness wait.
+type WaitAnswer = (options: WaitOptions) => Promise<unknown>;
+
+/**
+ * Builds the rejection Puppeteer raises when a wait's timeout lapses, which carries its class's name, the one thing the readiness wait and the lapse trigger
+ * read off it.
+ * @param message - The rejection's message.
+ * @returns The timeout error.
+ */
+function makeTimeoutError(message: string): Error {
+
+  return Object.assign(new Error(message), { name: "TimeoutError" });
+}
+
+/**
+ * A wait that pends until its signal aborts it, the shape of a first wait a reload supersedes.
+ * @param options - The wait's options.
+ * @returns A promise that rejects once the signal aborts.
+ */
+async function pendUntilAborted(options: WaitOptions): Promise<unknown> {
+
+  const abandoned = Promise.withResolvers<never>();
+
+  options.signal?.addEventListener("abort", () => { abandoned.reject(new Error("the superseded wait was abandoned")); }, { once: true });
+
+  return abandoned.promise;
+}
+
+/**
+ * A wait that lapses: the clock is advanced by the video timeout the wait spent, and the wait rejects with the given timeout error.
+ * @param clock - The row's virtual clock.
+ * @param lapse - The timeout error the wait rejects with.
+ * @returns The scripted answer.
+ */
+function lapseAfterTimeout(clock: TestClock, lapse: Error): WaitAnswer {
+
+  return async (): Promise<unknown> => {
+
+    clock.advance(VIDEO_TIMEOUT);
+
+    throw lapse;
+  };
+}
+
+// A wait that resolves at once.
+const resolveNow: WaitAnswer = async (): Promise<unknown> => ({});
+
+/**
+ * Builds the page stub a tune runs against. Every video readiness wait takes the next answer of the script and records the options it was issued with; the
+ * playable wait and every evaluate resolve, so a wait whose element appeared is playable and the playback step after it completes; a reload records itself in
+ * the event log.
+ * @param script - The answers to the tune's video readiness waits, in the order they are issued.
+ * @returns The page and the options of every video wait it was asked for.
+ */
+function makeTunePage(script: WaitAnswer[]): { page: Page; videoWaits: WaitOptions[] } {
+
+  const videoWaits: WaitOptions[] = [];
+
+  const page = {
+
+    evaluate: async (): Promise<unknown> => true,
+    isClosed: (): boolean => false,
+    reload: async (): Promise<unknown> => {
+
+      events.push("reload");
+
+      return null;
+    },
+    url: (): string => "https://www.stub-first-tune.test/watch",
+    waitForFunction: async (): Promise<unknown> => true,
+    waitForSelector: async (_selector: string, options: WaitOptions = {}): Promise<unknown> => {
+
+      videoWaits.push(options);
+
+      const answer = script.shift();
+
+      if(!answer) {
+
+        throw new Error("No scripted answer remains for this video wait.");
+      }
+
+      return answer(options);
+    }
+  } as unknown as Page;
+
+  return { page, videoWaits };
+}
+
+/**
+ * Builds a first-tune option at the given bound, over a refusal the row resolves and a stream signal it may abort.
+ * @param boundMs - The establishment's bound.
+ * @returns The option, the refusal's resolvers and the stream's controller.
+ */
+function makeFirstTune(boundMs: number = BOUND_MS): { controller: AbortController; firstTune: FirstTuneReload; refusal: PromiseWithResolvers<number> } {
+
+  const controller = new AbortController();
+  const refusal = Promise.withResolvers<number>();
+
+  return { controller, firstTune: { boundMs, manifestRefusal: refusal.promise, signal: controller.signal }, refusal };
+}
+
+/**
+ * Lets the tune's released continuations run, then drains the clock so the playback step's fullscreen settle comes due and the tune completes.
+ * @param clock - The row's virtual clock.
+ */
+async function finish(clock: TestClock): Promise<void> {
+
+  await settle();
+  await drainClock(clock);
+}
+
+// The profile every row tunes, a single-channel page with no channel selector unless a row names one.
+function makeTuneProfile(overrides: Partial<ResolvedSiteProfile> = {}): ResolvedSiteProfile {
+
+  return makeProfile({ videoTimeout: VIDEO_TIMEOUT, ...overrides });
+}
+
+// The milliseconds a reload's second pass needs on the row profile, which carries no iframe search.
+const SECOND_PASS_MS = CONFIG.streaming.navigationTimeout + VIDEO_TIMEOUT + POST_RELOAD_ALLOWANCE_MS;
+
+describe("initializePlayback - a first tune's reload", () => {
+
+  beforeEach(async () => {
+
+    classifyResult = { kind: "unknown" };
+    events = [];
+    phases = [];
+
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  test("reloads once on a refused first manifest whose video is not playable at the grace, and the second wait succeeds", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const { firstTune, refusal } = makeFirstTune();
+    const { page } = makeTunePage([ pendUntilAborted, resolveNow ]);
+    const pending = initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock));
+
+    refusal.resolve(403);
+    await settle();
+
+    assert.ok(clock.requested.includes(MANIFEST_REFUSAL_GRACE_MS), "the refusal arms the grace");
+
+    clock.advance(MANIFEST_REFUSAL_GRACE_MS);
+    await finish(clock);
+
+    const result = await pending;
+
+    assert.equal(result.context, page, "the tune completes on the reloaded page");
+    assert.deepEqual(events, ["reload"], "the page is reloaded once, with no classification");
+
+    const reloadWarnings = warn.mock.calls.filter((call) => call.arguments[0] === REFUSAL_WARNING);
+
+    assert.equal(reloadWarnings.length, 1, "the refusal warning is written once");
+    assert.deepEqual(reloadWarnings[0]?.arguments.slice(1), [ 403, MANIFEST_REFUSAL_GRACE_MS / 1000 ], "naming the status and the grace in seconds");
+    assert.deepEqual(phases, [ "tuneSetup", "videoWait", "postReload" ], "the second wait runs under the postReload poll");
+  });
+
+  test("does not reload a refused first manifest whose video plays within the grace, and leaves no timer on the clock", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const { firstTune, refusal } = makeFirstTune();
+    const firstWait = Promise.withResolvers<unknown>();
+    const { page } = makeTunePage([async (): Promise<unknown> => firstWait.promise]);
+    const pending = initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock));
+
+    refusal.resolve(403);
+    await settle();
+
+    assert.ok(clock.requested.includes(MANIFEST_REFUSAL_GRACE_MS), "precondition: the refusal armed the grace");
+
+    firstWait.resolve({});
+    await finish(clock);
+
+    await pending;
+
+    assert.deepEqual(events, [], "the page is never reloaded");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === REFUSAL_WARNING).length, 0, "and no refusal warning is written");
+    assert.ok(clock.now() < MANIFEST_REFUSAL_GRACE_MS, "the drain never stepped to the grace's deadline, so the grace was cancelled when the video played");
+    assert.equal(clock.pending, 0, "no timer is left on the clock");
+  });
+
+  test("reloads once on a lapse on an unrecognized page, after the classification, and the second wait succeeds", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune();
+    const { page } = makeTunePage([ lapseAfterTimeout(clock, makeTimeoutError("Waiting for selector `video` failed")), resolveNow ]);
+    const pending = initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock));
+
+    await finish(clock);
+
+    const result = await pending;
+
+    assert.equal(result.context, page, "the tune completes on the reloaded page");
+    assert.deepEqual(events, [ "classify", "reload" ], "the page is classified first and then reloaded once");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === LAPSE_WARNING).length, 1, "the lapse warning is written once");
+    assert.deepEqual(phases, [ "tuneSetup", "videoWait", "postReload" ], "the second wait runs under the postReload poll");
+  });
+
+  test("gives the post-reload wait a fresh full deadline", async (t) => {
+
+    // The first wait spent its whole timeout before lapsing, so a second wait measured on the first one's deadline would be issued with a spent one. The
+    // second wait is its own readiness wait, issued with the whole timeout again.
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune();
+    const { page, videoWaits } = makeTunePage([ lapseAfterTimeout(clock, makeTimeoutError("Waiting for selector `video` failed")), resolveNow ]);
+    const pending = initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock));
+
+    await finish(clock);
+    await pending;
+
+    const postReload = videoWaits[1];
+
+    assert.equal(videoWaits.length, 2, "precondition: a first wait and a post-reload wait were issued");
+    assert.ok(postReload, "the post-reload wait was issued");
+    assert.equal(postReload.timeout, VIDEO_TIMEOUT, "the post-reload wait takes the whole timeout");
+    assert.equal(postReload.signal, undefined, "and runs under no abandonment signal of the first wait's");
+  });
+
+  test("fails a second lapse after the lapse's reload with the diagnosis, running no third wait", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune();
+    const secondLapse = makeTimeoutError("Waiting for selector `video` failed on the reloaded page");
+    const { page, videoWaits } = makeTunePage([ lapseAfterTimeout(clock, makeTimeoutError("Waiting for selector `video` failed")),
+      lapseAfterTimeout(clock, secondLapse) ]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
+      (error: unknown) => error === secondLapse, "the second lapse rethrows by reference once the diagnosis reads an unrecognized page");
+
+    assert.deepEqual(events, [ "classify", "reload", "classify" ], "each lapse is classified and the page reloaded once between them");
+    assert.equal(videoWaits.length, 2, "no third wait runs");
+  });
+
+  test("fails a lapse after the refused manifest's reload with the diagnosis and no second reload", async (t) => {
+
+    // The reload the refusal ran holds the tune to it: the lapse trigger that follows reads the reload already spent and fails as a tune without the option does.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const { firstTune, refusal } = makeFirstTune();
+    const secondLapse = makeTimeoutError("Waiting for selector `video` failed on the reloaded page");
+    const { page } = makeTunePage([ pendUntilAborted, lapseAfterTimeout(clock, secondLapse) ]);
+    const pending = initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock));
+
+    refusal.resolve(403);
+    await settle();
+    clock.advance(MANIFEST_REFUSAL_GRACE_MS);
+
+    await assert.rejects(pending, (error: unknown) => error === secondLapse, "the second wait's lapse rethrows by reference");
+
+    assert.deepEqual(events, [ "reload", "classify" ], "the page is reloaded once, and the lapse that follows is classified and never reloaded");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === LAPSE_WARNING).length, 0, "no lapse reload is announced");
+  });
+
+  test("fails a lapse with no first-tune option", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const clock = new TestClock();
+    const lapse = makeTimeoutError("Waiting for selector `video` failed");
+    const { page } = makeTunePage([lapseAfterTimeout(clock, lapse)]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile(), { requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
+      (error: unknown) => error === lapse, "the lapse rethrows by reference");
+
+    assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+    assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === SKIPPED_LINE).length, 0, "a tune with no option writes no skipped-reload line");
+  });
+
+  test("fails a lapse whose remaining bound cannot fit a reload, naming the bound at debug", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    // A bound one millisecond short of the lapse's elapsed time plus the second pass.
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune(VIDEO_TIMEOUT + SECOND_PASS_MS - 1);
+    const lapse = makeTimeoutError("Waiting for selector `video` failed");
+    const { page } = makeTunePage([lapseAfterTimeout(clock, lapse)]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
+      (error: unknown) => error === lapse, "the lapse rethrows by reference");
+
+    assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+
+    const skipped = debug.mock.calls.filter((call) => call.arguments[1] === SKIPPED_LINE);
+
+    assert.equal(skipped.length, 1, "the skipped reload is written once at debug");
+    assert.deepEqual(skipped[0]?.arguments, [ "browser:video", SKIPPED_LINE, "the reload does not fit", SECOND_PASS_MS - 1, SECOND_PASS_MS ],
+      "naming the reason, what the bound has left and what a reload needs");
+  });
+
+  test("never reloads a first tune whose stream was terminated at the lapse", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const clock = new TestClock();
+    const { controller, firstTune } = makeFirstTune();
+    const lapse = makeTimeoutError("Waiting for selector `video` failed");
+    const { page } = makeTunePage([async (): Promise<unknown> => {
+
+      controller.abort();
+      clock.advance(VIDEO_TIMEOUT);
+
+      throw lapse;
+    }]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
+      (error: unknown) => error === lapse, "the lapse rethrows by reference");
+
+    assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+    assert.equal(debug.mock.calls.find((call) => call.arguments[1] === SKIPPED_LINE)?.arguments[2], "its stream was terminated", "naming the termination");
+  });
+
+  test("never reloads a refused first manifest whose stream was terminated at the grace's end, waiting on the first wait instead", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    const clock = new TestClock();
+    const { controller, firstTune, refusal } = makeFirstTune();
+    const firstWait = Promise.withResolvers<unknown>();
+    const { page, videoWaits } = makeTunePage([async (): Promise<unknown> => firstWait.promise]);
+    const pending = initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock));
+
+    refusal.resolve(403);
+    await settle();
+    controller.abort();
+    clock.advance(MANIFEST_REFUSAL_GRACE_MS);
+    await settle();
+
+    assert.deepEqual(events, [], "the grace's end reloads nothing");
+    assert.deepEqual(debug.mock.calls.find((call) => call.arguments[1] === SKIPPED_LINE)?.arguments,
+      [ "browser:video", SKIPPED_LINE, "its stream was terminated", BOUND_MS - MANIFEST_REFUSAL_GRACE_MS, SECOND_PASS_MS ], "naming the termination at debug");
+
+    firstWait.resolve({});
+    await finish(clock);
+
+    const result = await pending;
+
+    assert.equal(result.context, page, "the first wait resolves the tune");
+    assert.deepEqual(events, [], "the page is never reloaded");
+    assert.equal(videoWaits.length, 1, "no second wait runs");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === REFUSAL_WARNING).length, 0, "and no refusal reload is announced");
+  });
+
+  test("keeps waiting on a refused first manifest whose remaining bound cannot fit a reload, naming the bound at debug", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    // A bound one millisecond short of the grace's elapsed time plus the second pass.
+    const clock = new TestClock();
+    const { firstTune, refusal } = makeFirstTune(MANIFEST_REFUSAL_GRACE_MS + SECOND_PASS_MS - 1);
+    const firstWait = Promise.withResolvers<unknown>();
+    const { page, videoWaits } = makeTunePage([async (): Promise<unknown> => firstWait.promise]);
+    const pending = initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock));
+
+    refusal.resolve(403);
+    await settle();
+    clock.advance(MANIFEST_REFUSAL_GRACE_MS);
+    await settle();
+
+    const skipped = debug.mock.calls.filter((call) => call.arguments[1] === SKIPPED_LINE);
+
+    assert.deepEqual(events, [], "the grace's end reloads nothing");
+    assert.equal(skipped.length, 1, "the skipped reload is written once at debug");
+    assert.deepEqual(skipped[0]?.arguments, [ "browser:video", SKIPPED_LINE, "the reload does not fit", SECOND_PASS_MS - 1, SECOND_PASS_MS ],
+      "naming the reason, what the bound has left and what a reload needs");
+
+    firstWait.resolve({});
+    await finish(clock);
+
+    const result = await pending;
+
+    assert.equal(result.context, page, "the first wait resolves the tune");
+    assert.deepEqual(events, [], "the page is never reloaded");
+    assert.equal(videoWaits.length, 1, "no second wait runs");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === REFUSAL_WARNING).length, 0, "and no refusal reload is announced");
+  });
+
+  test("never reloads a first tune on a channel-selection profile, on a refusal or a lapse", async (t) => {
+
+    // A reload after a guide walk lands on whatever the page then shows, so a tune that ran selection takes neither trigger: the refusal arms no grace, and the
+    // lapse fails with no reload.
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const { firstTune, refusal } = makeFirstTune();
+    const lapse = makeTimeoutError("Waiting for selector `video` failed");
+    const { page } = makeTunePage([lapseAfterTimeout(clock, lapse)]);
+
+    refusal.resolve(403);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile({ channelSelection: { strategy: "spectrumGrid" }, channelSelector: "ESPN" }),
+      { firstTune, requestedUrl: "https://www.stub-first-tune.test/guide" }, makeDeps(clock)), (error: unknown) => error === lapse, "the lapse rethrows by reference");
+
+    assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+    assert.ok(!clock.requested.includes(MANIFEST_REFUSAL_GRACE_MS), "the refusal armed no grace");
+  });
+
+  test("never reloads a lapse on a sign-in wall, throwing the actionable error", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
+
+    classifyResult = { evidence: "a sign-in form is present at stub-first-tune.test/signin", kind: "authWall" };
+
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune();
+    const { page } = makeTunePage([lapseAfterTimeout(clock, makeTimeoutError("Waiting for selector `video` failed"))]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
+      (error: unknown) => (error instanceof Error) && error.message.includes("is presenting an authentication wall"), "the wall's actionable error is thrown");
+
+    assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+  });
+
+  test("never reloads a lapse on a consent overlay, throwing the actionable error", async (t) => {
+
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
+
+    classifyResult = { kind: "consentOverlay" };
+
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune();
+    const { page } = makeTunePage([lapseAfterTimeout(clock, makeTimeoutError("Waiting for selector `video` failed"))]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
+      (error: unknown) => (error instanceof Error) && error.message.includes("is displaying a consent or cookie prompt"), "the overlay's actionable error is thrown");
+
+    assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+  });
+});
+
+describe("firstTuneReloadFits", () => {
+
+  // The second pass on a profile with no iframe search: the reload under the navigation timeout, the second wait under the video timeout, and the playback
+  // allowance.
+  const fit = { iframe: false, iframeInitDelayMs: 1500, iframeWaitMs: 11000, navigationTimeoutMs: 10000, videoTimeoutMs: 11000 };
+
+  test("fits a second pass that ends exactly at the bound and refuses one a millisecond past it", () => {
+
+    const secondPass = 10000 + 11000 + POST_RELOAD_ALLOWANCE_MS;
+
+    assert.equal(firstTuneReloadFits({ ...fit, boundMs: 45000, elapsedMs: 45000 - secondPass }), true, "a second pass ending at the bound fits");
+    assert.equal(firstTuneReloadFits({ ...fit, boundMs: 45000, elapsedMs: 45001 - secondPass }), false, "one ending a millisecond past it does not");
+  });
+
+  test("counts the iframe search, a second video timeout and the init delay, where the profile has one", () => {
+
+    const secondPass = 10000 + 11000 + 1500 + 11000 + POST_RELOAD_ALLOWANCE_MS;
+
+    assert.equal(firstTuneReloadFits({ ...fit, boundMs: 45000, elapsedMs: 45000 - secondPass, iframe: true }), true, "the iframe search fits at the bound");
+    assert.equal(firstTuneReloadFits({ ...fit, boundMs: 45000, elapsedMs: 45001 - secondPass, iframe: true }), false, "and not a millisecond past it");
+  });
+
+  test("counts the iframe wait at its own timeout, apart from the readiness wait's", () => {
+
+    const secondPass = 10000 + 12000 + 1500 + 11000 + POST_RELOAD_ALLOWANCE_MS;
+    const iframeFit = { ...fit, iframe: true, iframeWaitMs: 12000 };
+
+    assert.equal(firstTuneReloadFits({ ...iframeFit, boundMs: 45000, elapsedMs: 45000 - secondPass }), true, "the longer iframe wait fits at the bound");
+    assert.equal(firstTuneReloadFits({ ...iframeFit, boundMs: 45000, elapsedMs: 45001 - secondPass }), false, "and not a millisecond past it");
+  });
+});

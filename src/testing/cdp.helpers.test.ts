@@ -161,6 +161,24 @@ describe("FakeCdpSession", () => {
     assert.equal(captured[0]?.headers["content-type"], "application/vnd.apple.mpegurl", "headers forwarded verbatim");
   });
 
+  test("emitResponse() carries a status of 200 unless one is passed", () => {
+
+    // Contract: the observer forwards the server's HTTP status, so every response the stub emits carries one. A row that never names a status reads a served
+    // response, and a row that passes one reads that status unchanged.
+    const session = new FakeCdpSession(null);
+    const statuses: number[] = [];
+
+    session.on("Network.responseReceived", (params: { response: { status: number } }) => {
+
+      statuses.push(params.response.status);
+    });
+
+    session.emitResponse("https://example.test/asset.m3u8");
+    session.emitResponse("https://example.test/asset.m3u8", undefined, 403);
+
+    assert.deepEqual(statuses, [ 200, 403 ], "the status defaults to 200 and a passed status arrives unchanged");
+  });
+
   test("emitAttached() dispatches a Target.attachedToTarget event with the supplied sessionId and type", () => {
 
     // Contract: emitAttached is the canonical way for tests to drive the observer's child-attach handler. The payload includes a deterministic targetId derived

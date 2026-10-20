@@ -499,7 +499,7 @@ describe("startOverlayHandling", () => {
 
   // Every non-videoWait phase masks the embed-gate accept: its policy forbids the gate, so the acting gate probe never runs, while cookie rejection and per-site
   // modal dismissal stay live. The assertion that would fail against an unmasked implementation is the zero gate-probe count.
-  for(const phase of [ "discovery", "postGateReload", "staticCapture", "tuneSetup" ] as const) {
+  for(const phase of [ "discovery", "postReload", "staticCapture", "tuneSetup" ] as const) {
 
     test("the " + phase + " phase rejects a CMP banner and dismisses a modal but never runs the embed-gate probe", async (t) => {
 
@@ -850,7 +850,7 @@ describe("startOverlayHandling", () => {
    * the CMP probe is the one call every phase makes exactly once. The expected count is windowMs / 500 + 1, since the first tick is immediate and each later tick
    * follows a 500 ms sleep. The parity assertion is that dropping tuneSetup's window left every other phase's untouched.
    */
-  for(const [ phase, windowMs, ticks ] of [ [ "discovery", 60000, 121 ], [ "postGateReload", 10000, 21 ], [ "staticCapture", 30000, 61 ],
+  for(const [ phase, windowMs, ticks ] of [ [ "discovery", 60000, 121 ], [ "postReload", 10000, 21 ], [ "staticCapture", 30000, 61 ],
     [ "videoWait", 10000, 21 ] ] as const) {
 
     test("the " + phase + " phase still runs its full " + String(windowMs) + " ms window and ends at the deadline", async (t) => {

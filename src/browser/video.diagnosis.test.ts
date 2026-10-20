@@ -1,13 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * video.diagnosis.test.ts: Unit tests for the failed-tune blocked-page diagnosis in video.ts (diagnoseBlockedTune, reached through initializePlayback's failure
- * sites). initializePlayback accepts its tune collaborators (selectChannel and the overlay poll on the main path; the provider lookup and blocked-page classifier
- * on the failure path) as an injected VideoTuneDeps parameter, so we pass a deps object of stubs through that interface and never drive a browser. The health
- * module is real, so marking assertions go through getDomainAuthState, and each test uses its own domain to keep the shared in-memory auth state isolated.
+ * sites, and the classifyBlockedTune decision it throws from, read directly where its answer is the subject). initializePlayback accepts its tune collaborators
+ * (selectChannel and the overlay poll on the main path; the provider lookup and blocked-page classifier on the failure path) as an injected VideoTuneDeps
+ * parameter, so we pass a deps object of stubs through that interface and never drive a browser. The health module is real, so marking assertions go through
+ * getDomainAuthState, and each test uses its own domain to keep the shared in-memory auth state isolated.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
 import type { ChannelSelectorResult, ProviderModule } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { classifyBlockedTune, initializePlayback } from "./video.ts";
 import { LOG } from "../utils/index.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
@@ -16,7 +18,6 @@ import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
 import { getDomainAuthState } from "../config/health.ts";
 import { setImmediate as immediate } from "node:timers/promises";
-import { initializePlayback } from "./video.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
@@ -235,6 +236,19 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
     assert.equal(getDomainAuthState("stub-d.test"), null, "an unknown page never marks the domain");
   });
 
+  test("classifyBlockedTune answers null for an unrecognized page, marking nothing", async () => {
+
+    /* Traced path: the default (unknown) arm of the classification the diagnosis throws from and a first tune's lapse reads before deciding on its reload. A null
+     * answer is what leaves the failure as it stands, or lets an unrecognized first load reload, so an unknown page must answer null, not an error, with the
+     * classifier having run exactly once and the domain left unmarked.
+     */
+    const answer = await classifyBlockedTune(makeStubPage(), "https://www.stub-g.test/guide", deps);
+
+    assert.equal(answer, null, "an unrecognized page answers null");
+    assert.equal(classifyCalls.length, 1, "the classifier ran once");
+    assert.equal(getDomainAuthState("stub-g.test"), null, "an unknown page never marks the domain");
+  });
+
   test("throws today's exact selection error with zero classifier invocation when requestedUrl is absent", async () => {
 
     /* Traced path: the requestedUrl presence gate at the selection-failure site in initializePlayback. With the option absent, the failure must produce the plain
@@ -373,11 +387,11 @@ describe("initializePlayback - phase-scoped overlay poll lifecycle", () => {
     assert.equal(classifyTuneSetupAborted[0], true, "the tuneSetup poll was aborted before the page was classified");
   });
 
-  test("starts a postGateReload poll after an accepted embed gate and aborts it once the second wait settles", async (t) => {
+  test("starts a postReload poll after an accepted embed gate and aborts it once the second wait settles", async (t) => {
 
     /* Traced path: the gate branch of the video-wait race. The first video wait pends until it is abandoned; invoking the recorded videoWait resolver makes the gate
-     * win the race, which aborts that wait, reloads the page, and runs the postGateReload span (context resolution + a second wait) under its own poll. The second
-     * wait rejects here, so the span settles and the guard's finally aborts the postGateReload poll without depending on the fullscreen/ensurePlayback path. The
+     * win the race, which aborts that wait, reloads the page, and runs the postReload span (context resolution + a second wait) under its own poll. The second
+     * wait rejects here, so the span settles and the guard's finally aborts the postReload poll without depending on the fullscreen/ensurePlayback path. The
      * not-aborted-at-call / aborted-after-settle pair ties the abort to the span boundary rather than a premature or missing abort.
      */
     t.mock.method(LOG, "debug", () => { /* Silenced. */ });
@@ -402,7 +416,7 @@ describe("initializePlayback - phase-scoped overlay poll lifecycle", () => {
       waitForSelector: async (_selector: string, options?: { signal?: AbortSignal }): Promise<unknown> => {
 
         // The first video wait carries the wait-abandonment signal; it pends until the accepted gate aborts it. The post-reload wait carries no signal and rejects,
-        // settling the postGateReload span so its poll is aborted.
+        // settling the postReload span so its poll is aborted.
         if(options?.signal) {
 
           const abandoned = Promise.withResolvers<never>();
@@ -438,8 +452,8 @@ describe("initializePlayback - phase-scoped overlay poll lifecycle", () => {
     const third = overlayCalls[2];
 
     assert.ok(third, "a third overlay poll was launched after the reload");
-    assert.equal(third.phase, "postGateReload", "the post-reload span runs under the postGateReload phase");
-    assert.equal(third.abortedAtCall, false, "the postGateReload poll starts un-aborted");
-    assert.equal(third.signal?.aborted, true, "the postGateReload poll is aborted once the second wait settles");
+    assert.equal(third.phase, "postReload", "the post-reload span runs under the postReload phase");
+    assert.equal(third.abortedAtCall, false, "the postReload poll starts un-aborted");
+    assert.equal(third.signal?.aborted, true, "the postReload poll is aborted once the second wait settles");
   });
 });

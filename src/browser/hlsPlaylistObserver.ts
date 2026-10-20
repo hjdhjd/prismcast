@@ -3,11 +3,11 @@
  * hlsPlaylistObserver.ts: HLS-aware observer layered on top of the tab-wide network observer.
  */
 import { LOG, chromeFetch, timeoutSignal } from "../utils/index.ts";
+import type { ObservedResponse, TabNetworkObserver } from "./tabNetworkObserver.ts";
 import { classifyHlsPlaylist, extractChildPlaylistUrls, isLiveMediaPlaylist } from "../native/probe.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
-import type { TabNetworkObserver } from "./tabNetworkObserver.ts";
 import { observeTabResponses } from "./tabNetworkObserver.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -15,6 +15,8 @@ import { systemClock } from "homebridge-plugin-utils";
  * to a single callback. It encapsulates:
  *
  *   - URL filter: only `.m3u8` URLs (query string ignored) are eligible
+ *   - Refusal report: a playlist response whose server refused it with a 4xx or 5xx status is never fetched, for every consumer, and is reported to the
+ *     consumer that asks with its status and its wire-arrival sequence, since the refusal is the player's own load failing
  *   - Body fetch: Node-side fetch via chromeFetch (CDP's Network.getResponseBody is unreliable because Chrome's network cache can evict response bodies)
  *   - Classification: dispatch to classifyHlsPlaylist() to decide master vs media vs unknown
  *   - Per-URL deduplication: the same `.m3u8` URL fired multiple times during the observation window (typical: hls.js re-polling the chunklist every ~2s)
@@ -29,8 +31,9 @@ import { systemClock } from "homebridge-plugin-utils";
  * Dedup rationale. During a typical interception window the hls.js player inside an OOPIF re-polls its chunklist multiple times. Without dedup we would fetch
  * and classify the chunklist body once per poll, wasting CPU and network. Dedup is applied at the URL gate (before fetch is initiated) so an in-flight fetch is
  * not duplicated by a near-simultaneous second observation. URLs are kept in the set across both successful and failed fetches: a manifest URL that failed to
- * fetch is unlikely to succeed on an immediate retry, and the interceptor timeout in the consumer is the safety net for genuinely missed manifests. A consumer
- * that needs different dedup semantics (e.g., refetch every N seconds) constructs its own observer rather than parameterizing this one.
+ * fetch is unlikely to succeed on an immediate retry, and the interceptor timeout in the consumer is the safety net for genuinely missed manifests. A refused
+ * response never enters the set: the server answered with nothing to classify, and the same URL requested again after a page reload is fetched as any other.
+ * A consumer that needs different dedup semantics (e.g., refetch every N seconds) constructs its own observer rather than parameterizing this one.
  */
 
 // Timeout for the per-response manifest body fetch. The body is fed to classifyHlsPlaylist() to determine whether it is a master playlist; if Chrome's network
@@ -81,6 +84,22 @@ export interface ObservedHlsMediaPlaylist {
 }
 
 /**
+ * A playlist response whose server refused it, reported in place of a body fetch. It carries the wire-arrival sequence it took, so a consumer can tell the
+ * first playlist the tab loaded from every later one, the HTTP status the server answered, and the URL the player requested.
+ */
+export interface ObservedHlsRefusal {
+
+  // The wire-arrival ordinal the refused response took, from the same counter the delivered playlists take theirs from.
+  readonly sequence: number;
+
+  // The HTTP status the server answered, 400 or above.
+  readonly status: number;
+
+  // Absolute URL of the refused playlist.
+  readonly url: string;
+}
+
+/**
  * Options accepted by observeHlsPlaylists(). The callback fires once per unique HLS playlist URL observed during the observer's lifetime.
  */
 export interface HlsPlaylistObserverOptions {
@@ -95,6 +114,10 @@ export interface HlsPlaylistObserverOptions {
 
   // Invoked once per unique recognized HLS playlist URL observed. The callback is synchronous; the observer awaits no return value.
   readonly onPlaylist: (playlist: ObservedHlsPlaylist) => void;
+
+  // Invoked once per playlist response whose server refused it with a 4xx or 5xx status, in place of the body fetch; a consumer reads it as the player's own
+  // load failing.
+  readonly onRefused?: (refusal: ObservedHlsRefusal) => void;
 }
 
 /**
@@ -127,15 +150,16 @@ export interface HlsPlaylistObserver extends Disposable {
  */
 export async function observeHlsPlaylists(page: Page, options: HlsPlaylistObserverOptions): Promise<Nullable<HlsPlaylistObserver>> {
 
-  const { clock = systemClock, logCategory, onPlaylist } = options;
+  const { clock = systemClock, logCategory, onPlaylist, onRefused } = options;
 
   let disposed = false;
 
-  // Wire-arrival sequence counter. Each eligible unique URL is assigned the next ordinal synchronously at the dedup gate - before its body fetch begins - so the
-  // ordinal reflects the order responses arrived on the wire rather than the order their independent, racing body fetches happen to resolve. Sequences start at 1,
-  // so a currentSequence() of 0 means nothing has been observed yet and an epoch fenced at 0 reads every later observation as post-epoch. The bound: the
-  // ordinal reflects CDP-event arrival order at the client, and Chrome does not guarantee cross-session event ordering for OOPIF targets, so the fence approximates
-  // wire order within event-delivery latency - a residual window of milliseconds, in place of the seconds-wide body-fetch race a delivery-time ordering would carry.
+  // Wire-arrival sequence counter. Each eligible unique URL is assigned the next ordinal synchronously at the dedup gate - before its body fetch begins - and each
+  // refused response one ahead of that gate, so the ordinal reflects the order responses arrived on the wire rather than the order their independent, racing
+  // body fetches happen to resolve. Sequences start at 1, so a currentSequence() of 0 means nothing has been observed yet and an epoch fenced at 0 reads every
+  // later observation as post-epoch. The bound: the ordinal reflects CDP-event arrival order at the client, and Chrome does not guarantee cross-session event
+  // ordering for OOPIF targets, so the fence approximates wire order within event-delivery latency - a residual window of milliseconds, in place of the
+  // seconds-wide body-fetch race a delivery-time ordering would carry.
   let sequenceCounter = 0;
 
   // Per-URL dedup state. We add a URL to seenUrls the moment we decide to fetch it - before the asynchronous chromeFetch resolves - so a second observation of
@@ -143,20 +167,34 @@ export async function observeHlsPlaylists(page: Page, options: HlsPlaylistObserv
   // consumer's interception window timeout bounds the memory footprint.
   const seenUrls = new Set<string>();
 
-  // Handles a single response delivered by the tab network observer. Filters to .m3u8 URLs, applies per-URL dedup, fetches the body for classification, and
-  // dispatches the kind to the consumer callback. Wrapped in try/catch so a body-fetch failure on one URL does not interfere with subsequent responses arriving
-  // on other URLs.
-  const handleResponse = async (url: string): Promise<void> => {
+  // Handles a single response delivered by the tab network observer. Filters to .m3u8 URLs, reports a refused response, applies per-URL dedup, fetches the body
+  // for classification, and dispatches the kind to the consumer callback. Wrapped in try/catch so a body-fetch failure on one URL does not interfere with
+  // subsequent responses arriving on other URLs.
+  const handleResponse = async (response: ObservedResponse): Promise<void> => {
 
     if(disposed) {
 
       return;
     }
 
+    const { status, url } = response;
+
     // Strip query parameters before checking the extension. Many CDNs append cache-busting or tokenization query strings to .m3u8 URLs.
     const urlPath = url.split("?")[0] ?? "";
 
     if(!urlPath.endsWith(".m3u8")) {
+
+      return;
+    }
+
+    // Refusal gate, ahead of the dedup gate. A refused playlist carries nothing to classify, so it is reported rather than fetched, and it takes the next
+    // wire-arrival ordinal without entering the dedup set, so the same URL served later, after a page reload above all, is fetched as any other.
+    if(status >= 400) {
+
+      const sequence = ++sequenceCounter;
+
+      LOG.debug(logCategory, "Observed .m3u8 response (seq %s) refused with HTTP %s: %s.", sequence, status, url.slice(0, 120));
+      onRefused?.({ sequence, status, url });
 
       return;
     }
@@ -231,7 +269,7 @@ export async function observeHlsPlaylists(page: Page, options: HlsPlaylistObserv
 
   const tabObserver: Nullable<TabNetworkObserver> = await observeTabResponses(page, {
 
-    onResponse: (response): void => { void handleResponse(response.url); }
+    onResponse: (response): void => { void handleResponse(response); }
   });
 
   if(!tabObserver) {

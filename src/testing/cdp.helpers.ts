@@ -143,11 +143,11 @@ export class FakeCdpSession extends EventEmitter {
   /* Named emit helpers - tests use these instead of raw emit() so the event payload shape is centralized here, not duplicated at every emit site. The payloads
    * match the structural shapes the observers parse out of the CDP protocol. */
 
-  // Emits a Network.responseReceived event with the supplied URL and optional headers. Headers default to an empty object, matching CDP's behavior when the
-  // response carries no headers.
-  public emitResponse(url: string, headers?: Record<string, string>): void {
+  // Emits a Network.responseReceived event with the supplied URL, optional headers and HTTP status. Headers default to an empty object, matching CDP's behavior
+  // when the response carries no headers, and the status to 200, so a row that does not exercise a server's refusal reads a served response.
+  public emitResponse(url: string, headers?: Record<string, string>, status = 200): void {
 
-    this.emit("Network.responseReceived", { response: { headers: headers ?? {}, url } });
+    this.emit("Network.responseReceived", { response: { headers: headers ?? {}, status, url } });
   }
 
   // Emits a Target.attachedToTarget event for a child target with the supplied sessionId and CDP target type ("page", "iframe", "service_worker", "worker",

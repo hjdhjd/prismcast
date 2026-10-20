@@ -34,9 +34,10 @@ import type { Nullable } from "../types/index.ts";
  */
 
 /**
- * A network response observed anywhere in the tab's target tree. Carries the response URL, the headers as delivered by CDP, and the sessionId of the originating
- * target. The sessionId lets a consumer route follow-up CDP commands (e.g., Network.getResponseBody) to the correct session if it ever needs to; the default
- * consumer in hlsPlaylistObserver does not, since it fetches manifest bodies directly via Node fetch to avoid Chrome's response-body cache eviction.
+ * A network response observed anywhere in the tab's target tree. Carries the response URL, its HTTP status, the headers as delivered by CDP, and the sessionId
+ * of the originating target. The sessionId lets a consumer route follow-up CDP commands (e.g., Network.getResponseBody) to the correct session if it ever needs
+ * to; the default consumer in hlsPlaylistObserver does not, since it fetches manifest bodies directly via Node fetch to avoid Chrome's response-body cache
+ * eviction.
  */
 export interface ObservedResponse {
 
@@ -46,6 +47,9 @@ export interface ObservedResponse {
   // CDP session ID of the target that observed this response. The empty string for the root page session, per CDP convention. Useful for routing follow-up
   // commands to the originating session.
   readonly sessionId: string;
+
+  // The HTTP status the server answered.
+  readonly status: number;
 
   // Absolute URL of the response.
   readonly url: string;
@@ -106,7 +110,7 @@ interface TargetDetachedParams {
 
 interface NetworkResponseReceivedParams {
 
-  readonly response: { readonly headers?: Record<string, string>; readonly url: string };
+  readonly response: { readonly headers?: Record<string, string>; readonly status: number; readonly url: string };
 }
 
 // Default target filter: attach to every target except the browser-level one. The browser target emits no Network events relevant to a tab consumer, and
@@ -196,7 +200,7 @@ export async function observeTabResponses(page: Page, options: TabNetworkObserve
         return;
       }
 
-      options.onResponse({ headers: params.response.headers ?? {}, sessionId, url: params.response.url });
+      options.onResponse({ headers: params.response.headers ?? {}, sessionId, status: params.response.status, url: params.response.url });
     });
 
     // Propagate the attach policy down this subtree. Without this, grandchildren of the root (iframes inside iframes, workers spawned by an OOPIF) would attach

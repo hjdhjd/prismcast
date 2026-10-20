@@ -11,6 +11,7 @@ import { CaptureAbandonedError, CaptureTurnTimeoutError, createCaptureLock } fro
 import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
+import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
 import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController, retryOperation, runWithStreamContext,
   startTimer, timeoutSignal, waitWithTimeout } from "../utils/index.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
@@ -24,7 +25,6 @@ import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { InitializePlaybackOptions } from "../browser/video.ts";
 import type { MonitorStreamInfo } from "./monitor.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
@@ -611,6 +611,25 @@ const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCap
   emulateCaptureSurface, getCurrentBrowser, installActivationHeal, openSharedWindowTab, reaffirmCaptureSurface, startOverlayHandling, syncWindowVisibility };
 
 /**
+ * Answers the first-tune reload option an establishment hands its tune, without the bound establishChannelPlayback states. A tab replacement takes none, because
+ * it re-establishes a page its stream already played; every other establishment is a stream's first tune, each fresh invocation with a fresh page and a fresh
+ * interception, and carries the interception's refusal promise, null when nothing observes its manifests, beside the stream's own signal.
+ * @param options - The establishment's stream signal and whether it is a tab replacement.
+ * @param handle - The interceptor observing this establishment, or null when nothing observes it.
+ * @returns The option without its bound, or null for a tab replacement.
+ */
+export function firstTuneReload(options: Pick<CreatePageWithCaptureOptions, "signal" | "tabReplacement">,
+  handle: Nullable<ManifestInterceptorHandle>): Nullable<Omit<FirstTuneReload, "boundMs">> {
+
+  if(options.tabReplacement) {
+
+    return null;
+  }
+
+  return { manifestRefusal: handle?.manifestRefusal ?? null, signal: options.signal };
+}
+
+/**
  * Creates a browser page with media capture and navigates to the URL. This is the reusable core function used by both initial stream setup and tab replacement
  * recovery. It handles:
  * - Creating a new browser page with CSP bypass
@@ -901,7 +920,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
          */
         const tuneResult = await establishChannelPlayback(page, profile, manifestInterception, {
 
-          initOptions: { persistResolution: options.persistResolution, requestedUrl: navigationUrl, skipChannelSelection: usedDirectUrl },
+          // A first tune alone earns the video wait's reload when the player's own first load fails, so a tab replacement carries no first-tune option.
+          initOptions: { firstTune: firstTuneReload(options, manifestInterception) ?? undefined, persistResolution: options.persistResolution,
+            requestedUrl: navigationUrl, skipChannelSelection: usedDirectUrl },
 
           // Navigate with retry. The configured navigationTimeout bounds each page load, and retryOperation reloads the page on genuine navigation failures. The
           // retry ladder is this path's own policy, kept separate from channel selection so its timeout does not race the internal click retry loops
@@ -972,8 +993,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
      * The establishment timeout is exactly the shape where that matters, because it is both a failure the URL can be blamed for and one that carries a
      * capture-infrastructure signature.
      *
-     * The verdict is started here and not waited on. A failure this far in has already spent a navigation and a channel selection, so a second whole tune would
-     * double the client's wait for something no verdict can change: the capture start, the one step a fresh browser would do differently, already succeeded.
+     * The verdict is started here and not waited on. A failure this far in has already spent a navigation, a channel selection and any reload a first tune ran
+     * inside its bound, so a second whole tune would double the client's wait for something no verdict can change: the capture start, the one step a fresh
+     * browser would do differently, already succeeded.
      */
     void deps.awaitCaptureVerdict(error);
 
@@ -1106,10 +1128,11 @@ export async function verifyManifestSelection(interceptionPromise: Promise<Nulla
 
 /**
  * Sizes the interception observation window for one establishment run. The observer has to outlive every phase that can feed it: the caller's own navigation
- * allowance (retry-aware on the tune path, a single attempt on the refresh path), the bounded playback initialization, the settle the interceptor waits out
- * before it resolves, and a margin covering the small span between those phases. A window that expired mid-establishment would resolve with whatever the page
- * load captured rather than the channel the selection landed on, which is the outcome this budget forecloses. Because no healthy path waits on the timer - it is
- * a leak bound for an establishment that dies without unwinding - its generosity costs nothing.
+ * allowance (retry-aware on the tune path, a single attempt on the refresh path), the bounded playback initialization - a first tune's one reload and its second
+ * wait included, since they run inside that bound - the settle the interceptor waits out before it resolves, and a margin covering the small span between those
+ * phases. A window that expired mid-establishment would resolve with whatever the page load captured rather than the channel the selection landed on, which is
+ * the outcome this budget forecloses. Because no healthy path waits on the timer - it is a leak bound for an establishment that dies without unwinding - its
+ * generosity costs nothing.
  * @param navigationAllowanceMs - The caller's worst-case navigation allowance, including any retry backoff its own policy performs.
  * @returns The observation window, in milliseconds.
  */
@@ -1147,9 +1170,10 @@ const defaultEstablishChannelPlaybackDeps: EstablishChannelPlaybackDeps = { init
  */
 export interface EstablishChannelPlaybackOptions {
 
-  // Options forwarded to playback initialization; each path supplies its own (the tune threads persistResolution and skipChannelSelection, the refresh supplies
-  // only requestedUrl).
-  initOptions: InitializePlaybackOptions;
+  // Options forwarded to playback initialization; each path supplies its own (the tune threads firstTune, persistResolution and skipChannelSelection, the
+  // refresh supplies only requestedUrl). A first tune's option arrives without its bound, which the composition completes, because the function that applies the
+  // bound is the one that states it.
+  initOptions: Omit<InitializePlaybackOptions, "firstTune"> & { readonly firstTune?: Omit<FirstTuneReload, "boundMs"> };
 
   // Performs the caller's navigation policy in full - the tune wraps its retry ladder here, the refresh navigates single-attempt. The composition awaits this
   // before stamping the epoch, so the policy stays the caller's while the ordering stays the composition's.
@@ -1184,7 +1208,9 @@ export async function establishChannelPlayback(page: Page, profile: ResolvedSite
   // channel), and guide-tune selection prefers a master observed after this point. A null handle means nothing is observing, so there is no epoch to stamp.
   handle?.markChannelSelectionStart();
 
-  const initPromise = deps.initializePlayback(page, profile, initOptions);
+  // A first tune's reload must fit the bound applied below, so the option is completed with that bound here.
+  const { firstTune, ...forwarded } = initOptions;
+  const initPromise = deps.initializePlayback(page, profile, firstTune ? { ...forwarded, firstTune: { ...firstTune, boundMs: PLAYBACK_INIT_TIMEOUT } } : forwarded);
 
   /* The settlement hook runs on the initialization's own settlement rather than a fixed step after the wait below, because only the promise knows which of
    * success, failure, or a late completion actually happened - and a late completion is reachable, since the wait abandons rather than cancels: a lapsed

@@ -126,6 +126,26 @@ describe("observeTabResponses", () => {
     observer.dispose();
   });
 
+  test("forwards the HTTP status the server answered with each response", async () => {
+
+    // The status is what lets a consumer tell a refused response from a served one, so a served response and a refusal each reach the callback with the status
+    // CDP reported for it.
+    const { root: rootSession } = buildFixture();
+
+    const observed: ObservedResponse[] = [];
+
+    const observer = await observeTabResponses(makeFakeCdpPage(rootSession), { onResponse: (r): void => { observed.push(r); } });
+
+    assert.ok(observer, "observer installed");
+
+    rootSession.emitResponse("https://example.test/served.m3u8");
+    rootSession.emitResponse("https://example.test/refused.m3u8", undefined, 403);
+
+    assert.deepEqual(observed.map((r) => r.status), [ 200, 403 ], "each response carries the status the server answered");
+
+    observer.dispose();
+  });
+
   test("installs Network.enable and Target.setAutoAttach on a freshly-attached child session", async () => {
 
     // The OOPIF contract: when a child target attaches, the observer must enable Network and propagate auto-attach on the child too. Without this, the child's

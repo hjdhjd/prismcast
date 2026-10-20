@@ -76,12 +76,13 @@ const warnedInvalidSelectors = new Set<string>();
  * both read from PHASE_POLICY. Every externally navigated surface declares its phase where it launches the poll.
  *
  * - "discovery": a channel-discovery or precache walk; navigation plus a cold-cache guide walk, no embed-gate accept.
- * - "postGateReload": the reload the video wait triggers after accepting an embed gate; cookie rejection and modal dismissal stay live, but the gate probe is off.
+ * - "postReload": the wait after the video wait's one reload, after an accepted embed gate or on a first tune's refused or lapsed first load; cookie rejection
+ *   and modal dismissal stay live, but the gate probe is off.
  * - "staticCapture": a static-page capture whose pixels are the content; a bounded load-window poll with no abort owner.
  * - "tuneSetup": a tune's channel-selection walk and click-to-play, before the video wait; the caller aborts it at the phase boundary.
  * - "videoWait": the tune's wait for the player to become ready; the only phase that composes with an embed-gate accept and its paired reload.
  */
-export type OverlayPhase = "discovery" | "postGateReload" | "staticCapture" | "tuneSetup" | "videoWait";
+export type OverlayPhase = "discovery" | "postReload" | "staticCapture" | "tuneSetup" | "videoWait";
 
 /**
  * The overlay actions a phase permits and the poll window it runs for. The single source of truth is the PHASE_POLICY table; no temporal or action decision lives
@@ -99,7 +100,7 @@ interface PhasePolicy {
   // that only the video-wait caller performs.
   readonly embedGate: boolean;
 
-  // The poll window: a fixed millisecond budget, "videoTimeout" to derive the window from the profile at poll start (the video wait and its post-gate reload), or
+  // The poll window: a fixed millisecond budget, "videoTimeout" to derive the window from the profile at poll start (the video wait and its post-reload wait), or
   // "untilAborted" for a phase with no clock window of its own - the poll runs until its caller aborts the signal, which every caller of such a phase owns.
   readonly window: number | "videoTimeout" | "untilAborted";
 }
@@ -114,10 +115,11 @@ const PHASE_POLICY = {
   // helper aborts the poll on walk completion, so the window is the backstop, not the terminator. No embed-gate accept: discovery has no reload to pair with one.
   discovery: { cmpReject: true, dismissSelector: true, embedGate: false, window: 60000 },
 
-  // The reload the video wait performs after accepting an embed gate. Cookie rejection and per-site modal dismissal stay live on the reloaded page, but the gate
-  // probe is structurally off: a second acceptance would re-detect unrelated consent overlays elsewhere on the page (carousel tiles on a site like france24), scroll
-  // one into view, and yank the main player offscreen. The window tracks the video-wait window (byte-parity with the post-gate second wait).
-  postGateReload: { cmpReject: true, dismissSelector: true, embedGate: false, window: "videoTimeout" },
+  // The wait after the video wait's one reload, whether an accepted embed gate or a first tune's refused or lapsed first load triggered it. Cookie rejection and
+  // per-site modal dismissal stay live on the reloaded page, but the gate probe is structurally off: a second acceptance would re-detect unrelated consent overlays
+  // elsewhere on the page (carousel tiles on a site like france24), scroll one into view, and yank the main player offscreen. The window tracks the video-wait
+  // window (byte-parity with the post-reload second wait).
+  postReload: { cmpReject: true, dismissSelector: true, embedGate: false, window: "videoTimeout" },
 
   // A static-page capture. The captured pixels ARE the content, so a dismissal click lands in the capture by design. This phase has no abort owner, so the bounded
   // 30-second load window - long enough for banners to render - is what stops the poll. No embed-gate accept: a static capture never reloads.

@@ -2,7 +2,7 @@
  *
  * manifestInterceptor.ts: Selection state machines for HLS manifest interception, layered on top of the HLS playlist observer.
  */
-import type { HlsPlaylistObserver, ObservedHlsPlaylist } from "./hlsPlaylistObserver.ts";
+import type { HlsPlaylistObserver, ObservedHlsPlaylist, ObservedHlsRefusal } from "./hlsPlaylistObserver.ts";
 import { LOG, extractPathname, startTimer } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
@@ -24,7 +24,8 @@ import { observeHlsPlaylists } from "./hlsPlaylistObserver.ts";
  *   kind, and resolves with the playlist appropriate for the tune type when finalize() is called. A direct tune (single-channel site navigated by URL) takes the
  *   first qualifying capture, master preferred. A guide tune (multi-channel site) judges the captures through three signals - a channel-selection epoch stamped
  *   when selection begins, playlist membership of a media playlist within the latest master's declared children, and media liveness - so the tuned channel's
- *   playlist is chosen even when a page-load default channel was captured first. See selectInterceptedManifest for the full rule.
+ *   playlist is chosen even when a page-load default channel was captured first. See selectInterceptedManifest for the full rule. Its handle also carries the
+ *   refusal of the first playlist the interception observed on the wire, the player's own first load failing, which a tune races against its readiness wait.
  * - awaitMatchingManifest(): the short-lived verification used after a guide-click tune. Accepts master playlists only and resolves with the first URL whose
  *   path satisfies a caller-supplied predicate. Media playlists are skipped at the consumer level because tune verification is a multi-channel concept that
  *   does not apply to direct-tune media-only sources.
@@ -251,8 +252,8 @@ export interface ManifestInterceptionResult {
 
 /**
  * Handle returned by installManifestInterceptor. Provides the interception promise, a finalize function to signal that channel selection is complete, an epoch
- * stamp marking when channel selection begins, and an explicit dispose path. Implements TC39 Symbol.dispose so callers may use the "using" keyword for
- * scope-bound cleanup, including on thrown errors.
+ * stamp marking when channel selection begins, the refusal of the first playlist observed on the wire, and an explicit dispose path. Implements TC39
+ * Symbol.dispose so callers may use the "using" keyword for scope-bound cleanup, including on thrown errors.
  */
 export interface ManifestInterceptorHandle extends Disposable {
 
@@ -265,6 +266,10 @@ export interface ManifestInterceptorHandle extends Disposable {
   // nothing, has arrived so far, it waits the settle delay so a still-in-flight master can be preferred. When false (guide-based multi-channel site), applies a
   // brief settle delay and resolves through the guide-tune rule - the epoch, membership, and liveness signals over the latest captures.
   readonly finalize: (directTune: boolean) => void;
+
+  // Resolves with the HTTP status of the first playlist the interception observed on the wire when a server refused it, the player's own first load having
+  // failed; stays pending otherwise, a settled or disposed interception included, so a consumer races it and never awaits it alone.
+  readonly manifestRefusal: Promise<number>;
 
   // Stamps the observation epoch at which channel selection begins by fencing the observer's current wire sequence. Observations after the stamp answer the
   // click, and guide-tune selection prefers a master observed after this point. Callable again - the latest stamp wins - and consulted only by guide-tune
@@ -348,6 +353,11 @@ export async function installManifestInterceptor(page: Page, timeout: number,
 
   const { promise, resolve } = Promise.withResolvers<Nullable<ManifestInterceptionResult>>();
 
+  // The first manifest's refusal. Only the refusal of the first playlist on the wire resolves it, because that one is the player's own first load failing, while
+  // a refusal after a served playlist is a later request the player may well survive. Settling or disposing the interception disposes the observer, which
+  // reports nothing afterward, so the promise stays pending there.
+  const refusal = Promise.withResolvers<number>();
+
   const observer: Nullable<HlsPlaylistObserver> = await observeFactory(page, {
 
     clock,
@@ -384,6 +394,16 @@ export async function installManifestInterceptor(page: Page, timeout: number,
 
       LOG.debug("native:intercept", "%s playlist captured (#%s, seq %s) in %sms: %s.", playlist.kind, manifestCount, playlist.sequence, elapsed(),
         playlist.url.slice(0, 120));
+    },
+    onRefused: (observed: ObservedHlsRefusal): void => {
+
+      if(observed.sequence !== 1) {
+
+        return;
+      }
+
+      LOG.debug("native:intercept", "The first playlist on the wire was refused with HTTP %s in %sms: %s.", observed.status, elapsed(), observed.url.slice(0, 120));
+      refusal.resolve(observed.status);
     }
   });
 
@@ -502,7 +522,7 @@ export async function installManifestInterceptor(page: Page, timeout: number,
     resolve(null);
   };
 
-  return { dispose, finalize, markChannelSelectionStart, promise, [Symbol.dispose]: dispose };
+  return { dispose, finalize, manifestRefusal: refusal.promise, markChannelSelectionStart, promise, [Symbol.dispose]: dispose };
 }
 
 /**

@@ -1,10 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * setup.establishment.test.ts: Unit tests for the shared channel-establishment composition - establishmentBudgetMs, computeDirectTuneKind,
- * establishChannelPlayback, and adjudicateChannelSelection - the pieces the tune path and the native token-refresh capability both run. What these rows assert is
- * the choreography rather than any one step's mechanics: which step runs before which, whether the settlement hook fires and how many times, and that the
- * interception is finalized before anything reads its promise. establishChannelPlayback composes on the browser boundary through its EstablishChannelPlaybackDeps
- * collaborator, so playback initialization is a recording stub and the page is a bare reference no stub ever dereferences - no Chrome, no CDP, no real timers.
+ * establishChannelPlayback, firstTuneReload, and adjudicateChannelSelection - the pieces the tune path and the native token-refresh capability both run. What
+ * these rows assert is the choreography rather than any one step's mechanics: which step runs before which, whether the settlement hook fires and how many times,
+ * which tune carries the first-tune reload option, and that the interception is finalized before anything reads its promise. establishChannelPlayback composes
+ * on the browser boundary through its EstablishChannelPlaybackDeps collaborator, so playback initialization is a recording stub and the page is a bare reference
+ * no stub ever dereferences - no Chrome, no CDP, no real timers.
  *
  * Bounds, stated rather than masked. The timeout-lapse choreography is not driven here: the playback bound is a module-private 45-second constant by
  * design, and the bounded-wait primitive owns its own suite under utils, so a row reaching for the lapse would either wait out real time or re-implement the
@@ -13,7 +14,7 @@
  */
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { Nullable, ResolvedSiteProfile, TuneResult } from "../types/index.ts";
-import { adjudicateChannelSelection, computeDirectTuneKind, establishChannelPlayback, establishmentBudgetMs } from "./setup.ts";
+import { adjudicateChannelSelection, computeDirectTuneKind, establishChannelPlayback, establishmentBudgetMs, firstTuneReload } from "./setup.ts";
 import { describe, test } from "node:test";
 import type { EstablishChannelPlaybackDeps } from "./setup.ts";
 import type { InitializePlaybackOptions } from "../browser/video.ts";
@@ -68,6 +69,8 @@ function makeHandle(steps: string[], interception: Nullable<ManifestInterception
 
       steps.push("finalize:" + String(directTune));
     },
+    // A refusal no row resolves: the composition hands the handle's promise on without reading it.
+    manifestRefusal: Promise.withResolvers<number>().promise,
     markChannelSelectionStart: (): void => {
 
       steps.push("epoch");
@@ -145,6 +148,37 @@ describe("establishChannelPlayback", () => {
     assert.deepEqual(initCalls, [{ requestedUrl: "https://example.test/watch", skipChannelSelection: true }],
       "the caller's initialization options reach the primitive unchanged");
     assert.equal(result, TUNE, "the composition returns the initialization's own result");
+  });
+
+  test("forwards firstTune through initOptions unchanged, completed with the playback bound", async () => {
+
+    /* Traced path: the first tune's reload option arrives without its bound, and the composition that applies the bound states it. The refusal promise and the
+     * stream signal must arrive by reference, because the video wait races the one and reads the other, and the bound must be the 45-second playback bound the
+     * composition waits under, so a reload's fit is measured against the bound that would actually cut the tune off.
+     */
+    const steps: string[] = [];
+    const initCalls: (InitializePlaybackOptions | undefined)[] = [];
+    const manifestRefusal = Promise.withResolvers<number>().promise;
+    const controller = new AbortController();
+
+    await establishChannelPlayback(makePage(), makeProfile(), makeHandle(steps), {
+
+      initOptions: { firstTune: { manifestRefusal, signal: controller.signal }, requestedUrl: "https://example.test/watch", skipChannelSelection: true },
+      navigate: async (): Promise<void> => {
+
+        steps.push("navigate");
+      }
+    }, makeDeps({ initCalls, steps }));
+
+    const forwarded = initCalls[0];
+
+    assert.equal(initCalls.length, 1, "playback initialization ran once");
+    assert.ok(forwarded?.firstTune, "the first-tune option reaches playback initialization");
+    assert.equal(forwarded.firstTune.manifestRefusal, manifestRefusal, "the refusal promise arrives by reference");
+    assert.equal(forwarded.firstTune.signal, controller.signal, "the stream signal arrives by reference");
+    assert.equal(forwarded.firstTune.boundMs, 45000, "the option is completed with the playback bound");
+    assert.equal(forwarded.requestedUrl, "https://example.test/watch", "the other options arrive unchanged beside it");
+    assert.equal(forwarded.skipChannelSelection, true, "and the selection skip with them");
   });
 
   test("skips the epoch stamp for a null handle and still initializes playback", async () => {
@@ -263,6 +297,33 @@ describe("establishChannelPlayback", () => {
     }, makeDeps({ steps })), (error: unknown): boolean => error === failure);
 
     assert.deepEqual(steps, ["navigate"], "neither the epoch stamp nor playback initialization runs after a navigation failure");
+  });
+});
+
+describe("firstTuneReload", () => {
+
+  test("answers null for a tab replacement, so its tune never reloads", () => {
+
+    // Traced path: a replacement re-establishes a page its stream already played, so the option that lets the video wait reload is withheld from it.
+    const controller = new AbortController();
+
+    assert.equal(firstTuneReload({ signal: controller.signal, tabReplacement: true }, null), null);
+  });
+
+  test("carries the interception's refusal and the stream signal on a first tune, and a null refusal when nothing observes it", () => {
+
+    // Traced path: a first tune hands its tune the refusal promise of the interception observing it, by reference, beside the stream's own signal; a tune with
+    // no interception (a capture-locked or DRM-cached channel) still takes the option, for the lapse trigger alone.
+    const steps: string[] = [];
+    const handle = makeHandle(steps);
+    const controller = new AbortController();
+    const observed = firstTuneReload({ signal: controller.signal }, handle);
+
+    assert.equal(observed?.manifestRefusal, handle.manifestRefusal, "the interception's refusal promise is carried by reference");
+    assert.equal(observed.signal, controller.signal, "beside the stream's signal");
+    assert.deepEqual(firstTuneReload({ signal: controller.signal, tabReplacement: false }, null), { manifestRefusal: null, signal: controller.signal },
+      "a tune nothing observes carries a null refusal");
+    assert.deepEqual(steps, [], "the handle is read, never driven");
   });
 });
 

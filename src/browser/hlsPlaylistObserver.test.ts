@@ -3,14 +3,15 @@
  * hlsPlaylistObserver.test.ts: Unit tests for the HLS-aware observer layered on the tab-wide network observer. The observer's contract:
  * (1) it filters network responses to `.m3u8` URLs and ignores everything else; (2) it fetches each manifest body via chromeFetch (Node-side, not CDP) and
  * classifies it via classifyHlsPlaylist(); (3) it dedups by URL so a repeatedly-polled chunklist fires the callback exactly once and is fetched exactly once;
- * (4) disposal is safe to call more than once and matches the project's dispose() + Symbol.dispose convention. The fixture (FakeCdpSession, FakeConnection,
- * makeFakeCdpPage) is shared via src/testing/cdp.helpers.ts with the other observers in the stack; globalThis.fetch is mocked locally to feed synthetic
- * manifest bodies into classifyHlsPlaylist.
+ * (4) disposal is safe to call more than once and matches the project's dispose() + Symbol.dispose convention; (5) a playlist the server refused is reported
+ * with its sequence and status rather than fetched, and kept out of the dedup set so the same URL served later is fetched as any other. The fixture
+ * (FakeCdpSession, FakeConnection, makeFakeCdpPage) is shared via src/testing/cdp.helpers.ts with the other observers in the stack; globalThis.fetch is mocked
+ * locally to feed synthetic manifest bodies into classifyHlsPlaylist.
  */
 import { FakeCdpSession, FakeConnection, makeFakeCdpPage, noop, pendingBodyFetch } from "../testing.helpers.ts";
+import type { ObservedHlsPlaylist, ObservedHlsRefusal } from "./hlsPlaylistObserver.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, mock, test } from "node:test";
-import type { ObservedHlsPlaylist } from "./hlsPlaylistObserver.ts";
 import assert from "node:assert/strict";
 import { observeHlsPlaylists } from "./hlsPlaylistObserver.ts";
 
@@ -218,6 +219,72 @@ describe("observeHlsPlaylists", () => {
 
     assert.equal(observed.length, 1, "duplicate URL observations fire the callback exactly once");
     assert.equal(counts.get(chunklistUrl), 1, "duplicate URL observations issue exactly one body fetch");
+
+    observer.dispose();
+  });
+
+  test("reports a refused .m3u8 through onRefused with its sequence and status, and never fetches it", async () => {
+
+    // A playlist the server refused carries nothing to classify, so it is reported in place of the body fetch: the consumer reads its wire-arrival sequence and
+    // the status, no fetch goes out, and no playlist is delivered for it.
+    const connection = new FakeConnection();
+    const rootSession = new FakeCdpSession(connection);
+    const refusedUrl = "https://cdn.test/refused.m3u8?token=corrupted";
+    const { counts } = makeFetchCounter({ [refusedUrl]: MASTER_BODY });
+    const observed: ObservedHlsPlaylist[] = [];
+    const refusals: ObservedHlsRefusal[] = [];
+
+    const observer = await observeHlsPlaylists(makeFakeCdpPage(rootSession), {
+
+      logCategory: "test:hls",
+      onPlaylist: (p): void => { observed.push(p); },
+      onRefused: (r): void => { refusals.push(r); }
+    });
+
+    assert.ok(observer, "observer installed");
+
+    rootSession.emitResponse(refusedUrl, undefined, 403);
+
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.deepEqual(refusals, [{ sequence: 1, status: 403, url: refusedUrl }], "the refusal is reported once with its sequence and status");
+    assert.equal(counts.get(refusedUrl), undefined, "no body fetch goes out for a refused playlist");
+    assert.equal(observed.length, 0, "and no playlist is delivered for it");
+    assert.equal(observer.currentSequence(), 1, "the refusal took the wire-arrival ordinal");
+
+    observer.dispose();
+  });
+
+  test("fetches a refused URL served afterward as any other, and the dedup still applies to it", async () => {
+
+    // A refused URL is kept out of the dedup set, so the same URL requested again after a page reload, and served this time, is fetched and delivered with the
+    // next ordinal; a further observation of the served URL is then deduplicated as any other.
+    const connection = new FakeConnection();
+    const rootSession = new FakeCdpSession(connection);
+    const playlistUrl = "https://cdn.test/master.m3u8?token=signed";
+    const { counts } = makeFetchCounter({ [playlistUrl]: MASTER_BODY });
+    const observed: ObservedHlsPlaylist[] = [];
+    const refusals: ObservedHlsRefusal[] = [];
+
+    const observer = await observeHlsPlaylists(makeFakeCdpPage(rootSession), {
+
+      logCategory: "test:hls",
+      onPlaylist: (p): void => { observed.push(p); },
+      onRefused: (r): void => { refusals.push(r); }
+    });
+
+    assert.ok(observer, "observer installed");
+
+    rootSession.emitResponse(playlistUrl, undefined, 403);
+    rootSession.emitResponse(playlistUrl);
+    rootSession.emitResponse(playlistUrl);
+
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(refusals.length, 1, "the refused response is reported");
+    assert.equal(counts.get(playlistUrl), 1, "the served URL is fetched once, its repeat deduplicated");
+    assert.equal(observed.length, 1, "the served URL is delivered once");
+    assert.equal(observed[0]?.sequence, 2, "with the ordinal after the refusal's");
 
     observer.dispose();
   });

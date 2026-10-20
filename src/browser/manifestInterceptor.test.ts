@@ -45,6 +45,10 @@ interface ControlledObserver extends HlsPlaylistObserver {
 
   // Fires a synthetic playlist observation through the captured onPlaylist callback. No-op when the observer has already been disposed.
   readonly fire: (draft: ObservedHlsPlaylistDraft) => void;
+
+  // Reports a synthetic refused playlist through the captured onRefused callback, taking the next wire sequence as the real observer does. No-op when the
+  // observer has already been disposed.
+  readonly refuse: (status: number, url: string) => void;
 }
 
 /* createControlledObserver constructs a fresh test-side observer. The disposed state and the wire-sequence counter live in closure variables so they cannot be
@@ -92,6 +96,15 @@ function createControlledObserver(options: HlsPlaylistObserverOptions): Controll
         { kind: "media", live: draft.live, sequence, url: draft.url };
 
       options.onPlaylist(playlist);
+    },
+    refuse: (status: number, url: string): void => {
+
+      if(disposed) {
+
+        return;
+      }
+
+      options.onRefused?.({ sequence: ++sequenceCounter, status, url });
     }
   };
 }
@@ -457,6 +470,81 @@ describe("installManifestInterceptor", () => {
 
     assert.equal(result, null, "throw-path scope exit resolves the promise with null");
     assert.equal(capturedObserver.disposed, true, "throw-path scope exit disposes the underlying observer");
+  });
+});
+
+/**
+ * Reads whether a promise has settled by the time the queue comes to rest, without awaiting it alone.
+ * @param promise - The promise to read.
+ * @returns True when the promise resolved or rejected before the queue came to rest.
+ */
+async function settledYet(promise: Promise<unknown>): Promise<boolean> {
+
+  let settled = false;
+
+  void promise.then(() => { settled = true; }, () => { settled = true; });
+
+  await settle();
+
+  return settled;
+}
+
+/* The first manifest's refusal. The handle's refusal promise resolves only for a refusal of the first playlist observed on the wire, the player's own first load
+ * failing, and otherwise stays pending, so a consumer races it and never awaits it alone.
+ */
+describe("installManifestInterceptor first-manifest refusal", () => {
+
+  test("resolves with the status when the first playlist on the wire is refused, before any delivery", async () => {
+
+    const interceptor = await install();
+
+    assert.ok(interceptor, "interceptor installed");
+
+    const observer = mockPendingObserver;
+
+    assert.ok(observer, "controlled observer captured");
+
+    observer.refuse(403, "https://cdn.test/master.m3u8?token=corrupted");
+
+    assert.equal(await interceptor.manifestRefusal, 403, "the refusal promise resolves with the server's status");
+
+    interceptor.dispose();
+  });
+
+  test("stays pending for a refusal that follows a delivered playlist", async () => {
+
+    // A refusal after a served playlist is a later request the player may survive, so only the first wire sequence resolves the promise.
+    const interceptor = await install();
+
+    assert.ok(interceptor, "interceptor installed");
+
+    const observer = mockPendingObserver;
+
+    assert.ok(observer, "controlled observer captured");
+
+    observer.fire({ kind: "master", url: "https://cdn.test/master.m3u8" });
+    observer.refuse(404, "https://cdn.test/variant.m3u8");
+
+    assert.equal(await settledYet(interceptor.manifestRefusal), false, "a refusal after a delivery leaves the promise pending");
+
+    interceptor.dispose();
+  });
+
+  test("stays pending once the interception is disposed", async () => {
+
+    // Disposal disposes the observer, which reports nothing afterward, so a refusal the page would have produced later never resolves the promise.
+    const interceptor = await install();
+
+    assert.ok(interceptor, "interceptor installed");
+
+    const observer = mockPendingObserver;
+
+    assert.ok(observer, "controlled observer captured");
+
+    interceptor.dispose();
+    observer.refuse(403, "https://cdn.test/master.m3u8?token=corrupted");
+
+    assert.equal(await settledYet(interceptor.manifestRefusal), false, "a disposed interception's refusal promise stays pending");
   });
 });
 
