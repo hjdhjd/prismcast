@@ -3,9 +3,9 @@
  * recording.ts: One recording of one tab, from the host's side: started through the extension's worker, delivered on its own socket, and ended by a stop.
  *
  * A recording has an index of its own, a muxer its sample frames are fed to, and a route on the launch's server registered BEFORE the worker is asked to start,
- * so the socket the offscreen document opens is never one nobody was listening for. The start resolves only once both halves are in hand - the worker's answer
+ * so the socket the recording worker opens is never one nobody was listening for. The start resolves only once both halves are in hand - the worker's answer
  * and the recording's socket - because the two travel on different channels and either can arrive first, and a started recording has to hold its socket: its
- * stop waits on that socket's close, which is the document's signal that the encoders closed, the tracks stopped and every frame the encoders output was sent.
+ * stop waits on that socket's close, which is the recording worker's signal that its encoders closed and every frame they output was sent.
  * The encoders close without a flush, so a frame still inside one at the stop is dropped.
  *
  * The frames arrive as they are sent, one binary message per sample frame, written in order into the muxer, whose readable side is the stream an owner reads:
@@ -15,9 +15,9 @@
  * unhandled.
  *
  * The start carries the host's clock reading: its boot-relative monotonic clock and its wall clock, read back to back as the start goes out. The monotonic
- * value is on the clock Chrome stamps a tab capture's video frames with, which the offscreen document has no way to read, and the wall value is the instant the
- * document maps onto its own clock through a pairing of its own, so the document can place the video's timestamps on the clock its audio reads. It is taken
- * here, in the host, because only the host's process reads that boot clock, and at each start, so the document's pairing follows it by seconds at most. The
+ * value is on the clock Chrome stamps a tab capture's video frames with, which the capture extension has no way to read, and the wall value is the instant the
+ * recording worker maps onto its own clock through a pairing of its own, so the worker can place the video's timestamps on the clock its audio reads. It is
+ * taken here, in the host, because only the host's process reads that boot clock, and at each start, so the worker's pairing follows it by seconds at most. The
  * wall read goes through the caller's Clock port, and the monotonic read through process.hrtime, which the port does not carry.
  */
 import type { CaptureWorker, HostClockReading, RecordingSettings, ResolvedEncoder } from "./protocol.ts";
@@ -46,30 +46,30 @@ const NANOSECONDS_PER_MICROSECOND = 1000n;
 
 /**
  * A live recording: the readable stream of its fragmented MP4, plus the members that let an owner end it, know when the ending is complete, and read the encoder
- * the document resolved, the startup skew it measured and the video clock it placed from the clock the host read. Beside the startup skew and the video clock,
- * the stream emits AUDIO_GAP_EVENT with an AudioGap for each gap the document's audio pump met in its buffers' capture timestamps, VIDEO_GAP_EVENT with a
- * VideoGap for each pause the document's video pump met in its frames' capture timestamps, and SAMPLE_REPEAT_EVENT with a SampleRepeat for each sample the
+ * the recording worker resolved, the startup skew it measured and the video clock it placed from the clock the host read. Beside the startup skew and the video
+ * clock, the stream emits AUDIO_GAP_EVENT with an AudioGap for each gap the recording worker's audio pump met in its buffers' capture timestamps,
+ * VIDEO_GAP_EVENT with a VideoGap for each pause its video pump met in its frames' capture timestamps, and SAMPLE_REPEAT_EVENT with a SampleRepeat for each sample the
  * muxer dropped because its timestamp repeated its predecessor's, each of which an owner reads from the moment its listener is attached.
  */
 export interface CaptureStream extends Readable {
 
-  // The encoder the offscreen document resolved for the recording's video: the bitrate mode it configured and whether it preferred a hardware encoder. Settled
-  // before the stream is returned, because the start waits on the document's answer.
+  // The encoder the recording worker resolved for the recording's video: the bitrate mode it configured and whether it preferred a hardware encoder. Settled
+  // before the stream is returned, because the start waits on the extension's answer.
   readonly encoder: ResolvedEncoder;
 
-  // Settles with the startup skew the offscreen document measured on its own clock, the audio track's first data less the video track's first frame in
-  // milliseconds. A recording that ends before the document sent it leaves the promise unsettled.
+  // Settles with the startup skew the recording worker measured on its own clock, its first read of the audio stream less its first read of the video stream in
+  // milliseconds. A recording that ends before the worker sent it leaves the promise unsettled.
   readonly startSkewMs: Promise<number>;
 
   // Asks the extension to stop the recording. Safe to call more than once - the request goes out once and every call resolves to the same stopped promise below.
   stop(): Promise<void>;
 
-  // Resolves once the recording has finished: the document closed its socket after the encoders stopped, its tracks stopped and its sends drained. It never
+  // Resolves once the recording has finished: the recording worker closed its socket after the encoders stopped and its sends drained. It never
   // rejects, so a caller bounds it rather than catching it.
   readonly stopped: Promise<void>;
 
-  // Settles with the video clock the offscreen document placed from the host's clock reading, the method that placed it and the first video frame's delivery
-  // latency the reading implied in milliseconds. A recording that ends before the document sent it leaves the promise unsettled.
+  // Settles with the video clock the recording worker placed from the host's clock reading, the method that placed it and the first video frame's delivery
+  // latency the reading implied in milliseconds. A recording that ends before the worker sent it leaves the promise unsettled.
   readonly videoClock: Promise<VideoClock>;
 }
 
@@ -110,7 +110,7 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
   const stopped = Promise.withResolvers<void>();
 
-  /* The muxer's silent listener, held for the stream's life. The document sends its first frames before the worker's answer reaches the host, so a refusal can
+  /* The muxer's silent listener, held for the stream's life. The recording worker sends its first frames before the worker's answer reaches the host, so a refusal can
    * land while the start is still waiting, and the start's race below turns it into the start's rejection. Once the start has resolved the race is gone, the
    * refusal's promise is observed here and settles nothing, and the owner's own listener is the one that reports it.
    */
@@ -127,7 +127,7 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
       }
     });
 
-    // The document closes its socket only after the encoders stopped and its sends drained, so this close is the completion an owner waits on before it closes
+    // The recording worker closes its socket only after the encoders stopped and its sends drained, so this close is the completion an owner waits on before it closes
     // the tab out from under the recording. Ending the muxer's writable side writes the fragments it still holds.
     connected.on("close", () => {
 
@@ -156,7 +156,7 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
   } catch(error) {
 
     /* A start that failed leaves nothing behind. The route comes off the server, so a socket still on its way is refused there; a socket that already arrived is
-     * closed, which ends the document's recording on it; and the stream is destroyed.
+     * closed, which ends the extension's recording on it; and the stream is destroyed.
      */
     withdraw();
     void arrived.promise.then((connected: WebSocket) => { connected.close(); });

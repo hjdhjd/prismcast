@@ -1818,8 +1818,8 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
         /* Determine hardware encoding capability from what CDP reports: featureStatus.video_encode === "enabled" is the authoritative Chrome-level flag that the
          * platform's hardware encoding framework is active (VideoToolbox on macOS, VA-API on Linux, DXVA on Windows), and the videoEncoding profile array lists
          * the hardware-accelerated codec profiles (e.g., "H264 Main", "HEVC Main") where the platform enumerates them. Where that leaves a codec unanswered, the
-         * capture extension's offscreen document answers for its own WebCodecs encoder, the encoder the capture will run, which a page cannot ask because
-         * WebCodecs needs a secure context.
+         * capture extension's recording worker answers for its own WebCodecs encoder, the encoder the capture will run, which a page cannot ask because WebCodecs
+         * needs a secure context.
          */
         const facts: EncoderFacts = {
 
@@ -1831,8 +1831,8 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
         };
         const answers: HardwareAnswers = {};
 
-        // The ceiling on each hardware question. The document answers in a few milliseconds, so the ceiling only ends a question a wedged worker never answers,
-        // which leaves that codec to the CDP facts alone rather than holding the launch on it.
+        // The ceiling on each hardware question. The extension answers in a few milliseconds, so the ceiling only ends a question a wedged extension never
+        // answers, which leaves that codec to the CDP facts alone rather than holding the launch on it.
         const HARDWARE_ANSWER_CEILING_MS = 5000;
 
         for(const { codec, query } of hardwareSupportQueries(facts)) {
@@ -1842,7 +1842,7 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
           try {
 
-            // Sequential by definition: the questions share one offscreen document, and each answer is a few milliseconds.
+            // Sequential by definition: the questions share one offscreen document, which creates a recording worker for each, and each answer is a few milliseconds.
             // eslint-disable-next-line no-await-in-loop
             answers[codec] = await readHardwareSupport({ ...query, extension: getCaptureExtension(browser).extension, signal: ceiling.signal });
           } catch(error) {
@@ -2646,8 +2646,8 @@ export function noteBrowserCaptureRestored(browser: Browser, mark: CaptureImpair
 }
 
 /**
- * Marks a browser impaired once its capture extension's recording context closes. The offscreen document holds every recording, so a document that has gone took
- * them all with it and no later capture can start on this browser; the relaunch the impairment mark runs is the recovery, and there is nothing to re-arm.
+ * Marks a browser impaired once its capture extension's recording context closes. The offscreen document holds every recording's worker, so a document that has
+ * gone took them all with it and no later capture can start on this browser; the relaunch the impairment mark runs is the recovery, and there is nothing to re-arm.
  *
  * The reader logs nothing of its own and marks only a browser that is still connected. The supervisor's alarm logs a mark that lands and refuses one outside the
  * ready state, which is what keeps an intentional teardown silent: every teardown leaves the ready state before Chrome is signalled, so the socket closing as

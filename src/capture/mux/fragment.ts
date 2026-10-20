@@ -4,7 +4,7 @@
  * group of pictures.
  *
  * The tracks share one origin, the first video key, so the video track's first decode time reads zero and the audio track's first decode time is its distance
- * from that key. The tracks' timestamps can share an origin because they share a clock: the offscreen document places the video's timestamps on its own clock,
+ * from that key. The tracks' timestamps can share an origin because they share a clock: the recording worker places the video's timestamps on its own clock,
  * the clock the audio buffers read, before any crosses the socket. A video sample before the first key is not written, because a fragment has to open on a
  * sync sample, and the muxer writes no audio captured before that key. A timestamp converts from microseconds to the track's timescale by subtracting
  * the origin and then rounding to nearest, and a sample's duration is the difference between its converted start and its successor's, so a fragment's

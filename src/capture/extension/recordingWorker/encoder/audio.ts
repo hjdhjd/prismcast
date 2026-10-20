@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * audio.ts: The offscreen document's audio encoding: the tab's audio track read through a track processor into a WebCodecs AudioEncoder producing AAC-LC, every
- * output chunk written to the recording's socket.
+ * audio.ts: The recording worker's audio encoding: the stream of the tab's audio track processor, which the offscreen document built and transferred, read
+ * into a WebCodecs AudioEncoder producing AAC-LC, every output chunk written to the recording's socket.
  *
  * The encoder runs at 48 kHz in stereo at the bitrate the host asked for, in the raw AAC format, so the AudioSpecificConfig travels in the description the host's
  * init carries rather than in a header on every frame. Every audio buffer, silence included, is closed once it is handed to the encoder.
@@ -10,8 +10,8 @@
  * audio timeline for good and pull the sound out of step with the picture. The pump holds the frames it feeds to capture time itself: each buffer's capture
  * timestamp is read against the one expected from its predecessor's timestamp and frame count, a buffer arriving past that expectation has the gap filled with
  * silence ahead of it, and every gap of either sign is reported to the host as an audio gap frame. A difference within half a buffer is the platform's rounding
- * rather than a gap, and the expectation is taken afresh from every real buffer, so no rounding carries forward. The track processor's queue is explicit rather
- * than Chrome's own, deep enough that an ordinary stall of the document's main thread loses no audio at all.
+ * rather than a gap, and the expectation is taken afresh from every real buffer, so no rounding carries forward. The pump runs on the recording worker's own
+ * thread, and the queue the document built the track processor with absorbs this thread's pauses, deep enough that an ordinary stall loses no audio at all.
  */
 import type { SampleFrameWriter } from "./frames.ts";
 
@@ -21,12 +21,6 @@ export const AUDIO_CODEC = "mp4a.40.2";
 // The audio the encoder produces: 48 kHz in stereo, the rate and layout the host's audio track declares.
 const AUDIO_SAMPLE_RATE = 48000;
 const AUDIO_CHANNELS = 2;
-
-/* The track processor's queue, in audio buffers. Chrome discards the oldest buffer once the queue is full, and the tab capture delivers its audio in buffers of
- * roughly ten milliseconds, so a queue this deep holds several seconds of it: deep enough for a main-thread stall of a few seconds to lose nothing, while a
- * longer one loses audio the fill replaces with silence.
- */
-export const AUDIO_QUEUE_BUFFERS = 500;
 
 // The bytes one sample takes in each sample format, planar and interleaved alike, so a buffer of silence is sized for the format it copies.
 export const BYTES_PER_SAMPLE: Readonly<Record<AudioSampleFormat, number>> = { f32: 4, "f32-planar": 4, s16: 2, "s16-planar": 2, s32: 4, "s32-planar": 4,
@@ -105,8 +99,8 @@ export function expectedNextUs(timing: AudioBufferTiming): number {
  * Returns the gap between a buffer's capture timestamp and the one expected from its predecessor. A difference within half the buffer's own duration is no
  * gap, the tolerance that admits the platform's rounding of each timestamp and never a whole buffer lost or repeated. The expectation is taken afresh from every
  * real buffer, so a slow drift between the buffers' timestamps and their frame counts, under half a buffer at each step, would never read as a gap, and none is
- * looked for: the tab capture generates its audio and stamps each buffer from one clock, the document's own, the clock the video's timestamps are carried onto
- * before they cross the socket, so the frames a buffer holds and the time its timestamp advances come from one source.
+ * looked for: the tab capture generates its audio and stamps each buffer from one clock, the recording worker's own, the clock the video's timestamps are carried
+ * onto before they cross the socket, so the frames a buffer holds and the time its timestamp advances come from one source.
  * @param expectedUs - The timestamp expected from the predecessor, or null for a recording's first buffer, which has none.
  * @param timing - The buffer.
  * @returns The signed gap in microseconds, positive when the buffer's timestamp lies past the expectation, or 0 when no expectation stands or the difference lies
@@ -175,24 +169,25 @@ export interface StartAudioEncodingOptions {
   // Called with the encoder's or the track processor's failure.
   readonly onError: (error: unknown) => void;
 
-  // Called once, when the track processor delivers its first audio buffer, with that buffer's capture timestamp in microseconds on the document's clock.
+  // Called once, when the pump reads its first audio buffer, with that buffer's capture timestamp in microseconds on this worker's clock, the realm the
+  // transferred stream's buffers are stamped against.
   readonly onFirstData: (timestampUs: number) => void;
 
-  // The audio track.
-  readonly track: MediaStreamTrack;
+  // The audio track processor's stream, which the offscreen document built and transferred to this worker.
+  readonly readable: ReadableStream<AudioData>;
 
   // The recording's frame writer.
   readonly writer: SampleFrameWriter;
 }
 
 /**
- * Starts encoding an audio track.
+ * Starts encoding an audio track from its track processor's stream.
  * @param options - What the encoding runs with.
  * @returns The running encoding.
  */
 export function startAudioEncoding(options: StartAudioEncodingOptions): AudioEncoding {
 
-  const { bitrate, onError, onFirstData, track, writer } = options;
+  const { bitrate, onError, onFirstData, readable, writer } = options;
 
   // The capture timestamp the next buffer is expected at, taken from the last buffer encoded, and null until the first, so every recording starts afresh.
   let expectedUs: number | null = null;
@@ -213,7 +208,7 @@ export function startAudioEncoding(options: StartAudioEncodingOptions): AudioEnc
 
   encoder.configure(audioEncoderConfig(bitrate));
 
-  const reader = new MediaStreamTrackProcessor<AudioData>({ maxBufferSize: AUDIO_QUEUE_BUFFERS, track }).readable.getReader();
+  const reader = readable.getReader();
 
   /* Encodes the silence that fills a gap ahead of the buffer it precedes, slice by slice, each slice closed once it is handed to the encoder, and answers the
    * microseconds encoded. The silence takes the buffer's own layout, so a buffer whose format the platform leaves unstated has no layout to give it, and its gap

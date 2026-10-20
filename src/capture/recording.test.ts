@@ -4,7 +4,7 @@
  * reading carried in the settings the worker is asked with, a start that resolves only once both the worker's answer and the recording's socket are in hand,
  * the sample frames delivered in order to the muxer whose fragmented MP4 the stream yields, a muxer refusal that rejects a start still waiting and is never
  * unhandled after it, the start skew and the video clock settling on the stream, the encoder the worker's start answered carried on the stream, and a stop
- * that goes out once and completes when the document closes its socket.
+ * that goes out once and completes when the recording worker closes its socket.
  *
  * Every double but one target wait is built in this file: a server that records the routes registered on it and hands a socket double to one on demand, a
  * socket double over an emitter, an extension whose worker evaluate dispatches on the source text of the callback it is handed, and a browser that reports
@@ -191,7 +191,7 @@ function makeWorld(options: { encoder?: ResolvedEncoder; onStart?: () => Promise
 }
 
 /**
- * Starts a recording in a world and delivers its socket once the worker was asked, the way the document's socket arrives in the ordinary case.
+ * Starts a recording in a world and delivers its socket once the worker was asked, the way the recording worker's socket arrives in the ordinary case.
  * @param world - The world.
  * @param clock - The clock the start reads its wall clock through. CLOCK by default.
  * @returns The recording and the socket it holds.
@@ -291,7 +291,7 @@ describe("startTabCapture", () => {
   test("registers its route before asking the worker to start, and asks with the caller's settings, the host's clock reading and an index of its own",
     async (t) => {
 
-      /* The order is the protocol, not a preference: the document's socket can reach the server before the worker's answer reaches the host, so a route
+      /* The order is the protocol, not a preference: the recording worker's socket can reach the server before the worker's answer reaches the host, so a route
        * registered afterwards would miss it. The boot clock reads some 16.47 days and half a microsecond, so a reading that rounded the nanoseconds rather than
        * truncating them reads another value, and the wall clock is the injected clock's, so a reading taken anywhere but through the port does too.
        */
@@ -387,7 +387,7 @@ describe("startTabCapture", () => {
 
   test("a muxer refusal of a frame that arrives during the start rejects the start and leaves nothing behind", async () => {
 
-    // The document sends its first frames before the worker's answer reaches the host, so a refusal can land while the start still waits on that answer.
+    // The recording worker sends its first frames before the worker's answer reaches the host, so a refusal can land while the start still waits on that answer.
     const answered = Promise.withResolvers<undefined>();
     const world = makeWorld({ onStart: async (): Promise<void> => { await answered.promise; } });
     const starting = startTabCapture({ browser: world.browser, clock: CLOCK, extension: world.extension, server: world.server, settings: SETTINGS,
@@ -424,7 +424,7 @@ describe("startTabCapture", () => {
     assert.match(stream.errored?.message ?? "", /kind 10, outside the frame table/, "with the muxer's error");
   });
 
-  test("settles startSkewMs on the stream with the skew the document measured, for an owner that reads it after the start", async () => {
+  test("settles startSkewMs on the stream with the skew the recording worker measured, for an owner that reads it after the start", async () => {
 
     const world = makeWorld();
     const { socket, stream } = await startWithSocket(world);
@@ -434,7 +434,7 @@ describe("startTabCapture", () => {
     assert.equal(await stream.startSkewMs, 8.25, "the skew in milliseconds");
   });
 
-  test("settles videoClock on the stream with the clock the document placed, for an owner that reads it after the start", async () => {
+  test("settles videoClock on the stream with the clock the recording worker placed, for an owner that reads it after the start", async () => {
 
     const world = makeWorld();
     const { socket, stream } = await startWithSocket(world);
@@ -451,10 +451,10 @@ describe("startTabCapture", () => {
     const world = makeWorld({ encoder });
     const { stream } = await startWithSocket(world);
 
-    assert.deepEqual(stream.encoder, encoder, "the stream carries the encoder the document resolved");
+    assert.deepEqual(stream.encoder, encoder, "the stream carries the encoder the recording worker resolved");
   });
 
-  test("stop() asks the worker once across repeated calls, hands back the same promise, and completes when the document closes the socket", async () => {
+  test("stop() asks the worker once across repeated calls, hands back the same promise, and completes when the recording worker closes the socket", async () => {
 
     const world = makeWorld();
     const { socket, stream } = await startWithSocket(world);
@@ -474,7 +474,7 @@ describe("startTabCapture", () => {
     void first.then(() => { completed = true; });
     await immediate();
 
-    assert.equal(completed, false, "the recording is not complete until the document closes its socket");
+    assert.equal(completed, false, "the recording is not complete until the recording worker closes its socket");
 
     socket.emitClose();
     await first;
@@ -568,7 +568,7 @@ describe("startTabCapture", () => {
   test("a refused start passes Chrome's refusal on unchanged and leaves nothing behind", async (t) => {
 
     /* Nothing of a failed start outlives the call: its route comes off the server, so a socket still on its way is refused there, a socket that already
-     * arrived is closed, which ends the document's recording on it, and the recording's stream is destroyed. The start never hands that stream back, so the row
+     * arrived is closed, which ends the extension's recording on it, and the recording's stream is destroyed. The start never hands that stream back, so the row
      * reads it through a spy on the stream's destroy that keeps the original behavior.
      */
     const destroy = t.mock.method(Transform.prototype, "destroy");

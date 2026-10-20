@@ -4,7 +4,7 @@
  * decoder descriptions have arrived, then one fragment per group of pictures.
  *
  * Every track is written from one origin, the first video key's timestamp, which that key's group takes and every group after it inherits, so a fragment is
- * written with its origin in hand and every run converts from it. The offscreen document has already placed the video's timestamps on the clock its audio
+ * written with its origin in hand and every run converts from it. The recording worker has already placed the video's timestamps on the clock its audio
  * reads, so the video track opens at zero and the audio track at its distance from the key, and every comparison between the tracks reads their timestamps
  * directly. Audio captured before the first key is not written: under the host's clock reading that is whatever sound the capture delivered ahead of its first
  * picture, and under the arrival fallback up to the arrival skew bound of it, when the audio arrived first.
@@ -40,7 +40,7 @@ import type { VideoClockMethod } from "../protocol.ts";
 const MICROSECONDS_PER_MILLISECOND = 1000;
 
 /**
- * One gap the offscreen document's audio pump met in its buffers' capture timestamps, as an audio gap frame reports it, in milliseconds.
+ * One gap the recording worker's audio pump met in its buffers' capture timestamps, as an audio gap frame reports it, in milliseconds.
  */
 export interface AudioGap {
 
@@ -80,7 +80,7 @@ export interface SampleRepeat {
 export const SAMPLE_REPEAT_EVENT = "sampleRepeat";
 
 /**
- * One pause the offscreen document's video pump met in its frames' capture timestamps, as a video gap frame reports it, in milliseconds.
+ * One pause the recording worker's video pump met in its frames' capture timestamps, as a video gap frame reports it, in milliseconds.
  */
 export interface VideoGap {
 
@@ -92,7 +92,7 @@ export interface VideoGap {
 export const VIDEO_GAP_EVENT = "videoGap";
 
 /**
- * How the offscreen document placed a recording's video timestamps on its own clock, as the video clock frame reports it, the latency in milliseconds.
+ * How the recording worker placed a recording's video timestamps on its own clock, as the video clock frame reports it, the latency in milliseconds.
  */
 export interface VideoClock {
 
@@ -122,11 +122,11 @@ export interface SampleMuxerOptions {
  */
 export interface SampleMuxer extends Transform {
 
-  // Settles with the startup skew the offscreen document measured on its own clock - the audio track's first data less the video track's first frame, in
-  // milliseconds - once the start-skew frame arrives. A recording that ends before sending it leaves the promise unsettled.
+  // Settles with the startup skew the recording worker measured on its own clock - its first read of the audio stream less its first read of the video stream,
+  // in milliseconds - once the start-skew frame arrives. A recording that ends before sending it leaves the promise unsettled.
   readonly startSkewMs: Promise<number>;
 
-  // Settles with the recording's video clock - the method the offscreen document placed the video's timestamps on its own clock by, and the first frame's
+  // Settles with the recording's video clock - the method the recording worker placed the video's timestamps on its own clock by, and the first frame's
   // delivery latency the host's clock reading implied, in milliseconds - once the video clock frame arrives. A recording that ends before sending it, one whose
   // first video frame never arrived, leaves the promise unsettled.
   readonly videoClock: Promise<VideoClock>;

@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * video.ts: The offscreen document's video encoding: the tab's video track read through a track processor into a WebCodecs VideoEncoder, every output chunk
- * handed to the recording's frame writer.
+ * video.ts: The recording worker's video encoding: the stream of the tab's video track processor, which the offscreen document built and transferred, read
+ * into a WebCodecs VideoEncoder, every output chunk handed to the recording's frame writer.
  *
  * The encoder runs at the configuration the host asked for - the codec string, the surface, the frame rate, the bitrate and the bitrate mode - in realtime
  * latency mode, resolved along a ladder that puts acceleration before the mode: a hardware encoder preferred at the requested mode and then at variable, and only
@@ -14,11 +14,12 @@
  * unencoded, which sheds frames the way a recorder does under load rather than holding the tab's capture back. A frame arriving more than VIDEO_GAP_REPORT_US
  * past its predecessor is a freeze the viewer saw, reported to the host as a video gap frame and otherwise encoded or shed as any frame is. Nothing is filled,
  * because the encoder passes each frame's capture timestamp through and the host writes each sample's duration as the gap to its successor, so the timeline is
- * already true. A static tab needs no frames of PrismCast's own: the track keeps delivering frames over a still picture, so video samples keep flowing. Every
- * frame is closed once it is handed to the encoder or dropped.
+ * already true. A static tab needs no frames of PrismCast's own: the track keeps delivering frames over a still picture, so video samples keep flowing. The
+ * pump runs on the recording worker's own thread, and the queue the document built the track processor with, a few frames deep, absorbs this thread's pauses:
+ * a brief one drops no frame, while a long one still does. Every frame is closed once it is handed to the encoder or dropped.
  */
 import type { SampleFrameWriter } from "./frames.ts";
-import type { VideoBitrateMode } from "../../protocol.ts";
+import type { VideoBitrateMode } from "../../../protocol.ts";
 
 /**
  * A video capture as the encoder is asked about it and configured for.
@@ -175,27 +176,27 @@ export interface StartVideoEncodingOptions {
   // Called with the encoder's or the track processor's failure.
   readonly onError: (error: unknown) => void;
 
-  // Called once, when the track processor delivers its first frame, with that frame's timestamp in microseconds on the clock Chrome stamps video frames with.
+  // Called once, when the pump reads its first frame, with that frame's timestamp in microseconds on the boot-relative clock Chrome stamps video frames with.
   readonly onFirstFrame: (timestampUs: number) => void;
+
+  // The video track processor's stream, which the offscreen document built and transferred to this worker.
+  readonly readable: ReadableStream<VideoFrame>;
 
   // The most frames the encoder's queue may hold before an arriving frame is dropped unencoded.
   readonly shedBoundFrames: number;
-
-  // The video track.
-  readonly track: MediaStreamTrack;
 
   // The recording's frame writer.
   readonly writer: SampleFrameWriter;
 }
 
 /**
- * Starts encoding a video track.
+ * Starts encoding a video track from its track processor's stream.
  * @param options - What the encoding runs with.
  * @returns The running encoding.
  */
 export function startVideoEncoding(options: StartVideoEncodingOptions): VideoEncoding {
 
-  const { config, keyFrameIntervalUs, onError, onFirstFrame, shedBoundFrames, track, writer } = options;
+  const { config, keyFrameIntervalUs, onError, onFirstFrame, readable, shedBoundFrames, writer } = options;
   const firstKey = Promise.withResolvers<undefined>();
 
   // The capture timestamp of the last frame the track delivered, encoded or shed, and null until the first, so every recording starts afresh.
@@ -237,7 +238,7 @@ export function startVideoEncoding(options: StartVideoEncodingOptions): VideoEnc
 
   encoder.configure(config);
 
-  const reader = new MediaStreamTrackProcessor<VideoFrame>({ track }).readable.getReader();
+  const reader = readable.getReader();
 
   // Encodes one frame, or drops it when the encoder cannot take it, deciding whether it is requested as a key, after reporting any pause ahead of it.
   const take = (frame: VideoFrame): void => {

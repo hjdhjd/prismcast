@@ -1339,6 +1339,62 @@ describe("monitorPlaybackHealth: resolution escalation on a browser that can no 
 
     handle.dispose();
   });
+
+  test("counts the tab replacement's restore when the picture climbs back to the peak after a replacement that succeeds", async (t) => {
+
+    /* The healthy row's drive with a replacement that succeeds: the page reload fails, the picture stays degraded, the ladder's second step replaces the tab, and
+     * the fresh tab's capture reads at the peak again. The climb ends the episode with the restore line naming the tab replacement, and the counts carry that restore
+     * beside the page reload and the tab replacement the ladder issued, so a restore counted against the wrong step, or not at all, reads differently here.
+     */
+    const clock = new TestClock();
+
+    const messages = captureRenderedLogs(t);
+
+    let replaced = false;
+    let reads = 0;
+
+    const fake = makeFakePage({
+
+      clock,
+      onEvaluate: (call): void => {
+
+        const index = reads++;
+
+        call.resolve((replaced || (index < 16)) ? resolutionReadableState(index + 1) : { ...readableState(index + 1), videoHeight: 270, videoWidth: 480 });
+      },
+      onGoto: (call): void => call.reject(new Error("net::ERR_ABORTED")),
+      onWaitForSelector: (call): void => call.resolve(null)
+    });
+    const handle = startMonitor(fake.page, "healthy-resolution-2", 9106, clock, {
+
+      deps: makeHealthyDeps(clock),
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+        replaced = true;
+
+        return { context: fake.page, page: fake.page };
+      }
+    });
+
+    assert.notEqual(await runUntilSecondStep(clock, messages), -1, "precondition: the ladder reached its tab-replacement step");
+
+    for(let tick = 0; (tick < 40) && (countMessages(messages, "Video resolution restored to") === 0); tick++) {
+
+      // Sequential by definition: each tick's work must settle before the next firing.
+      // eslint-disable-next-line no-await-in-loop
+      await advance(clock, MONITOR_INTERVAL);
+
+      // eslint-disable-next-line no-await-in-loop
+      await flushMicrotasks();
+    }
+
+    assert.deepEqual(messages.filter((line) => line.startsWith("Video resolution restored to")), ["Video resolution restored to 1280\u00d7720 after tab replacement."],
+      "the climb back to the peak ended the episode with one restore line naming the tab replacement");
+    assert.deepEqual(handle.getMetrics().resolution, { ...NO_RESOLUTION_COUNTS, pageReloads: 1, restoredByTabReplacement: 1, tabReplacements: 1 },
+      "and the restore was counted against the tab replacement, beside the page reload and the replacement the ladder issued");
+
+    handle.dispose();
+  });
 });
 
 // The first-minute observation.

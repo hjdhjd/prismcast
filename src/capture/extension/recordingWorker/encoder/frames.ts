@@ -1,21 +1,21 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * frames.ts: The offscreen document's writer of sample frames, the binary messages a recording's socket carries to the host's muxer.
+ * frames.ts: The recording worker's writer of sample frames, the binary messages a recording's socket carries to the host's muxer.
  *
  * The layout is the protocol's SampleFrameLayout, spelled here for this program and held to the protocol's literals by satisfies, so the writing cannot drift
  * from the host's reading without failing this program's compile. Every encoded chunk goes out as one message, and each track's decoder description goes out
  * once, ahead of the first chunk whose metadata carries it, because the host writes its init from the video and audio descriptions and reads no sample ahead
  * of its track's.
  *
- * Every sample timestamp that crosses the socket is on the document's clock: an audio chunk's as the encoder stamped it, and a video chunk's shifted by the
- * offset the document decided for the recording, which placeVideoClock hands the writer once, sending the clock frame ahead of every video chunk. Until then
+ * Every sample timestamp that crosses the socket is on the recording worker's clock: an audio chunk's as the encoder stamped it, and a video chunk's shifted by
+ * the offset the worker decided for the recording, which placeVideoClock hands the writer once, sending the clock frame ahead of every video chunk. Until then
  * each video chunk is held, in order, so none is ever sent without its offset. The hold is unbounded: under the host's clock reading the clock is placed at the
  * first video frame, before any chunk exists, and under the arrival fallback once the audio's first buffer is in too, which is at the first video frame when the
  * audio arrived first, so only a recording whose audio never arrives holds chunks for long, the same growth the host's muxer carries in its unwritten groups of
  * pictures when audio never arrives. A recording stopped before its clock is placed drops the held chunks unsent. A send is synchronous - the chunk's bytes are
  * copied into the message as it is built - so each track's messages leave in the order its encoder produced them, and a socket that has closed sends nothing.
  */
-import type { SampleFrameLayout, VideoClockMethod } from "../../protocol.ts";
+import type { SampleFrameLayout, VideoClockMethod } from "../../../protocol.ts";
 import type { VideoClockDecision } from "../clock.ts";
 
 // The layout the host reads, as this program spells it.
@@ -35,7 +35,7 @@ const SAMPLE_FRAME = {
 const VIDEO_CLOCK_KINDS = { arrival: SAMPLE_FRAME.kinds.videoClockArrival, bridge: SAMPLE_FRAME.kinds.videoClockBridge } as const satisfies
   Record<VideoClockMethod, number>;
 
-// Microseconds in a millisecond, the unit the document's clock reads in.
+// Microseconds in a millisecond, the unit the recording worker's clock reads in.
 const MICROSECONDS_PER_MILLISECOND = 1000;
 
 /**
@@ -44,7 +44,7 @@ const MICROSECONDS_PER_MILLISECOND = 1000;
 export interface SampleFrameWriter {
 
   // Places the recording's video clock, once: sends the clock frame of the decision's method, its timestamp field the first video frame's implied latency, and
-  // then every video chunk held while the clock was undecided, in order, each on the document's clock. A second call is ignored.
+  // then every video chunk held while the clock was undecided, in order, each on the recording worker's clock. A second call is ignored.
   placeVideoClock(decision: VideoClockDecision): void;
 
   // Sends one encoded audio chunk, after the audio description when the chunk's metadata carries the track's first.
@@ -54,12 +54,13 @@ export interface SampleFrameWriter {
   // timestamp field, and the microseconds of silence encoded ahead of that buffer, carried in its duration field.
   sendAudioGap(gapUs: number, filledUs: number): void;
 
-  // Sends the start skew once: the audio track processor's first data less the video track processor's first frame, each read on the document's own clock in
-  // milliseconds, carried in the frame's timestamp field in microseconds.
+  // Sends the start skew once: the recording worker's first read of the audio stream less its first read of the video stream, each on the worker's own clock in
+  // milliseconds, carried in the frame's timestamp field in microseconds. The one feed hands both transferred streams over together, so media the processors
+  // queued ahead of the feed is read at once when the pumps start, and the skew reads compressed toward zero by that hop.
   sendStartSkew(audioFirstMs: number, videoFirstMs: number): void;
 
-  // Sends one encoded video chunk on the document's clock, after the video description when the chunk's metadata carries the track's first, or holds it while
-  // the recording's video clock is undecided.
+  // Sends one encoded video chunk on the recording worker's clock, after the video description when the chunk's metadata carries the track's first, or holds it
+  // while the recording's video clock is undecided.
   sendVideo(chunk: EncodedVideoChunk, metadata?: EncodedVideoChunkMetadata): void;
 
   // Sends one video gap: the pause in microseconds, a frame's capture timestamp less its predecessor's, carried in the frame's timestamp field.
@@ -85,8 +86,8 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
 
   const described = { audio: false, video: false };
 
-  // The video chunks held while the recording's video clock is undecided, in order, and the offset that carries a video timestamp onto the document's clock,
-  // null until placeVideoClock decides it.
+  // The video chunks held while the recording's video clock is undecided, in order, and the offset that carries a video timestamp onto the recording worker's
+  // clock, null until placeVideoClock decides it.
   const held: { chunk: EncodedVideoChunk; metadata: EncodedVideoChunkMetadata | undefined }[] = [];
 
   let videoOffsetUs: number | null = null;
@@ -134,7 +135,8 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
     return payload;
   };
 
-  // Sends one video chunk at its timestamp shifted onto the document's clock, its description, when its metadata carries the track's first, stamped the same.
+  // Sends one video chunk at its timestamp shifted onto the recording worker's clock, its description, when its metadata carries the track's first, stamped the
+  // same.
   const writeVideo = (chunk: EncodedVideoChunk, metadata: EncodedVideoChunkMetadata | undefined, offsetUs: number): void => {
 
     const timestampUs = chunk.timestamp + offsetUs;

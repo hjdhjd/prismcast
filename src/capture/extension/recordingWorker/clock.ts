@@ -1,26 +1,25 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * clock.ts: The offscreen document's decision of a recording's video clock, the constant that carries a video frame's timestamp onto the clock the recording's
+ * clock.ts: The recording worker's decision of a recording's video clock, the constant that carries a video frame's timestamp onto the clock the recording's
  * audio buffers already read.
  *
- * Chrome stamps a tab capture's video frames with its boot-relative monotonic clock and its audio buffers with the document's own clock, so the tracks'
- * timestamps share no zero, and the document decides one offset per recording that places the video's on the audio's clock. The host reads its boot-relative
- * monotonic clock beside its wall clock at the recording's start and hands the reading over in the settings, and the document reads its own monotonic and wall
- * clocks back to back when the settings arrive, mapping the host's wall instant onto its monotonic clock through that fresh pairing. A pairing taken seconds
- * after the host's reading is what keeps the mapping true: the document lives for the browser's life, and its monotonic clock is not disciplined by network
- * time while its wall clock is, so over days they part by seconds. What error remains is the millisecond quantization of the host's and the document's wall
- * reads.
+ * Chrome stamps a tab capture's video frames with its boot-relative monotonic clock and the audio buffers of a transferred stream with the clock of the realm
+ * that reads them, the recording worker's own, so the tracks' timestamps share no zero, and the worker decides one offset per recording that places the video's
+ * on the audio's clock. The host reads its boot-relative monotonic clock beside its wall clock at the recording's start and hands the reading over in the
+ * settings, and the worker reads its own monotonic and wall clocks back to back when the settings arrive, mapping the host's wall instant onto its monotonic
+ * clock through that pairing. The worker's monotonic clock counts from the worker's creation, which follows the host's reading, so the host's instant maps onto a
+ * small negative figure on it, and every function here is signed. What error remains is the millisecond quantization of the host's and the worker's wall reads.
  *
  * The host's reading is believed when the first video frame's delivery latency it implies, the frame's arrival less its capture time as the reading places it,
  * lies within a window. A reading outside it - a slept Mac whose monotonic clock paused with the frame clock, or a platform where the host's monotonic clock
- * and Chrome's frame clock differ - would place the picture seconds from the sound, so the document falls back to the tracks' arrival skew: the video's first
+ * and Chrome's frame clock differ - would place the picture seconds from the sound, so the worker falls back to the tracks' arrival skew: the video's first
  * frame is placed that skew before the audio's first buffer, the audio and video pipelines' latencies taken as equal, and a skew of a second or more is taken
- * as none, which places the tracks' first samples together. Every function here is pure over plain numbers, so a suite reads the decision without a document.
+ * as none, which places the tracks' first samples together. Every function here is pure over plain numbers, so a suite reads the decision without a worker.
  */
-import type { HostClockReading, VideoClockMethod } from "../protocol.ts";
+import type { HostClockReading, VideoClockMethod } from "../../protocol.ts";
 
 /* The window, inclusive at each edge, a first video frame's implied delivery latency must lie in for the host's clock reading to be believed, in microseconds.
- * The floor is the headroom the host's and the document's integer wall reads need, since each truncates and their difference can read a millisecond high or
+ * The floor is the headroom the host's and the worker's integer wall reads need, since each truncates and their difference can read a millisecond high or
  * low, and the ceiling is several frames of pipeline latency with room for a stall.
  */
 export const BRIDGE_LATENCY_MIN_US = -2000;
@@ -30,11 +29,11 @@ export const BRIDGE_LATENCY_MAX_US = 500000;
 // stalling rather than a difference between the audio and video pipelines' latencies.
 export const ARRIVAL_SKEW_BOUND_US = 1000000;
 
-// Microseconds in a millisecond, the unit the document's clocks read in.
+// Microseconds in a millisecond, the unit the recording worker's clocks read in.
 const MICROSECONDS_PER_MILLISECOND = 1000;
 
 /**
- * The document's own clocks, read back to back: its monotonic clock, performance.now(), and its wall clock, Date.now(), each in milliseconds.
+ * The recording worker's own clocks, read back to back: its monotonic clock, performance.now(), and its wall clock, Date.now(), each in milliseconds.
  */
 export interface ClockPair {
 
@@ -43,8 +42,8 @@ export interface ClockPair {
 }
 
 /**
- * A track's first media as the document met it: its arrival, on the document's monotonic clock in milliseconds, and the timestamp it carried in microseconds,
- * on the clock its track stamps it with.
+ * A track's first media as the recording worker met it: its arrival, on the worker's monotonic clock in milliseconds, and the timestamp it carried in
+ * microseconds, on the clock its track stamps it with.
  */
 export interface FirstMedia {
 
@@ -53,8 +52,8 @@ export interface FirstMedia {
 }
 
 /**
- * A recording's video clock as the document decided it: the method that placed it, the offset in microseconds that carries a video frame's timestamp onto the
- * document's clock, and the first video frame's delivery latency in microseconds that the host's clock reading implied, which every method carries.
+ * A recording's video clock as the recording worker decided it: the method that placed it, the offset in microseconds that carries a video frame's timestamp
+ * onto the worker's clock, and the first video frame's delivery latency in microseconds that the host's clock reading implied, which every method carries.
  */
 export interface VideoClockDecision {
 
@@ -64,10 +63,10 @@ export interface VideoClockDecision {
 }
 
 /**
- * Places the host's clock reading on the document's clock: the host's wall instant mapped onto the document's monotonic clock through the document's fresh
- * pair, less the host's monotonic reading, so a video frame's timestamp plus the answer reads on the document's clock.
+ * Places the host's clock reading on the recording worker's clock: the host's wall instant mapped onto the worker's monotonic clock through the worker's
+ * pair, less the host's monotonic reading, so a video frame's timestamp plus the answer reads on the worker's clock.
  * @param reading - The host's clock reading at the recording's start.
- * @param pair - The document's own clocks, read back to back when the recording's settings arrived.
+ * @param pair - The recording worker's own clocks, read back to back when the recording's settings arrived.
  * @returns The offset in microseconds, the mapped instant rounded to the nearest.
  */
 export function bridgeOffsetUs(reading: HostClockReading, pair: ClockPair): number {
@@ -76,9 +75,10 @@ export function bridgeOffsetUs(reading: HostClockReading, pair: ClockPair): numb
 }
 
 /**
- * Reads the first video frame's delivery latency under an offset: its arrival on the document's clock less its capture time as the offset places it there.
+ * Reads the first video frame's delivery latency under an offset: its arrival on the recording worker's clock less its capture time as the offset places it
+ * there.
  * @param video - The video track's first media.
- * @param offsetUs - The offset that carries a video timestamp onto the document's clock.
+ * @param offsetUs - The offset that carries a video timestamp onto the recording worker's clock.
  * @returns The latency in microseconds, rounded to the nearest.
  */
 export function bridgeLatencyUs(video: FirstMedia, offsetUs: number): number {
@@ -103,12 +103,12 @@ export function arrivalOffsetUs(audio: FirstMedia, video: FirstMedia): number {
 }
 
 /**
- * Decides a recording's video clock from what the document has met so far: the host's clock reading when the first video frame's latency it implies lies within
+ * Decides a recording's video clock from what the recording worker has met so far: the host's clock reading when the first video frame's latency it implies lies within
  * the window, the arrival skew when it does not and the audio's first media is in, and no decision while the video's first media, or for a reading outside
  * the window the audio's, has yet to arrive.
  * @param options - What the decision reads.
  * @param options.audio - The audio track's first media, or null before it arrives.
- * @param options.pair - The document's own clocks, read back to back when the recording's settings arrived.
+ * @param options.pair - The recording worker's own clocks, read back to back when the recording's settings arrived.
  * @param options.reading - The host's clock reading at the recording's start.
  * @param options.video - The video track's first media, or null before it arrives.
  * @returns The decision, or null when it cannot be made yet.

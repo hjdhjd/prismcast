@@ -10,7 +10,7 @@
  *
  * Every frame's time but the rounding row's is chosen so its conversion is exact: video every 20 ms is 1800 units of the 90 kHz video timescale, audio every
  * 20 ms is 960 units of the 48 kHz audio timescale, and the 13 ms distance between the tracks is 624 audio units. The tracks' timestamps are on the
- * recording's one clock, as the offscreen document sends them: the video's first key sits at FIRST_KEY_US, and the audio's first sample at the key for every
+ * recording's one clock, as the recording worker sends them: the video's first key sits at FIRST_KEY_US, and the audio's first sample at the key for every
  * row that does not read the distance between the tracks and AUDIO_DISTANCE_US after it for the rows that do.
  */
 import { AUDIO_DESCRIPTION, FRAME_KIND, VIDEO_DESCRIPTION, audioFrame, boxAt, childBox, descriptionFrames, makeSampleFrame, readTraf, videoFrame,

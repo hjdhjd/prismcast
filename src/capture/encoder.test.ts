@@ -9,21 +9,21 @@
  * is read over a socket double and chunk-shaped objects, each frame it sends read back through the host's own reader.
  *
  * The suite sits at the capture module's root rather than beside the encoder, because the host's program excludes the extension's directory and the extension's
- * own program includes only the sources Chrome runs, so a suite beside the encoder would sit in no typecheck or lint program. The encoder's source reaches this
- * suite through its import, and the reference directive below brings in the declaration file the extension's program includes for the encoder members the DOM
- * library leaves out.
+ * programs include only the sources Chrome runs, so a suite beside the encoder would sit in no typecheck or lint program. The encoder's source reaches this
+ * suite through its import, and the reference directive below brings in the declaration file the recording worker's program includes for the encoder members
+ * the libraries leave out.
  */
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference -- the declaration file is a global script, which no import can bring in.
-/// <reference path="./extension/encoder/platform.d.ts" />
-import type { AudioBufferLayout, AudioBufferTiming } from "./extension/encoder/audio.ts";
-import type { EncoderStep, VideoCapture } from "./extension/encoder/video.ts";
+/// <reference path="./extension/recordingWorker/encoder/codecs.d.ts" />
+import type { AudioBufferLayout, AudioBufferTiming } from "./extension/recordingWorker/encoder/audio.ts";
+import type { EncoderStep, VideoCapture } from "./extension/recordingWorker/encoder/video.ts";
 import { SAMPLE_FRAME, readSampleFrame } from "./mux/frames.ts";
-import { audioGapUs, expectedNextUs, silenceInit, silenceSlices } from "./extension/encoder/audio.ts";
+import { audioGapUs, expectedNextUs, silenceInit, silenceSlices } from "./extension/recordingWorker/encoder/audio.ts";
 import { describe, test } from "node:test";
-import { encoderAttempts, videoEncoderConfig, videoInputGapUs } from "./extension/encoder/video.ts";
+import { encoderAttempts, videoEncoderConfig, videoInputGapUs } from "./extension/recordingWorker/encoder/video.ts";
 import type { SampleFrame } from "./mux/frames.ts";
 import assert from "node:assert/strict";
-import { createSampleFrameWriter } from "./extension/encoder/frames.ts";
+import { createSampleFrameWriter } from "./extension/recordingWorker/encoder/frames.ts";
 
 // The capture every builder row configures, less the codec string the row states. The numbers are incidental - what matters is that they arrive unchanged.
 const CAPTURE: Omit<VideoCapture, "codec"> = { bitrate: 8000000, frameRate: 60, height: 1080, width: 1920 };
@@ -283,12 +283,12 @@ function plainFrame(frame: SampleFrame): { durationUs: number; key: boolean; kin
 
 describe("createSampleFrameWriter", () => {
 
-  test("holds video chunks until the video clock is placed, then sends the clock frame and the held chunks in order on the document's clock, audio unshifted",
+  test("holds video chunks until the video clock is placed, then sends the clock frame and the held chunks in order on the recording worker's clock, audio unshifted",
     () => {
 
       /* Video chunks are handed over before the clock is decided, the first carrying the track's description, and an audio chunk between them goes out at
-       * once. Placing the clock sends its frame first and then the held chunks in order, each and the description shifted by the offset onto the document's
-       * clock; a second placement is ignored, the next video chunk takes the first offset at once, and audio is never shifted.
+       * once. Placing the clock sends its frame first and then the held chunks in order, each and the description shifted by the offset onto the recording
+       * worker's clock; a second placement is ignored, the next video chunk takes the first offset at once, and audio is never shifted.
        */
       const frames: SampleFrame[] = [];
       const socket = { readyState: WebSocket.OPEN, send: (message: Uint8Array): void => { frames.push(readSampleFrame(Buffer.from(message))); } };
@@ -310,7 +310,7 @@ describe("createSampleFrameWriter", () => {
         { durationUs: 0, key: false, kind: SAMPLE_FRAME.kinds.videoDescription, payload: "avcC", timestampUs: 1559500 },
         { durationUs: 20000, key: true, kind: SAMPLE_FRAME.kinds.videoSample, payload: "k0", timestampUs: 1559500 },
         { durationUs: 20000, key: false, kind: SAMPLE_FRAME.kinds.videoSample, payload: "d1", timestampUs: 1579500 }
-      ], "the clock frame with the latency, then the held chunks in order on the document's clock, the description stamped the same");
+      ], "the clock frame with the latency, then the held chunks in order on the recording worker's clock, the description stamped the same");
 
       writer.placeVideoClock({ latencyUs: 99000, method: "arrival", offsetUs: 0 });
       writer.sendVideo(chunkOf(1423153037900, "delta", "d2"));

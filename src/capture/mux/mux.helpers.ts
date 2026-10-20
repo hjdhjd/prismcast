@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * mux.helpers.ts: Test helpers for the capture muxer's suites: a writer of the sample frames the offscreen document sends, and a small box walker that reads the
+ * mux.helpers.ts: Test helpers for the capture muxer's suites: a writer of the sample frames the recording worker sends, and a small box walker that reads the
  * muxer's output.
  *
  * The walker is the suites' own rather than PrismCast's parser, because the parser lives outside the capture module and the module's suites read only inward. It
@@ -9,7 +9,7 @@
  */
 import type { SampleFrameLayout } from "../protocol.ts";
 
-// The frame kinds, the protocol's table as the suites spell it, held to the protocol's literals by satisfies as the document's and the host's own tables are.
+// The frame kinds, the protocol's table as the suites spell it, held to the protocol's literals by satisfies as the recording worker's and the host's own tables are.
 export const FRAME_KIND = { audioDescription: 4, audioGap: 6, audioSample: 2, startSkew: 5, videoClockArrival: 9, videoClockBridge: 8, videoDescription: 3,
   videoGap: 7, videoSample: 1 } as const satisfies SampleFrameLayout["kinds"];
 

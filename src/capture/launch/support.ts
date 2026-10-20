@@ -1,11 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * support.ts: The capability question asked of the capture extension's offscreen document, where WebCodecs runs: whether a video codec can be encoded at a
- * capture, and whether a hardware encoder would do it.
+ * support.ts: The capability question asked of the capture extension, whose recording worker answers it where WebCodecs runs: whether a video codec can be
+ * encoded at a capture, and whether a hardware encoder would do it.
  *
- * The question is the encoder's own, asked of the encoder that would run, because the offscreen document is the secure context WebCodecs needs and a page is
- * not. The worker relays it and hands the document's reply back unchanged, and this module turns that reply into the answer or into the failure it carried, so
- * the worker's global is spelled only inside the capture module, as every other call into the worker is.
+ * The question is the encoder's own, asked in the realm that configures the encoder that would run, because the extension is the secure context WebCodecs needs
+ * and a page is not. The worker relays it and hands the extension's reply back unchanged, and this module turns that reply into the answer or into the failure it
+ * carried, so the worker's global is spelled only inside the capture module, as every other call into the worker is.
  */
 import type { CaptureWorker, HardwareSupport, HardwareSupportQuery } from "../protocol.ts";
 import type { CaptureExtension } from "./launcher.ts";
@@ -16,7 +16,7 @@ import type { CaptureExtension } from "./launcher.ts";
 declare const hardwareSupport: CaptureWorker["hardwareSupport"];
 
 /**
- * What the capability question is asked with: the extension whose document answers it, the codec string and capture it is about, and the caller's signal
+ * What the capability question is asked with: the extension that answers it, the codec string and capture it is about, and the caller's signal
  * bounding it.
  */
 export interface ReadHardwareSupportOptions extends HardwareSupportQuery {
@@ -26,10 +26,10 @@ export interface ReadHardwareSupportOptions extends HardwareSupportQuery {
 }
 
 /**
- * Asks the capture extension's offscreen document whether WebCodecs can encode a video codec at a capture, and whether with a hardware encoder.
+ * Asks the capture extension whether WebCodecs can encode a video codec at a capture, and whether with a hardware encoder.
  * @param options - The extension, the codec string, the capture's bitrate, frame rate and surface, and the signal bounding the question.
- * @returns The document's answer.
- * @throws The failure the document or the worker reported, its text unchanged, or the signal's reason when it aborts first.
+ * @returns The extension's answer.
+ * @throws The failure the extension reported, its text unchanged, or the signal's reason when it aborts first.
  */
 export async function readHardwareSupport(options: ReadHardwareSupportOptions): Promise<HardwareSupport> {
 

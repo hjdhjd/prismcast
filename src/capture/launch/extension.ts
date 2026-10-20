@@ -9,8 +9,8 @@
 import type { LaunchOptions } from "puppeteer-core";
 import { fileURLToPath } from "node:url";
 
-// The extension's directory, resolved beside this module's own: dist/capture/extension in a build, which holds the compiled worker and document beside the
-// manifest, and src/capture/extension when a suite runs from source, which holds the sources the build compiles.
+// The extension's directory, resolved beside this module's own: dist/capture/extension in a build, which holds the compiled worker, document and recording
+// worker beside the manifest, and src/capture/extension when a suite runs from source, which holds the sources the build compiles.
 export const CAPTURE_EXTENSION_DIRECTORY = fileURLToPath(new URL("../extension", import.meta.url));
 
 // The id Chrome derives from the manifest's key.

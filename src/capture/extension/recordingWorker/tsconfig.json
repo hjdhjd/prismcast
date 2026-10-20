@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+
+    "declaration": false,
+
+    "lib": [
+
+      "ES2024",
+      "WebWorker"
+    ],
+
+    "outDir": "../../../../dist/capture",
+    "rootDir": "../..",
+    "types": []
+  },
+
+  "exclude": [],
+  "extends": "../../../../tsconfig.json",
+  "include": [ "encoder/codecs.d.ts", "index.ts", "../../protocol.ts" ]
+}

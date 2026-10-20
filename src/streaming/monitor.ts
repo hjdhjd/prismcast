@@ -819,8 +819,9 @@ export function monitorPlaybackHealth(
 
     /* An exhaustive switch rather than a chain, so a future outcome cannot be absorbed silently into a catch-all. No rejection handling wraps the await above:
      * executeTabReplacement's attempt helper answers a handler's throw as a failed attempt, so every answer a handler gives arrives here as an outcome, through
-     * the one success path or the exhaustion, and only a throw from the bookkeeping itself would reject. The success and exhaustion helpers are in-memory
-     * bookkeeping that throws nothing, so the void dispatch from the native health check holds no catch for one.
+     * the one success path or the exhaustion, and only a throw from the bookkeeping itself would reject. The success helper is in-memory bookkeeping, and the exhaustion
+     * adds only reads of the monitor's own collaborators and, on a tripped breaker or a closed page, the termination through the owner's onCircuitBreak. The void
+     * dispatch from the native health check holds no catch, so a throw from any of them would reach the process's unhandled-rejection handler, which logs it.
      */
     switch(outcome.outcome) {
 

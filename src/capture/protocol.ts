@@ -1,20 +1,20 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * protocol.ts: The messages PrismCast's capture extension and its host exchange, stated once as types that the host's program and the extension's program each
+ * protocol.ts: The messages PrismCast's capture extension and its host exchange, stated once as types that the host's program and the extension's programs each
  * compile - the host running in Node and the extension running in Chrome.
  *
  * The conversation runs over separate channels. The host calls the extension's service worker through Puppeteer's evaluate, reaching the functions CaptureWorker
  * names. The worker relays a recording's start and stop, and the capability question, to the offscreen document as a DocumentRequest and answers with the reply
- * that comes back. The offscreen document talks to the host's WebSocket server itself: a control connection to ws://<host>:<port>/ whose first message is the
- * Hello carrying the launch's token, and one recording socket per recording at ws://<host>:<port>/?index=<index>&token=<token>, on which every binary message is
- * one sample frame of that recording, laid out as SampleFrameLayout states.
+ * that comes back. The extension talks to the host's WebSocket server itself: the offscreen document holds a control connection to ws://<host>:<port>/ whose
+ * first message is the Hello carrying the launch's token, and each recording's recording worker opens one recording socket at
+ * ws://<host>:<port>/?index=<index>&token=<token>, on which every binary message is one sample frame of that recording, laid out as SampleFrameLayout states.
  *
- * Nothing here has a runtime form, because the programs share no runtime code: the extension compiles against Chrome's DOM and the host against Node, and each
- * carries the values it needs. The loopback address and the sample frame's layout are the values each side spells, so each is typed here as literals and each
- * side's constant is held to it by its own compiler.
+ * Nothing here has a runtime form, because the host and the extension share no runtime code: the extension's programs compile against Chrome's libraries and the host
+ * against Node, and each carries the values it needs. The loopback address and the sample frame's layout are the values each side spells, so each is typed here as
+ * literals and each side's constant is held to it by its own compiler.
  */
 
-// The address the host's server binds and the offscreen document dials. Loopback alone, so nothing beyond this machine can reach a recording.
+// The address the host's server binds and the capture extension dials. Loopback alone, so nothing beyond this machine can reach a recording.
 export type CaptureHost = "127.0.0.1";
 
 /**
@@ -52,8 +52,8 @@ export type VideoBitrateMode = "constant" | "variable";
 
 /**
  * The host's clock reading at a recording's start, read back to back. monotonicUs is the host's boot-relative monotonic clock in microseconds, the clock
- * Chrome stamps a tab capture's video frames with, and wallMs is the host's wall clock in milliseconds since the epoch, the instant the offscreen document maps
- * onto its own clock through a pairing of its own wall and monotonic clocks, so the document can carry the video's timestamps onto its clock.
+ * Chrome stamps a tab capture's video frames with, and wallMs is the host's wall clock in milliseconds since the epoch, the instant the recording worker maps
+ * onto its own clock through a pairing of its own wall and monotonic clocks, so the worker can carry the video's timestamps onto its clock.
  */
 export interface HostClockReading {
 
@@ -62,22 +62,22 @@ export interface HostClockReading {
 }
 
 /**
- * How the offscreen document placed a recording's video timestamps on its own clock. "bridge" is the host's clock reading, used when the first video frame's
+ * How the recording worker placed a recording's video timestamps on its own clock. "bridge" is the host's clock reading, used when the first video frame's
  * delivery latency it implies is plausible, and "arrival" is the tracks' arrival skew, the fallback when that latency is not. The union is spelled here
- * because the document sends the method and the host reads it.
+ * because the recording worker sends the method and the host reads it.
  */
 export type VideoClockMethod = "arrival" | "bridge";
 
 /**
- * One recording's settings. The index names the recording on the host's server and in the offscreen document, the tab id names the tab Chrome captures, and the
+ * One recording's settings. The index names the recording on the host's server and in the capture extension, the tab id names the tab Chrome captures, and the
  * rest configure the encoders. The codec is the WebCodecs codec string the video encoder is configured with, an avc1. or an hvc1. string naming its profile and
  * level, and the audio is AAC-LC at audioBitsPerSecond. keyFrameIntervalUs is the media time between keyframes in microseconds rather than a frame count, because
  * a frame count would scale with the rate the tab delivers, which can sit well under the frame rate asked for. shedBoundFrames is the video encoder's queue depth
  * past which an arriving frame is dropped unencoded, so an encoder that falls behind the tab sheds frames rather than holding the capture back. videoConstraints
  * is required because it is the only thing tying the encoder to the emulated surface, and a recording made without it would compose whatever the window was
- * presenting. bitrateMode is the rate control the video encoder is asked for first: the document falls back to variable where the platform refuses it, and
- * answers the mode it configured on the start's reply. hostClock is the host's clock reading at the recording's start, which the document places the video's
- * timestamps on its own clock by.
+ * presenting. bitrateMode is the rate control the video encoder is asked for first: the recording worker falls back to variable where the platform refuses it,
+ * and answers the mode it configured on the start's reply. hostClock is the host's clock reading at the recording's start, which the recording worker places the
+ * video's timestamps on its own clock by.
  */
 export interface RecordingSettings {
 
@@ -95,7 +95,7 @@ export interface RecordingSettings {
 }
 
 /**
- * The encoder the document resolved for a recording's video: the bitrate mode it configured, and whether the configuration it accepted preferred a hardware
+ * The encoder the recording worker resolved for a recording's video: the bitrate mode it configured, and whether the configuration it accepted preferred a hardware
  * encoder, which VideoEncoder.isConfigSupported accepts only where one exists, as HardwareSupport.hardware reads.
  */
 export interface ResolvedEncoder {
@@ -105,22 +105,23 @@ export interface ResolvedEncoder {
 }
 
 /**
- * The framing of one binary message on a recording socket, stated as the literal offsets each program spells for itself: the document writes it in
- * extension/encoder/frames.ts and the host reads it in mux/frames.ts, each constant held to this type with satisfies, so the two cannot drift apart. Every
- * sample timestamp that crosses the socket is on the document's clock: an audio chunk's as the tab capture stamped its buffer, and a video chunk's shifted by
- * the offset the document decided for the recording, so the host compares and rebases the tracks without any clock arithmetic of its own. A message is a
+ * The framing of one binary message on a recording socket, stated as the literal offsets each program spells for itself: the recording worker writes it in
+ * extension/recordingWorker/encoder/frames.ts and the host reads it in mux/frames.ts, each constant held to this type with satisfies, so the two cannot drift
+ * apart. Every sample timestamp that crosses the socket is on the recording worker's clock: an audio chunk's as the tab capture stamped its buffer, and a video
+ * chunk's shifted by the offset the worker decided for the recording, so the host compares and rebases the tracks without any clock arithmetic of its own. A message is a
  * fixed header followed by its payload:
  *
  * - byte kindOffset: the kind, one of the values kinds names. A video or audio sample carries one encoded chunk, a description carries the decoder configuration
  *   the encoder reported with its first chunk (an avcC or hvcC record for video, the AudioSpecificConfig for audio), the start skew is sent once with an empty
- *   payload, a video clock frame is sent once per recording when the document decides the video's clock, ahead of every video chunk, its kind naming the
+ *   payload, a video clock frame is sent once per recording when the worker decides the video's clock, ahead of every video chunk, its kind naming the
  *   method that placed it and its payload empty, an audio gap frame is sent once per gap the audio pump met in its buffers' capture timestamps, and a video gap
  *   frame is sent once per pause the video pump met in its frames' capture timestamps, each gap frame's payload empty too.
  * - byte keyOffset: 1 for a video key chunk, 0 otherwise.
  * - bytes timestampOffset to timestampOffset + 7: the chunk's timestamp in microseconds as a signed 64-bit big-endian integer. For the start skew it is the
- *   signed difference, in microseconds on the document's own clock, between the audio track processor's first data and the video track processor's first frame.
+ *   signed difference, in microseconds on the recording worker's own clock, between the worker's first read of the audio stream and its first read of the video
+ *   stream, which the worker receives together, so media queued ahead of them is read at once and the skew reads compressed toward zero by that hop.
  *   For a video clock frame, whichever its kind, it is the first video frame's delivery latency the host's clock reading implied, in signed microseconds: the
- *   frame's arrival less its capture time as the reading places it, the figure the document's plausibility window judged. For an audio gap it is the signed gap
+ *   frame's arrival less its capture time as the reading places it, the figure the recording worker's plausibility window judged. For an audio gap it is the signed gap
  *   in microseconds, the arriving buffer's capture timestamp less the one expected from its predecessor. For a video gap it is the pause in microseconds, the
  *   arriving frame's capture timestamp less its predecessor's.
  * - bytes durationOffset to durationOffset + 3: the chunk's duration in microseconds as an unsigned 32-bit big-endian integer, 0 when the encoder gave none. For
@@ -152,7 +153,8 @@ export interface SampleFrameLayout {
 }
 
 /**
- * The capability question the host asks the offscreen document, where WebCodecs runs: a video codec string and the capture it would encode.
+ * The capability question the host asks the capture extension, whose recording worker answers it where WebCodecs runs: a video codec string and the capture it
+ * would encode.
  */
 export interface HardwareSupportQuery {
 
@@ -164,7 +166,7 @@ export interface HardwareSupportQuery {
 }
 
 /**
- * The document's answer to the capability question. hardware is whether VideoEncoder.isConfigSupported accepts the configuration with a hardware encoder
+ * The recording worker's answer to the capability question. hardware is whether VideoEncoder.isConfigSupported accepts the configuration with a hardware encoder
  * preferred, which reads true only where a hardware encoder exists, and supported whether it accepts the configuration with no preference, software included.
  */
 export interface HardwareSupport {
@@ -197,14 +199,14 @@ export type DocumentRequest = { readonly index: number; readonly target: "offscr
 export type DocumentReply = { readonly error: string; readonly ok: false } | { readonly ok: true };
 
 /**
- * The document's answer to a start, which the worker turns into the start's outcome: the encoder the document resolved for the recording's video, or the text of
- * the failure exactly as Chrome raised it. It is a type of its own for the reason SupportReply is, so each reply's ok tag tells exactly two outcomes apart.
+ * The document's answer to a start, which the worker turns into the start's outcome: the encoder the recording worker resolved for the recording's video, or the
+ * text of the failure exactly as Chrome raised it. It is a type of its own for the reason SupportReply is, so each reply's ok tag tells exactly two outcomes apart.
  */
 export type StartReply = { readonly error: string; readonly ok: false } | { readonly encoder: ResolvedEncoder; readonly ok: true };
 
 /**
- * The document's answer to the capability question, which the worker hands back to the host unchanged: the answer, or the text of the failure exactly as Chrome
- * raised it. It is a type of its own rather than a third member of DocumentReply, so each reply's ok tag tells exactly two outcomes apart.
+ * The answer to the capability question, which the document relays from its recording worker and the worker hands back to the host unchanged: the answer, or the text of
+ * the failure exactly as Chrome raised it. It is a type of its own rather than a third member of DocumentReply, so each reply's ok tag tells exactly two outcomes apart.
  */
 export type SupportReply = { readonly error: string; readonly ok: false } | { readonly ok: true; readonly support: HardwareSupport };
 
@@ -216,10 +218,11 @@ export interface CaptureWorker {
   // Creates the offscreen document, once, pointed at the host's server.
   connectHost(host: HostAddress): Promise<void>;
 
-  // Asks the offscreen document whether WebCodecs can encode a capture, and with what kind of encoder, answering with the document's reply.
+  // Asks the capture extension whether WebCodecs can encode a capture, and with what kind of encoder, answering with the extension's reply.
   hardwareSupport(query: HardwareSupportQuery): Promise<SupportReply>;
 
-  // Starts a recording: asks Chrome for the tab's stream id, and has the offscreen document record that stream, answering with the encoder the document resolved.
+  // Starts a recording: asks Chrome for the tab's stream id, and has the capture extension record that stream, answering with the encoder its recording worker
+  // resolved.
   startCapture(settings: RecordingSettings): Promise<ResolvedEncoder>;
 
   // Stops the recording an index names. A recording the document no longer holds has already stopped, so its stop succeeds.

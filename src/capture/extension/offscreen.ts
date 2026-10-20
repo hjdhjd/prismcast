@@ -1,44 +1,64 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * offscreen.ts: The offscreen document of PrismCast's capture extension, where every recording runs and where the host's capability question is answered.
+ * offscreen.ts: The offscreen document of PrismCast's capture extension, which holds every recording's tab capture and creates the recording worker that does
+ * the rest of each recording's work.
  *
  * This extension's recording sequence derives from puppeteer-stream by Samuel Scheit, used under the MIT license.
  *
- * The document is the extension's one long-lived context, living as long as the browser, which is why each recording pairs the document's wall and monotonic
- * clocks afresh at its start rather than reading the document's creation-time origin, whose relation to the wall clock drifts over the browser's life. It reads
- * its host's address from its own URL, opens the control connection and says hello with the launch's token, and then records whichever tabs the worker relays
- * starts for. A recording's parts start and end together: the tab's media stream, the socket its sample frames travel on, and the two WebCodecs encoders
- * between them. The start's order is what lets a refused start leave nothing behind - the capture comes first, the socket opens only once there is something to
- * send on it, and the encoders start only once the socket is open. The start resolves only once both encoder configurations passed isConfigSupported, both
- * encoders are configured and the first video key chunk has been handed to the frame writer, which sends it once the recording's video clock is decided, so a
- * resolved start has proved the encoder produces rather than merely accepted its configuration, and a recording that ends or fails before then rejects the
- * start rather than leaving it waiting. The ending runs the same way whatever ends the recording - the host's stop, the tab closing under the capture, the host
- * closing the socket, or an encoder failing: the track processors stop and both encoders close, every track stops, and the socket closes behind the last frame
- * the writer sent, which is the host's signal that the recording is complete. The encoders close without a flush, so a frame still inside one at the end is
- * dropped, and so is any video chunk the writer still holds for a clock never decided. A resolved start answers the step of the video encoder's ladder the
- * platform accepted, which the start's reply carries to the host as the capture's resolved encoder.
+ * The document is the extension's one long-lived context, living as long as the browser. It reads its host's address from its own URL, opens the control
+ * connection and says hello with the launch's token, and then records whichever tabs the worker relays starts for. For each recording it holds what only a
+ * window can: the tab capture, the two track processors and the tracks' endings. Everything else - the recording socket, the two WebCodecs encoders, the pumps
+ * that read the tracks, the decision of the video clock and the frame writer - runs in a recording worker the document creates for that recording and
+ * terminates once the worker has reported its end, or at a bound, so a pause of the document's main thread pauses no recording.
+ *
+ * A start runs in two phases. The capture comes first, so a refused capture leaves nothing behind, and then the recording worker, which opens the socket and
+ * resolves both encoder configurations before it says ready; only then does the document build the track processors, with their explicit queues, and transfer
+ * their streams to the worker, so the worker reads each track's first media as it arrives rather than behind its own setup. The start resolves once the worker
+ * reports the first video key chunk handed to its frame writer, with the encoder the worker resolved, and rejects on every ending before that, so no start is
+ * left waiting: on the worker's own refusal or failure with the worker's text, on the worker's error event with a text the document composes, on a reply the
+ * document cannot read with the unreadable-reply text, and on any other ending with the end before the first keyframe.
+ *
+ * The ending runs through one function whatever ends the recording - the host's stop, the tab closing under the capture, the worker reporting its end, or the
+ * worker failing: every track stops, the worker is told to end, and the worker closes its socket behind the last frame its writer sent, which is the host's
+ * signal that the recording is complete, and reports the close, after which the document terminates it. The failure texts the document raises itself are the
+ * missing track, the end before the first keyframe and the capability question left unanswered; it composes the text for a worker's error event and raises the
+ * contract's text for a reply it cannot read. The capability question is answered by a worker of the same kind, created for that question, so the realm that
+ * answers it is the realm that configures the encoders.
  */
-import { AUDIO_CODEC, isAudioEncodingSupported, startAudioEncoding } from "./encoder/audio.ts";
-import type { CaptureHost, DocumentReply, DocumentRequest, HardwareSupport, HardwareSupportQuery, Hello, RecordingSettings, StartReply,
+import { CAPTURE_HOST, RECORDING_WORKER_UNREADABLE_REPLY_MESSAGE, failureText, recordingWorkerFailureText } from "./recordingWorker/contract.ts";
+import type { DocumentReply, DocumentRequest, HardwareSupport, HardwareSupportQuery, Hello, RecordingSettings, ResolvedEncoder, StartReply,
   SupportReply } from "../protocol.ts";
-import type { ClockPair, FirstMedia } from "./clock.ts";
-import type { EncoderStep, ResolvedVideoEncoderConfig, VideoEncoding } from "./encoder/video.ts";
-import { isVideoCaptureSupported, resolveVideoEncoderConfig, startVideoEncoding } from "./encoder/video.ts";
-import type { AudioEncoding } from "./encoder/audio.ts";
-import { createSampleFrameWriter } from "./encoder/frames.ts";
-import { decideVideoClock } from "./clock.ts";
-
-// The loopback address the host's server binds, held to the protocol's literal.
-const CAPTURE_HOST: CaptureHost = "127.0.0.1";
+import type { RecordingReply, RecordingRequest } from "./recordingWorker/contract.ts";
 
 /* The failures this document raises itself. Each carries the phrase "capture extension", because the host classifies a capture failure as capture infrastructure
- * by that phrase: a socket that would not open, an encoder configuration the platform refused at both accelerations, and a recording that ended before its first
- * keyframe was sent.
+ * by that phrase: a recording that ended before its first keyframe was sent, a tab capture that did not carry both tracks, and a capability question its
+ * recording worker never answered.
  */
-const SOCKET_REFUSED_MESSAGE = "The capture extension could not open its recording socket.";
-const ENCODER_REFUSED_PREFIX = "The capture extension's encoder refused ";
 const ENDED_BEFORE_KEYFRAME_MESSAGE = "The capture extension's recording ended before its first keyframe was sent.";
 const TRACK_MISSING_MESSAGE = "The capture extension's tab capture did not carry both a video and an audio track.";
+const CAPABILITY_UNANSWERED_MESSAGE = "The capture extension's recording worker did not answer the capability question.";
+
+/* The video track processor's queue, in video frames. Chrome discards the oldest frame once the queue is full, and the queue holds the frames the recording
+ * worker has not yet read: a pause of the worker's thread shorter than the queue holds loses no picture, each held frame encoded at the capture time it
+ * carries, while a stall of whole seconds discards the video's oldest frames rather than holding a backlog of them. A few frames hold a fraction of a second at
+ * every capture frame rate.
+ */
+const VIDEO_QUEUE_FRAMES = 10;
+
+/* The audio track processor's queue, in audio buffers. Chrome discards the oldest buffer once the queue is full, and the queue holds the buffers the recording
+ * worker has not yet read. The tab capture delivers its audio in buffers of roughly ten milliseconds, so a queue this deep holds several seconds of it: deep
+ * enough for a stall of the worker's thread of a few seconds to lose nothing, while a longer one loses audio the worker's fill replaces with silence.
+ */
+const AUDIO_QUEUE_BUFFERS = 500;
+
+/* The bound after which a recording worker that has not reported its end, or a capability worker that has not answered, is terminated anyway. A recording
+ * worker closes its own socket behind its last frame and reports the close, so the terminate ordinarily follows the socket's close and drops nothing; the
+ * bound covers a worker that hangs, whose queued bytes a terminate drops (measured 2026-10-18: a terminated worker's socket delivered 262028 of 67108864
+ * queued bytes and no close frame), a cost a hung worker's recording has already paid. It is set past the host's own ceiling on a stop, so a hung worker's
+ * stop completes after the host has moved on, where a hung document's stop never completes; for the capability question the host's ceiling fires first and
+ * the bound's one job is the terminate.
+ */
+const WORKER_REPORT_BOUND_MS = 5000;
 
 /* Chrome's legacy constraint form, the one it reads a tab source from: the source and the track's bounds side by side under mandatory. The platform's own
  * constraint types describe only the standard form, which is why the request is built in this shape and handed over as the platform type.
@@ -70,16 +90,6 @@ control.addEventListener("open", () => {
 });
 
 /**
- * Reads a failure's text, whichever shape it arrives in, so the host receives Chrome's own words.
- * @param failure - The failure.
- * @returns Its text.
- */
-function failureText(failure: unknown): string {
-
-  return (failure instanceof Error) ? failure.message : String(failure);
-}
-
-/**
  * Stops every track of a stream, which releases the tab's capture.
  * @param stream - The stream to stop.
  */
@@ -92,80 +102,43 @@ function stopTracks(stream: MediaStream): void {
 }
 
 /**
- * Opens one recording's socket to the host and waits for it to open.
- * @param index - The recording the socket carries.
- * @returns The open socket.
- * @throws When the socket errors or closes before it opens.
+ * Creates a recording worker: a dedicated module worker running the recording worker's entry, which the build emits at recordingWorker/index.js beside this
+ * document.
+ * @returns The worker.
  */
-async function openSocket(index: number): Promise<WebSocket> {
+function createRecordingWorker(): Worker {
 
-  const socket = new WebSocket("ws://" + CAPTURE_HOST + ":" + port + "/?" + new URLSearchParams({ index: String(index), token }).toString());
-  const { promise, reject, resolve } = Promise.withResolvers<WebSocket>();
-
-  // A settled promise ignores what comes after, so the refusal listeners can stay for the socket's life without turning a later close into a second answer.
-  const refuse = (): void => {
-
-    reject(new Error(SOCKET_REFUSED_MESSAGE));
-  };
-
-  socket.addEventListener("close", refuse);
-  socket.addEventListener("error", refuse);
-  socket.addEventListener("open", () => { resolve(socket); });
-
-  return promise;
+  return new Worker(new URL("recordingWorker/index.js", location.href), { type: "module" });
 }
 
 /**
- * Checks that the platform encodes a recording's video and audio, and answers the video encoder's configuration with the step of the ladder it was accepted at.
- * @param settings - The recording's settings.
- * @returns The video encoder's configuration and its step, the first step of the ladder for the recording's bitrate mode that the platform accepts.
- * @throws When the platform refuses either encoder's configuration, naming the refused codec.
- */
-async function resolveEncoderConfig(settings: RecordingSettings): Promise<ResolvedVideoEncoderConfig> {
-
-  const { maxHeight: height, maxWidth: width } = settings.videoConstraints.mandatory;
-  const [ resolved, audioSupported ] = await Promise.all([ resolveVideoEncoderConfig({ bitrate: settings.videoBitsPerSecond, codec: settings.codec,
-    frameRate: settings.frameRate, height, width }, settings.bitrateMode), isAudioEncodingSupported(settings.audioBitsPerSecond) ]);
-
-  if(!resolved) {
-
-    throw new Error(ENCODER_REFUSED_PREFIX + settings.codec + ".");
-  }
-
-  if(!audioSupported) {
-
-    throw new Error(ENCODER_REFUSED_PREFIX + AUDIO_CODEC + ".");
-  }
-
-  return resolved;
-}
-
-/**
- * Starts one recording: the tab's stream, then its socket, then the encoders between them, resolving once the first video key chunk has been handed to the frame
- * writer.
+ * Starts one recording: the tab's capture, then its recording worker, resolving once the worker reports the first video key chunk handed to its frame writer.
  * @param settings - The recording's settings.
  * @param streamId - The stream id the worker obtained for the recording's tab.
- * @returns The step of the video encoder's ladder the platform accepted, the one the encoder was configured at.
- * @throws Chrome's own refusal of the capture, a refused socket, a refused encoder configuration, an encoder's own failure, or a recording that ended before its
- * first keyframe was sent, with every track stopped and the socket closed in each case.
+ * @returns The encoder the recording worker resolved for the recording's video.
+ * @throws Chrome's own refusal of the capture or of the worker's creation, a missing track, the recording worker's own refusal or failure, its error event, or a
+ * recording that ended before its first keyframe was sent, with every track stopped in each case.
  */
-async function start(settings: RecordingSettings, streamId: string): Promise<EncoderStep> {
+async function start(settings: RecordingSettings, streamId: string): Promise<ResolvedEncoder> {
 
-  /* The document's own clocks, read back to back the moment the settings arrive: the pairing the host's clock reading is mapped through to place the video's
-   * timestamps on this document's clock. The wall read is the one the extension makes, and it is the clock bridge's mechanism rather than a time read the host's
-   * Clock port could serve, because the document's monotonic clock is what the mapping lands on and only a pairing taken here relates it to the wall clock.
-   */
-  const pair: ClockPair = { monotonicMs: performance.now(), wallMs: Date.now() };
   const source = { chromeMediaSource: "tab", chromeMediaSourceId: streamId };
   const audio: TabTrackConstraints = { mandatory: source };
   const video: TabTrackConstraints = { mandatory: { ...source, ...settings.videoConstraints.mandatory } };
   const stream = await navigator.mediaDevices.getUserMedia({ audio, video } as unknown as MediaStreamConstraints);
+  const [videoTrack] = stream.getVideoTracks();
+  const [audioTrack] = stream.getAudioTracks();
 
-  let socket: WebSocket;
+  let worker: Worker;
 
+  // A capture without both tracks, or a recording worker the platform refuses to create, releases the tab's capture before the failure leaves.
   try {
 
-    socket = await openSocket(settings.index);
+    if(!videoTrack || !audioTrack) {
+
+      throw new Error(TRACK_MISSING_MESSAGE);
+    }
+
+    worker = createRecordingWorker();
   } catch(error) {
 
     stopTracks(stream);
@@ -173,18 +146,26 @@ async function start(settings: RecordingSettings, streamId: string): Promise<Enc
     throw error;
   }
 
-  const [videoTrack] = stream.getVideoTracks();
-  const [audioTrack] = stream.getAudioTracks();
-  const started = Promise.withResolvers<EncoderStep>();
+  const started = Promise.withResolvers<ResolvedEncoder>();
 
-  let audioEncoding: AudioEncoding | null = null;
+  // The track processors, held for the recording's life once the worker is ready. They are the platform's sinks on the tracks, held by this document whatever
+  // the transfer of their streams holds.
+  const processors: (MediaStreamTrackProcessor<AudioData> | MediaStreamTrackProcessor<VideoFrame>)[] = [];
+
+  let bound: number | undefined;
   let ended = false;
-  let videoEncoding: VideoEncoding | null = null;
 
-  /* The one ending. A start still waiting is rejected first - a no-op once it resolved - so a recording that ends before its first keyframe never leaves the
-   * host's start waiting on it. Every frame the writer sends goes out synchronously, as its encoder outputs it or as the video clock's placement releases it, so
-   * the socket's close is queued behind the last frame sent. A frame still inside an encoder at the end is dropped because the encoders close without a flush,
-   * and a video chunk the writer still holds for an undecided clock is dropped unsent.
+  // Terminates the recording worker and clears the bound: on the worker's report of its end, or at the bound for a worker that never reports.
+  const terminate = (): void => {
+
+    clearTimeout(bound);
+    worker.terminate();
+  };
+
+  /* The one ending, safe to call twice. A start still waiting is rejected first - a no-op once it settled, so a failure or an error event that rejected it keeps
+   * its own text - so a recording that ends before its first keyframe never leaves the host's start waiting on it. Every track stops, which releases the tab's
+   * capture, the recording worker is told to end, and the bound is armed: the worker closes its socket behind its last frame and reports the close, and a worker
+   * that never reports is terminated at the bound anyway.
    */
   const end = (): void => {
 
@@ -196,101 +177,103 @@ async function start(settings: RecordingSettings, streamId: string): Promise<Enc
     ended = true;
     recordings.delete(settings.index);
     started.reject(new Error(ENDED_BEFORE_KEYFRAME_MESSAGE));
-    videoEncoding?.stop();
-    audioEncoding?.stop();
     stopTracks(stream);
-    socket.close();
+    worker.postMessage({ type: "end" } satisfies RecordingRequest);
+    bound = setTimeout(terminate, WORKER_REPORT_BOUND_MS);
   };
 
-  /* The ending listens from the moment the socket is open, so a recording that ends while its encoders are still being configured rejects the start then rather
-   * than leaving the host waiting on its own bound. That rejection can land before anything awaits the start, and on a refused configuration nothing ever will,
-   * so the start's promise is marked observed here and read where the start waits on it.
-   */
-  void started.promise.catch(() => undefined);
-  socket.addEventListener("close", end);
+  // The recording worker's error event: an exception none of its handlers caught, or a script that failed to load, whose event carries no message.
+  worker.addEventListener("error", (event: ErrorEvent) => {
+
+    started.reject(new Error(recordingWorkerFailureText(event.message)));
+    end();
+  });
+
+  // A reply this document cannot deserialize ends the recording at once with its named text, rather than leaving the host's start waiting on its own deadline
+  // for a reply that will never be read.
+  worker.addEventListener("messageerror", () => {
+
+    started.reject(new Error(RECORDING_WORKER_UNREADABLE_REPLY_MESSAGE));
+    end();
+  });
+
+  // The recording worker's replies. A throw while answering one, a track processor's constructor among them, rejects the start with its text and ends the
+  // recording, so the start is settled whatever the reply met.
+  worker.addEventListener("message", (event: MessageEvent<RecordingReply>) => {
+
+    try {
+
+      const reply = event.data;
+
+      switch(reply.type) {
+
+        case "ready": {
+
+          // An end that ran while the worker was setting up has stopped the tracks, so no processor is built on them, and the worker's ended follows the end
+          // posted to it.
+          if(ended) {
+
+            break;
+          }
+
+          const videoProcessor = new MediaStreamTrackProcessor<VideoFrame>({ maxBufferSize: VIDEO_QUEUE_FRAMES, track: videoTrack });
+          const audioProcessor = new MediaStreamTrackProcessor<AudioData>({ maxBufferSize: AUDIO_QUEUE_BUFFERS, track: audioTrack });
+
+          processors.push(videoProcessor, audioProcessor);
+          worker.postMessage({ audio: audioProcessor.readable, type: "feed", video: videoProcessor.readable } satisfies RecordingRequest,
+            [ audioProcessor.readable, videoProcessor.readable ]);
+
+          break;
+        }
+
+        case "started": {
+
+          started.resolve(reply.encoder);
+
+          break;
+        }
+
+        case "failed": {
+
+          started.reject(new Error(reply.error));
+          end();
+
+          break;
+        }
+
+        case "ended": {
+
+          end();
+          terminate();
+
+          break;
+        }
+
+        default: {
+
+          // A reply a recording does not ask for, the capability question's answer among them, is ignored.
+          break;
+        }
+      }
+    } catch(error) {
+
+      started.reject(new Error(failureText(error)));
+      end();
+    }
+  });
 
   for(const track of stream.getTracks()) {
 
     track.addEventListener("ended", end);
   }
 
-  let resolved: ResolvedVideoEncoderConfig;
+  worker.postMessage({ port, settings, token, type: "start" } satisfies RecordingRequest);
+
+  let encoder: ResolvedEncoder;
 
   try {
 
-    if(!videoTrack || !audioTrack) {
-
-      throw new Error(TRACK_MISSING_MESSAGE);
-    }
-
-    resolved = await resolveEncoderConfig(settings);
-  } catch(error) {
-
-    stopTracks(stream);
-    socket.close();
-
-    throw error;
-  }
-
-  // A recording that ended while its encoders were being configured has already rejected the start, so its encoders never start on its stopped tracks.
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- the ending sets this flag from its listeners during the await; TS can't track that.
-  if(ended) {
-
-    return started.promise;
-  }
-
-  const writer = createSampleFrameWriter(socket);
-  const first: { audio: FirstMedia | null; video: FirstMedia | null } = { audio: null, video: null };
-
-  let videoClockPlaced = false;
-
-  // An encoder's failure, or its track processor's: before the start resolved it rejects the start with the failure's own text, and either way it ends the
-  // recording, so a failure mid-recording reaches the host exactly as a closed tab does, through the socket's close.
-  const fail = (error: unknown): void => {
-
-    started.reject(error);
-    end();
-  };
-
-  /* Each track's first media, its arrival measured on this document's clock as the track processor delivers it. The startup skew is sent once both are in, and
-   * the recording's video clock is decided as soon as what has arrived allows and placed once: at the first video frame when the host's clock reading is
-   * believed, before any video chunk exists, and otherwise once the audio's first buffer is in too.
-   */
-  const arrive = (track: "audio" | "video", timestampUs: number): void => {
-
-    first[track] = { arrivalMs: performance.now(), timestampUs };
-
-    if((first.audio !== null) && (first.video !== null)) {
-
-      writer.sendStartSkew(first.audio.arrivalMs, first.video.arrivalMs);
-    }
-
-    if(videoClockPlaced) {
-
-      return;
-    }
-
-    const decision = decideVideoClock({ audio: first.audio, pair, reading: settings.hostClock, video: first.video });
-
-    if(decision) {
-
-      videoClockPlaced = true;
-      writer.placeVideoClock(decision);
-    }
-  };
-
-  videoEncoding = startVideoEncoding({ config: resolved.config, keyFrameIntervalUs: settings.keyFrameIntervalUs, onError: fail,
-    onFirstFrame: (timestampUs: number) => { arrive("video", timestampUs); }, shedBoundFrames: settings.shedBoundFrames, track: videoTrack, writer });
-  audioEncoding = startAudioEncoding({ bitrate: settings.audioBitsPerSecond, onError: fail, onFirstData: (timestampUs: number) => { arrive("audio", timestampUs); },
-    track: audioTrack, writer });
-
-  void videoEncoding.firstKey.then(() => { started.resolve(resolved.step); });
-
-  let accepted: EncoderStep;
-
-  try {
-
-    accepted = await started.promise;
+    encoder = await started.promise;
   } catch(error) {
 
     end();
@@ -306,7 +289,7 @@ async function start(settings: RecordingSettings, streamId: string): Promise<Enc
     recordings.set(settings.index, end);
   }
 
-  return accepted;
+  return encoder;
 }
 
 /**
@@ -319,29 +302,69 @@ function stop(index: number): void {
 }
 
 /**
- * Answers the capability question: whether VideoEncoder.isConfigSupported accepts the capture with a hardware encoder preferred, and with no preference.
+ * Answers the capability question through a recording worker created for it, the realm that configures the encoders: whether VideoEncoder.isConfigSupported
+ * accepts the capture with a hardware encoder preferred, and with no preference. Whichever settles the question - the worker's answer, its failure, its error
+ * event, a reply the document cannot read or the bound - the bound is cleared and the worker terminated.
  * @param query - The codec string and the capture.
  * @returns The answer.
  */
 async function hardwareSupport(query: HardwareSupportQuery): Promise<HardwareSupport> {
 
-  // The question is asked in the variable mode, the one every capture can fall back to, so its answer names the GPU's support for the codec whatever bitrate
-  // mode a stream asks for.
-  return { hardware: await isVideoCaptureSupported(query, { acceleration: "prefer-hardware", bitrateMode: "variable" }),
-    supported: await isVideoCaptureSupported(query, { acceleration: "no-preference", bitrateMode: "variable" }) };
+  const worker = createRecordingWorker();
+  const answer = Promise.withResolvers<HardwareSupport>();
+  const bound = setTimeout(() => { answer.reject(new Error(CAPABILITY_UNANSWERED_MESSAGE)); }, WORKER_REPORT_BOUND_MS);
+
+  worker.addEventListener("error", (event: ErrorEvent) => { answer.reject(new Error(recordingWorkerFailureText(event.message))); });
+  worker.addEventListener("messageerror", () => { answer.reject(new Error(RECORDING_WORKER_UNREADABLE_REPLY_MESSAGE)); });
+  worker.addEventListener("message", (event: MessageEvent<RecordingReply>) => {
+
+    const reply = event.data;
+
+    switch(reply.type) {
+
+      case "failed": {
+
+        answer.reject(new Error(reply.error));
+
+        break;
+      }
+
+      case "support": {
+
+        answer.resolve(reply.support);
+
+        break;
+      }
+
+      default: {
+
+        // A reply the question does not ask for is ignored.
+        break;
+      }
+    }
+  });
+
+  worker.postMessage({ query, type: "hardwareSupport" } satisfies RecordingRequest);
+
+  try {
+
+    return await answer.promise;
+  } finally {
+
+    clearTimeout(bound);
+    worker.terminate();
+  }
 }
 
 /**
- * Carries out a start and answers the encoder it resolved: the bitrate mode of the step the platform accepted, and whether that step preferred a hardware
- * encoder. The reply is built here, typed by the start's own reply, so a start answered without its encoder does not compile.
+ * Carries out a start and answers the encoder its recording worker resolved: the bitrate mode of the step the platform accepted, and whether that step preferred
+ * a hardware encoder. The reply is built here, typed by the start's own reply, so a start answered without its encoder does not compile.
  * @param request - The start the worker relayed.
  * @returns The reply the worker turns into the start's outcome.
  */
 async function replyToStart(request: Extract<DocumentRequest, { type: "start" }>): Promise<StartReply> {
 
-  const step = await start(request.settings, request.streamId);
-
-  return { encoder: { bitrateMode: step.bitrateMode, hardware: step.acceleration === "prefer-hardware" }, ok: true };
+  return { encoder: await start(request.settings, request.streamId), ok: true };
 }
 
 /**

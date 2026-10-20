@@ -195,7 +195,7 @@ describe("verifyCaptureSystem", () => {
       await assert.rejects(verifying, (error: unknown): boolean => (error instanceof CaptureLaunchError) && error.message.endsWith("attempts: " + timedOut),
         "each attempt's lapse reports the probe's timeout message");
 
-      // The late arrivals: every held start answers, and its recording's socket dials the launch's server the way the offscreen document's would.
+      // The late arrivals: every held start answers, and its recording's socket dials the launch's server the way a recording worker's would.
       for(const start of starts) {
 
         const socket = new WebSocket("ws://127.0.0.1:" + String(server.port) + "/?index=" + String(start.settings.index) + "&token=" + server.token);

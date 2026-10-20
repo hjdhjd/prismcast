@@ -1,16 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * frames.ts: The host's reading of a sample frame, the binary message the offscreen document sends on a recording socket for each encoded chunk, each decoder
+ * frames.ts: The host's reading of a sample frame, the binary message the recording worker sends on a recording socket for each encoded chunk, each decoder
  * description, the start skew, the video clock whichever its method, each audio gap and each video gap.
  *
  * The layout is the protocol's SampleFrameLayout, spelled here for this program and held to the protocol's literals by satisfies, so the reading cannot drift
- * from the document's writing without failing this program's compile. A message that does not read as a frame - shorter than its header, carrying a payload
+ * from the recording worker's writing without failing this program's compile. A message that does not read as a frame - shorter than its header, carrying a payload
  * whose length differs from the one its header declares, or naming a kind outside the table - is refused with an Error naming the fault, because a recording
  * whose framing is lost has no byte left that can be trusted.
  */
 import type { SampleFrameLayout } from "../protocol.ts";
 
-// The layout the offscreen document writes, as this program spells it.
+// The layout the recording worker writes, as this program spells it.
 export const SAMPLE_FRAME = {
 
   durationOffset: 12,

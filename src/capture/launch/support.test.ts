@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * support.test.ts: Unit tests for the capability question asked of the capture extension: the query the worker is evaluated with, and each shape the document's
- * reply can take - the answer, a failure the document reported, and a failure the worker raised itself.
+ * support.test.ts: Unit tests for the capability question asked of the capture extension: the query the worker is evaluated with, and each shape the
+ * extension's reply can take - the answer, a failure the extension reported, and a failure the worker raised itself.
  *
  * The extension is a double whose evaluate records the function's source and its argument and answers with the row's scripted reply, so the rows read what the
  * worker was asked without a browser.
@@ -47,23 +47,23 @@ function makeExtension(answer: Error | SupportReply): { asked: { argument: unkno
 
 describe("readHardwareSupport", () => {
 
-  test("asks the worker's capability relay with the codec string and the capture, and answers the document's support", async () => {
+  test("asks the worker's capability relay with the codec string and the capture, and answers the extension's support", async () => {
 
     const { asked, extension } = makeExtension({ ok: true, support: { hardware: true, supported: true } });
 
-    assert.deepEqual(await readHardwareSupport({ ...QUERY, extension, signal: BOUND }), { hardware: true, supported: true }, "the document's answer, unchanged");
+    assert.deepEqual(await readHardwareSupport({ ...QUERY, extension, signal: BOUND }), { hardware: true, supported: true }, "the extension's answer, unchanged");
     assert.equal(asked.length, 1, "the worker was asked once");
     assert.ok(asked[0]?.source.includes("hardwareSupport"), "through its capability relay");
     assert.deepEqual(asked[0]?.argument, QUERY, "with the codec string and the capture, and nothing of the host's own");
     assert.equal(asked[0].signal, BOUND, "under the caller's own bound");
   });
 
-  test("rejects with the document's failure text when the reply carries one", async () => {
+  test("rejects with the extension's failure text when the reply carries one", async () => {
 
     const { extension } = makeExtension({ error: "Failed to execute 'isConfigSupported' on 'VideoEncoder': Invalid codec.", ok: false });
 
     await assert.rejects(readHardwareSupport({ ...QUERY, extension, signal: BOUND }),
-      { message: "Failed to execute 'isConfigSupported' on 'VideoEncoder': Invalid codec." }, "the document's text is the rejection's");
+      { message: "Failed to execute 'isConfigSupported' on 'VideoEncoder': Invalid codec." }, "the extension's text is the rejection's");
   });
 
   test("passes a failure the worker raised on unchanged", async () => {

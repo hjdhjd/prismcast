@@ -1156,8 +1156,8 @@ describe("noteSharedWindow, resolveSharedWindowCarrier, and confirmSharedWindowP
 
   test("ranks no page by its origin, taking the candidates in the order the browser reports them", async () => {
 
-    /* The capture extension runs in a worker and an offscreen document, neither of which the browser reports among its pages, so no page of the browser's is the
-     * extension's and the resolver holds no ranking for one: the first open page of the recorded window is the carrier, whatever its URL.
+    /* The capture extension runs in a service worker, an offscreen document and its recording workers, none of which the browser reports among its pages, so no page of
+     * the browser's is the extension's and the resolver holds no ranking for one: the first open page of the recorded window is the carrier, whatever its URL.
      */
     const first = makeWindowPage({ url: "https://example.test/first" });
     const second = makeWindowPage();

@@ -1,28 +1,28 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * clock.test.ts: Unit tests for the capture extension's decision of a recording's video clock: the offset the host's clock reading implies through the
- * document's own pairing of its clocks, the first video frame's delivery latency under that offset, the arrival-skew fallback and its bound, and the decision
+ * recording worker's own pairing of its clocks, the first video frame's delivery latency under that offset, the arrival-skew fallback and its bound, and the decision
  * between them, with the plausibility window read at each of its edges and a microsecond past each.
  *
  * The suite sits at the capture module's root beside encoder.test.ts, for the reason that suite gives: the host's program excludes the extension's directory and
- * the extension's own program includes only the sources Chrome runs. Every row reads plain numbers. The host read its boot clock at 1423152967900 microseconds,
- * some 16.47 days, and its wall clock beside it, and the document paired its clocks three seconds later, so the host's instant lands at 1529.5 ms on the
- * document's clock and the offset is 1529500 less the boot reading. The video's first frame was captured 30 ms after the host's reading, which places it at
- * 1559.5 ms on the document's clock, and each row sets its arrival to give the latency the row reads.
+ * the extension's programs include only the sources Chrome runs. Every row reads plain numbers. The host read its boot clock at 1423152967900 microseconds,
+ * some 16.47 days, and its wall clock beside it, and the recording worker paired its clocks three seconds later, so the host's instant lands at 1529.5 ms on
+ * the worker's clock and the offset is 1529500 less the boot reading. The video's first frame was captured 30 ms after the host's reading, which places it at
+ * 1559.5 ms on the worker's clock, and each row sets its arrival to give the latency the row reads.
  */
 import { ARRIVAL_SKEW_BOUND_US, BRIDGE_LATENCY_MAX_US, BRIDGE_LATENCY_MIN_US, arrivalOffsetUs, bridgeLatencyUs, bridgeOffsetUs,
-  decideVideoClock } from "./extension/clock.ts";
-import type { ClockPair, FirstMedia } from "./extension/clock.ts";
+  decideVideoClock } from "./extension/recordingWorker/clock.ts";
+import type { ClockPair, FirstMedia } from "./extension/recordingWorker/clock.ts";
 import { describe, test } from "node:test";
 import type { HostClockReading } from "./protocol.ts";
 import assert from "node:assert/strict";
 
-// The host's clock reading and the document's pairing three seconds after it, and the offset they give.
+// The host's clock reading and the recording worker's pairing three seconds after it, and the offset they give.
 const READING: HostClockReading = { monotonicUs: 1423152967900, wallMs: 1760788800000 };
 const PAIR: ClockPair = { monotonicMs: 4529.5, wallMs: 1760788803000 };
 const BRIDGE_OFFSET_US = 1529500 - 1423152967900;
 
-// The video's first frame, captured 30 ms after the host's reading on the boot clock, and where the bridge places it on the document's clock.
+// The video's first frame, captured 30 ms after the host's reading on the boot clock, and where the bridge places it on the recording worker's clock.
 const VIDEO_TIMESTAMP_US = 1423152997900;
 const BRIDGED_CAPTURE_US = 1559500;
 
@@ -36,20 +36,20 @@ function videoAt(latencyUs: number): FirstMedia {
   return { arrivalMs: (BRIDGED_CAPTURE_US + latencyUs) / 1000, timestampUs: VIDEO_TIMESTAMP_US };
 }
 
-// The audio's first buffer as the document met it, its timestamp on the document's own clock and its arrival 17 ms after it.
+// The audio's first buffer as the recording worker met it, its timestamp on the worker's own clock and its arrival 17 ms after it.
 const AUDIO: FirstMedia = { arrivalMs: 1580, timestampUs: 1563000 };
 
 describe("bridgeOffsetUs", () => {
 
-  test("places the host's wall instant on the document's clock through the document's pair, less the host's boot reading", () => {
+  test("places the host's wall instant on the recording worker's clock through the worker's pair, less the host's boot reading", () => {
 
-    assert.equal(bridgeOffsetUs(READING, PAIR), BRIDGE_OFFSET_US, "the host's instant at 1529.5 ms on the document's clock, less 1423152967900");
+    assert.equal(bridgeOffsetUs(READING, PAIR), BRIDGE_OFFSET_US, "the host's instant at 1529.5 ms on the recording worker's clock, less 1423152967900");
   });
 
-  test("reads the document's monotonic value as it is, and the pairing's relation alone rather than when it was taken", () => {
+  test("reads the recording worker's monotonic value as it is, and the pairing's relation alone rather than when it was taken", () => {
 
-    // A millisecond more on the document's monotonic clock moves the offset by a millisecond, and a pairing taken five seconds later on each clock, with the
-    // document's creation-time origin no part of it, lands the host's instant at the same place.
+    // A millisecond more on the recording worker's monotonic clock moves the offset by a millisecond, and a pairing taken five seconds later on each clock, with
+    // the worker's creation-time origin no part of it, lands the host's instant at the same place.
     assert.equal(bridgeOffsetUs(READING, { ...PAIR, monotonicMs: PAIR.monotonicMs + 1 }), BRIDGE_OFFSET_US + 1000, "the monotonic value enters as it is");
     assert.equal(bridgeOffsetUs(READING, { monotonicMs: PAIR.monotonicMs + 5000, wallMs: PAIR.wallMs + 5000 }), BRIDGE_OFFSET_US,
       "and a later pair of the same relation gives the same offset");
@@ -124,8 +124,8 @@ describe("decideVideoClock", () => {
 
   test("decides the arrival skew for a reading ten seconds off, placing the video's first frame its arrival skew before the audio's first buffer", () => {
 
-    /* The host's reading implies a latency of ten seconds. The audio's first buffer, stamped 11555.5 ms on the document's clock, arrived 13 ms after the video's
-     * first frame, so the frame lands at 11542.5 ms: its boot timestamp plus the offset reads there.
+    /* The host's reading implies a latency of ten seconds. The audio's first buffer, stamped 11555.5 ms on the recording worker's clock, arrived 13 ms after the
+     * video's first frame, so the frame lands at 11542.5 ms: its boot timestamp plus the offset reads there.
      */
     const video = videoAt(10000000);
     const audio: FirstMedia = { arrivalMs: video.arrivalMs + 13, timestampUs: 11555500 };

@@ -16,5 +16,5 @@
 
   "exclude": [],
   "extends": "../../../tsconfig.json",
-  "include": [ "encoder/platform.d.ts", "offscreen.ts", "worker.ts", "../protocol.ts" ]
+  "include": [ "processor.d.ts", "offscreen.ts", "worker.ts", "../protocol.ts" ]
 }
