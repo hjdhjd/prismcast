@@ -174,7 +174,7 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
      */
     const profile = makeProfile({ staticCapture: true });
 
-    const result = await createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
+    const result = await createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
       skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
     // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
@@ -200,7 +200,7 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
     // all: a failure before it would also leave the static poll unlaunched, and would satisfy the last assertion for the wrong reason.
     const profile = makeProfile({ staticCapture: false });
 
-    await assert.rejects(createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
+    await assert.rejects(createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
       skipManifestInterception: true, surface: SURFACE, url: "https://tune.example/live" }, deps), (error: unknown): boolean => error instanceof Error,
     "the tune path fails against the stub page");
 
@@ -226,7 +226,7 @@ describe("createPageWithCapture - window visibility ordering", () => {
      */
     const profile = makeProfile({ staticCapture: true });
 
-    const result = await createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
+    const result = await createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
       skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
     // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
@@ -264,8 +264,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, signal: STREAM_SIGNAL,
-        skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings,
+        signal: STREAM_SIGNAL, skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -284,8 +284,10 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
   test("carries the stream's bitrates, bitrate mode and frame rate into the capture options while the running configuration holds other values", async () => {
 
-    /* A tab replacement establishes a capture for a stream that is already running, so every rate the capture is acquired at is the stream's own. The running
-     * configuration is assigned values apart from the stream's as the negative control, so an option that read the configuration differs from the stream's.
+    /* A tab replacement establishes a capture for a stream that is already running, so every rate the capture is acquired at is the stream's own, the bitrate
+     * mode the one its entry carries. The running configuration is assigned values apart from the stream's as the negative control, so an option that read the
+     * configuration differs from the stream's, and the mode is handed in as the stream's carried decision, constant, which the request names as it is handed on
+     * any host rather than resolving it again.
      */
     const settings = makeStreamSettings({ audioBitsPerSecond: 96000, frameRate: 50, videoBitrateMode: "constant", videoBitsPerSecond: 3000000 });
     const original = { audio: CONFIG.streaming.audioBitsPerSecond, frameRate: CONFIG.streaming.frameRate, mode: CONFIG.streaming.videoBitrateMode,
@@ -298,8 +300,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, signal: STREAM_SIGNAL,
-        skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ bitrateMode: "constant", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings,
+        signal: STREAM_SIGNAL, skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -309,7 +311,7 @@ describe("createPageWithCapture - the stream's capture settings", () => {
       assert.ok(options, "the acquisition received its options");
       assert.equal(options.audioBitsPerSecond, settings.audioBitsPerSecond, "the audio bitrate is the stream's");
       assert.equal(options.videoBitsPerSecond, settings.videoBitsPerSecond, "the video bitrate is the stream's");
-      assert.equal(options.bitrateMode, settings.videoBitrateMode, "the bitrate mode is the stream's");
+      assert.equal(options.bitrateMode, "constant", "the bitrate mode is the one the stream's entry carries");
       assert.equal(options.videoConstraints.mandatory.maxFrameRate, settings.frameRate, "the frame-rate ceiling is the stream's");
       assert.equal(options.videoConstraints.mandatory.minFrameRate, settings.frameRate, "and so is the floor");
     } finally {
@@ -335,8 +337,8 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings, signal: STREAM_SIGNAL,
-        skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
+      const result = await createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings,
+        signal: STREAM_SIGNAL, skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
       result.captureSession.dispose();
@@ -369,7 +371,7 @@ describe("createPageWithCapture - the stream's capture settings", () => {
 
     try {
 
-      const result = await createPageWithCapture({ codecString, profile: makeProfile({ staticCapture: true }), settings, signal: STREAM_SIGNAL,
+      const result = await createPageWithCapture({ bitrateMode: "variable", codecString, profile: makeProfile({ staticCapture: true }), settings, signal: STREAM_SIGNAL,
         skipManifestInterception: true, surface, url: "https://static.example/page" }, deps);
 
       // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.

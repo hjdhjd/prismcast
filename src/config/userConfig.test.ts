@@ -556,6 +556,7 @@ describe("getSettingsTabSections", () => {
     assert.deepEqual(setting.validValues, [...VIDEO_BITRATE_MODES], "its valid values are the bitrate modes");
     assert.equal(setting.reactivity, "next-stream", "a saved mode reaches the next stream");
     assert.equal(setting.envVar, "VIDEO_BITRATE_MODE", "and VIDEO_BITRATE_MODE sets it");
+    assert.equal(setting.lockoutKey, "videoBitrateMode", "its control is decided by the bitrate mode's lockout provider");
     assert.ok(bitrate >= 0, "precondition: the capture section lists the video bitrate");
     assert.equal(paths[bitrate + 1], "streaming.videoBitrateMode", "the bitrate mode follows the video bitrate");
   });

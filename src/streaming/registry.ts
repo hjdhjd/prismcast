@@ -269,6 +269,10 @@ export type StreamIdentity = CaptureStreamIdentity | NativeStreamIdentity;
  */
 export interface StreamRegistryEntry {
 
+  // The bitrate mode the stream asks its captures for, resolved once at registration from the stream's saved mode, its codec and this machine, beside the codec,
+  // and carried for the stream's life, so every capture the stream establishes, its tab replacements included, asks for a mode its encoder holds.
+  readonly bitrateMode: VideoBitrateMode;
+
   // Channel name if streaming a named channel, or null for arbitrary URLs.
   channelName: Nullable<string>;
 

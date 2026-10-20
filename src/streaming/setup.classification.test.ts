@@ -131,8 +131,8 @@ async function runFailingTune(): Promise<StreamSetupError> {
 
   try {
 
-    await setupStream({ codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME,
-      staticCapture: true, streamId: "classification-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL },
+    await setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(),
+      startTime: STREAM_START_TIME, staticCapture: true, streamId: "classification-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL },
     (): void => { /* No circuit break on these paths. */ }, deps);
   } catch(error) {
 

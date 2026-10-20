@@ -28,6 +28,7 @@ import type { InitializePlaybackOptions } from "../browser/video.ts";
 import type { MonitorStreamInfo } from "./monitor.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
+import type { VideoBitrateMode } from "../capture/index.ts";
 import { createCaptureSession } from "./captureSession.ts";
 import { getBuiltinProfile } from "../config/sites.ts";
 import { getCachedEncryption } from "../native/probe.ts";
@@ -202,6 +203,9 @@ export type TabReplacementHandlerFactory = (
  * Options for setting up a stream.
  */
 export interface StreamSetupOptions {
+
+  // The bitrate mode the stream asks its captures for, as its pending registry entry carries it.
+  bitrateMode: VideoBitrateMode;
 
   // The resolved channel definition (with canonical-to-variant identity inheritance applied) if streaming a named channel.
   channel?: ResolvedChannel;
@@ -382,6 +386,10 @@ export function withSignInGuidance(userMessage: string, channelKey: Nullable<str
  * Options for creating a page with capture.
  */
 export interface CreatePageWithCaptureOptions {
+
+  // The bitrate mode the stream asks its captures for, the one its registry entry carries, so every capture a stream establishes, its tab replacements included,
+  // asks for the mode the stream started with.
+  bitrateMode: VideoBitrateMode;
 
   // The stream's capture codec string, the one its registry entry carries, so every capture a stream establishes, its tab replacements included, encodes in the
   // codec, profile and level the stream started with.
@@ -632,7 +640,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<CreatePageWithCaptureResult> {
 
   const captureElapsed = startTimer();
-  const { codecString, profile, settings, surface, url } = options;
+  const { bitrateMode, codecString, profile, settings, surface, url } = options;
 
   // Acquire every resource on a DisposableStack so that any throw - in capture initialization, navigation, or playback setup - disposes them structurally as the
   // function unwinds, in last-acquired-first order (capture session before page, so the capture stream is destroyed and the recording's stop goes out while the
@@ -679,7 +687,10 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
     const streamOptions: CaptureStreamOptions = {
 
       audioBitsPerSecond: settings.audioBitsPerSecond,
-      bitrateMode: settings.videoBitrateMode,
+
+      // The request names only a mode this machine can hold, the stream's carried decision, so the acquired-capture warning in tabCapture.ts fires only for a
+      // genuine refusal.
+      bitrateMode,
       codec: codecString,
       frameRate: settings.frameRate,
       keyFrameIntervalUs: keyFrameIntervalSecondsFor(settings.segmentDuration) * MICROSECONDS_PER_SECOND,
@@ -1227,8 +1238,8 @@ export async function adjudicateChannelSelection(handle: ManifestInterceptorHand
 export async function setupStream(options: StreamSetupOptions, onCircuitBreak: () => void,
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<StreamSetupResult> {
 
-  const { channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, numericStreamId, onDeliveredSize, onTabReplacementFactory, probeIdentity,
-    profileOverride, settings, staticCapture, streamId, surface, url } = options;
+  const { bitrateMode, channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, numericStreamId, onDeliveredSize, onTabReplacementFactory,
+    probeIdentity, profileOverride, settings, staticCapture, streamId, surface, url } = options;
 
   // The stream's start instant is its registry entry's, taken at registration, so the health monitor's status and the tune-time line report the one instant the
   // registry holds.
@@ -1371,6 +1382,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: (
 
       const attemptOptions: CreatePageWithCaptureOptions = {
 
+        bitrateMode,
         codecString,
         persistResolution,
         profile,

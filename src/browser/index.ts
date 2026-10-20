@@ -4,16 +4,18 @@
  */
 import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
-import { CONFIG, getCustomCaptureCodecAllowlist } from "../config/index.ts";
-import type { CaptureBrowser, CaptureExtension, HardwareSupport, HardwareSupportQuery, LaunchPort } from "../capture/index.ts";
+import { CONFIG, getCaptureCodecAllowlist, getCustomCaptureCodecAllowlist, getVideoBitrateMode } from "../config/index.ts";
+import type { CaptureBrowser, CaptureExtension, HardwareSupport, HardwareSupportQuery, LaunchPort, VideoBitrateMode } from "../capture/index.ts";
+import type { CaptureCodec, Config, Nullable, PixelSize } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
-import type { Config, Nullable, PixelSize } from "../types/index.ts";
-import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, isProcessRunning, listProcesses, setChromeUserAgent, startTimer,
+import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, getPlatform, isProcessRunning, listProcesses, setChromeUserAgent, startTimer,
   timeoutSignal } from "../utils/index.ts";
+import type { Platform, ProcessInfo } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
 import { getCachedTabId, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab } from "./tabSelection.ts";
+import { getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "../streaming/codec.ts";
 import { getCaptureExtension, launchWithCaptureExtension, readHardwareSupport } from "../capture/index.ts";
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
 import { getGpuCapabilities, noteChromeVersion, setGpuCapabilities } from "./display.ts";
@@ -22,7 +24,6 @@ import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
-import type { ProcessInfo } from "../utils/index.ts";
 import type { SharedWindowTabDeps } from "./tabSelection.ts";
 import type { SystemStatus } from "../streaming/statusEmitter.ts";
 import { clearChannelSelectionCaches } from "./channelSelection.ts";
@@ -31,7 +32,6 @@ import { createWindowVisibilitySync } from "./windowSync.ts";
 import { emitSystemStatusChanged } from "../streaming/statusEmitter.ts";
 import { evaluateStalePages } from "./pageStaleness.ts";
 import fs from "node:fs";
-import { getCaptureCodecString } from "../streaming/codec.ts";
 import { getPresetViewport } from "../config/presets.ts";
 import { launch } from "puppeteer-core";
 import path from "node:path";
@@ -1725,11 +1725,31 @@ export function describeAllowlistWithoutHardware({ allowlist, answers, hardware 
   });
 }
 
+// The startup warning for a saved constant video bitrate mode this machine cannot hold.
+const CONSTANT_MODE_WITHOUT_HOLD_WARNING = "The configured constant video bitrate mode cannot be held on this machine, because Chrome holds a constant rate only " +
+  "with a hardware encoder on Linux or Windows, so captures encode at a variable bitrate.";
+
+/**
+ * Returns the warning a launch logs when the saved video bitrate mode is constant and this machine cannot hold it, so an operator who chose a constant rate learns,
+ * once per launch, that captures encode at a variable one. The answer follows resolveVideoBitrateMode(), the one decision of the mode a capture asks for.
+ * @param options - The saved mode, the capture codec and the platform.
+ * @param options.codec - The capture codec a stream registers with under the saved allowlist.
+ * @param options.mode - The saved video bitrate mode.
+ * @param options.platform - The platform the captures run on, this process's unless a caller states one.
+ * @returns The warning, or null when the saved mode is variable or this machine holds a constant rate.
+ */
+export function describeConstantModeWithoutHold({ codec, mode, platform = getPlatform() }: { codec: CaptureCodec; mode: VideoBitrateMode;
+  platform?: Platform; }): Nullable<string> {
+
+  return ((mode === "constant") && (resolveVideoBitrateMode(mode, codec, platform) !== "constant")) ? CONSTANT_MODE_WITHOUT_HOLD_WARNING : null;
+}
+
 /**
  * Probes the browser's GPU hardware-encoding capabilities. It queries CDP SystemInfo.getInfo for renderer identity and H.264/HEVC/AV1 hardware encoding support,
  * asks the capture extension's WebCodecs encoder for the hardware answer where the CDP data is incomplete, caches the result for codec selection to read, and
- * warns once when a user's own allowlist names a codec the GPU does not encode. The decisions live in hardwareSupportQueries(), decideHardwareEncoding() and
- * describeAllowlistWithoutHardware(), which the unit suite drives without Chrome.
+ * warns once when a user's own allowlist names a codec the GPU does not encode and once when a saved constant bitrate mode cannot be held. The decisions live in
+ * hardwareSupportQueries(), decideHardwareEncoding(), describeAllowlistWithoutHardware() and describeConstantModeWithoutHold(), which the unit suite drives
+ * without Chrome.
  *
  * The probe runs against an existing page where one is open, and a temporary page otherwise.
  * @param browser - The browser instance to use for detection.
@@ -1872,6 +1892,15 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
           LOG.warn("The capture codec allowlist names codecs this Chrome does not encode in hardware, so streams capture in %s in their place: %s.",
             CAPTURE_BASELINE_CODEC.toUpperCase(), withoutHardware.join(", "));
+        }
+
+        // A saved constant bitrate mode this machine cannot hold draws its warning once per launch, read against the hardware answer just recorded, so the log
+        // says why captures encode at a variable bitrate without any capture repeating it.
+        const constantModeWarning = describeConstantModeWithoutHold({ codec: getEffectiveCaptureCodec(getCaptureCodecAllowlist()), mode: getVideoBitrateMode() });
+
+        if(constantModeWarning) {
+
+          LOG.warn(constantModeWarning);
         }
 
       } finally {

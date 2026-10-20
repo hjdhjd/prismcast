@@ -15,7 +15,7 @@ import { StreamSetupError, createPageWithCapture, generateStreamId, isBrowserRef
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
   makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
-import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec } from "./codec.ts";
+import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "./codec.ts";
 import { choosePrerollVariant, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, getPrerollSegmentCount, hasAnyPrerollVariant,
   prerollKeyFor } from "./preroll.ts";
 import { createInitialStreamStatus, emitStreamAdded } from "./statusEmitter.ts";
@@ -974,6 +974,7 @@ export function createTabReplacementHandler(
 
       captureResult = await deps.createPageWithCapture({
 
+        bitrateMode: stream.bitrateMode,
         codecString: stream.codecString,
         profile,
         settings: stream.settings,
@@ -1329,14 +1330,14 @@ interface CreatePendingEntryOptions {
  * fields that are filled in asynchronously by completeStreamSetup(). This is the shared core for both the non-blocking preroll path (registerPendingStream) and the
  * blocking path (initializeStream).
  *
- * This is the one place a stream's settings are copied out of the running configuration, and the one place its capture codec and capture surface are decided.
- * The entry carries all three read-only for the stream's whole life, so a save or a newly learned size reaches the streams registered after it and never one
- * already running.
+ * This is the one place a stream's settings are copied out of the running configuration, and the one place its capture codec, its bitrate mode and its capture
+ * surface are decided. The entry carries each read-only for the stream's whole life, so a save, a newly learned size or a GPU change reaches the streams
+ * registered after it and never one already running.
  *
  * Exported for unit-test coverage of the decision for a stream with no channel, an ad-hoc URL stream, which no exported registration path reaches without a
  * browser. Production callers reach this only through registerPendingStream() and initializeStream().
  * @param options - Pending entry options.
- * @returns The registered entry, the one carrier of the stream's ids, settings, surface, codec, and start instant down to its setup.
+ * @returns The registered entry, the one carrier of the stream's ids, settings, surface, codec, bitrate mode, and start instant down to its setup.
  */
 export function createPendingEntry(options: CreatePendingEntryOptions): StreamRegistryEntry {
 
@@ -1353,6 +1354,10 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
   const surface = resolveChannelCaptureSurface({ channelKey: channel ? channelName : null, settings });
   const codec = getEffectiveCaptureCodec(settings.captureCodecs);
 
+  // The bitrate mode is the stream's saved mode where this machine holds it with the stream's codec and variable where it does not, decided here beside the codec
+  // it depends on, so every capture the stream establishes asks for a mode its encoder holds and the acquired-capture warning is left to a genuine refusal.
+  const bitrateMode = resolveVideoBitrateMode(settings.videoBitrateMode, codec);
+
   // The codec string names the codec's profile and the level the stream's surface, frame rate and bitrate derive, computed once here so every capture the stream
   // establishes, its tab replacements included, encodes at the one string.
   const codecString = getCaptureCodecString(codec, { bitrate: settings.videoBitsPerSecond, frameRate: settings.frameRate, height: surface.height,
@@ -1360,6 +1365,7 @@ export function createPendingEntry(options: CreatePendingEntryOptions): StreamRe
 
   const entry: StreamRegistryEntry = {
 
+    bitrateMode,
     channelName: channel?.name ?? null,
     clientAddress: options.clientAddress ?? null,
     codec,
@@ -1838,7 +1844,7 @@ interface CompleteStreamSetupOptions extends InitializeStreamOptions {
 async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise<Nullable<number>> {
 
   const { channel, channelName, channelSelector, clickSelector, clickToPlay, mpegTsClient, profileOverride, url } = options;
-  const { codec, codecString, id: numericStreamId, settings, streamIdStr, surface } = options.entry;
+  const { bitrateMode, codec, codecString, id: numericStreamId, settings, streamIdStr, surface } = options.entry;
 
   /* Build the probe-cache identity once, here, and hand it onward as a value. This is the only frame that holds both halves of it on every entry path: the true
    * per-stream key (channelName is the route key for a predefined tune, the binding hash for an ad-hoc /play, the channel id for a pretune) and the binding
@@ -1902,6 +1908,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
   const setup = await setupStream(
     {
 
+      bitrateMode,
       channel,
       channelName: channel ? channelName : undefined,
       channelSelector: channel ? undefined : channelSelector,
@@ -1985,13 +1992,13 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       /* The hardware mark, and the Streaming line's glyph and bitrate mode, read the encoder of the capture session the entry holds at this point rather than the
        * session setupStream handed back. The health monitor runs from setupStream onward, so a tab replacement can commit while the native attempt above is
        * awaited, and its fresh session's encoder is then the one the stream encodes with. An entry holding no capture session has no resolved encoder, so the
-       * label names the mode the stream asked for there.
+       * label names the mode the stream asks for there, the one its entry carries.
        */
       const currentEntry = getStream(numericStreamId);
       const resolvedEncoder = ((currentEntry !== undefined) && isCaptureIdentity(currentEntry)) ? (currentEntry.identity.captureSession?.encoder ?? null) : null;
       const captureHwAccel = (streamingMode === "capture") && (resolvedEncoder?.hardware ?? false);
       const pipelineLabel = (streamingMode === "native") ? ("native HLS" + nativeQuality) : formatCapturePipelineLabel({ bitrate: settings.videoBitsPerSecond,
-        bitrateMode: resolvedEncoder?.bitrateMode ?? settings.videoBitrateMode, codec, hardwareAccelerated: captureHwAccel, surface });
+        bitrateMode: resolvedEncoder?.bitrateMode ?? bitrateMode, codec, hardwareAccelerated: captureHwAccel, surface });
       const displayName = channel?.name ?? url;
 
       const tuneTime = ((now - options.entry.startTime) / 1000).toFixed(1);

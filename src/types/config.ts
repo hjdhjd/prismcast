@@ -309,7 +309,7 @@ export interface StreamingConfig {
 
   // Target frame rate for video capture. Higher frame rates produce smoother video but require more CPU and bandwidth. 60fps is ideal for sports content; 30fps
   // is sufficient for most television content. The browser may deliver fewer frames if the source content has a lower frame rate, and a capture follows the rate
-  // the page actually delivers, down to half this value.
+  // the page actually delivers, down to half this value on macOS and Linux.
   frameRate: number;
 
   // Maximum number of simultaneous streaming sessions. Each stream consumes a browser tab, memory, and CPU resources. Setting this too high can exhaust system
@@ -329,7 +329,8 @@ export interface StreamingConfig {
   qualityPreset: string;
 
   // The rate control the capture's video encoder runs under. "variable" lets the encoder's rate follow the picture around the configured bitrate; "constant" asks
-  // the encoder to hold the configured bitrate, and a capture whose encoder refuses that falls back to variable. Copied into each stream's settings.
+  // the encoder to hold the configured bitrate, and a capture whose encoder refuses that falls back to variable. Chrome holds a constant rate only with a hardware
+  // encoder on Linux or Windows, so a stream registered anywhere else asks for variable. Copied into each stream's settings.
   videoBitrateMode: typeof VIDEO_BITRATE_MODES[number];
 
   // Video bitrate in bits per second for browser capture, the rate the capture extension's video encoder runs at. HLS output serves the encoded stream as it is,

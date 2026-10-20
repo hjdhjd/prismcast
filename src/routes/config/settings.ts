@@ -8,19 +8,20 @@ import type { ApplyResult, ChangeRejection, ConfigChange, ConfigChangePartition 
 import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS } from "../../types/index.ts";
 import { CONFIG_METADATA, getAdvancedSections, getEnvOverrides, getNestedValue, getSettingsTabSections, getUITabs, isEqualToDefault, readConfig,
   setNestedValue } from "../../config/userConfig.ts";
-import type { CaptureCodec, Nullable } from "../../types/index.ts";
-import { ConfigurationRejectedError, getConfigurationGap, getDefaults, getLoadedConfiguration, validateInteger, validateNumber } from "../../config/index.ts";
+import type { CaptureCodec, Config, Nullable } from "../../types/index.ts";
+import { ConfigurationRejectedError, getCaptureCodecAllowlist, getConfigurationGap, getDefaults, getLoadedConfiguration, validateInteger,
+  validateNumber } from "../../config/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, escapeHtml, isRunningAsService, sanitizeString, serializeAttrs, stringifySorted } from "../../utils/index.ts";
 import { PENDING_PATH_ATTRIBUTE, REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
 import { applyConfigurationChange, describeConfigurationOutcome, scheduleRestartExit } from "./save.ts";
+import { getEffectiveCaptureCodec, isCaptureCodecSupported, resolveVideoBitrateMode } from "../../streaming/codec.ts";
 import { sendErrorResponse, sendFormErrors, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { ACTIONS } from "../clientActions.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import { generateBadge } from "../components.ts";
 import { getConfigFilePath } from "../../config/paths.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
-import { isCaptureCodecSupported } from "../../streaming/codec.ts";
 
 /* The checkboxList setting type renders a grid of checkboxes backed by a hidden JSON array input. Each checkboxList field specifies a listItemsKey that identifies
  * which item provider to use. The registry maps keys to functions that return the list of items to render. Keeping the registry in the routes layer (not the config
@@ -75,6 +76,26 @@ const LIST_ITEM_PROVIDERS: Record<string, () => ListItem[]> = {
     { disabled: !isCaptureCodecSupported(codec), disabledReason: CAPTURE_CODEC_REASONS[codec], label: CAPTURE_CODEC_LABELS[codec], value: codec }),
 
   providerModules: (): ListItem[] => getProviderModuleInfo().map((p) => ({ label: p.label, value: p.slug }))
+};
+
+/* A setting whose metadata names a lockoutKey has its control decided at render by the lockout provider the key names: the provider reads the saved
+ * configuration the form renders and answers the notice shown under the control when it disables it, or undefined when the control is live. The registry sits
+ * beside the list item providers for the same reason theirs does - routes can read the codec module and the browser layer, config cannot - and a provider
+ * disables only the form's control, the configuration's corrections being what hold a value.
+ */
+
+// The Video Bitrate Mode control's notice on a machine that cannot hold a constant rate.
+const CONSTANT_BITRATE_LOCKOUT = "Chrome holds a constant bitrate only with a hardware encoder on Linux or Windows, so captures on this machine run at a " +
+  "variable bitrate.";
+
+// Registry of lockout providers. Each key matches a lockoutKey value in CONFIG_METADATA.
+const LOCKOUT_PROVIDERS: Record<string, (saved: Readonly<Config>) => string | undefined> = {
+
+  // The control is disabled wherever a constant request resolves to variable for the codec a stream registers with under the saved allowlist.
+  videoBitrateMode: (saved: Readonly<Config>): string | undefined => {
+
+    return (resolveVideoBitrateMode("constant", getEffectiveCaptureCodec(getCaptureCodecAllowlist(saved))) === "constant") ? undefined : CONSTANT_BITRATE_LOCKOUT;
+  }
 };
 
 /**
@@ -464,6 +485,9 @@ interface SettingFieldOptions {
   // The default value, in storage units.
   readonly defaultValue: unknown;
 
+  // The notice the setting's lockout provider answered, undefined when the control is live.
+  readonly disabledReason: string | undefined;
+
   // The value an environment variable supplies when it owns the setting, undefined otherwise.
   readonly envOverride: string | undefined;
 
@@ -483,9 +507,9 @@ interface SettingFieldOptions {
  */
 function generateSettingField(options: SettingFieldOptions): string {
 
-  const { currentValue, defaultValue, envOverride, pending, setting } = options;
+  const { currentValue, defaultValue, disabledReason, envOverride, pending, setting } = options;
 
-  const isDisabled = (envOverride !== undefined) || (setting.disabledReason !== undefined);
+  const isDisabled = (envOverride !== undefined) || (disabledReason !== undefined);
   const inputId = setting.path.replaceAll(".", "-");
   const isModified = !isDisabled && !isEqualToDefault(currentValue, defaultValue);
 
@@ -736,7 +760,7 @@ function generateSettingField(options: SettingFieldOptions): string {
       inputAttrs.push("max=\"" + String(displayMax) + "\"");
     }
 
-    // Disable when the value is overridden by an environment variable or locked out by a disabledReason.
+    // Disable when the value is overridden by an environment variable or locked out by its lockout provider.
     if(isDisabled) {
 
       inputAttrs.push("disabled");
@@ -779,10 +803,10 @@ function generateSettingField(options: SettingFieldOptions): string {
   lines.push("<div" + serializeAttrs({ "class": "form-pending" }) + serializeAttrs({ [PENDING_PATH_ATTRIBUTE]: setting.path, hidden: pending === undefined }) +
     ">" + escapeHtml(pending?.text ?? "") + "</div>");
 
-  // Add disabled reason warning when a setting is locked out due to an upstream issue.
-  if(setting.disabledReason) {
+  // Add the lockout provider's notice under a control its provider disabled.
+  if(disabledReason) {
 
-    lines.push("<div class=\"form-warning\">" + escapeHtml(setting.disabledReason) + "</div>");
+    lines.push("<div class=\"form-warning\">" + escapeHtml(disabledReason) + "</div>");
   }
 
   // Add the default value hint, read as the pending markers read a value.
@@ -1023,6 +1047,7 @@ function generateSettingFields(settings: readonly SettingMetadata[], context: Se
 
     currentValue: getNestedValue(saved, setting.path),
     defaultValue: getNestedValue(defaults, setting.path),
+    disabledReason: (setting.lockoutKey === undefined) ? undefined : LOCKOUT_PROVIDERS[setting.lockoutKey]?.(saved),
     envOverride: context.envOverrides.get(setting.path),
     pending: context.pending.get(setting.path),
     setting

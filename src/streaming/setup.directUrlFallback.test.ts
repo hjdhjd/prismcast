@@ -124,8 +124,8 @@ function makeOptions(overrides: { skipDirectUrl?: boolean } = {}): Parameters<ty
 
   const profile: ResolvedSiteProfile = makeProfile({ channelSelection: { strategy: "hboGrid" }, channelSelector: "HBO" });
 
-  return { codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL, skipManifestInterception: true, surface: SURFACE,
-    url: GUIDE_URL, ...overrides };
+  return { bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL, skipManifestInterception: true,
+    surface: SURFACE, url: GUIDE_URL, ...overrides };
 }
 
 let originalNavigationRetries: number;
@@ -233,7 +233,7 @@ describe("setupStream - the guide fallback", () => {
      * guide attempt it would have had if the hint had never existed. The navigation list is the assertion - two attempts, the hint then the guide - so removing the
      * fallback leaves a single entry. The typed attempt classifies nothing, so across both establishments exactly one failure, the guide's, reaches the verdict.
      */
-    await assert.rejects(setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
+    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
       settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the fallback's own failure surfaces to the caller");
@@ -248,7 +248,7 @@ describe("setupStream - the guide fallback", () => {
     // guide retry, since a page death is no evidence against the URL.
     gotoFailure = new Error("Attempted to use detached Frame '5D2393C3BF7A9BFEAB6C38D638EA01D8'");
 
-    await assert.rejects(setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
+    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
       settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("detached Frame"), "the untyped failure surfaces to the caller");
@@ -261,7 +261,7 @@ describe("setupStream - the guide fallback", () => {
     // The ordinary guide tune. With no hint to resolve, usedDirectUrl is false, the catch's typed arm is never entered, and the fallback has nothing to decline.
     evictPersistedWatchUrl("hbomax", "HBO");
 
-    await assert.rejects(setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
+    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421, probeIdentity: PROBE_IDENTITY,
       settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     isSetupFailure("navigation refused"), "the guide failure surfaces to the caller");
@@ -287,7 +287,7 @@ describe("setupStream - the guide fallback", () => {
       unregisterAbortController(streamId);
     };
 
-    await assert.rejects(setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9422, probeIdentity: PROBE_IDENTITY,
+    await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9422, probeIdentity: PROBE_IDENTITY,
       settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
     (): void => { /* No circuit break here. */ }, deps),
     (error: unknown) => (error instanceof StreamSetupError) && (termination !== undefined) && (error.cause === termination.reason),
@@ -336,7 +336,7 @@ describe("setupStream - the guide fallback", () => {
       }
     };
 
-    const setup = setupStream({ channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9423, probeIdentity: PROBE_IDENTITY,
+    const setup = setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9423, probeIdentity: PROBE_IDENTITY,
       settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL }, (): void => { /* No circuit break here. */ },
     rowDeps);
 

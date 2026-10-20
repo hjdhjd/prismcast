@@ -36,6 +36,7 @@ import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
  */
 export const STREAM_REGISTRY_ENTRY_KEYS = declareKeysOf<StreamRegistryEntry>()([
 
+  "bitrateMode",
   "channelName",
   "clientAddress",
   "codec",
@@ -91,8 +92,9 @@ export function makeNativeIdentity(overrides: Partial<NativeStreamIdentity> = {}
 /**
  * Constructs a StreamRegistryEntry with sensible defaults for tests. Defaults are deliberately neutral - empty/null/zero for every nullable field, a fresh HLSState, a
  * fresh id from getNextStreamId, a stable test URL, the pending capture identity a real stream is born with, the snapshot of the default settings, the default preset's
- * surface with reason preset, and the baseline codec with the codec string those settings and that surface derive. A test that wants native mode overrides the identity
- * whole, exactly as production does. Tests override the subset of fields their scenario cares about via the overrides parameter.
+ * surface with reason preset, the variable bitrate mode, and the baseline codec with the codec string those settings and that surface derive. A test that wants
+ * native mode overrides the identity whole, exactly as production does. Tests override the subset of fields their scenario cares about via the overrides
+ * parameter.
  *
  * The id default comes from getNextStreamId() so registry-keyed assertions stay deterministic relative to the order of registry usage in a test file: every
  * call returns a unique id. Tests that need a specific id should set it explicitly via overrides.id.
@@ -115,6 +117,7 @@ export function makeRegistryEntry(overrides: Partial<StreamRegistryEntry> = {}):
 
   return {
 
+    bitrateMode: "variable",
     channelName,
     clientAddress: null,
     codec: CAPTURE_BASELINE_CODEC,

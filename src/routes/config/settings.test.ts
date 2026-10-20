@@ -1072,8 +1072,72 @@ function captureCodecGrid(): string {
   return html.slice(start, html.indexOf("</div>", start) + "</div>".length);
 }
 
+// The Video Bitrate Mode control's notice where this machine cannot hold a constant rate, verbatim.
+const CONSTANT_BITRATE_NOTICE = "Chrome holds a constant bitrate only with a hardware encoder on Linux or Windows, so captures on this machine run at a variable " +
+  "bitrate.";
+
+// The platform this process reports, which every row that stubs another restores.
+const ORIGINAL_PLATFORM = process.platform;
+
+/**
+ * Sets the platform process.platform reports, the form the platform suite stubs it in, so a row renders the form as another platform's would.
+ * @param value - The platform.
+ */
+function setPlatform(value: string): void {
+
+  Object.defineProperty(process, "platform", { configurable: true, value });
+}
+
+/**
+ * Reads the Video Bitrate Mode field's form group out of the rendered Settings tab, from the group's opening tag to the next group's, so a row asserts what that
+ * field carries rather than what some other field on the page does.
+ * @returns The group's markup.
+ */
+function bitrateModeGroup(): string {
+
+  const html = generateSettingsTabContent(NO_CONTEXT);
+  const select = html.indexOf("id=\"streaming-videoBitrateMode\"");
+
+  assert.notEqual(select, -1, "the Video Bitrate Mode field renders");
+
+  const next = html.indexOf("<div class=\"form-group", select);
+
+  return html.slice(html.lastIndexOf("<div class=\"form-group", select), (next === -1) ? undefined : next);
+}
+
+/**
+ * Reads whether a Video Bitrate Mode group renders its control locked out: the group disabled, the select disabled and the notice under it.
+ * @param group - The group's markup.
+ * @returns Each part of the lockout.
+ */
+function lockoutOf(group: string): { groupDisabled: boolean; notice: boolean; selectDisabled: boolean } {
+
+  return { groupDisabled: group.startsWith("<div class=\"form-group disabled"),
+    notice: group.includes("<div class=\"form-warning\">" + CONSTANT_BITRATE_NOTICE + "</div>"), selectDisabled: /<select [^>]*\bdisabled\b[^>]*>/.test(group) };
+}
+
+/* The GPU capabilities read null until a first write and no write can set them back, so this row, which reads the state before detection, runs ahead of every
+ * capability write in this file with the rows of the capture-codec items below.
+ */
+describe("the Video Bitrate Mode control before the GPU capabilities are detected", () => {
+
+  afterEach(() => {
+
+    setPlatform(ORIGINAL_PLATFORM);
+  });
+
+  test("renders disabled with its notice on Linux, where no hardware encoder is known yet", () => {
+
+    assert.equal(getGpuCapabilities(), null, "precondition: no capability has been detected in this process");
+
+    setPlatform("linux");
+
+    assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: true, notice: true, selectDisabled: true });
+  });
+});
+
 /* The GPU capabilities read null until a first write and no write can set them back, so the row for the state before detection runs ahead of every capability
- * write in this file, and the rows that write them sit in the file's last block, so no later row renders under capabilities a row left behind.
+ * write in this file, and the rows that write them sit in the file's last blocks, so no later row renders under capabilities a row left behind.
  */
 describe("the capture-codec checkbox items", () => {
 
@@ -1095,5 +1159,61 @@ describe("the capture-codec checkbox items", () => {
     setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
 
     assert.equal(captureCodecGrid(), CODEC_GRID_HEVC_AVAILABLE);
+  });
+});
+
+describe("the Video Bitrate Mode control", () => {
+
+  afterEach(() => {
+
+    setPlatform(ORIGINAL_PLATFORM);
+  });
+
+  test("renders disabled with its notice on this darwin host, even with a hardware encoder", () => {
+
+    setPlatform("darwin");
+    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: true, hevcHardwareEncoding: true }));
+
+    assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: true, notice: true, selectDisabled: true });
+  });
+
+  test("renders disabled with its notice on Linux when the effective codec has no hardware encoder", () => {
+
+    setPlatform("linux");
+    setGpuCapabilities(makeGpuCapabilities());
+
+    assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: true, notice: true, selectDisabled: true });
+  });
+
+  test("renders enabled with no notice on Linux and Windows when the effective codec has a hardware encoder", () => {
+
+    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: true }));
+
+    for(const platform of [ "linux", "win32" ]) {
+
+      setPlatform(platform);
+
+      assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: false, notice: false, selectDisabled: false }, "the control is live on " + platform);
+    }
+  });
+
+  test("follows the saved allowlist rather than the running one", () => {
+
+    // The GPU encodes HEVC alone in hardware, so the saved allowlist's effective codec, HEVC, holds a constant rate while the running allowlist's, H.264, would
+    // not: a provider that read the running configuration renders the control disabled.
+    const original = CONFIG.streaming.captureCodecs;
+
+    setPlatform("linux");
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+    CONFIG.streaming.captureCodecs = ["h264"];
+
+    try {
+
+      assert.ok(getLoadedConfiguration().streaming.captureCodecs.includes("hevc"), "precondition: the saved allowlist names HEVC");
+      assert.deepEqual(lockoutOf(bitrateModeGroup()), { groupDisabled: false, notice: false, selectDisabled: false });
+    } finally {
+
+      CONFIG.streaming.captureCodecs = original;
+    }
   });
 });

@@ -377,18 +377,21 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
     assert.equal(received[0]?.settings, entry.settings, "the establishment receives the entry's settings object itself");
   });
 
-  test("the replacement capture is established at the entry's surface and codec, not the running configuration's", async () => {
+  test("the replacement capture is established at the entry's surface, codec and bitrate mode, not the running configuration's", async () => {
 
-    /* A tab replacement re-declares the surface and re-encodes in the codec the stream started with, so the establishment is handed the entry's own values. The
-     * entry here carries a fitted surface no preset has and a codec the running configuration's allowlist excludes, while the running preset is 4K, so an
-     * establishment handed a fresh resolution of the surface or the codec differs from what the stream registered with.
+    /* A tab replacement re-declares the surface and re-encodes in the codec and the bitrate mode the stream started with, so the establishment is handed the
+     * entry's own values. The entry here carries a fitted surface no preset has, a codec the running configuration's allowlist excludes and a constant mode the
+     * running configuration does not ask for, while the running preset is 4K, so an establishment handed a fresh resolution of any of them differs from what
+     * the stream registered with.
      */
     const originalCodecs = CONFIG.streaming.captureCodecs;
+    const originalMode = CONFIG.streaming.videoBitrateMode;
     const originalPreset = CONFIG.streaming.qualityPreset;
 
     unregisterStream(entry.id);
     entry = makeRegistryEntry({
 
+      bitrateMode: "constant",
       codec: "hevc",
       codecString: "hvc1.1.6.L93.B0",
       identity: { ...makePendingCaptureIdentity(), captureCodec: "HEVC", captureSession: oldSession, hardwareAccelerated: true },
@@ -399,6 +402,7 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
 
     CONFIG.streaming.captureCodecs = ["h264"];
     CONFIG.streaming.qualityPreset = "4k";
+    CONFIG.streaming.videoBitrateMode = "variable";
 
     try {
 
@@ -416,10 +420,12 @@ describe("createTabReplacementHandler: the replacement builds before it tears do
       assert.equal(received.length, 1, "precondition: the replacement established exactly once");
       assert.equal(received[0]?.surface, entry.surface, "the establishment receives the entry's surface object itself");
       assert.equal(received[0].codecString, entry.codecString, "and the entry's codec string");
+      assert.equal(received[0].bitrateMode, "constant", "and the bitrate mode the entry carries");
     } finally {
 
       CONFIG.streaming.captureCodecs = originalCodecs;
       CONFIG.streaming.qualityPreset = originalPreset;
+      CONFIG.streaming.videoBitrateMode = originalMode;
     }
   });
 

@@ -130,8 +130,8 @@ const deps: CreatePageWithCaptureDeps = {
  */
 function makeOptions(signal: AbortSignal = new AbortController().signal): Parameters<typeof createPageWithCapture>[0] {
 
-  return { codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(), signal, skipManifestInterception: true,
-    surface: { height: 1080, width: 1920 }, url: "https://static.example/page" };
+  return { bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(), signal,
+    skipManifestInterception: true, surface: { height: 1080, width: 1920 }, url: "https://static.example/page" };
 }
 
 /**

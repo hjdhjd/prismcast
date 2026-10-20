@@ -6,6 +6,7 @@ import type { CaptureCodec, PixelSize } from "../types/index.ts";
 import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
 import type { Platform } from "../utils/platform.ts";
+import type { VideoBitrateMode } from "../capture/index.ts";
 import { getGpuCapabilities } from "../browser/display.ts";
 import { getPlatform } from "../utils/platform.ts";
 
@@ -17,9 +18,10 @@ export type { CaptureCodec } from "../types/index.ts";
  * higher-quality codecs when available). The module reads no configuration, so a stream's decision follows the allowlist the stream registered with and a save
  * reaches only the streams registered after it. Whether this GPU can capture a given codec is isCaptureCodecSupported()'s answer, and the effective-codec walk
  * and the settings form's codec items are the readers of the capability flags, through that answer. A stream takes the decision once, when it registers, and
- * carries it; the codec string takes that carried codec as its input. Every component that needs the decision or the per-codec answer - stream registration,
- * preroll generation, the settings form - asks this module rather than reading the GPU capabilities itself. Codec identity (RECOGNIZED_CODECS, CaptureCodec and
- * CAPTURE_BASELINE_CODEC) lives in types/streaming.ts; this module provides the runtime logic.
+ * carries it; the codec string takes that carried codec as its input. The bitrate mode a capture asks its encoder for is resolveVideoBitrateMode()'s answer, the
+ * one answer the capture's request, the settings form and the launch's startup line read. Every component that needs the decision or the per-codec answer -
+ * stream registration, preroll generation, the settings form - asks this module rather than reading the GPU capabilities itself. Codec identity
+ * (RECOGNIZED_CODECS, CaptureCodec and CAPTURE_BASELINE_CODEC) lives in types/streaming.ts; this module provides the runtime logic.
  *
  * The module also states what a capture codec encodes as. Each codec's profile is stated once, in CAPTURE_CODEC_PROFILES, and its level is derived rather than
  * chosen: deriveCodecLevel answers the lowest level of the codec's standard whose limits hold for the capture's size, frame rate and bitrate. The WebCodecs codec
@@ -156,9 +158,9 @@ export function getEffectiveCaptureCodec(allowedCodecs: readonly string[]): Capt
 
 /**
  * Answers whether this GPU can capture a codec. The baseline needs no GPU encoding, so it is always supported; any other codec is supported when CODEC_PRIORITY
- * holds it and the GPU reports the hardware encoding flag CAPTURE_CODEC_CAPABILITIES keys to it, and a codec the list does not hold is not. Capabilities not yet
- * detected read as unsupported, because a GPU whose encoders are unknown must never be offered a codec it may not encode. The effective-codec walk and the settings
- * form's codec items read this answer.
+ * holds it and the GPU encodes it in hardware, as isCaptureCodecHardwareEncoded(), the one read of the GPU's hardware encoding flag, answers it, and a codec the
+ * list does not hold is not. Capabilities not yet detected read as unsupported, because a GPU whose encoders are unknown must never be offered a codec it may not
+ * encode. The effective-codec walk and the settings form's codec items read this answer.
  * @param codec - The codec to test.
  * @returns True when this GPU can capture the codec.
  */
@@ -170,7 +172,34 @@ export function isCaptureCodecSupported(codec: CaptureCodec): boolean {
   }
 
   // A codec the priority list does not hold is never chosen by the walk, so no GPU flag can make it supported.
-  return CODEC_PRIORITY.includes(codec) && (getGpuCapabilities()?.[CAPTURE_CODEC_CAPABILITIES[codec]] === true);
+  return CODEC_PRIORITY.includes(codec) && isCaptureCodecHardwareEncoded(codec);
+}
+
+/**
+ * Answers whether this GPU encodes a capture codec in hardware: the flag CAPTURE_CODEC_CAPABILITIES keys to the codec, the baseline included, with capabilities
+ * not yet detected reading false. It differs from isCaptureCodecSupported(), whose baseline answer is always true because every Chrome can capture the baseline;
+ * this answer names the encoder a capture of the codec runs on, which the bitrate mode's resolution reads.
+ * @param codec - The codec to test.
+ * @returns True when the GPU reports hardware encoding for the codec.
+ */
+export function isCaptureCodecHardwareEncoded(codec: CaptureCodec): boolean {
+
+  return getGpuCapabilities()?.[CAPTURE_CODEC_CAPABILITIES[codec]] === true;
+}
+
+/**
+ * Resolves the bitrate mode a capture asks its encoder for: constant only when constant is asked for, off macOS, and with the capture's codec encoded in
+ * hardware, and variable otherwise, because Chromium's VideoToolbox encoder sets only an average bitrate, and the software encoder ignores the mode, so a
+ * constant request anywhere else is one no encoder holds. A stream's registration, the settings form's lockout and the launch's startup line read this one
+ * answer.
+ * @param requested - The bitrate mode the saved configuration asks for.
+ * @param codec - The capture's codec.
+ * @param platform - The platform the capture runs on, this process's unless a caller states one.
+ * @returns The bitrate mode the capture asks for.
+ */
+export function resolveVideoBitrateMode(requested: VideoBitrateMode, codec: CaptureCodec, platform: Platform = getPlatform()): VideoBitrateMode {
+
+  return ((requested === "constant") && (platform !== "darwin") && isCaptureCodecHardwareEncoded(codec)) ? "constant" : "variable";
 }
 
 /**

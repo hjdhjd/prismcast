@@ -45,8 +45,8 @@ const STREAM_START_TIME = 1700000000000;
  */
 function makeSetupOptions(): Parameters<typeof setupStream>[0] {
 
-  return { codecString: "avc1.64002A", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME,
-    streamId: "capture-impairment-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL };
+  return { bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9411, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(),
+    startTime: STREAM_START_TIME, streamId: "capture-impairment-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL };
 }
 
 // The impairment the refusing accessor reports, matching the shape a probe's verdict records.

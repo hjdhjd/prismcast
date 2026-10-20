@@ -147,8 +147,8 @@ function makeOptions(overrides: { profile?: ResolvedSiteProfile; signal?: AbortS
 
   const profile: ResolvedSiteProfile = makeProfile({ channelSelection: { strategy: "hboGrid" }, channelSelector: "HBO" });
 
-  return { codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: new AbortController().signal, skipManifestInterception: true,
-    surface: SURFACE, url: GUIDE_URL, ...overrides };
+  return { bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: new AbortController().signal,
+    skipManifestInterception: true, surface: SURFACE, url: GUIDE_URL, ...overrides };
 }
 
 /**

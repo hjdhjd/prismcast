@@ -698,6 +698,30 @@ function logConfigurationCorrection(correction: ConfigurationCorrection): void {
 }
 
 /**
+ * Returns the capture codec allowlist a configuration holds, the running configuration unless a caller hands it the saved one. The configuration layer answers
+ * this next-stream leaf by role, so no module outside it reads a next-stream setting, and a stream reads its allowlist from the snapshot its registry entry
+ * carries instead.
+ * @param config - The configuration to read, the running one by default.
+ * @returns The capture codec allowlist.
+ */
+export function getCaptureCodecAllowlist(config: Readonly<Config> = CONFIG): readonly string[] {
+
+  return config.streaming.captureCodecs;
+}
+
+/**
+ * Returns the video bitrate mode a configuration holds, the running configuration unless a caller hands it the saved one. The configuration layer answers this
+ * next-stream leaf by role, so no module outside it reads a next-stream setting, and a stream reads its mode from the snapshot its registry entry carries
+ * instead.
+ * @param config - The configuration to read, the running one by default.
+ * @returns The video bitrate mode.
+ */
+export function getVideoBitrateMode(config: Readonly<Config> = CONFIG): Config["streaming"]["videoBitrateMode"] {
+
+  return config.streaming.videoBitrateMode;
+}
+
+/**
  * Returns the capture codec allowlist the next stream registers with when it is the user's own choice - one whose codecs differ from the default's as a set - and
  * null when it holds the default's codecs in any order, so a report on the allowlist tracks the user's customization rather than restating the default.
  * @returns The user's own allowlist, or null.

@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * codec.test.ts: Unit tests for the capture codec module in codec.ts. getEffectiveCaptureCodec decides from the allowlist it is handed and the GPU capabilities
- * cached in browser/display.ts; isCaptureCodecSupported reads the GPU capabilities alone, and the codec string reads neither, each answering for the codec it
- * is handed. The level derivation, the FFmpeg arguments, the keyframe cadence and the codec's name and label are pure functions of their arguments. Tests save
+ * cached in browser/display.ts; isCaptureCodecSupported and isCaptureCodecHardwareEncoded read the GPU capabilities alone, and the codec string reads neither,
+ * each answering for the codec it is handed. resolveVideoBitrateMode reads the hardware answer beside the platform each row passes explicitly. The level
+ * derivation, the FFmpeg arguments, the keyframe cadence, the retune floor and the codec's name and label are pure functions of their arguments. Tests save
  * and restore the global state around each case so they're independent of one another and of any other test files that touch it.
  * The capabilities read null until detection first runs and setGpuCapabilities cannot set them back, so the rows for that state run first in the file, ahead
  * of every capability write, in the fresh process node:test gives each file.
@@ -10,7 +11,8 @@
 import type { CaptureCodec, Nullable } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { captureCodecName, deriveCodecLevel, formatCaptureCodecLabel, frameRateFloorFor, getCaptureCodecString, getCaptureProfileArguments,
-  getEffectiveCaptureCodec, isCaptureCodecSupported, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
+  getEffectiveCaptureCodec, isCaptureCodecHardwareEncoded, isCaptureCodecSupported, keyFrameIntervalSecondsFor, resolveVideoBitrateMode,
+  shedBoundFramesFor } from "./codec.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { CONFIG } from "../config/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
@@ -27,6 +29,25 @@ describe("isCaptureCodecSupported before detection", () => {
     assert.equal(getGpuCapabilities(), null, "precondition: no capability has been detected in this process");
     assert.equal(isCaptureCodecSupported("hevc"), false, "hevc is not offered before detection");
     assert.equal(isCaptureCodecSupported("h264"), true, "the baseline is offered before detection");
+  });
+});
+
+describe("isCaptureCodecHardwareEncoded before detection", () => {
+
+  test("reads no codec as hardware-encoded while the GPU capabilities have not been detected, the baseline included", () => {
+
+    // This row runs ahead of every capability write in the file, as the one above does, so the capabilities still read null.
+    assert.equal(getGpuCapabilities(), null, "precondition: no capability has been detected in this process");
+    assert.equal(isCaptureCodecHardwareEncoded("h264"), false, "h264 reads no hardware encoder before detection");
+    assert.equal(isCaptureCodecHardwareEncoded("hevc"), false, "and neither does hevc");
+  });
+
+  test("resolves a constant request to variable before detection on every platform", () => {
+
+    for(const platform of [ "darwin", "linux", "windows" ] as const) {
+
+      assert.equal(resolveVideoBitrateMode("constant", "h264", platform), "variable", "no hardware encoder is known on " + platform);
+    }
   });
 });
 
@@ -67,6 +88,87 @@ describe("isCaptureCodecSupported", () => {
     setGpuCapabilities(makeGpuCapabilities({ av1HardwareEncoding: true, h264HardwareEncoding: true }));
 
     assert.equal(isCaptureCodecSupported("hevc"), false, "hevc without HEVC hardware encoding, whatever else the GPU encodes");
+  });
+});
+
+describe("isCaptureCodecHardwareEncoded", () => {
+
+  let originalGpu: Nullable<GpuCapabilities>;
+
+  beforeEach(() => {
+
+    originalGpu = getGpuCapabilities();
+  });
+
+  afterEach(() => {
+
+    if(originalGpu) {
+
+      setGpuCapabilities(originalGpu);
+    }
+  });
+
+  test("follows each codec's hardware encoding flag, the baseline's included", () => {
+
+    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: true }));
+
+    assert.equal(isCaptureCodecHardwareEncoded("h264"), true, "h264 with H.264 hardware encoding");
+    assert.equal(isCaptureCodecHardwareEncoded("hevc"), false, "hevc without HEVC hardware encoding");
+
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+
+    assert.equal(isCaptureCodecHardwareEncoded("h264"), false, "h264 without H.264 hardware encoding, though the baseline is always supported");
+    assert.equal(isCaptureCodecHardwareEncoded("hevc"), true, "hevc with HEVC hardware encoding");
+  });
+});
+
+describe("resolveVideoBitrateMode", () => {
+
+  let originalGpu: Nullable<GpuCapabilities>;
+
+  beforeEach(() => {
+
+    originalGpu = getGpuCapabilities();
+  });
+
+  afterEach(() => {
+
+    if(originalGpu) {
+
+      setGpuCapabilities(originalGpu);
+    }
+  });
+
+  test("keeps a variable request variable on every platform, with a hardware encoder or without", () => {
+
+    for(const capabilities of [ makeGpuCapabilities({ h264HardwareEncoding: true }), makeGpuCapabilities() ]) {
+
+      setGpuCapabilities(capabilities);
+
+      for(const platform of [ "darwin", "linux", "windows" ] as const) {
+
+        assert.equal(resolveVideoBitrateMode("variable", "h264", platform), "variable", "variable stays variable on " + platform);
+      }
+    }
+  });
+
+  test("resolves a constant request to variable on macOS, even with a hardware encoder", () => {
+
+    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: true, hevcHardwareEncoding: true }));
+
+    assert.equal(resolveVideoBitrateMode("constant", "h264", "darwin"), "variable", "VideoToolbox sets only an average bitrate for h264");
+    assert.equal(resolveVideoBitrateMode("constant", "hevc", "darwin"), "variable", "and for hevc");
+  });
+
+  test("keeps a constant request constant on Linux and Windows with a hardware encoder for the codec, and variable without one", () => {
+
+    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: true }));
+
+    for(const platform of [ "linux", "windows" ] as const) {
+
+      assert.equal(resolveVideoBitrateMode("constant", "h264", platform), "constant", "a hardware h264 encoder holds a constant rate on " + platform);
+      assert.equal(resolveVideoBitrateMode("constant", "hevc", platform), "variable", "a software hevc encoder ignores the mode on " + platform);
+    }
   });
 });
 

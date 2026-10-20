@@ -49,9 +49,6 @@ export interface SettingMetadata {
   // Human-readable description shown in the UI.
   description: string;
 
-  // When set, the field is disabled in the UI and this message is shown as a warning explaining why. The field disables only the form's control, and the
-  // configuration's corrections are what hold a setting that must take one value. Used for disabling options due to upstream issues (e.g., Chrome bugs).
-  disabledReason?: string;
 
   // Divisor for converting stored value to display value (e.g., 1000 to convert ms to seconds). When set, the UI displays value/displayDivisor and stores
   // submittedValue*displayDivisor.
@@ -72,6 +69,11 @@ export interface SettingMetadata {
   // Key identifying which list item provider to use when rendering a checkboxList. The provider is looked up in the LIST_ITEM_PROVIDERS registry in the settings
   // renderer. This keeps the config layer free of browser/runtime dependencies - the routes layer owns the registry and can safely import browser capabilities.
   listItemsKey?: string;
+
+  // Key identifying the lockout provider in the settings renderer's LOCKOUT_PROVIDERS registry, which decides at render whether this setting's control is
+  // disabled and why: the provider answers the notice shown under the disabled control, or undefined when the control is live. The registry lives in the routes
+  // layer for the reason the list item providers' does, and a provider disables only the form's control, the configuration's corrections being what hold a value.
+  lockoutKey?: string;
 
   // Maximum allowed value for numeric settings.
   max?: number;
@@ -650,7 +652,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     {
 
       description: "Target frame rate. 60fps is ideal for sports; 30fps works for most TV content. A capture follows the rate the page actually delivers, down to " +
-        "half this value.",
+        "half this value on macOS and Linux.",
       envVar: "FRAME_RATE",
       label: "Frame Rate",
       max: 60,
@@ -712,10 +714,11 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Whether the capture's video encoder runs at a variable or a constant bitrate. Variable lets the rate follow the picture; constant asks the " +
-        "encoder to hold the configured rate. Where Chrome's encoder cannot hold a constant rate, the capture falls back to variable and the log says so.",
+      description: "Whether the capture's video encoder runs at a variable or a constant bitrate. Variable lets the rate follow the picture; constant holds the " +
+        "configured rate. Chrome holds a constant rate only with a hardware encoder on Linux or Windows; everywhere else, captures run at a variable bitrate.",
       envVar: "VIDEO_BITRATE_MODE",
       label: "Video Bitrate Mode",
+      lockoutKey: "videoBitrateMode",
       path: "streaming.videoBitrateMode",
       reactivity: "next-stream",
       type: "string",

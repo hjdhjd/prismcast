@@ -1586,7 +1586,8 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     const relay = makeProxyDouble({ errored: true });
     const swapped = makeSwappedSession();
 
-    entry = { ...makeEntry(9310), codec: "hevc", codecString: "hvc1.1.6.L123.B0", identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
+    entry = { ...makeEntry(9310), bitrateMode: "variable", codec: "hevc", codecString: "hvc1.1.6.L123.B0",
+      identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
     registerStream(entry);
 
     const fake = makeFakePage({ clock });
@@ -1627,7 +1628,8 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     const swapped = makeSwappedSession(Object.freeze({ bitrateMode: "constant", hardware: false }));
     const statuses: StreamStatus[] = [];
 
-    entry = { ...makeEntry(9317), codec: "hevc", codecString: "hvc1.1.6.L123.B0", identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
+    entry = { ...makeEntry(9317), bitrateMode: "variable", codec: "hevc", codecString: "hvc1.1.6.L123.B0",
+      identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
     registerStream(entry);
 
     // The emitter drops updates for a stream it has never seen, so the stream is announced to it before the monitor starts.

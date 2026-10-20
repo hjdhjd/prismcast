@@ -37,8 +37,9 @@
  *     relaunch has, the closed reader's install site, the late-disconnect race, the instance metadata on each readiness-loss path, the refusal to launch once
  *     shutdown has begun, the stream termination a readiness loss runs, and the teardown of the Chrome a failed launch started)
  *   - the facades with no adapter installed, and installBrowserAdapter's refusal of a second adapter
- *   - hardwareSupportQueries / decideHardwareEncoding / describeAllowlistWithoutHardware (the pure capability decisions detectBrowserCapabilities calls: which
- *     codecs the capture extension is asked about at the reference capture, the hardware answer from the CDP facts and its replies, and the allowlist warning)
+ *   - hardwareSupportQueries / decideHardwareEncoding / describeAllowlistWithoutHardware / describeConstantModeWithoutHold (the pure capability decisions
+ *     detectBrowserCapabilities calls: which codecs the capture extension is asked about at the reference capture, the hardware answer from the CDP facts and its
+ *     replies, the allowlist warning, and the warning for a saved constant bitrate mode this machine cannot hold)
  *
  * Importing this module starts nothing: the capture extension's WebSocket server starts only when a launch asks for it, and every launch a row drives goes through
  * a recording launch port, so the file exits on its own once its last test settles.
@@ -49,7 +50,7 @@ import { CONFIG, getCustomCaptureCodecAllowlist } from "../config/index.ts";
 import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
 import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, cleanupStalePages, closeBrowser,
   composeSystemStatus, confirmSharedWindowPlacement, createBrowserAdapter, createDiscoveryPage, decideHardwareEncoding, decideRestartQuietPeriod,
-  defaultBrowserAdapterPorts, describeAllowlistWithoutHardware,
+  defaultBrowserAdapterPorts, describeAllowlistWithoutHardware, describeConstantModeWithoutHold,
   emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
   getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, healActivatedCaptureTab, installActivationHeal,
   installBrowserAdapter,
@@ -3027,6 +3028,39 @@ describe("the hardware encoding decision", () => {
 
     assert.deepEqual(describeAllowlistWithoutHardware({ allowlist: ["hevc"], answers: {}, hardware: { av1: false, h264: true, hevc: true } }), [],
       "an allowlist the GPU encodes whole draws nothing");
+  });
+});
+
+/* The constant-mode warning reads the GPU capabilities through the codec module, so its rows write them, and they sit in the file's last block, after every row
+ * that reads the capabilities' state before detection or across a relaunch.
+ */
+describe("describeConstantModeWithoutHold", () => {
+
+  // The startup warning, verbatim.
+  const WARNING = "The configured constant video bitrate mode cannot be held on this machine, because Chrome holds a constant rate only with a hardware " +
+    "encoder on Linux or Windows, so captures encode at a variable bitrate.";
+
+  test("answers the warning for a constant mode on macOS, even with a hardware encoder", () => {
+
+    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: true }));
+
+    assert.equal(describeConstantModeWithoutHold({ codec: "h264", mode: "constant", platform: "darwin" }), WARNING);
+  });
+
+  test("answers the warning for a constant mode on Linux when the codec has no hardware encoder", () => {
+
+    setGpuCapabilities(makeGpuCapabilities({ hevcHardwareEncoding: true }));
+
+    assert.equal(describeConstantModeWithoutHold({ codec: "h264", mode: "constant", platform: "linux" }), WARNING);
+  });
+
+  test("answers nothing for a variable mode, and nothing for a constant mode on Linux with a hardware encoder", () => {
+
+    setGpuCapabilities(makeGpuCapabilities({ h264HardwareEncoding: true }));
+
+    assert.equal(describeConstantModeWithoutHold({ codec: "h264", mode: "variable", platform: "darwin" }), null, "a variable mode on macOS draws nothing");
+    assert.equal(describeConstantModeWithoutHold({ codec: "h264", mode: "variable", platform: "linux" }), null, "nor on Linux");
+    assert.equal(describeConstantModeWithoutHold({ codec: "h264", mode: "constant", platform: "linux" }), null, "a constant mode Linux holds draws nothing");
   });
 });
 

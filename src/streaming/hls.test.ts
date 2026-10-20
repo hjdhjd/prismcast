@@ -18,6 +18,7 @@ import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, desc
 import { createHLSState, getNextStreamId, getStream, makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { deleteChannelStreamId, setChannelStreamId, terminateStream } from "./lifecycle.ts";
 import { deleteResumeData, loadResumeState, peekResumeData, saveResumeState } from "./hlsResume.ts";
+import { getCaptureCodecString, resolveVideoBitrateMode } from "./codec.ts";
 import { getPlaylist, storeInitSegment, storeNamedInitSegment, storeSegment } from "./hlsSegments.ts";
 import { loadHealthState, subscribeToHealth } from "../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -35,7 +36,6 @@ import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { createFMP4Segmenter } from "./fmp4Segmenter.ts";
-import { getCaptureCodecString } from "./codec.ts";
 import { initializeDataDir } from "../config/paths.ts";
 import { makeBox } from "../testing.helpers.ts";
 import { makeChannel } from "../config/userChannels.helpers.ts";
@@ -340,6 +340,32 @@ describe("createPendingEntry: the codec string", () => {
         height: entry.surface.height, width: entry.surface.width }), "the string is the codec's profile at the level the entry's capture derives");
     } finally {
 
+      unregisterStream(entry.id);
+      deleteChannelStreamId(entry.info.storeKey);
+    }
+  });
+});
+
+describe("createPendingEntry: the bitrate mode", () => {
+
+  test("decides the bitrate mode once at registration, the resolver's answer for the stream's saved mode and codec", () => {
+
+    // A saved constant mode is the case the decision changes on a machine that cannot hold it, so the running configuration asks for constant while the entry
+    // registers, and the entry carries whatever this machine's answer is beside the codec it was decided for.
+    const original = CONFIG.streaming.videoBitrateMode;
+
+    CONFIG.streaming.videoBitrateMode = "constant";
+
+    const entry = createPendingEntry({ channelName: "pending-mode-test", hls: createHLSState(), numericStreamId: getNextStreamId(), streamIdStr: "pending-mode",
+      url: "https://adhoc.example/live" });
+
+    try {
+
+      assert.equal(entry.settings.videoBitrateMode, "constant", "precondition: the stream's saved mode is constant");
+      assert.equal(entry.bitrateMode, resolveVideoBitrateMode("constant", entry.codec), "the entry carries the resolver's answer for its saved mode and codec");
+    } finally {
+
+      CONFIG.streaming.videoBitrateMode = original;
       unregisterStream(entry.id);
       deleteChannelStreamId(entry.info.storeKey);
     }

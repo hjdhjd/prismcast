@@ -93,7 +93,7 @@ describe("createPageWithCapture - closed-page turn recursion", () => {
     const profile = makeProfile({ staticCapture: true });
 
     await assert.rejects(
-      createPageWithCapture({ codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: new AbortController().signal,
+      createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: new AbortController().signal,
         skipManifestInterception: true, surface: { height: 1080, width: 1920 }, url: "https://closed.example/live" }, deps),
       (error: unknown) => (error instanceof Error) && (error.message === "Browser crashed too many times during capture initialization."),
       "the closed-page recursion exhausts the retry cap and throws the terminal error"
@@ -123,8 +123,8 @@ describe("createPageWithCapture - closed-page turn recursion", () => {
     };
 
     await assert.rejects(
-      createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(), signal: termination.signal,
-        skipManifestInterception: true, surface: { height: 1080, width: 1920 }, url: "https://closed.example/live" }, rowDeps),
+      createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(),
+        signal: termination.signal, skipManifestInterception: true, surface: { height: 1080, width: 1920 }, url: "https://closed.example/live" }, rowDeps),
       (error: unknown) => error === termination.signal.reason, "the stream's abort is the establishment's failure");
 
     assert.equal(opens, 1, "exactly one page was opened, the recursion never running");
@@ -160,8 +160,9 @@ describe("createPageWithCapture - the capture start's signal", () => {
       openSharedWindowTab: async (): Promise<Page> => makeOpenStubPage()
     };
 
-    const establishing = createPageWithCapture({ codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(),
-      signal: new AbortController().signal, skipManifestInterception: true, surface: { height: 1080, width: 1920 }, url: "https://open.example/live" }, rowDeps);
+    const establishing = createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }),
+      settings: makeStreamSettings(), signal: new AbortController().signal, skipManifestInterception: true, surface: { height: 1080, width: 1920 },
+      url: "https://open.example/live" }, rowDeps);
 
     // Observed at once, so the rejection the deadline produces is never an unhandled one; the assertion below reads the same promise.
     void establishing.catch(() => { /* Read by the assertion below. */ });
