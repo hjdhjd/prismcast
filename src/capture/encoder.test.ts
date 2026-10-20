@@ -1,12 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * encoder.test.ts: Unit tests for the capture extension's video encoder ladder and the one builder its capability ask and its configure share, for the video
- * pump's reading of a pause in its input, for the audio pump's timeline functions beside them, and for the frame writer's hold of the video until its clock is
- * placed. The ladder puts the acceleration before the bitrate mode, so its order is read step by step for each mode, and the builder is read whole for the
- * step's mode and acceleration beside the codec family's bitstream block. The video pump's pause is read on plain timestamps, on each side of its bound and at
- * it. The audio pump's functions are read on plain timings and layouts, with no AudioData: the expectation each buffer leaves for the next, the gap a buffer
- * reads against it and the tolerance around it, the plan of the silence that fills a gap, and the init of a slice of silence in each sample format. The writer
- * is read over a socket double and chunk-shaped objects, each frame it sends read back through the host's own reader.
+ * pump's reading of a pause in its input and of the frame rate the tab delivers, for the audio pump's timeline functions beside them, and for the frame writer's
+ * hold of the video until its clock is placed and its report of a retune. The ladder puts the acceleration before the bitrate mode, so its order is read step
+ * by step for each mode, and the builder is read whole for the step's mode and acceleration beside the codec family's bitstream block. The video pump's pause is
+ * read on plain timestamps, on each side of its bound and at it, and its delivered rate and the rate a retune configures on plain counts and rates, on each side
+ * of the floor, the ceiling and the dead band. The audio pump's functions are read on plain timings and layouts, with no AudioData: the expectation each buffer
+ * leaves for the next, the gap a buffer reads against it and the tolerance around it, the plan of the silence that fills a gap, and the init of a slice of
+ * silence in each sample format. The writer is read over a socket double and chunk-shaped objects, each frame it sends read back through the host's own reader.
  *
  * The suite sits at the capture module's root rather than beside the encoder, because the host's program excludes the extension's directory and the extension's
  * programs include only the sources Chrome runs, so a suite beside the encoder would sit in no typecheck or lint program. The encoder's source reaches this
@@ -19,8 +20,8 @@ import type { AudioBufferLayout, AudioBufferTiming } from "./extension/recording
 import type { EncoderStep, VideoCapture } from "./extension/recordingWorker/encoder/video.ts";
 import { SAMPLE_FRAME, readSampleFrame } from "./mux/frames.ts";
 import { audioGapUs, expectedNextUs, silenceInit, silenceSlices } from "./extension/recordingWorker/encoder/audio.ts";
+import { deliveredFrameRate, encoderAttempts, retunedFrameRate, videoEncoderConfig, videoInputGapUs } from "./extension/recordingWorker/encoder/video.ts";
 import { describe, test } from "node:test";
-import { encoderAttempts, videoEncoderConfig, videoInputGapUs } from "./extension/recordingWorker/encoder/video.ts";
 import type { SampleFrame } from "./mux/frames.ts";
 import assert from "node:assert/strict";
 import { createSampleFrameWriter } from "./extension/recordingWorker/encoder/frames.ts";
@@ -128,6 +129,56 @@ describe("videoInputGapUs", () => {
 
     assert.equal(videoInputGapUs(1000000, 1500001), 500001, "a microsecond past the bound reads the pause");
     assert.equal(videoInputGapUs(1000000, 2500000), 1500000, "and so does a pause of a second and a half");
+  });
+});
+
+describe("deliveredFrameRate", () => {
+
+  test("reads a four-second window of 120 frames as 30 frames a second", () => {
+
+    assert.equal(deliveredFrameRate(120, 4000000), 30);
+  });
+
+  test("reads a four-second window of 240 frames as 60 frames a second", () => {
+
+    assert.equal(deliveredFrameRate(240, 4000000), 60);
+  });
+});
+
+// The floor and the ceiling every retune row reads unless it states its own: the floor half of a 60 fps request, and the request itself.
+const RETUNE_BOUNDS = { ceiling: 60, floor: 30 };
+
+describe("retunedFrameRate", () => {
+
+  test("retunes a 60 fps encoder to the 30 fps the page delivers", () => {
+
+    assert.equal(retunedFrameRate({ ...RETUNE_BOUNDS, configured: 60, delivered: 30 }), 30);
+  });
+
+  test("holds a 24 fps delivery at the floor", () => {
+
+    assert.equal(retunedFrameRate({ ...RETUNE_BOUNDS, configured: 60, delivered: 24 }), 30, "the floor bounds how far the per-frame budget can inflate");
+  });
+
+  test("keeps the rate for a delivery inside the dead band", () => {
+
+    assert.equal(retunedFrameRate({ ...RETUNE_BOUNDS, configured: 60, delivered: 59 }), null, "a frame short of the configured rate retunes nothing");
+    assert.equal(retunedFrameRate({ ...RETUNE_BOUNDS, configured: 30, delivered: 31 }), null, "and neither does a frame over it");
+  });
+
+  test("retunes a 30 fps encoder back up to a 60 fps delivery", () => {
+
+    assert.equal(retunedFrameRate({ ...RETUNE_BOUNDS, configured: 30, delivered: 60 }), 60);
+  });
+
+  test("holds a delivery past the request at the ceiling", () => {
+
+    assert.equal(retunedFrameRate({ ...RETUNE_BOUNDS, configured: 30, delivered: 90 }), 60, "the requested rate is the ceiling");
+  });
+
+  test("retunes nothing under a floor equal to the request", () => {
+
+    assert.equal(retunedFrameRate({ ceiling: 60, configured: 60, delivered: 30, floor: 60 }), null, "the host's no-retune floor holds the encoder at its rate");
   });
 });
 
@@ -322,4 +373,16 @@ describe("createSampleFrameWriter", () => {
         { durationUs: 20000, key: false, kind: SAMPLE_FRAME.kinds.audioSample, payload: "a1", timestampUs: 1583000 }
       ], "a second placement is ignored, the next video chunk goes out at once at the first offset, and the audio as stamped");
     });
+
+  test("sends a video rate frame at once, its timestamp the configured rate and its duration the delivered rate, read back through the host's reader", () => {
+
+    // The report goes out with the clock undecided, as a gap does, because it is no video chunk and carries no time the clock places.
+    const frames: SampleFrame[] = [];
+    const socket = { readyState: WebSocket.OPEN, send: (message: Uint8Array): void => { frames.push(readSampleFrame(Buffer.from(message))); } };
+    const writer = createSampleFrameWriter(socket as unknown as WebSocket);
+
+    writer.sendVideoRate(30, 29);
+
+    assert.deepEqual(frames.map(plainFrame), [{ durationUs: 29, key: false, kind: SAMPLE_FRAME.kinds.videoRate, payload: "", timestampUs: 30 }]);
+  });
 });

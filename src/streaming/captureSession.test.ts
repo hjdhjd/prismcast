@@ -8,12 +8,13 @@
  * way: the capture stream double can complete its recording, fail and report its start skew on demand, so a row tells a recording that died under its session
  * from a teardown's own completion, and reads the reason the signal carries for each death. A fault is read through the same double, whose destroy emits the error it is
  * handed, so a row reads the fault's one report and the ended flag it raises. The double reports an audio gap and a video gap on demand too, as the muxer emits each gap
- * frame, so a row reads each gap's line, the capture's closing lines at dispose, and the stream context each is written in, and it reports a repeated sample the same
- * way, as the muxer emits each one it drops, so a row reads the drop's line. It settles its video clock on demand, as the muxer does on the clock frame, so a row reads
+ * frame, so a row reads each gap's line, the capture's closing lines at dispose, and the stream context each is written in. It reports a retune of the video
+ * encoder the same way, as the muxer emits each video rate frame, so a row reads the retune's line, and it reports a repeated sample the same way, as the muxer
+ * emits each one it drops, so a row reads the drop's line. It settles its video clock on demand, as the muxer does on the clock frame, so a row reads
  * the clock's line at the level its method earns and the stream context it is written in.
  */
-import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT } from "../capture/index.ts";
-import type { AudioGap, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap } from "../capture/index.ts";
+import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, VIDEO_RATE_EVENT } from "../capture/index.ts";
+import type { AudioGap, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap, VideoRate } from "../capture/index.ts";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { describe, test } from "node:test";
 import type { CaptureStream } from "../browser/index.ts";
@@ -45,12 +46,14 @@ interface Rig {
   reportSkew: (skewMs: number) => void;
   reportVideoClock: (videoClock: VideoClock) => void;
   reportVideoGap: (gap: VideoGap) => void;
+  reportVideoRate: (rate: VideoRate) => void;
   segmenter: FMP4SegmenterResult;
 }
 
 /* createRig builds the two synthetic capture resources wired to a shared call record. The capture stream double holds its recording's completion, its start
- * skew and its video clock as promises a row settles, and its error, its audio and video gaps and its repeated samples as events a row emits, the way a
- * recording's socket closing, its document's skew and clock frames, a muxer refusal, the muxer's reading of a gap frame and its drop of a repeated sample would.
+ * skew and its video clock as promises a row settles, and its error, its audio and video gaps, its video rate reports and its repeated samples as events a row
+ * emits, the way a recording's socket closing, its document's skew and clock frames, a muxer refusal, the muxer's reading of a gap or a rate frame and its drop
+ * of a repeated sample would.
  * A destroy handed an error emits it on the next tick, as a Node stream's does, so a fault that ends the stream reaches the session's error listener the way it
  * would in production. startDestroyed seeds an already-destroyed capture stream to exercise the destroy guard, and encoder states the encoder the capture
  * resolved, a frozen variable-rate hardware encoder unless a row states its own.
@@ -69,8 +72,8 @@ function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolea
   let destroyed = startDestroyed;
   let pipedTo: Nullable<CaptureStream> = null;
 
-  // The session only ever touches destroy(), destroyed, encoder, the error, audio gap, video gap and repeated sample listeners, stopped, startSkewMs and
-  // videoClock, so the double carries just those (the cast satisfies the rest of the CaptureStream contract).
+  // The session only ever touches destroy(), destroyed, encoder, the error, audio gap, video gap, video rate and repeated sample listeners, stopped, startSkewMs
+  // and videoClock, so the double carries just those (the cast satisfies the rest of the CaptureStream contract).
   const rawCaptureStream = {
 
     destroy: (error?: Error): void => {
@@ -91,7 +94,7 @@ function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolea
     },
 
     encoder,
-    on: (event: string, listener: (payload: AudioGap | Error | SampleRepeat | VideoGap) => void): unknown => errors.on(event, listener),
+    on: (event: string, listener: (payload: AudioGap | Error | SampleRepeat | VideoGap | VideoRate) => void): unknown => errors.on(event, listener),
     startSkewMs: skew.promise,
     stopped: stopped.promise,
     videoClock: videoClock.promise
@@ -122,6 +125,7 @@ function createRig(options: { encoder?: ResolvedEncoder; startDestroyed?: boolea
     reportSkew: (skewMs: number): void => { skew.resolve(skewMs); },
     reportVideoClock: (clock: VideoClock): void => { videoClock.resolve(clock); },
     reportVideoGap: (gap: VideoGap): void => { errors.emit(VIDEO_GAP_EVENT, gap); },
+    reportVideoRate: (rate: VideoRate): void => { errors.emit(VIDEO_RATE_EVENT, rate); },
     segmenter
   };
 }
@@ -651,6 +655,29 @@ describe("createCaptureSession - the video gaps", () => {
     assert.deepEqual(lines[0]?.slice(1), [ 1, 2400 ], "counting its one gap and its silence, rounded");
     assert.match(String(lines[1]?.[0]), /video input pauses/, "then the video line");
     assert.deepEqual(lines[1]?.slice(1), [ 1, 1500 ], "counting its one pause and its length, rounded");
+  });
+});
+
+describe("createCaptureSession - the video rate", () => {
+
+  test("logs one information line per retune naming the encoder's new rate and the page's rate, in the stream's context", async (t) => {
+
+    // The recording emits each retune from its socket's callbacks, outside the stream's context, so the line reads the context the session was created in.
+    const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
+
+    const rig = createRig();
+
+    await runWithStreamContext({ streamId: "nbc-retune" }, async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+
+    rig.reportVideoRate({ configuredFps: 30, deliveredFps: 29 });
+    rig.reportVideoRate({ configuredFps: 60, deliveredFps: 60 });
+
+    assert.equal(lines.length, 2, "one line for each retune");
+    assert.equal(lines[0]?.streamId, "nbc-retune", "in the stream's own context");
+    assert.equal(format(...lines[0].args), "The capture's video encoder runs at 30 fps, for a page delivering 29 fps.", "naming both rates");
+    assert.equal(format(...(lines[1]?.args ?? [])), "The capture's video encoder runs at 60 fps, for a page delivering 60 fps.", "and so does the next");
   });
 });
 

@@ -308,7 +308,8 @@ export interface StreamingConfig {
   captureCodecs: string[];
 
   // Target frame rate for video capture. Higher frame rates produce smoother video but require more CPU and bandwidth. 60fps is ideal for sports content; 30fps
-  // is sufficient for most television content. The browser may deliver fewer frames if the source content has a lower frame rate.
+  // is sufficient for most television content. The browser may deliver fewer frames if the source content has a lower frame rate, and a capture follows the rate
+  // the page actually delivers, down to half this value.
   frameRate: number;
 
   // Maximum number of simultaneous streaming sessions. Each stream consumes a browser tab, memory, and CPU resources. Setting this too high can exhaust system

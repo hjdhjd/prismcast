@@ -24,8 +24,9 @@
  * which tells a frame the capture delivered twice from a second encode. The start-skew frame settles startSkewMs and the video clock frame, whichever its method,
  * settles videoClock, so an owner that attaches after the recording started still reads each, and the muxer itself stays free of any logger. An audio gap frame
  * writes nothing to the readable side and is emitted as AUDIO_GAP_EVENT with its AudioGap instead, a video gap frame likewise as VIDEO_GAP_EVENT with its
- * VideoGap, and a dropped repeat as SAMPLE_REPEAT_EVENT with its SampleRepeat, each an event where the skew and the clock are promises because a recording can
- * meet any number of them and has one skew and one clock, so an owner reads those that arrive once its listener is attached.
+ * VideoGap, a video rate frame as VIDEO_RATE_EVENT with its VideoRate, and a dropped repeat as SAMPLE_REPEAT_EVENT with its SampleRepeat, each an event where
+ * the skew and the clock are promises because a recording can meet any number of them and has one skew and one clock, so an owner reads those that arrive once
+ * its listener is attached.
  */
 import { SAMPLE_FRAME, readSampleFrame } from "./frames.ts";
 import type { Sample, Track } from "./fragment.ts";
@@ -90,6 +91,21 @@ export interface VideoGap {
 
 // The event a muxer emits with a VideoGap for each video gap frame, the one spelling of its name for the muxer and every listener.
 export const VIDEO_GAP_EVENT = "videoGap";
+
+/**
+ * One retune of the recording worker's video encoder to the frame rate the tab delivers, as a video rate frame reports it, in frames a second.
+ */
+export interface VideoRate {
+
+  // The frame rate the encoder was reconfigured to.
+  readonly configuredFps: number;
+
+  // The frame rate the tab delivered over the window that decided the retune.
+  readonly deliveredFps: number;
+}
+
+// The event a muxer emits with a VideoRate for each video rate frame, the one spelling of its name for the muxer and every listener.
+export const VIDEO_RATE_EVENT = "videoRate";
 
 /**
  * How the recording worker placed a recording's video timestamps on its own clock, as the video clock frame reports it, the latency in milliseconds.
@@ -333,6 +349,15 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
         const gap: VideoGap = { gapMs: frame.timestampUs / MICROSECONDS_PER_MILLISECOND };
 
         muxer.emit(VIDEO_GAP_EVENT, gap);
+
+        break;
+      }
+
+      case SAMPLE_FRAME.kinds.videoRate: {
+
+        const rate: VideoRate = { configuredFps: frame.timestampUs, deliveredFps: frame.durationUs };
+
+        muxer.emit(VIDEO_RATE_EVENT, rate);
 
         break;
       }

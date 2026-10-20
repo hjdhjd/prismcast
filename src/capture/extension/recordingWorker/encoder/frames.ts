@@ -26,7 +26,7 @@ const SAMPLE_FRAME = {
   keyOffset: 1,
   kindOffset: 0,
   kinds: { audioDescription: 4, audioGap: 6, audioSample: 2, startSkew: 5, videoClockArrival: 9, videoClockBridge: 8, videoDescription: 3, videoGap: 7,
-    videoSample: 1 },
+    videoRate: 10, videoSample: 1 },
   payloadLengthOffset: 16,
   timestampOffset: 4
 } as const satisfies SampleFrameLayout;
@@ -65,6 +65,10 @@ export interface SampleFrameWriter {
 
   // Sends one video gap: the pause in microseconds, a frame's capture timestamp less its predecessor's, carried in the frame's timestamp field.
   sendVideoGap(gapUs: number): void;
+
+  // Sends one video rate report: the frames a second the encoder was reconfigured to, carried in the frame's timestamp field, and the rate the tab delivered
+  // over the window that decided it, carried in its duration field.
+  sendVideoRate(configuredFps: number, deliveredFps: number): void;
 }
 
 /**
@@ -195,6 +199,11 @@ export function createSampleFrameWriter(socket: WebSocket): SampleFrameWriter {
     sendVideoGap: (gapUs: number): void => {
 
       send({ durationUs: 0, key: false, kind: SAMPLE_FRAME.kinds.videoGap, payload: new Uint8Array(0), timestampUs: gapUs });
+    },
+
+    sendVideoRate: (configuredFps: number, deliveredFps: number): void => {
+
+      send({ durationUs: deliveredFps, key: false, kind: SAMPLE_FRAME.kinds.videoRate, payload: new Uint8Array(0), timestampUs: configuredFps });
     }
   };
 }

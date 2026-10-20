@@ -3,12 +3,18 @@
  * video.ts: The recording worker's video encoding: the stream of the tab's video track processor, which the offscreen document built and transferred, read
  * into a WebCodecs VideoEncoder, every output chunk handed to the recording's frame writer.
  *
- * The encoder runs at the configuration the host asked for - the codec string, the surface, the frame rate, the bitrate and the bitrate mode - in realtime
+ * The encoder starts at the configuration the host asked for - the codec string, the surface, the frame rate, the bitrate and the bitrate mode - in realtime
  * latency mode, resolved along a ladder that puts acceleration before the mode: a hardware encoder preferred at the requested mode and then at variable, and only
  * then no preference at each, so a hardware encoder is never given up to keep a constant rate. The keyframe cadence is PrismCast's own, in media time: the first frame
  * is requested as a key, and so is every frame whose timestamp is at least the key interval past the last frame requested as one, which a frame still in flight
  * behind a request can never satisfy twice. A request the encoder did not honor - the requested frame's output arriving as a delta chunk, or a later output
  * arriving with none for it because the encoder dropped the frame - is made again on the next frame, so the cadence holds whatever the encoder drops.
+ *
+ * The encoder then follows the frame rate the tab delivers, measured over a tumbling window of RATE_WINDOW_US of capture timestamps and held between the host's
+ * floor and the requested rate, because the encoder budgets bits per expected frame, so a page delivering fewer frames than asked for would otherwise encode at a
+ * fraction of the configured bitrate. The requested rate is the ceiling, because the codec string's level is derived from it, and the floor bounds how far a still
+ * or starved picture may inflate the per-frame budget. Each retune is reported to the host as a video rate frame. A changed decoder description after a retune is
+ * not sent, because the description goes out once and the container's timing, not the parameter sets', governs playback.
  *
  * A software encoder can fall behind the tab, so a frame arriving while more frames than the host's shed bound already wait in the encoder's queue is closed
  * unencoded, which sheds frames the way a recorder does under load rather than holding the tab's capture back. A frame arriving more than VIDEO_GAP_REPORT_US
@@ -58,6 +64,17 @@ const LADDER_ACCELERATIONS: readonly HardwareAcceleration[] = [ "prefer-hardware
 // The pause between a frame's capture timestamp and its predecessor's past which the frame is reported as a video gap: half a second, the pause a viewer
 // notices, so the routine hiccups of a fraction of that pass unreported.
 export const VIDEO_GAP_REPORT_US = 500000;
+
+// The tumbling window over which the delivered frame rate is measured: four seconds, long enough that a hiccup of a frame moves a 30 fps reading by under one
+// and short enough that the first retune lands within the stream's opening segments.
+export const RATE_WINDOW_US = 4000000;
+
+// The least difference in frames a second between the delivered rate and the configured one that earns a retune, because a smaller difference moves the
+// per-frame budget by under a tenth and would churn the encoder on rounding noise.
+export const RATE_RETUNE_MIN_DELTA = 3;
+
+// Microseconds in a second, the unit a window's frame count is read against.
+const MICROSECONDS_PER_SECOND = 1000000;
 
 /**
  * One running video encoding.
@@ -163,6 +180,35 @@ export function videoInputGapUs(lastUs: number | null, timestampUs: number): num
 }
 
 /**
+ * Returns the frame rate one window of the tab's delivery read, in whole frames a second.
+ * @param frames - The frames the window counted.
+ * @param spanUs - The capture time the window spanned, in microseconds.
+ * @returns The delivered rate, rounded to the nearest whole frame a second.
+ */
+export function deliveredFrameRate(frames: number, spanUs: number): number {
+
+  return Math.round((frames * MICROSECONDS_PER_SECOND) / spanUs);
+}
+
+/**
+ * Returns the frame rate a retune configures for a delivered rate: the delivered rate held between the floor and the ceiling, or null when that target lies
+ * within RATE_RETUNE_MIN_DELTA of the configured rate. The ceiling is the requested rate, because the codec string's level is derived from it, so a retune above
+ * it could exceed the level the string names, and the requested rate is the operator's.
+ * @param options - The rates the retune reads.
+ * @param options.ceiling - The highest rate a retune may configure, the requested rate.
+ * @param options.configured - The rate the encoder is configured at.
+ * @param options.delivered - The rate the window read.
+ * @param options.floor - The lowest rate a retune may configure, the host's floor.
+ * @returns The rate to configure, or null when the encoder keeps its rate.
+ */
+export function retunedFrameRate({ ceiling, configured, delivered, floor }: { ceiling: number; configured: number; delivered: number; floor: number }): number | null {
+
+  const target = Math.min(ceiling, Math.max(floor, delivered));
+
+  return (Math.abs(target - configured) < RATE_RETUNE_MIN_DELTA) ? null : target;
+}
+
+/**
  * What a video encoding runs with.
  */
 export interface StartVideoEncodingOptions {
@@ -172,6 +218,9 @@ export interface StartVideoEncodingOptions {
 
   // The media time between requested keyframes, in microseconds.
   readonly keyFrameIntervalUs: number;
+
+  // The lowest rate a retune may configure, the host's floor; a floor equal to the configuration's frame rate retunes nothing.
+  readonly minFrameRate: number;
 
   // Called with the encoder's or the track processor's failure.
   readonly onError: (error: unknown) => void;
@@ -190,14 +239,39 @@ export interface StartVideoEncodingOptions {
 }
 
 /**
+ * The delivered-rate window of a video encoding whose configuration carries a frame rate, and the retune state beside it.
+ */
+interface RateWindow {
+
+  // The rate the host asked for, the configuration's own, read once: the encoder's starting rate and the ceiling of every retune.
+  readonly ceiling: number;
+
+  // The rate the encoder is configured at, the ceiling until a retune moves it.
+  configuredRate: number;
+
+  // The target the last window read, which the next window has to read again before it is applied, or null when the last window read none.
+  pendingRate: number | null;
+
+  // The frames the window has counted since it opened.
+  windowFrames: number;
+
+  // The capture timestamp the window opened at, null until the recording's first frame.
+  windowStartUs: number | null;
+}
+
+/**
  * Starts encoding a video track from its track processor's stream.
  * @param options - What the encoding runs with.
  * @returns The running encoding.
  */
 export function startVideoEncoding(options: StartVideoEncodingOptions): VideoEncoding {
 
-  const { config, keyFrameIntervalUs, onError, onFirstFrame, readable, shedBoundFrames, writer } = options;
+  const { config, keyFrameIntervalUs, minFrameRate, onError, onFirstFrame, readable, shedBoundFrames, writer } = options;
   const firstKey = Promise.withResolvers<undefined>();
+
+  // The delivered-rate window, its ceiling the rate the configuration carries. A configuration carrying no frame rate takes no window at all.
+  const rate: RateWindow | null = (config.framerate === undefined) ? null :
+    { ceiling: config.framerate, configuredRate: config.framerate, pendingRate: null, windowFrames: 0, windowStartUs: null };
 
   // The capture timestamp of the last frame the track delivered, encoded or shed, and null until the first, so every recording starts afresh.
   let lastUs: number | null = null;
@@ -240,7 +314,65 @@ export function startVideoEncoding(options: StartVideoEncodingOptions): VideoEnc
 
   const reader = readable.getReader();
 
-  // Encodes one frame, or drops it when the encoder cannot take it, deciding whether it is requested as a key, after reporting any pause ahead of it.
+  /* Counts one delivered frame into the rate window and, once the window has spanned RATE_WINDOW_US, reads the rate the tab delivered over it and restarts it at
+   * this frame. A reported pause restarts the window at its frame and clears the pending target, so a freeze never reads as a low rate. A retune is applied only
+   * when two consecutive windows read the same target, the hysteresis the delivery needs: the tab capturer delivers the content's own rate while its sampler has
+   * locked onto the video and pads toward the requested rate otherwise, so one window's reading can flip as overlays come and go, and each retune costs the
+   * encoder a flush. The retune is one configure() with only the frame rate changed, which the platform applies to the live encoder in place after flushing the
+   * pending encodes, forcing no key frame, so the key request state needs nothing. Everything here is synchronous, so the pump's frame close and the track's
+   * queue are never held: a configure() that throws reaches the pump's catch, and a refusal the platform raises later arrives through the encoder's error callback.
+   */
+  const measure = (timestampUs: number, paused: boolean): void => {
+
+    if(!rate) {
+
+      return;
+    }
+
+    if(paused || (rate.windowStartUs === null)) {
+
+      rate.pendingRate = null;
+      rate.windowFrames = 0;
+      rate.windowStartUs = timestampUs;
+
+      return;
+    }
+
+    rate.windowFrames++;
+
+    const spanUs = timestampUs - rate.windowStartUs;
+
+    if(spanUs < RATE_WINDOW_US) {
+
+      return;
+    }
+
+    const delivered = deliveredFrameRate(rate.windowFrames, spanUs);
+    const next = retunedFrameRate({ ceiling: rate.ceiling, configured: rate.configuredRate, delivered, floor: minFrameRate });
+
+    rate.windowFrames = 0;
+    rate.windowStartUs = timestampUs;
+
+    if((next === null) || (next !== rate.pendingRate)) {
+
+      rate.pendingRate = next;
+
+      return;
+    }
+
+    if(stopped || (encoder.state !== "configured")) {
+
+      return;
+    }
+
+    encoder.configure({ ...config, framerate: next });
+    rate.configuredRate = next;
+    rate.pendingRate = null;
+    writer.sendVideoRate(next, delivered);
+  };
+
+  // Encodes one frame, or drops it when the encoder cannot take it, deciding whether it is requested as a key, after reporting any pause ahead of it and counting
+  // the frame toward the delivered rate.
   const take = (frame: VideoFrame): void => {
 
     if(!seenFirstFrame) {
@@ -259,6 +391,9 @@ export function startVideoEncoding(options: StartVideoEncodingOptions): VideoEnc
     }
 
     lastUs = frame.timestamp;
+
+    // Every frame the track delivers counts toward the delivered rate, ahead of the shed, because a frame the shed drops is still one the page delivered.
+    measure(frame.timestamp, gapUs > 0);
 
     if(stopped || (encoder.state !== "configured") || (encoder.encodeQueueSize > shedBoundFrames)) {
 

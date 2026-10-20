@@ -9,8 +9,8 @@
  */
 import type { CaptureCodec, Nullable } from "../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { captureCodecName, deriveCodecLevel, formatCaptureCodecLabel, getCaptureCodecString, getCaptureProfileArguments, getEffectiveCaptureCodec,
-  isCaptureCodecSupported, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
+import { captureCodecName, deriveCodecLevel, formatCaptureCodecLabel, frameRateFloorFor, getCaptureCodecString, getCaptureProfileArguments,
+  getEffectiveCaptureCodec, isCaptureCodecSupported, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "../browser/display.ts";
 import { CONFIG } from "../config/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
@@ -331,5 +331,22 @@ describe("shedBoundFramesFor", () => {
 
     assert.equal(shedBoundFramesFor(60), 30, "half a second at 60 frames a second");
     assert.equal(shedBoundFramesFor(30), 15, "half a second at 30 frames a second");
+  });
+});
+
+describe("frameRateFloorFor", () => {
+
+  test("answers half the requested rate, rounded up, on macOS and Linux", () => {
+
+    assert.equal(frameRateFloorFor(60, "darwin"), 30, "half of 60 on macOS");
+    assert.equal(frameRateFloorFor(45, "darwin"), 23, "half of 45, rounded up, on macOS");
+    assert.equal(frameRateFloorFor(60, "linux"), 30, "half of 60 on Linux");
+    assert.equal(frameRateFloorFor(45, "linux"), 23, "half of 45, rounded up, on Linux");
+  });
+
+  test("answers the requested rate itself on Windows, so nothing retunes there", () => {
+
+    assert.equal(frameRateFloorFor(60, "windows"), 60);
+    assert.equal(frameRateFloorFor(30, "windows"), 30);
   });
 });

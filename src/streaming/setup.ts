@@ -15,7 +15,7 @@ import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetr
   startTimer, timeoutSignal, waitWithTimeout } from "../utils/index.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
-import { getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
+import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
 import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
 import { getServiceDisplayName, resolveChannelAuthDomain } from "../config/services.ts";
@@ -683,6 +683,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
       codec: codecString,
       frameRate: settings.frameRate,
       keyFrameIntervalUs: keyFrameIntervalSecondsFor(settings.segmentDuration) * MICROSECONDS_PER_SECOND,
+      minFrameRate: frameRateFloorFor(settings.frameRate),
       shedBoundFrames: shedBoundFramesFor(settings.frameRate),
       videoBitsPerSecond: settings.videoBitsPerSecond,
 
@@ -1788,6 +1789,9 @@ export function probeCaptureOptions(surface: PixelSize): CaptureStreamOptions {
       width: surface.width }),
     frameRate: PROBE_FRAME_RATE,
     keyFrameIntervalUs: MICROSECONDS_PER_SECOND,
+
+    // The floor at the probe's own rate retunes nothing, so a probe encodes its few seconds at the one rate it asked for.
+    minFrameRate: PROBE_FRAME_RATE,
     shedBoundFrames: shedBoundFramesFor(PROBE_FRAME_RATE),
     videoBitsPerSecond: PROBE_VIDEO_BITS_PER_SECOND,
     videoConstraints: {

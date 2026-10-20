@@ -649,7 +649,8 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Target frame rate. 60fps is ideal for sports; 30fps works for most TV content.",
+      description: "Target frame rate. 60fps is ideal for sports; 30fps works for most TV content. A capture follows the rate the page actually delivers, down to " +
+        "half this value.",
       envVar: "FRAME_RATE",
       label: "Frame Rate",
       max: 60,

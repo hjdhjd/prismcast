@@ -6,7 +6,8 @@
  * times monotonic on each track from the shared origin, every duration in the trun and each time rounded to the nearest unit, and the init's bitrate and
  * surface fields - and each streaming choice the muxer makes: the emit trigger waiting for the audio past the closing key, the stall bound and the carried
  * audio sample, the empty audio traf, both tracks written from the first video key with nothing captured ahead of it, nothing ahead of the init, the end's
- * flush, the start skew, the video clock, the audio gap's event, the video gap's event, the repeated sample's drop and its event, and the refusals.
+ * flush, the start skew, the video clock, the audio gap's event, the video gap's event, the video rate's event, the repeated sample's drop and its event, and
+ * the refusals.
  *
  * Every frame's time but the rounding row's is chosen so its conversion is exact: video every 20 ms is 1800 units of the 90 kHz video timescale, audio every
  * 20 ms is 960 units of the 48 kHz audio timescale, and the 13 ms distance between the tracks is 624 audio units. The tracks' timestamps are on the
@@ -15,8 +16,8 @@
  */
 import { AUDIO_DESCRIPTION, FRAME_KIND, VIDEO_DESCRIPTION, audioFrame, boxAt, childBox, descriptionFrames, makeSampleFrame, readTraf, videoFrame,
   walkBoxes } from "./mux.helpers.ts";
-import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, createSampleMuxer } from "./muxer.ts";
-import type { AudioGap, SampleRepeat, VideoGap } from "./muxer.ts";
+import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, VIDEO_RATE_EVENT, createSampleMuxer } from "./muxer.ts";
+import type { AudioGap, SampleRepeat, VideoGap, VideoRate } from "./muxer.ts";
 import type { WalkedBox, WalkedTraf } from "./mux.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -692,6 +693,25 @@ describe("createSampleMuxer - the video gap", () => {
   });
 });
 
+describe("createSampleMuxer - the video rate", () => {
+
+  test("emits one VIDEO_RATE_EVENT with the configured and the delivered rate, written before any description, and pushes nothing to the readable side",
+    async () => {
+
+      // A rate frame ahead of the descriptions is neither a sample, which the muxer would refuse there, nor anything the init or a fragment carries.
+      const driver = createDriver();
+      const rates: VideoRate[] = [];
+
+      driver.muxer.on(VIDEO_RATE_EVENT, (rate: VideoRate) => { rates.push(rate); });
+
+      await driver.write(makeSampleFrame({ durationUs: 29, kind: FRAME_KIND.videoRate, timestampUs: 30 }));
+
+      assert.deepEqual(rates, [{ configuredFps: 30, deliveredFps: 29 }], "one event, the configured rate from the timestamp and the delivered from the duration");
+      assert.equal(driver.output().length, 0, "nothing pushed to the readable side");
+      assert.deepEqual(driver.errors, [], "and no refusal");
+    });
+});
+
 describe("createSampleMuxer - a repeated sample", () => {
 
   // Records every SAMPLE_REPEAT_EVENT a driver's muxer emits.
@@ -874,7 +894,7 @@ describe("createSampleMuxer - refusals", () => {
     { expected: /shorter than its 20-byte header/, frames: () => [Buffer.alloc(12)], name: "a frame shorter than its header" },
     { expected: /declaring a 9-byte payload that carries 3 bytes/, frames: () => [Buffer.concat([ makeSampleFrame({ kind: FRAME_KIND.videoSample,
       payload: Buffer.alloc(9) }).subarray(0, 20), Buffer.alloc(3) ])], name: "a frame whose declared payload length differs from its message's" },
-    { expected: /kind 10, outside the frame table/, frames: () => [makeSampleFrame({ kind: 10 })], name: "a kind outside the table" },
+    { expected: /kind 255, outside the frame table/, frames: () => [makeSampleFrame({ kind: 255 })], name: "a kind outside the table" },
     { expected: /video sample at 4511000 microseconds does not follow its predecessor at 4531000 microseconds/, frames: () => [
       ...descriptionFrames(), videoFrame(FIRST_KEY_US, true), videoFrame(FIRST_KEY_US - STEP_US) ], name: "a video sample earlier than its predecessor" },
     { expected: /audio sample at 4511000 microseconds does not follow its predecessor at 4531000 microseconds/, frames: () => [ ...descriptionFrames(),

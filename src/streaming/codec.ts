@@ -5,7 +5,9 @@
 import type { CaptureCodec, PixelSize } from "../types/index.ts";
 import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import type { GpuCapabilities } from "../browser/display.ts";
+import type { Platform } from "../utils/platform.ts";
 import { getGpuCapabilities } from "../browser/display.ts";
+import { getPlatform } from "../utils/platform.ts";
 
 // Re-export the CaptureCodec type so streaming and native modules can take the codec type from the module that decides it.
 export type { CaptureCodec } from "../types/index.ts";
@@ -24,8 +26,9 @@ export type { CaptureCodec } from "../types/index.ts";
  * string the capture is encoded with, getCaptureCodecString, and the FFmpeg arguments the startup picture is encoded with, getCaptureProfileArguments, both read
  * that one profile and that one level, so the startup picture and the live capture agree by construction. The keyframe cadence is derived the same way, once,
  * by keyFrameIntervalSecondsFor, and beside it the encoder's frame-shedding bound, shedBoundFramesFor, a frame count stated as half a second of frames so the
- * bound reads as a latency at every frame rate. The display reads a codec by its name rather than its codec string: captureCodecName is the one derivation of
- * that name, and formatCaptureCodecLabel puts the hardware-acceleration glyph before it for a codec the GPU encodes in hardware.
+ * bound reads as a latency at every frame rate, and the floor of the encoder's frame-rate retune, frameRateFloorFor, half the requested rate off Windows and the
+ * requested rate itself there. The display reads a codec by its name rather than its codec string: captureCodecName is the one derivation of that name, and
+ * formatCaptureCodecLabel puts the hardware-acceleration glyph before it for a codec the GPU encodes in hardware.
  */
 
 // Each recognized codec's GPU hardware encoding flag. The table is keyed by the codec union, so the compiler holds every recognized codec, the baseline among them,
@@ -302,4 +305,19 @@ export function keyFrameIntervalSecondsFor(segmentDuration: number): number {
 export function shedBoundFramesFor(frameRate: number): number {
 
   return Math.round(frameRate / 2);
+}
+
+/**
+ * Returns the floor of the capture encoder's frame-rate retune for a requested frame rate: the lowest rate the recording worker may reconfigure its encoder to as
+ * it follows the rate the page delivers. The floor is half the requested rate, rounded up, the bound on how far a still or starved picture may inflate the
+ * per-frame budget, which holds the bitrate's overshoot when motion returns to double. Windows takes the requested rate itself, so no capture retunes there,
+ * because Chromium's Media Foundation path never hands the encoder a changed frame rate and scales the bitrate instead, so a retune there could double the rate
+ * rather than restore it.
+ * @param frameRate - The requested frame rate, in frames a second.
+ * @param platform - The platform the capture runs on, this process's unless a caller states one.
+ * @returns The floor, in frames a second.
+ */
+export function frameRateFloorFor(frameRate: number, platform: Platform = getPlatform()): number {
+
+  return (platform === "windows") ? frameRate : Math.ceil(frameRate / 2);
 }

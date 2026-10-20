@@ -37,6 +37,7 @@ const SETTINGS: Omit<RecordingSettings, "hostClock" | "index"> = {
   codec: "avc1.64002A",
   frameRate: 60,
   keyFrameIntervalUs: 2000000,
+  minFrameRate: 30,
   shedBoundFrames: 30,
   tabId: 42,
   videoBitsPerSecond: 8000000,
@@ -47,7 +48,7 @@ const SETTINGS: Omit<RecordingSettings, "hostClock" | "index"> = {
 const ENCODER: ResolvedEncoder = Object.freeze({ bitrateMode: "variable", hardware: true });
 
 // A frame the muxer refuses: a kind outside the frame table.
-const REFUSED_FRAME = makeSampleFrame({ kind: 10 });
+const REFUSED_FRAME = makeSampleFrame({ kind: 255 });
 
 // The signal a row hands a start whose bound is not what the row reads. Nothing aborts it.
 const NEVER_ABORTS = new AbortController().signal;
@@ -399,7 +400,7 @@ describe("startTabCapture", () => {
 
     socket.emitMessage(REFUSED_FRAME);
 
-    await assert.rejects(starting, /kind 10, outside the frame table/, "the muxer's refusal is the start's rejection");
+    await assert.rejects(starting, /kind 255, outside the frame table/, "the muxer's refusal is the start's rejection");
     await immediate();
 
     assert.equal(socket.closes, 1, "the socket that arrived was closed");
@@ -421,7 +422,7 @@ describe("startTabCapture", () => {
     await immediate();
 
     assert.equal(stream.destroyed, true, "the refusal destroyed the stream");
-    assert.match(stream.errored?.message ?? "", /kind 10, outside the frame table/, "with the muxer's error");
+    assert.match(stream.errored?.message ?? "", /kind 255, outside the frame table/, "with the muxer's error");
   });
 
   test("settles startSkewMs on the stream with the skew the recording worker measured, for an owner that reads it after the start", async () => {

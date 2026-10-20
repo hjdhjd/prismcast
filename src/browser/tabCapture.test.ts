@@ -32,6 +32,7 @@ const OPTIONS: CaptureStreamOptions = {
   codec: "avc1.64002A",
   frameRate: 60,
   keyFrameIntervalUs: 2000000,
+  minFrameRate: 30,
   shedBoundFrames: 30,
   videoBitsPerSecond: 8000000,
   videoConstraints: {

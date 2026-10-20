@@ -247,6 +247,7 @@ describe("probeCaptureOptions", () => {
         codec: "avc1.64001F",
         frameRate: 30,
         keyFrameIntervalUs: 1000000,
+        minFrameRate: 30,
         shedBoundFrames: 15,
         videoBitsPerSecond: 3000000,
         videoConstraints: { mandatory: { maxFrameRate: 30, maxHeight: 576, maxWidth: 1024, minFrameRate: 30, minHeight: 576, minWidth: 1024 } }

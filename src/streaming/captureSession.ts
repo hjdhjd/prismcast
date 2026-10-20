@@ -37,8 +37,8 @@
  * teardown step at all: it follows from whether any stream is still capturing, which terminateStream settles once the registry entry is gone. dispose() is the
  * FULL-teardown entry point: tab replacement disposes the old session and constructs a fresh one rather than mutating a live session in place.
  */
-import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT } from "../capture/index.ts";
-import type { AudioGap, RepeatBytes, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap } from "../capture/index.ts";
+import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, VIDEO_RATE_EVENT } from "../capture/index.ts";
+import type { AudioGap, RepeatBytes, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap, VideoRate } from "../capture/index.ts";
 import { LOG, formatError } from "../utils/index.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CaptureStream } from "../browser/index.ts";
@@ -229,6 +229,15 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
     videoPausedMs += gap.gapMs;
 
     LOG.warn("The capture's video input paused for %d ms, so its picture froze for that long.", Math.round(gap.gapMs));
+  }));
+
+  /* Each retune of the capture extension's video encoder to the frame rate the page delivers, one line per retune naming the encoder's new rate and the page's.
+   * A retune moves the encoder off the rate the stream asked for, so its line is information. The listener is bound to the context the session was created in,
+   * as the audio gap's is.
+   */
+  rawCaptureStream.on(VIDEO_RATE_EVENT, AsyncLocalStorage.bind((rate: VideoRate): void => {
+
+    LOG.info("The capture's video encoder runs at %d fps, for a page delivering %d fps.", rate.configuredFps, rate.deliveredFps);
   }));
 
   // Each sample the capture muxer dropped for repeating its predecessor's timestamp, one line per drop naming the sample's time and the muxer's verdict on its
