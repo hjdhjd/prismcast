@@ -107,7 +107,7 @@ COPY docker/chrome-no-sandbox.sh /usr/local/bin/chrome-no-sandbox
 RUN chmod +x /usr/local/bin/chrome-no-sandbox
 
 # Copy the startup script into the container.
-COPY docker-entrypoint.sh /usr/local/bin/
+COPY docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 # Create the VNC password directory. Users can mount a password file here for authenticated VNC access.
