@@ -79,11 +79,11 @@ function makeSpectrumProfile(channelSelector: string): ChannelSelectionProfile {
 }
 
 /* A guide read carrying one cable channel and one broadcast affiliate. Both alias: ESPN is filed under its callsign "espnhd" and its stripped name "espn", and the
- * affiliate under "wfladt", "nbc (wfla)", and the network name "nbc" - five keys, two entry objects.
+ * affiliate under "wqqcdt", "nbc (wqqc)", and the network name "nbc" - five keys, two entry objects.
  */
 const LINEUP: GuideRow[] = [
   { callsign: "ESPNHD", channelNumber: "30", displayName: "ESPN HD", tmsid: "10001" },
-  { callsign: "WFLADT", channelNumber: "8", displayName: "NBC (WFLA) HD", tmsid: "12345" }
+  { callsign: "WQQCDT", channelNumber: "8", displayName: "NBC (WQQC) HD", tmsid: "12345" }
 ];
 
 // The address each channel's Gracenote station ID builds, written out here rather than composed, so a row asserting it cannot agree with the production helper by
@@ -148,7 +148,7 @@ describe("durable lineup export", () => {
     assert.deepEqual(spectrumProvider.exportDurableLineup?.(), [
 
       { channelSelector: "ESPN", name: "ESPN", watchUrl: ESPN_WATCH_URL },
-      { channelSelector: "NBC", name: "NBC (WFLA)", watchUrl: NBC_WATCH_URL }
+      { channelSelector: "NBC", name: "NBC (WQQC)", watchUrl: NBC_WATCH_URL }
     ], "each channel is exported once, keyed by the selector a channel record would carry");
   });
 

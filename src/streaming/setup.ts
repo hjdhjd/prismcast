@@ -395,7 +395,7 @@ export interface CreatePageWithCaptureOptions {
   // codec, profile and level the stream started with.
   codecString: string;
 
-  // Forwarded to initializePlayback() and ultimately selectChannel(). Persists a category-selector resolution (e.g., Fox "FOXD2C" -> "WFLD") to the user's channel
+  // Forwarded to initializePlayback() and ultimately selectChannel(). Persists a category-selector resolution (e.g., Fox "FOXD2C" -> "WXXD") to the user's channel
   // store so subsequent tunes start with the concrete selector. Construction belongs to the streaming setup or recovery layer where the channel key and service tag
   // are in scope; createPageWithCapture forwards it without inspection. Omit for ad-hoc URL streams that have no stable channel record to update.
   persistResolution?: (resolvedSelector: string) => Promise<void>;

@@ -143,13 +143,13 @@ describe("buildDiscoveredChannelsFromCache", () => {
 
     const cache = new Map<string, AffiliateEntry>([
 
-      [ "nbc 5", { affiliate: "NBC", displayName: "NBC 5" } ],
+      [ "nbc wqqc", { affiliate: "NBC", displayName: "NBC WQQC" } ],
       [ "cnn", { displayName: "CNN" } ]
     ]);
 
     const [ cnn, nbc ] = buildDiscoveredChannelsFromCache(cache.values(), affiliateMapper);
 
-    assert.deepEqual(nbc, { affiliate: "NBC", channelSelector: "NBC", name: "NBC 5" }, "an affiliate reports its network as the selector and names it");
+    assert.deepEqual(nbc, { affiliate: "NBC", channelSelector: "NBC", name: "NBC WQQC" }, "an affiliate reports its network as the selector and names it");
     assert.deepEqual(cnn, { channelSelector: "CNN", name: "CNN" }, "a plain channel reports its own name as the selector");
     assert.equal(Object.hasOwn(cnn, "affiliate"), false, "a non-affiliate carries no affiliate key at all rather than one holding undefined");
   });
@@ -176,11 +176,11 @@ describe("buildDiscoveredChannelsFromCache", () => {
      * copy. Those two facts are what make deduplicating on entry identity and deduplicating on the display-name string report the same rows, which this asserts on
      * a cache carrying both an alias and a plain entry.
      */
-    const wabc = { displayName: "ABC WABC" };
+    const affiliate = { displayName: "ABC WXXD" };
     const cache = new Map<string, NamedEntry>([
 
-      [ "abc wabc", wabc ],
-      [ "abc", wabc ],
+      [ "abc wxxd", affiliate ],
+      [ "abc", affiliate ],
       [ "espn", { displayName: "ESPN" } ]
     ]);
 
@@ -204,7 +204,7 @@ describe("buildDiscoveredChannelsFromCache", () => {
     byDisplayName.sort((a, b) => a.name.localeCompare(b.name));
 
     assert.deepEqual(byReference, byDisplayName, "both deduplication keys report the same rows for a DirecTV-shaped cache");
-    assert.deepEqual(byReference.map((channel) => channel.name), [ "ABC WABC", "ESPN" ], "the aliased affiliate is reported once, alongside the plain entry");
+    assert.deepEqual(byReference.map((channel) => channel.name), [ "ABC WXXD", "ESPN" ], "the aliased affiliate is reported once, alongside the plain entry");
   });
 });
 

@@ -135,7 +135,7 @@ export interface CanonicalChannel extends ChannelIdentity, ChannelServiceBinding
 /**
  * Variant channel entry. Carries the binding (tuning) for one non-canonical service, plus a canonicalKey reference to its parent. Variants are pure tuning
  * data: how to reach the channel via this service. Identity (the channel's name, station ID, channel number, hdhrEnabled, tags, etc.) lives on the canonical
- * entry alone and inherits to variants at resolution time. Per-affiliate identity (e.g., a local Chicago Fox affiliate that needs its own station ID) is
+ * entry alone and inherits to variants at resolution time. Per-affiliate identity (e.g., a local Fox affiliate such as WXXD that needs its own station ID) is
  * modeled as a separate canonical channel rather than as a variant carrying override identity.
  *
  * Enforcement layers:

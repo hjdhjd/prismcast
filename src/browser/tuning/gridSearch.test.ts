@@ -215,8 +215,8 @@ describe("virtualized grid range narrowing", () => {
      */
     const scripted = recordingProbe<string>([
 
-      { found: "wabc", rows: [] },
-      { found: "wabc", rows: window("wabc") }
+      { found: "wxxd", rows: [] },
+      { found: "wxxd", rows: window("wxxd") }
     ]);
 
     const outcome = await searchVirtualizedGrid<TestRow, string>({
@@ -228,7 +228,7 @@ describe("virtualized grid range narrowing", () => {
       totalRows: TALL_GUIDE
     });
 
-    assert.deepEqual(outcome, { found: "wabc", kind: "found" }, "the hit on the window that did render is the one the search takes");
+    assert.deepEqual(outcome, { found: "wxxd", kind: "found" }, "the hit on the window that did render is the one the search takes");
     assert.deepEqual(scripted.indices, [ 49, 49 ], "the empty window neither returned its hit nor moved the bounds");
   });
 
@@ -236,7 +236,7 @@ describe("virtualized grid range narrowing", () => {
 
     // The target sorts before both rows, so a search anchoring on them would go up. Excluding them leaves no direction to read at all, and the fallback is to
     // move down and hope the next window renders something comparable.
-    const scripted = recordingProbe<string>([{ found: null, rows: window("wabc", "kxyz") }]);
+    const scripted = recordingProbe<string>([{ found: null, rows: window("wxxd", "kxxa") }]);
 
     await searchVirtualizedGrid<TestRow, string>({
 
@@ -277,7 +277,7 @@ describe("virtualized grid row contract", () => {
 
     // Anchoring on the call sign would put the target inside the window and stop the search. Anchoring on the one trustworthy row puts it after, and the search
     // moves down.
-    const scripted = recordingProbe<string>([{ found: null, rows: window("alpha", "wabc") }]);
+    const scripted = recordingProbe<string>([{ found: null, rows: window("alpha", "wxxd") }]);
 
     await searchVirtualizedGrid<TestRow, string>({
 
@@ -297,7 +297,7 @@ describe("virtualized grid row contract", () => {
     /* A hook that infers a channel from where it sits among its neighbors needs the whole window in the guide's order - the filtered anchors would be a
      * different list with different positions, and a copy would break any identity the hook's caller relies on.
      */
-    const rendered = window("alpha", "wabc", "zulu");
+    const rendered = window("alpha", "wxxd", "zulu");
     const scripted = recordingProbe<string>([{ found: null, rows: rendered }]);
 
     let captured: TestRow[] | undefined;
@@ -321,7 +321,7 @@ describe("virtualized grid row contract", () => {
     });
 
     assert.equal(captured, rendered, "the hook receives the very array the probe returned rather than a copy of it");
-    assert.deepEqual(captured.map(nameOf), [ "alpha", "wabc", "zulu" ], "the excluded row is still present, in the position the probe gave it");
+    assert.deepEqual(captured.map(nameOf), [ "alpha", "wxxd", "zulu" ], "the excluded row is still present, in the position the probe gave it");
   });
 });
 
@@ -339,14 +339,14 @@ describe("virtualized grid in-range miss", () => {
 
         await Promise.resolve();
 
-        return { resolved: { tuned: "wabc" } };
+        return { resolved: { tuned: "wxxd" } };
       },
       probe: scripted.probe,
       targetName: "mike",
       totalRows: TALL_GUIDE
     });
 
-    assert.deepEqual(outcome, { kind: "resolved", result: { tuned: "wabc" } }, "the hook's result is carried out of the search untouched");
+    assert.deepEqual(outcome, { kind: "resolved", result: { tuned: "wxxd" } }, "the hook's result is carried out of the search untouched");
     assert.deepEqual(scripted.indices, [49], "a resolved request ends the search where it stood");
   });
 
@@ -362,14 +362,14 @@ describe("virtualized grid in-range miss", () => {
 
         await Promise.resolve();
 
-        return { found: "wabc" };
+        return { found: "wxxd" };
       },
       probe: scripted.probe,
       targetName: "mike",
       totalRows: TALL_GUIDE
     });
 
-    assert.deepEqual(outcome, { found: "wabc", kind: "found" }, "a hook that recovers a name reports it as the hit the probe could not make");
+    assert.deepEqual(outcome, { found: "wxxd", kind: "found" }, "a hook that recovers a name reports it as the hit the probe could not make");
     assert.deepEqual(scripted.indices, [49], "the recovered hit ends the search where it stood");
   });
 

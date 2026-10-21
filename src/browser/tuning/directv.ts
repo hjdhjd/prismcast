@@ -131,7 +131,7 @@ function processChannelLineup(json: string): void {
 
     LOG.debug("tuning:directv", "Channel lineup populated: %s channels.", count);
 
-    // Cross-reference local affiliates so the short network name (e.g., "abc") resolves to the affiliate's cache entry (e.g., "abc-wabc"). This mirrors the
+    // Cross-reference local affiliates so the short network name (e.g., "abc") resolves to the affiliate's cache entry (e.g., "abc-wxxd"). This mirrors the
     // affiliate-aliasing pattern used in the Hulu provider's channel cache and ensures warm-cache diagnostic logging works for local channels.
     for(const network of BROADCAST_NETWORKS) {
 
@@ -142,7 +142,7 @@ function processChannelLineup(json: string): void {
       }
 
       // Collect all affiliate entries whose normalized name starts with "{network}-", then pick the first alphabetically. Sorting ensures deterministic alias
-      // resolution when a network has multiple affiliates in the same DMA (e.g., PBS-WEDW, PBS-WNET, PBS-WNJN). For networks with a single affiliate this is a no-op.
+      // resolution when a network has multiple affiliates in the same DMA (e.g., PBS-WQQC, PBS-WXXD, PBS-WZZC). For networks with a single affiliate this is a no-op.
       const affiliates: { entry: DirectvChannelEntry; key: string }[] = [];
 
       for(const [ key, entry ] of directvChannelCache) {
@@ -549,7 +549,7 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
       const normalizedTarget = normalize(targetName);
 
       // Find the target channel in the lineup by matching normalized channel name. Falls back to prefix-with-hyphen matching for local affiliates (e.g., "PBS"
-      // matches "PBS-WEDW"). When multiple affiliates match the prefix (e.g., PBS-WEDW, PBS-WNET, PBS-WNJN), we sort alphabetically and pick the first to ensure
+      // matches "PBS-WXXD"). When multiple affiliates match the prefix (e.g., PBS-WQQC, PBS-WXXD, PBS-WZZC), we sort alphabetically and pick the first to ensure
       // deterministic selection consistent with the Node-side cache alias in processChannelLineup.
       const targetChannel = channels.find((ch) => normalize(ch.channelName ?? "") === normalizedTarget) ??
         channels.filter((ch) => normalize(ch.channelName ?? "").startsWith(normalizedTarget + "-"))
@@ -843,7 +843,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
         }
       }
 
-      // Tier 3: prefix match for local affiliates (e.g., "PBS" matches "PBS-WEDW"). When multiple affiliates match (e.g., PBS-WEDW, PBS-WNET, PBS-WNJN), pick
+      // Tier 3: prefix match for local affiliates (e.g., "PBS" matches "PBS-WXXD"). When multiple affiliates match (e.g., PBS-WQQC, PBS-WXXD, PBS-WZZC), pick
       // the first alphabetically for deterministic selection consistent with the webpack interceptor and the Node-side cache alias in processChannelLineup.
       if(!logo) {
 

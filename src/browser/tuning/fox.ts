@@ -40,7 +40,7 @@ function clearFoxCache(): void {
  *
  *     https://<host>/<auth-token>/<prefix>/<callsign>-<region>/index.m3u8?<query>
  *
- * where the second-to-last path segment encodes the call sign and region (e.g., "wfld-ue2", "fnc-ue2", "fbn-ue2"). The call sign is the part before the first
+ * where the second-to-last path segment encodes the call sign and region (e.g., "wxxd-ue2", "fnc-ue2", "fbn-ue2"). The call sign is the part before the first
  * dash. Returns null when the URL is not parseable, has fewer than two path segments, or does not match the expected shape - the caller treats null as "shape
  * unrecognized" and fails open rather than rejecting a stream that might still be correct.
  * @param url - The full master manifest URL.
@@ -81,7 +81,7 @@ function extractCallSignFromManifestUrl(url: string): Nullable<string> {
  * Failsafe verifier called by streaming/setup.ts (setupStream's tune-verification step) after the master manifest URL has been captured for a Fox tune. Confirms
  * the URL belongs to the channel the user asked for. The selector is compared lowercase against the call sign extracted from the URL path - both cable channels
  * (FBN, FNC, FS1, etc.) and local affiliate
- * call signs (WFLD, WPWRDT, etc.) follow the same lowercase convention in Fox's CDN paths. Returns null on match. Returns null when the URL shape is unrecognized
+ * call signs (WXXD, WQQCDT, etc.) follow the same lowercase convention in Fox's CDN paths. Returns null on match. Returns null when the URL shape is unrecognized
  * (fail-open: better to accept a stream we cannot inspect than to reject a working one when Fox restructures their CDN). Returns a failure reason when the URL
  * decodes cleanly to a different call sign - that is the unmistakable signature of a click that did not switch the player, and we want the stream to fail loudly
  * rather than silently deliver the wrong channel.
@@ -146,7 +146,7 @@ function verifyFoxManifest(url: string, channelSelector: string): Nullable<strin
  * Returns a CategoryResolutionFailure with a user-facing reason when no FOXD2C affiliate is present, which happens before the grid hydrates or when the user
  * is not authenticated; the resolution layer relays the reason and falls through to a best-effort match with the original category selector.
  *
- * For users in markets with multiple FOXD2C affiliates (e.g., Chicago has both WFLD and WPWRDT - Fox-owned Fox and CW O&O), discovery returns them in DOM order
+ * For users in markets with multiple FOXD2C affiliates (e.g., WXXD and WQQCDT, a Fox-owned Fox affiliate and CW O&O in one market), discovery returns them in DOM order
  * because the in-line walk preserves it and the post-walk alphabetical sort is stable for name ties (every FOXD2C entry has name="FOXD2C"). The first entry is
  * the primary Fox-owned Fox affiliate in nearly all markets. Users who want the secondary station can manually edit the per-channel override after the system
  * persists the resolved selector - the override is the same delta a user-set selector produces.
@@ -491,8 +491,8 @@ async function discoverFoxChannels(page: Page): Promise<DiscoveredChannel[]> {
 export const foxProvider: ProviderModule = {
 
   // Category resolution for Fox: "FOXD2C" is a category title shared across every Fox-owned local affiliate Fox.com surfaces in the user's market. Each user gets
-  // a per-market resolution (e.g., a Chicago user resolves "FOXD2C" to "WFLD"). The configuration is permissive (requireResolution omitted = false) so a failed
-  // resolution falls through to a best-effort strategy match plus wildcard verifier behavior rather than aborting the tune.
+  // a per-market resolution (e.g., a user whose market's Fox affiliate is WXXD resolves "FOXD2C" to "WXXD"). The configuration is permissive (requireResolution
+  // omitted = false) so a failed resolution falls through to a best-effort strategy match plus wildcard verifier behavior rather than aborting the tune.
   categoryResolution: {
 
     resolve: resolveFoxCategorySelector,

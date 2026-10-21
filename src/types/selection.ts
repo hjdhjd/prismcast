@@ -164,7 +164,7 @@ export interface ProviderModule {
   authWallIndicators?: AuthWallIndicators;
 
   // Category resolution configuration. Present when this provider exposes selector values that represent a category of channels needing per-user resolution to a
-  // concrete identifier (e.g., Fox's "FOXD2C", which resolves to a per-market call sign like "WFLD"). Omitted for providers whose selectors are always concrete
+  // concrete identifier (e.g., Fox's "FOXD2C", which resolves to a per-market call sign like "WXXD"). Omitted for providers whose selectors are always concrete
   // (Hulu, Sling, etc.). When present, the type system guarantees the entire feature is configured - selectors, resolver, and strict-resolution flag travel
   // together; declaring the list without a resolver is structurally impossible. See CategoryResolutionConfig for the per-field semantics.
   categoryResolution?: CategoryResolutionConfig;
@@ -243,8 +243,8 @@ export interface ProviderModule {
 
 /**
  * Successful outcome of resolving a category selector. Carries the concrete per-user channel selector that the strategy will use for matching and the verifier
- * will use for URL comparison (e.g., "WFLD" for a Chicago-market user resolving the "FOXD2C" category). The value is always a concrete identifier, never another
- * category value - the resolver guarantees the resolution is terminal.
+ * will use for URL comparison (e.g., "WXXD" for a user whose market's Fox affiliate it is, resolving the "FOXD2C" category). The value is always a concrete
+ * identifier, never another category value - the resolver guarantees the resolution is terminal.
  */
 export interface CategoryResolutionSuccess {
 
@@ -281,7 +281,7 @@ export type CategoryResolution = CategoryResolutionSuccess | CategoryResolutionF
  * way to set a resolver without category values, and no way to set the strict-resolution flag without the rest of the machinery being present.
  *
  * Fox is the canonical example: its category selectors include "FOXD2C" (a title shared by every Fox-owned local affiliate Fox.com surfaces in the user's market),
- * and its resolver converts that to a concrete per-market call sign like "WFLD" or "WPWRDT". Providers with no category structure (e.g., Hulu, Sling, where every
+ * and its resolver converts that to a concrete per-market call sign like "WXXD" or "WQQCDT". Providers with no category structure (e.g., Hulu, Sling, where every
  * selector names a specific channel) omit this configuration entirely.
  */
 export interface CategoryResolutionConfig {

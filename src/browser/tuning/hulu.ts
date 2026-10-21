@@ -28,7 +28,7 @@ interface HuluChannelEntry {
   uuid?: string;
 }
 
-// Unified channel cache for Hulu. Maps normalized channel names to their combined entry. Aliases (e.g., "abc" -> same entry as "wls") share object references for
+// Unified channel cache for Hulu. Maps normalized channel names to their combined entry. Aliases (e.g., "abc" -> same entry as "wxxd") share object references for
 // automatic propagation of fresh programs and EAB data. Cleared on browser disconnect via clearHuluCache(). An affiliate projects into discovery output with its
 // network name as the channelSelector; every other channel projects with its display name.
 const huluCache = createProviderChannelCache<HuluChannelEntry>((entry) => {
@@ -1466,6 +1466,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
     // On cold cache, all channels fall through to the guide grid - the Channels tab click triggers full Details+Listing API expansion for all ~123 channels.
     // The affiliate/non-affiliate distinction is diagnostic only (both return null). Affiliates use position-based inference; non-affiliates use exact match.
+    // The details API returns an affiliate's call sign as its channel name, so a network name never matches a details entry.
     if(BROADCAST_NETWORKS.has(normalizedName)) {
 
       LOG.debug("tuning:hulu", "resolveHuluDirectUrl: cold cache for %s (local affiliate). Falling through to guide grid.", channelSelector);
@@ -2205,7 +2206,7 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
 
       // Alias the network name to the affiliate's cache entry so that resolveHuluDirectUrl can look up local affiliates by their channelSelector (e.g., "PBS")
       // without falling through to the guide grid. Without this alias, the first tune after precaching would always be cold for local affiliates because the
-      // cache is keyed by call sign (e.g., "wttw") and findHuluChannelEntry("pbs") would find no match.
+      // cache is keyed by call sign (e.g., "wqqc") and findHuluChannelEntry("pbs") would find no match.
       const affiliateEntry = huluCache.map.get(callSign);
 
       if(affiliateEntry) {

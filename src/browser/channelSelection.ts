@@ -402,7 +402,7 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
   let activeProfile: ChannelSelectionProfile = profile;
 
   // Category resolution. When the profile's selector is a category value declared by the active provider, we delegate to the provider's category resolver to
-  // convert the category to a concrete per-user identifier (e.g., "FOXD2C" -> "WFLD" for a Chicago-market user). The resolved value replaces the profile's selector
+  // convert the category to a concrete per-user identifier (e.g., "FOXD2C" -> "WXXD" in the user's market). The resolved value replaces the profile's selector
   // for the remainder of this function so the strategy and verifier act on a concrete identifier. Persistence is fire-and-forget on the caller's persistResolution
   // callback - failures there do not abort the tune; the resolved selector still flows through this attempt, only the disk write is lost. When resolution returns
   // a CategoryResolutionFailure, the framework's response is governed by categories.requireResolution: strict providers abort the tune with the resolver-authored

@@ -109,7 +109,7 @@ interface SlingReadResult {
  * Reads all rendered channel entries from the Sling TV guide grid in a single browser evaluate call. Extracts names from data-testid="channel-{NAME}" attributes
  * and row indices from the parent .guide-row-container CSS class containing gridGuideRow-{N}. When the target channel is found, also locates the on-now program
  * cell, scrolls it into view, and returns its center coordinates - eliminating a second evaluate round-trip. Populates the slingRowCache as a side effect. For
- * local affiliates, which Sling labels in the "network (callsign)" format (e.g., "ABC (WABC)"), also matches any channel whose name starts with the target
+ * local affiliates, which Sling labels in the "network (callsign)" format (e.g., "ABC (WXXD)"), also matches any channel whose name starts with the target
  * followed by " (".
  * @param page - The Puppeteer page object.
  * @param targetName - The normalized (lowercased, trimmed) channel name to match, or null to skip click target resolution.
@@ -318,7 +318,7 @@ async function clickWithRetry(
 
 /**
  * Looks up a channel GUID from the unified cache by normalized name. Falls back to local affiliate prefix matching where the cache key starts with the target
- * name followed by " (" (e.g., "abc" matches "abc (wabc)"). On a prefix match, caches the full entry under the primary name for O(1) on subsequent lookups.
+ * name followed by " (" (e.g., "abc" matches "abc (wxxd)"). On a prefix match, caches the full entry under the primary name for O(1) on subsequent lookups.
  * @param normalizedName - The normalized (lowercased, trimmed) channel name.
  * @returns The channel GUID or null if not cached.
  */

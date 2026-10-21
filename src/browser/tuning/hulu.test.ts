@@ -74,7 +74,7 @@ const TAB_CENTER = { x: 120, y: 60 };
 const AFFILIATE_LINEUP: RenderedRow[] = [
 
   { displayName: "AAA Network", name: "aaa", rowNumber: 4 },
-  { displayName: "WABC", name: "wabc", rowNumber: 5 },
+  { displayName: "WXXD", name: "wxxd", rowNumber: 5 },
   { displayName: "Zulu", name: "zulu", rowNumber: 6 }
 ];
 
@@ -282,7 +282,7 @@ describe("warm guide cache shortcut", () => {
 
     /* The first tune has to find the affiliate the hard way: the search converges on the window where "abc" would sort, position inference names the call sign
      * sitting there, and the cross-reference files the network name against the affiliate's own cache entry. That alias is what the second tune resolves, and
-     * the row it lands on renders as "WABC" rather than as anything named "abc" - so recognizing it is a question about which entry the row belongs to.
+     * the row it lands on renders as "WXXD" rather than as anything named "abc" - so recognizing it is a question about which entry the row belongs to.
      */
     const guide = makeGuidePage(AFFILIATE_LINEUP);
 
@@ -298,7 +298,7 @@ describe("warm guide cache shortcut", () => {
     assert.ok(captured.some((message) => message.includes("Guide cache hit")), "the second tune enters the shortcut rather than searching from cold");
     assert.equal(guide.scrolls.length - coldScrolls, 1, "the shortcut scrolls once to the remembered row and stops there");
     assert.equal(warm.success, true, "the warm tune succeeds");
-    assert.equal(guide.locates.at(-1), "wabc", "the row that was clicked is the affiliate's call sign, which is what the guide actually renders");
+    assert.equal(guide.locates.at(-1), "wxxd", "the row that was clicked is the affiliate's call sign, which is what the guide actually renders");
   });
 
   test("scrolls straight to a row whose guide spelling differs from the channel selector", async () => {

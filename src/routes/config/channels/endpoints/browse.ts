@@ -33,7 +33,7 @@ interface ModifyEntry {
  * principle - variants are pure tuning data. When canonicalKey is absent, the result is a standalone canonical channel that owns its own identity (name,
  * stationId, etc.).
  *
- * Per-affiliate identity (e.g., a local Chicago Fox affiliate that needs its own station ID) is modeled as a separate canonical channel rather than as a
+ * Per-affiliate identity (e.g., a local Fox affiliate such as WXXD that needs its own station ID) is modeled as a separate canonical channel rather than as a
  * variant carrying override identity. The browse modal's "add" action (no canonicalKey) is the path for that case; a "switch" or "enable" action to a service
  * other than the canonical's own creates a variant, which inherits identity from its canonical.
  * @param entry - The raw entry fields as submitted by the browse modal.

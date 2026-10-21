@@ -1692,7 +1692,7 @@ export interface InitializePlaybackOptions {
   firstTune?: FirstTuneReload;
 
   /**
-   * Forwarded to selectChannel() so the resolution layer can persist a resolved category selector (e.g., Fox "FOXD2C" -> "WFLD") back to the user's channel
+   * Forwarded to selectChannel() so the resolution layer can persist a resolved category selector (e.g., Fox "FOXD2C" -> "WXXD") back to the user's channel
    * store. The streaming setup layer constructs this closure with the channel key and service tag in scope.
    */
   persistResolution?: (resolvedSelector: string) => Promise<void>;
