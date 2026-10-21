@@ -42,7 +42,8 @@ interface TuneState {
 }
 const pendingTunes = new WeakMap<Page, TuneState>();
 
-// DirecTV guide URL. All tunes navigate here - the webpack interceptor handles channel selection during page load.
+// DirecTV guide URL, the page discovery loads and the logo click fallback opens. A tune navigates to its channel's URL, the Watch Now page for a catalog channel,
+// and the webpack interceptor handles channel selection during that page's load.
 const DIRECTV_GUIDE_URL = "https://stream.directv.com/guide";
 
 // The in-page interceptor's overall poll budget for the React mount, passed into the injected script as an argument so the Node-side waits can derive from it. The
@@ -774,12 +775,14 @@ async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile)
 }
 
 /**
- * Logo click fallback for DirecTV Stream. The guide's logo column is NOT virtualized - all ~152 channel logos are always in the DOM with
- * aria-label="view {channelName}" attributes. This function:
- * 1. Finds the logo element by aria-label
- * 2. Scrolls it into view and clicks it (DOM click, not coordinate-based - an invisible overlay blocks coordinate clicks)
- * 3. Waits for the mini-guide play button to appear
- * 4. Clicks the inner Pressable to start playback
+ * Logo click fallback for DirecTV Stream. Catalog tunes land on the Watch Now page, which carries no logo column, so the fallback opens the guide first whenever
+ * the page is anywhere else. The guide's logo column is NOT virtualized - all ~152 channel logos are always in the DOM with aria-label="view {channelName}"
+ * attributes. This function:
+ * 1. Loads the guide, the way discovery does, unless the page is already on it; a guide that will not load fails the tune as an unavailable guide
+ * 2. Finds the logo element by aria-label
+ * 3. Scrolls it into view and clicks it (DOM click, not coordinate-based - an invisible overlay blocks coordinate clicks)
+ * 4. Waits for the mini-guide play button to appear
+ * 5. Clicks the inner Pressable to start playback
  *
  * @param page - The Puppeteer page object.
  * @param channelName - The channel selector value (display name as shown in the guide).
@@ -788,6 +791,19 @@ async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile)
 async function directvLogoClickFallback(page: Page, channelName: string): Promise<ChannelSelectorResult> {
 
   LOG.debug("tuning:directv", "Logo click fallback for %s.", channelName);
+
+  if(!page.url().startsWith(DIRECTV_GUIDE_URL)) {
+
+    try {
+
+      await page.goto(DIRECTV_GUIDE_URL, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+    } catch(error) {
+
+      LOG.debug("tuning:directv", "Guide load for the logo click fallback failed for %s: %s.", channelName, formatError(error));
+
+      return { guideUnavailable: true, reason: "DirecTV guide failed to load for the logo click fallback.", success: false };
+    }
+  }
 
   // Wait for the guide grid to render. The logo column loads progressively as React renders the channel list.
   try {
