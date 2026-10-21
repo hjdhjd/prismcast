@@ -3,23 +3,28 @@
  * preroll.test.ts: Unit tests for the preroll compositor and accessor functions in preroll.ts. The pure functions computePrerollWindow, buildPrerollEntries and
  * computeReveal earn full coverage here. The variant-cache readers - getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec,
  * getPrerollMaxDuration, choosePrerollVariant, hasAnyPrerollVariant, isPrerollReady, computeProgressiveReveal and generatePrerollPlaylist - are covered here on
- * their no-variant branches, because the variant cache lives for the process and this file needs it empty, which holds because no read generates. Their
- * populated-variant paths, generatePreroll and the scheduler run in the sibling preroll.populated.test.ts, which readies variants through the encoder port with
- * the encoders in preroll.helpers.ts. setupPrerollRoutes is also unit-tested here against an Express stub, covering route registration and the no-variant 404
- * branch.
+ * their no-variant branches, because the variant cache lives for the process and this file needs it empty, which holds because no read generates and every
+ * encode a row here starts fails. Their populated-variant paths, generatePreroll's stored variants and the scheduler's sharing, ranking and settle gate run in
+ * the sibling preroll.populated.test.ts, which readies variants through the encoder port with the encoders in preroll.helpers.ts. setupPrerollRoutes is also
+ * unit-tested here against an Express stub, covering route registration and the no-variant 404 branch.
  * spawnAndCollect's deadline, collection, exit-code, spawn-failure and external-signal semantics are exercised directly with Node child processes.
+ *
+ * The context rows ask the scheduler and the preset generation for a variant inside a stream's context, through an encoder that records the stream ID each of
+ * its calls reads and fails every encode, so they read the context each encode runs in and leave the cache as empty as they found it.
  */
-import { LOG, isProcessRunning, pollUntil, waitWithTimeout } from "../utils/index.ts";
-import { buildPrerollEntries, choosePrerollVariant, computePrerollWindow, computeProgressiveReveal, computeReveal, generatePrerollPlaylist, getPrerollMaxDuration,
-  getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant, isPrerollReady, setupPrerollRoutes,
-  spawnAndCollect } from "./preroll.ts";
+import { LOG, getStreamId, isProcessRunning, pollUntil, runWithStreamContext, waitWithTimeout } from "../utils/index.ts";
+import type { PrerollEncoder, PrerollVariantKey } from "./preroll.ts";
+import { buildPrerollEntries, choosePrerollVariant, computePrerollWindow, computeProgressiveReveal, computeReveal, ensurePrerollVariant, generatePreroll,
+  generatePrerollPlaylist, getPrerollMaxDuration, getPrerollSegmentCount, getPrerollSegmentDuration, getPrerollTotalDurationSec, hasAnyPrerollVariant,
+  isPrerollReady, setupPrerollRoutes, spawnAndCollect } from "./preroll.ts";
 import { describe, test } from "node:test";
 import { makeExpressStub, makeReqRes } from "../routes/express.helpers.ts";
 import type { Express } from "express";
 import type { Nullable } from "../types/index.ts";
-import type { PrerollVariantKey } from "./preroll.ts";
+import { SYNTHETIC_FFMPEG_PATH } from "./preroll.helpers.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 
 // The reference instant every row in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
 const BASE_TIME_MS = 1700000000000;
@@ -480,6 +485,86 @@ describe("setupPrerollRoutes", () => {
 
     assert.equal(status.mock.calls[0]?.arguments[0], 404);
     assert.equal(send.mock.calls[0]?.arguments[0], "Preroll not available.");
+  });
+});
+
+describe("the stream context preroll encodes run in", () => {
+
+  // The variant a learned size fitted beneath the default preset names, the kind a stream's delivered-size recorder asks for its channel. No row readies it.
+  const LEARNED_KEY: PrerollVariantKey = { cadence: 2, codec: "h264", height: 540, level: "3.1", width: 960 };
+
+  /**
+   * Builds an encoder that records the stream ID each of its calls reads and fails every encode. The resolver answers a binary, so an ask reaches its encode,
+   * and the encode rejects, so nothing is stored.
+   * @param observed - The record each call appends its stream ID to, in the order the calls run.
+   * @returns The encoder to inject.
+   */
+  function recordingEncoder(observed: (string | undefined)[]): PrerollEncoder {
+
+    return {
+
+      resolve: async (): Promise<string> => {
+
+        observed.push(getStreamId());
+
+        return SYNTHETIC_FFMPEG_PATH;
+      },
+      run: async (): Promise<Buffer> => {
+
+        observed.push(getStreamId());
+
+        throw new Error("The encoder crashed.");
+      }
+    };
+  }
+
+  test("runs an ask's encode outside the stream context the ask was made and drained in", async (t) => {
+
+    /* A stream's delivered-size recorder asks for its channel's learned variant inside that stream's context, and with no capture stream registered the ask's own drain
+     * starts the encode at once, still inside it. The encode inherits that context unless the drain leaves it where the encode starts, so the encoder's
+     * resolve and run each record the stream ID they see. The asker reads its own ID the moment the ask returns.
+     */
+    t.mock.method(LOG, "warn", () => { /* The failed encode's warning is not what this row reads. */ });
+
+    const observed: (string | undefined)[] = [];
+    let asker: string | undefined;
+    let ready: boolean | undefined;
+
+    await runWithStreamContext({ streamId: "tune-ask" }, async () => {
+
+      const asked = ensurePrerollVariant(LEARNED_KEY, recordingEncoder(observed));
+
+      asker = getStreamId();
+      ready = await asked;
+    });
+
+    assert.equal(asker, "tune-ask", "the asker's context is its own once the ask returns");
+    assert.deepEqual(observed, [ undefined, undefined ], "the encode's resolve and run read no stream context");
+    assert.equal(ready, false, "and the failed encode stored nothing");
+  });
+
+  test("runs the preset generation outside the stream context it is called in", async (t) => {
+
+    /* The browser's ready observer calls the generation after a launch, and a launch is usually requested by a stream's tune, so the call arrives inside that
+     * tune's context. The generation's own resolve is the one call only the generation's body can take out of that context, because the ask it then makes
+     * reaches an encode the drain starts outside any. The baseline alone is allowed, so the generation asks for one variant, and every call the encoder sees
+     * reads no stream ID while the caller reads its own the moment the call returns.
+     */
+    t.mock.method(LOG, "warn", () => { /* The failed encode's warning is not what this row reads. */ });
+
+    const observed: (string | undefined)[] = [];
+    let caller: string | undefined;
+
+    await runWithStreamContext({ streamId: "tune-preset" }, async () => {
+
+      const generated = generatePreroll(makeStreamSettings({ captureCodecs: ["h264"] }), recordingEncoder(observed));
+
+      caller = getStreamId();
+      await generated;
+    });
+
+    assert.equal(caller, "tune-preset", "the caller's context is its own once the call returns");
+    assert.deepEqual(observed, [ undefined, undefined, undefined ], "the generation's resolve, then its variant's resolve and run, read no stream context");
   });
 });
 

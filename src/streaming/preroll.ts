@@ -6,7 +6,7 @@ import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS, sameSize } from "../types/in
 import type { ChangeRejection, ConfigChange, ConfigChangeHandler } from "../config/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
-import { LOG, formatResolution, resolvePrerollFFmpegPath, timeoutSignal } from "../utils/index.ts";
+import { LOG, formatResolution, resolvePrerollFFmpegPath, runOutsideStreamContext, timeoutSignal } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { createMP4BoxParser, offsetMoofTimestamps, parseMoovTrackInfo } from "./mp4Parser.ts";
 import { deriveCodecLevel, getCaptureProfileArguments, getEffectiveCaptureCodec, keyFrameIntervalSecondsFor } from "./codec.ts";
@@ -537,6 +537,11 @@ function drainPrerollQueue(): void {
 
   queuedPrerollAsks.sort((a, b) => comparePrerollPriority(a.key, b.key, preset));
 
+  /* An encode is the process's work rather than any stream's, so each one starts outside any stream context. The drain runs in whichever caller's context asked
+   * for an encode or re-armed the drain - a stream's delivered-size recorder, the tune whose browser launch the ready observer follows, a stream's termination, or the
+   * settle timer, which carries the context of the drain that armed it - and an encode started there would log under that stream. The asks themselves stay the
+   * asker's, so only the encode leaves the context.
+   */
   while(runningPrerollEncodes < limit) {
 
     const ask = queuedPrerollAsks.shift();
@@ -547,7 +552,7 @@ function drainPrerollQueue(): void {
     }
 
     runningPrerollEncodes++;
-    void runPrerollAsk(ask);
+    void runOutsideStreamContext(async () => runPrerollAsk(ask));
   }
 }
 
@@ -659,23 +664,30 @@ function comparePrerollPriority(a: PrerollVariantKey, b: PrerollVariantKey, pres
  * the bundled binary is missing or will not run - the postinstall download that fetches it can fail, and a working system FFmpeg is a better answer than no preroll
  * at all. If no FFmpeg is available or a variant fails, the system degrades gracefully - the blocking stream setup path is used instead. That per-variant degradation
  * is also the safety net for a PATH build that turns out to be missing an encoder, which the bundled binary would have had.
+ *
+ * The generation runs outside any stream context, because it is the process's work rather than any stream's. The browser's ready observer asks for it after each
+ * launch, and a launch is usually requested by a stream's tune, so the call often arrives inside that tune's context...the body leaves it, so neither the
+ * missing-FFmpeg warning nor any ask the generation makes is attributed to that tune.
  * @param settings - The settings whose preset and capture codec allowlist name the variants.
  * @param encoder - How the binary is resolved and each encode is run. Defaults to the memoized resolver and spawnAndCollect.
  */
 export async function generatePreroll(settings: StreamSettings, encoder: PrerollEncoder = DEFAULT_PREROLL_ENCODER): Promise<void> {
 
-  // A missing FFmpeg is reported once, here, rather than once for each variant the boot would have asked for.
-  if(!(await encoder.resolve())) {
+  return runOutsideStreamContext(async () => {
 
-    LOG.warn("No FFmpeg is available for preroll generation: neither the bundled binary nor an ffmpeg on the system PATH could be run. Preroll generation is " +
-      "skipped, so startup playlists will have no segments.");
+    // A missing FFmpeg is reported once, here, rather than once for each variant the boot would have asked for.
+    if(!(await encoder.resolve())) {
 
-    return;
-  }
+      LOG.warn("No FFmpeg is available for preroll generation: neither the bundled binary nor an ffmpeg on the system PATH could be run. Preroll generation is " +
+        "skipped, so startup playlists will have no segments.");
 
-  const keys = prerollKeysForSurface({ settings, surface: getPresetViewportFor(settings.qualityPreset) });
+      return;
+    }
 
-  await Promise.all(keys.map(async (key) => ensurePrerollVariant(key, encoder)));
+    const keys = prerollKeysForSurface({ settings, surface: getPresetViewportFor(settings.qualityPreset) });
+
+    await Promise.all(keys.map(async (key) => ensurePrerollVariant(key, encoder)));
+  });
 }
 
 /**
