@@ -7,6 +7,10 @@
  * strategies (comcastPolymer, hulu, directv). The bookkeeping is fully pure - it only uses the Puppeteer Page as a map key (and, for the replace helper, calls
  * page.removeScriptToEvaluateOnNewDocument) - so both are unit-testable with a plain object stub standing in for the Page reference.
  *
+ * installReduxStoreFinder registers a page function that publishes the in-page react-redux store finder as a window global. Its rows read the function the page
+ * double recorded and run it inside a synthetic document the row builds, with React's mount keys set on the row's own elements and the fiber tree written as
+ * plain objects, so the mount search, the walk, its answers and its node ceiling are asserted with no browser behind them.
+ *
  * normalizeChannelName, resolveMatchSelector, and logAvailableChannels are pure functions the tuning strategies and the channel-selection coordinator rely on for
  * name matching, selector resolution, and the "channels you must configure manually" diagnostic; they are asserted directly below. The remaining export,
  * scrollAndClick, drives Puppeteer through page.mouse and page.evaluate and is deferred to the e2e tier; the locate-style helpers that call it live in the
@@ -19,10 +23,10 @@
  * site data actually revives one remains a field observation rather than something asserted here.
  */
 import type { Browser, CDPSession, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import { FakeCdpSession, assertNoUnhandledRejections, firstOf, nthOf } from "../../testing.helpers.ts";
+import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, nthOf, withDocument } from "../../testing.helpers.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { attemptGuideRecovery, createEmptyDiscoveryGuard, installOncePerPage, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName,
-  resolveMatchSelector } from "./shared.ts";
+import { attemptGuideRecovery, createEmptyDiscoveryGuard, installOncePerPage, installOrReplaceOnNewDocument, installReduxStoreFinder, logAvailableChannels,
+  normalizeChannelName, resolveMatchSelector } from "./shared.ts";
 import { CHANNELS } from "../../channels/index.ts";
 import type { ChannelSelectionProfile } from "../../types/index.ts";
 import type { LogEntry } from "../../utils/logEmitter.ts";
@@ -233,6 +237,200 @@ describe("installOrReplaceOnNewDocument", () => {
     await assert.doesNotReject(installOrReplaceOnNewDocument(page, "k", install), "a removal failure does not abort the fresh install");
 
     assert.deepEqual(ids, [ "script-0", "script-1" ], "the fresh script installed despite the prior removal failing");
+  });
+});
+
+describe("installReduxStoreFinder", () => {
+
+  // The finder as the window global declares it.
+  type Finder = NonNullable<Window["__prismcastFindReduxStore"]>;
+
+  // A fiber as the walk reads one: its pending and memoized props and its child and sibling links.
+  interface Fiber {
+
+    child?: Fiber;
+    memoizedProps?: Record<string, unknown>;
+    pendingProps?: Record<string, unknown>;
+    sibling?: Fiber;
+  }
+
+  // What makes a value a store to the walk is that its dispatch and its getState are functions; nothing here ever calls them.
+  function makeStore(): { dispatch: () => void; getState: () => Record<string, unknown> } {
+
+    return { dispatch: (): void => { /* Never dispatched here. */ }, getState: (): Record<string, unknown> => ({}) };
+  }
+
+  // A page double that answers every registration, which is all an install needs from it.
+  function makeInstallPage(): ReturnType<typeof makeFakePage> {
+
+    return makeFakePage({ onEvaluateOnNewDocument: (registration) => { registration.resolve({ identifier: "finder" }); } });
+  }
+
+  /**
+   * Installs the finder on a page double and runs the page function it registered inside a synthetic document, then hands the body the finder that function
+   * published on the document's window. The body sets React's keys on the document's own elements before it asks.
+   * @param html - The fixture markup installed as the document body.
+   * @param body - The assertions, handed the published finder.
+   */
+  async function withFinder(html: string, body: (find: Finder) => void): Promise<void> {
+
+    const fake = makeInstallPage();
+
+    await installReduxStoreFinder(fake.page);
+
+    const script = fake.newDocumentScripts[0]?.args[0] as () => void;
+
+    withDocument(html, (window) => {
+
+      script();
+
+      const find = (window as unknown as Window).__prismcastFindReduxStore;
+
+      assert.ok(find, "the registered script publishes the finder on the window");
+
+      body(find);
+    });
+  }
+
+  // Sets one of React's keys on a fixture element, the way React marks the element it mounts into.
+  function setReactKey(element: Element | null, key: string, value: unknown): void {
+
+    assert.ok(element, "the fixture element exists");
+
+    (element as unknown as Record<string, unknown>)[key] = value;
+  }
+
+  test("registers its script once per page across two calls", async () => {
+
+    const fake = makeInstallPage();
+
+    await installReduxStoreFinder(fake.page);
+    await installReduxStoreFinder(fake.page);
+
+    assert.equal(fake.newDocumentScripts.length, 1, "the second call registers nothing on a page that already carries the finder");
+  });
+
+  test("uses the preferred element when it carries a React key, ahead of an earlier keyed child of the body", async () => {
+
+    await withFinder("<div id=\"first\"></div><div id=\"app\"></div>", (find) => {
+
+      const app = document.getElementById("app");
+      const appStore = makeStore();
+
+      setReactKey(document.getElementById("first"), "__reactContainer$first", { current: { pendingProps: { store: makeStore() } } });
+      setReactKey(app, "__reactContainer$app", { current: { child: { pendingProps: { store: appStore } } } });
+
+      const finding = find(app);
+
+      assert.equal(finding?.mount, app, "the mount is the preferred element");
+      assert.equal(finding.prefix, "__reactContainer$", "the prefix is the key up to its $");
+      assert.equal(finding.store, appStore, "the store is the one under the preferred element's container");
+      assert.equal(finding.visited, 2, "the walk visited the root fiber and its child");
+    });
+  });
+
+  test("falls back to the first child of the body carrying a React key, reading a fiber key's fiber directly", async () => {
+
+    await withFinder("<div id=\"app\"></div><div id=\"plain\"></div><div id=\"root\"></div>", (find) => {
+
+      const root = document.getElementById("root");
+      const store = makeStore();
+
+      setReactKey(root, "__reactFiber$root", { memoizedProps: { store } });
+
+      for(const preferred of [ document.getElementById("app"), null ]) {
+
+        const finding = find(preferred);
+
+        assert.equal(finding?.mount, root, "the body scan finds the keyed child");
+        assert.equal(finding.prefix, "__reactFiber$", "under the fiber key's prefix");
+        assert.equal(finding.store, store, "and the fiber the key holds is walked as the root");
+        assert.equal(finding.visited, 1, "the root fiber held the store");
+      }
+    });
+  });
+
+  test("answers null when no element carries a React key", async () => {
+
+    await withFinder("<div id=\"app\"></div><div id=\"other\"></div>", (find) => {
+
+      assert.equal(find(document.getElementById("app")), null, "a preferred element with no key and a body with none answer null");
+      assert.equal(find(null), null, "and so does no preference at all");
+    });
+  });
+
+  test("finds a store a Provider holds on its memoized props, with the nodes the walk visited", async () => {
+
+    await withFinder("<div id=\"root\"></div>", (find) => {
+
+      const store = makeStore();
+      const provider: Fiber = { memoizedProps: { store } };
+
+      setReactKey(document.getElementById("root"), "__reactContainer$x", { current: { child: { child: provider, memoizedProps: {} } } });
+
+      const finding = find(document.getElementById("root"));
+
+      assert.equal(finding?.store, store, "the store on memoizedProps is found");
+      assert.equal(finding.visited, 3, "after the root, its child and the Provider");
+    });
+  });
+
+  test("finds a store on the context value of a fiber's pending props, with the nodes the walk visited", async () => {
+
+    await withFinder("<div id=\"root\"></div>", (find) => {
+
+      const store = makeStore();
+
+      setReactKey(document.getElementById("root"), "__reactContainer$x", { current: { child: { pendingProps: { value: { store } } } } });
+
+      const finding = find(document.getElementById("root"));
+
+      assert.equal(finding?.store, store, "the store on pendingProps.value is found");
+      assert.equal(finding.visited, 2, "after the root and the context Provider");
+    });
+  });
+
+  test("answers the mount with store null when the tree holds no store, counting the nodes the walk visited", async () => {
+
+    await withFinder("<div id=\"root\"></div>", (find) => {
+
+      const root = document.getElementById("root");
+
+      // A store-shaped value missing its getState is no store, so the walk passes over it and runs out.
+      const tree: Fiber = { child: { pendingProps: { store: { dispatch: (): void => { /* Never dispatched here. */ } } } }, sibling: { memoizedProps: {} } };
+
+      setReactKey(root, "__reactContainer$x", { current: tree });
+
+      const finding = find(root);
+
+      assert.equal(finding?.mount, root, "the mount is still reported");
+      assert.equal(finding.store, null, "no store is found");
+      assert.equal(finding.visited, 3, "after the walk visited every node the tree holds");
+    });
+  });
+
+  test("stops walking at its node ceiling", async () => {
+
+    await withFinder("<div id=\"root\"></div>", (find) => {
+
+      // A chain one node longer than the ceiling, with the store on its last node, so only a walk that ignored the ceiling could reach it.
+      const NODE_CEILING = 5000;
+      const last: Fiber = { memoizedProps: { store: makeStore() } };
+
+      let head: Fiber = last;
+
+      for(let index = 0; index < NODE_CEILING; index++) {
+
+        head = { child: head };
+      }
+
+      setReactKey(document.getElementById("root"), "__reactFiber$x", head);
+
+      const finding = find(document.getElementById("root"));
+
+      assert.equal(finding?.store, null, "the store past the ceiling is never reached");
+      assert.equal(finding.visited, NODE_CEILING, "the walk visits exactly the ceiling's worth of nodes");
+    });
   });
 });
 

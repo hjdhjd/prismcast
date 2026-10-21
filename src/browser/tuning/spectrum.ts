@@ -2,9 +2,9 @@
  *
  * spectrum.ts: Spectrum TV guide grid channel selection strategy.
  */
+import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
-import { attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels } from "./shared.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
@@ -39,13 +39,6 @@ const PARENTHETICAL_PATTERN = /^(.+?) \(([^)]+)\)(?: (?:HD|DT)(?: (?:East|West))
 
 // Regex pattern for stripping trailing technology and direction suffixes from display names. Handles " HD", " DT", " HD East", " HD West", " DT East", " DT West".
 const SUFFIX_PATTERN = / (?:HD|DT)(?: (?:East|West))?$/;
-
-// Broadcast network names used for affiliate detection. When a channel's rowheader matches the parenthetical pattern and the name before "(" is one of these
-// networks, the channel is tagged as an affiliate with the network name as channelSelector. Other parenthetical channels (subchannels like "Buzzr (WTVT)") use
-// the pre-parenthetical name as channelSelector instead.
-const BROADCAST_NETWORKS = new Set([
-  "abc", "cbs", "cw", "fox", "nbc", "pbs"
-]);
 
 /**
  * Raw channel data extracted from the Spectrum guide DOM in a single evaluate pass. Each entry pairs channel header data (callsign, number, tmsid) with the

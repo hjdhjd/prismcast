@@ -2,7 +2,7 @@
  *
  * page.helpers.ts: A general Puppeteer Page double for tests that drive page-shaped production code without a browser.
  */
-import type { HTTPResponse, Page } from "puppeteer-core";
+import type { HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -53,6 +53,10 @@ export interface FakePageOptions {
 
   // Answers an evaluate call as it is issued.
   onEvaluate?: (call: PendingPageCall<unknown>, index: number) => void;
+
+  // Answers an evaluateOnNewDocument call as it is issued. Puppeteer's own evaluateOnNewDocument resolves with the script's identifier, which an install awaits
+  // before it moves on, and the double mirrors that.
+  onEvaluateOnNewDocument?: (call: PendingPageCall<NewDocumentScriptEvaluation>, index: number) => void;
 
   // Answers a goto call as it is issued. Puppeteer's own goto resolves with a response or null, and the double mirrors that.
   onGoto?: (call: PendingPageCall<Nullable<HTTPResponse>>, index: number) => void;
@@ -105,6 +109,10 @@ export interface FakePage {
   // Every goto call received, in issue order.
   readonly navigations: PendingPageCall<Nullable<HTTPResponse>>[];
 
+  // Every evaluateOnNewDocument call received, in issue order, each carrying the page function and the arguments it was registered with, so a test can run the
+  // function itself against a document of its own.
+  readonly newDocumentScripts: PendingPageCall<NewDocumentScriptEvaluation>[];
+
   // The Page-shaped double to hand to the code under test.
   readonly page: Page;
 
@@ -151,8 +159,9 @@ export function makeDocumentResponse(status: number): HTTPResponse {
 
 /**
  * Builds a Page double covering the members page-driving production code reaches for: reading and navigating a document, waiting on the DOM, clicking with the mouse,
- * and registering event listeners. The cast through unknown is the established convention for these doubles: the double implements what the code under test calls and
- * nothing else, so a structural conformance to Puppeteer's full Page interface would be noise rather than safety.
+ * registering scripts to run on every new document, and registering event listeners. The cast through unknown is the established convention for these doubles: the
+ * double implements what the code under test calls and nothing else, so a structural conformance to Puppeteer's full Page interface would be noise rather than
+ * safety.
  * @param options - Handlers and initial values for the double's members.
  * @returns The double and the handles for driving it.
  */
@@ -166,6 +175,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
   const listeners: FakePage["listeners"] = [];
   const mouseClicks: PendingPageCall<undefined>[] = [];
   const navigations: PendingPageCall<Nullable<HTTPResponse>>[] = [];
+  const newDocumentScripts: PendingPageCall<NewDocumentScriptEvaluation>[] = [];
   const reloads: PendingPageCall<Nullable<HTTPResponse>>[] = [];
   const selectorWaits: PendingPageCall<unknown>[] = [];
 
@@ -194,6 +204,15 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
 
       evaluations.push(call);
       options.onEvaluate?.(call, evaluations.length - 1);
+
+      return promise;
+    },
+    evaluateOnNewDocument: (...args: unknown[]): Promise<NewDocumentScriptEvaluation> => {
+
+      const { call, promise } = openCall<NewDocumentScriptEvaluation>(clock, ...args);
+
+      newDocumentScripts.push(call);
+      options.onEvaluateOnNewDocument?.(call, newDocumentScripts.length - 1);
 
       return promise;
     },
@@ -277,6 +296,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
     listeners,
     mouseClicks,
     navigations,
+    newDocumentScripts,
     page,
     reloads,
     selectorWaits,

@@ -13,6 +13,13 @@ import { CONFIG } from "../../config/index.ts";
  * create a circular dependency (coordinator -> tuning -> coordinator).
  */
 
+/**
+ * The broadcast networks whose local affiliates every provider resolves by network name, lowercased. A guide lists an affiliate under its own call letters or a
+ * market-specific label, so each provider recognizes one by checking a candidate network name against this list, and a channel selector naming the network
+ * resolves to the account's own market affiliate the same way on every provider.
+ */
+export const BROADCAST_NETWORKS: ReadonlySet<string> = new Set([ "abc", "cbs", "cw", "fox", "nbc", "pbs" ]);
+
 /* Per-page record of install keys that have already run. A WeakMap keyed by Page lets the entry set be garbage-collected automatically when the page is closed and
  * its reference is released, so there is no manual cleanup and no leak across browser sessions. The value is a Set of string keys so a single page can host several
  * independent one-time installs (e.g., a request-interception listener under one key and an evaluateOnNewDocument injection under another) without collision.
@@ -102,6 +109,113 @@ export async function installOrReplaceOnNewDocument(page: Page, key: string, ins
   const { identifier } = await install();
 
   idsForPage.set(key, identifier);
+}
+
+// The store finder's answer and the store it carries, read off the global's declaration so the finder and the declaration cannot drift apart. Types are erased,
+// so the in-page finder below can name them without referencing anything at run time.
+type ReduxStoreFinding = ReturnType<NonNullable<Window["__prismcastFindReduxStore"]>>;
+type ReduxStore = NonNullable<NonNullable<ReduxStoreFinding>["store"]>;
+
+/**
+ * Installs the one in-page mount search and store walk for a react-redux store, published as window.__prismcastFindReduxStore from a new-document script. Page
+ * functions cross into the page by source serialization and can call nothing of Node's, so a provider's own new-document script and its page.evaluate readers
+ * reach this one implementation through the global rather than each carrying a copy of the walk. Installed once per page; its script runs on every document
+ * the page loads afterward, ahead of any script a provider installs later, so a provider installs it before its own.
+ *
+ * The finder takes a preferred mount element, or null. It uses that element when it carries a React key, and otherwise the first child of the body that carries
+ * one, answering null when no element does. From the mount it walks the fiber tree breadth-first, child and sibling links, over a bounded number of nodes for
+ * the first store a react-redux Provider holds in its props - directly or on its context value - whose dispatch and getState are functions. It answers the
+ * mount, its key's prefix, the store or null when the walk ran out, and the nodes the walk visited, so a caller can tell a page with no React mount from one
+ * whose tree holds no store yet, and say how far the walk got.
+ * @param page - The Puppeteer page to install the finder on.
+ */
+export async function installReduxStoreFinder(page: Page): Promise<void> {
+
+  await installOncePerPage(page, "redux-store-finder", async () => page.evaluateOnNewDocument((): void => {
+
+    // React's own property keys on a mount element: the createRoot container, an individual fiber, and the legacy instance. The key carries a per-build suffix
+    // after its "$", so an element is matched by its key's prefix.
+    const REACT_PREFIXES = [ "__reactContainer$", "__reactFiber$", "__reactInternalInstance$" ];
+
+    // The walk's node ceiling. A react-redux Provider sits near the root of an application's tree, so a walk that has not met one by here never will.
+    const MAX_NODES = 5000;
+
+    const findReactKey = (element: Element): string | undefined => Object.keys(element).find((key) => REACT_PREFIXES.some((prefix) => key.startsWith(prefix)));
+
+    window.__prismcastFindReduxStore = (preferred: Element | null): ReduxStoreFinding => {
+
+      let mount: Element | null = null;
+      let key: string | undefined = preferred ? findReactKey(preferred) : undefined;
+
+      if(preferred && key) {
+
+        mount = preferred;
+      } else {
+
+        for(const child of Array.from(document.body.children)) {
+
+          key = findReactKey(child);
+
+          if(key) {
+
+            mount = child;
+
+            break;
+          }
+        }
+      }
+
+      if(!mount || !key) {
+
+        return null;
+      }
+
+      // A container key holds the root object whose current is the root fiber, and a fiber key holds the fiber itself.
+      const value = (mount as unknown as Record<string, unknown>)[key] as Record<string, unknown> | null | undefined;
+      const root = (value && (typeof value["current"] === "object")) ? value["current"] as Record<string, unknown> | null : (value ?? null);
+      const prefix = key.slice(0, key.indexOf("$") + 1);
+      const queue: Record<string, unknown>[] = root ? [root] : [];
+
+      let visited = 0;
+
+      while((queue.length > 0) && (visited < MAX_NODES)) {
+
+        const node = queue.shift();
+
+        if(!node) {
+
+          break;
+        }
+
+        visited++;
+
+        // React-Redux hands its Provider the store directly as a prop, or on the value of the context Provider it renders, and a fiber carries its props as
+        // pendingProps before a commit and as memoizedProps after one.
+        for(const props of [ node["pendingProps"], node["memoizedProps"] ] as (Record<string, unknown> | null | undefined)[]) {
+
+          const context = props?.["value"] as Record<string, unknown> | null | undefined;
+          const candidate = (props?.["store"] ?? context?.["store"]) as Record<string, unknown> | null | undefined;
+
+          if(candidate && (typeof candidate["dispatch"] === "function") && (typeof candidate["getState"] === "function")) {
+
+            return { mount, prefix, store: candidate as unknown as ReduxStore, visited };
+          }
+        }
+
+        if(node["child"]) {
+
+          queue.push(node["child"] as Record<string, unknown>);
+        }
+
+        if(node["sibling"]) {
+
+          queue.push(node["sibling"] as Record<string, unknown>);
+        }
+      }
+
+      return { mount, prefix, store: null, visited };
+    };
+  }));
 }
 
 /**

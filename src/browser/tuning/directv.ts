@@ -2,9 +2,9 @@
  *
  * directv.ts: DirecTV Stream channel selection via webpack injection for direct tuning, with logo click fallback.
  */
+import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, boundedWait, delay, formatError, pollUntil, startTimer } from "../../utils/index.ts";
-import { installOncePerPage, logAvailableChannels, normalizeChannelName } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import { buildDiscoveredChannelsFromCache } from "./cache.ts";
@@ -62,10 +62,6 @@ const TUNE_TIMEOUT = INTERCEPTOR_POLL_BUDGET_MS + 2000;
 // Node-side wait cannot expire while the browser script is still within its own budget.
 const DISCOVERY_TIMEOUT = INTERCEPTOR_POLL_BUDGET_MS + 5000;
 
-// Network names that have local affiliates on DirecTV Stream, named as "{NETWORK}-{CALLSIGN}" (e.g., "ABC-WABC", "PBS-WNET"). Used for cache aliasing in
-// processChannelLineup. The in-page interceptor and logo click fallback perform generic prefix matching independent of this set.
-const DIRECTV_LOCAL_NETWORKS = new Set([ "abc", "cbs", "cw", "fox", "nbc", "pbs" ]);
-
 /**
  * Clears all DirecTV state: the unified channel cache and the fully-discovered flag. Called by clearChannelSelectionCaches() in the coordinator when the browser
  * restarts, since cached state may be stale in a new browser session. The pendingTunes WeakMap is self-cleaning - entries are GC'd when their Page references are
@@ -103,7 +99,7 @@ function processChannelLineup(json: string): void {
 
   // Remove stale alias keys before repopulating. The population loop creates fresh objects for every channel, which would leave alias keys pointing to old objects
   // from the previous call. Deleting them first ensures the aliasing pass below always re-establishes aliases against the current objects.
-  for(const network of DIRECTV_LOCAL_NETWORKS) {
+  for(const network of BROADCAST_NETWORKS) {
 
     directvChannelCache.delete(network);
   }
@@ -136,7 +132,7 @@ function processChannelLineup(json: string): void {
 
     // Cross-reference local affiliates so the short network name (e.g., "abc") resolves to the affiliate's cache entry (e.g., "abc-wabc"). This mirrors the
     // affiliate-aliasing pattern used in the Hulu provider's channel cache and ensures warm-cache diagnostic logging works for local channels.
-    for(const network of DIRECTV_LOCAL_NETWORKS) {
+    for(const network of BROADCAST_NETWORKS) {
 
       // Skip if the network name itself is already an exact cache key (unlikely on DirecTV, but defensive).
       if(directvChannelCache.has(network)) {
@@ -225,12 +221,13 @@ function setupConsoleListeners(page: Page): void {
 /**
  * Installs the evaluateOnNewDocument script that intercepts webpack chunk loading to capture __webpack_require__, extracts the Redux store from the React fiber
  * tree, emits the channel lineup, and optionally dispatches playConsumable to tune to a specific channel. The script runs before any SPA JavaScript and is
- * entirely self-contained (no Node.js references).
+ * entirely self-contained (no Node.js references). The store comes from the shared in-page finder installReduxStoreFinder publishes in tuning/shared.ts, which
+ * is installed first, so its script precedes this one on every new document.
  *
  * The interceptor proceeds through these phases:
  * 1. Main-frame guard (skip ad iframes)
  * 2. Wrap webpackChunk push to capture __webpack_require__ from natural chunk callbacks (defense-in-depth for future webpack builds)
- * 3. Poll for React fiber root, BFS for Redux store, extract channel lineup, emit [DIRECTV-CHANNELS]
+ * 3. Poll the shared finder for the React mount point and the Redux store, extract channel lineup, emit [DIRECTV-CHANNELS]
  * 4. If not discoverOnly: capture __webpack_require__ via synthetic chunk push if needed, find playConsumable module, match channel, dispatch tune
  *
  * @param page - The Puppeteer page object.
@@ -242,7 +239,10 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
   // Gate the evaluateOnNewDocument install through installOncePerPage. resolveDirectvDirectUrl runs this before every navigation, and the monitor's recovery tune
   // resolves a direct URL exactly as stream setup did - so a recovery re-tune calls it again on the same page. Without the gate, each re-tune would stack another
   // webpack-interceptor script; every subsequent navigation would then run multiple competing chunk-push wrappers and Redux-store polls in the same frame. The
-  // discovery path uses its own fresh page, so the single per-page key never blocks a discover-then-tune sequence on distinct pages.
+  // discovery path uses its own fresh page, so the single per-page key never blocks a discover-then-tune sequence on distinct pages. The shared store finder
+  // goes in first under its own once-per-page key, so its script precedes the interceptor's on every new document; the interceptor reads the finder's global
+  // only inside its poll, after every new-document script has run.
+  await installReduxStoreFinder(page);
   await installOncePerPage(page, "webpack-interceptor", async () => await page.evaluateOnNewDocument((targetName: string, discoverOnlyFlag: boolean,
     maxPollTime: number): void => {
 
@@ -313,19 +313,12 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
       return originalPush(...args);
     };
 
-    // Phase 3: Poll for React fiber root, extract Redux store and channel lineup. React mounts asynchronously after webpack chunks load, so we poll the DOM for
-    // the fiber root at 200ms intervals. Once found, BFS through the fiber tree to locate pendingProps.store (the Redux store), then extract the channel lineup
-    // from the store's state. The overall budget for that poll arrives as maxPollTime, passed in from Node so the waits on the other side of the console bridge
-    // derive from the same number this loop spends.
+    // Phase 3: Poll for the React fiber root, extract Redux store and channel lineup. React mounts asynchronously after webpack chunks load, so we ask the shared
+    // store finder at 200ms intervals for the mount and the store it walks the fiber tree to, then extract the channel lineup from the store's state. The overall
+    // budget for that poll arrives as maxPollTime, passed in from Node so the waits on the other side of the console bridge derive from the same number this
+    // loop spends.
     const POLL_INTERVAL = 200;
     const pollStart = Date.now();
-
-    // React property prefixes to search for on candidate mount elements. Covers React 18 createRoot (__reactContainer$), React 17-18 individual fibers
-    // (__reactFiber$), and React 16 legacy (__reactInternalInstance$). Defined once and shared across poll iterations.
-    const REACT_PREFIXES = [ "__reactContainer$", "__reactFiber$", "__reactInternalInstance$" ];
-
-    // Finds the first React property key on an element, or undefined if no React properties exist.
-    const findReactKey = (el: Element): string | undefined => Object.keys(el).find((k) => REACT_PREFIXES.some((p) => k.startsWith(p)));
 
     // One-shot diagnostic flags for the poll loop. Prevent flooding the console when the poll retries repeatedly.
     let mountPointLogged = false;
@@ -369,30 +362,12 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
       // asynchronously by the SPA's API calls. We cache the store reference and continue polling for channel data in Phase 3b below.
       if(!cachedStore) {
 
-        // Find the React mount point. Try the known DirecTV ID first (fast path), then scan body's direct children for any element with React fiber
-        // properties. This resilient approach survives element ID changes - if DirecTV renames their root container, the body scan finds it automatically.
-        let mountEl: Element | null = document.getElementById("app-root");
-        let reactKey: string | undefined = mountEl ? findReactKey(mountEl) : undefined;
+        // Find the React mount point and the Redux store through the shared finder. It tries the known DirecTV ID first (fast path), then scans the body's
+        // direct children for any element with React fiber properties, so an element ID change on DirecTV's side is survived; from the mount it walks the fiber
+        // tree for the store. A null answer means no React mount exists yet.
+        const finding = window.__prismcastFindReduxStore?.(document.getElementById("app-root")) ?? null;
 
-        if(!reactKey) {
-
-          mountEl = null;
-
-          for(const child of Array.from(document.body.children)) {
-
-            const key = findReactKey(child);
-
-            if(key) {
-
-              mountEl = child;
-              reactKey = key;
-
-              break;
-            }
-          }
-        }
-
-        if(!mountEl || !reactKey) {
+        if(!finding) {
 
           // Track when the page first has DOM content. Once content exists but no React mount is found, start the milestone countdown.
           if(!pageContentTime && (document.body.children.length > 0)) {
@@ -423,80 +398,29 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
           mountPointLogged = true;
 
           // eslint-disable-next-line no-console
-          console.log("[DIRECTV-DIAG] React mount: <" + mountEl.tagName.toLowerCase() + " id=\"" + (mountEl.id || "") + "\"> via " +
-            (reactKey.split("$")[0] ?? "") + "$.");
+          console.log("[DIRECTV-DIAG] React mount: <" + finding.mount.tagName.toLowerCase() + " id=\"" + (finding.mount.id || "") + "\"> via " +
+            finding.prefix + ".");
         }
 
-        // Get the fiber root from the React property. __reactContainer$ returns an internal root object whose .current property is the actual fiber node.
-        // __reactFiber$ returns the fiber directly.
-        const value = (mountEl as unknown as Record<string, unknown>)[reactKey] as Nullable<Record<string, unknown>>;
-        const fiberRoot: Nullable<Record<string, unknown>> =
-          (value && (typeof value["current"] === "object")) ? value["current"] as Record<string, unknown> : value ?? null;
-
-        if(!fiberRoot) {
-
-          return;
-        }
-
-        // BFS through the fiber tree to find the Redux store. The store is attached as pendingProps.store on a Provider fiber node.
-        const queue: Record<string, unknown>[] = [fiberRoot];
-        let store: StoreType | null = null;
-        let visited = 0;
-        const MAX_NODES = 5000;
-
-        while((queue.length > 0) && (visited < MAX_NODES)) {
-
-          const node = queue.shift();
-
-          if(!node) {
-
-            break;
-          }
-
-          visited++;
-
-          // Check for Redux store on pendingProps. React-Redux v7 attaches directly as pendingProps.store. React-Redux v8 uses React context, placing the
-          // store at pendingProps.value.store on the context Provider fiber node.
-          const props = node["pendingProps"] as Record<string, unknown> | null;
-          const candidate = (props?.["store"] ?? (props?.["value"] as Record<string, unknown> | null)?.["store"]) as Record<string, unknown> | null;
-
-          if(candidate && (typeof candidate["dispatch"] === "function") && (typeof candidate["getState"] === "function")) {
-
-            store = candidate as unknown as StoreType;
-
-            break;
-          }
-
-          // Traverse fiber tree: child and sibling links.
-          if(node["child"]) {
-
-            queue.push(node["child"] as Record<string, unknown>);
-          }
-
-          if(node["sibling"]) {
-
-            queue.push(node["sibling"] as Record<string, unknown>);
-          }
-        }
-
-        if(!store) {
+        // A mount whose fiber tree holds no Redux store yet: the walk ran out, so say how far it got, once, and keep polling.
+        if(!finding.store) {
 
           if(!bfsExhaustedLogged) {
 
             bfsExhaustedLogged = true;
 
             // eslint-disable-next-line no-console
-            console.log("[DIRECTV-DIAG] Fiber root found but BFS visited " + String(visited) + " nodes without finding Redux store. Continuing to poll.");
+            console.log("[DIRECTV-DIAG] Fiber root found but BFS visited " + String(finding.visited) + " nodes without finding Redux store. Continuing to poll.");
           }
 
           return;
         }
 
         // Cache the store reference for subsequent poll iterations. The store object is stable - Redux stores are never recreated.
-        cachedStore = store;
+        cachedStore = finding.store;
 
         // eslint-disable-next-line no-console
-        console.log("[DIRECTV-DIAG] Found Redux store after " + String(Date.now() - pollStart) + "ms (" + String(visited) + " nodes visited).");
+        console.log("[DIRECTV-DIAG] Found Redux store after " + String(Date.now() - pollStart) + "ms (" + String(finding.visited) + " nodes visited).");
       }
 
       // Phase 3b: Extract the channel lineup from the Redux store state. The store is found early (~400ms after page load) but the SPA fetches channel data

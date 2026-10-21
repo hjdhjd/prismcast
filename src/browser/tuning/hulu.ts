@@ -2,9 +2,9 @@
  *
  * hulu.ts: Hulu Live TV channel selection. Fetch interception for direct tuning, with guide grid fallback (binary search, position-based inference, row caching).
  */
+import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, scrollAndClick } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, delay, evaluateWithAbort, formatError, isNavigationTimeoutError } from "../../utils/index.ts";
-import { installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, scrollAndClick } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
@@ -464,12 +464,6 @@ async function locateOnNowCell(page: Page, targetName: string): Promise<Nullable
 // US broadcast call sign pattern. Local affiliate stations have 3-4 uppercase letter call signs starting with W (east of the Mississippi) or K (west). This
 // pattern is used to identify call signs in the guide grid so position-based inference can find local affiliates that sort by their hidden network name.
 const CALL_SIGN_PATTERN = /^[WK][A-Z]{2,3}$/i;
-
-// Network names that map to local affiliate call signs in Hulu's guide. The details API returns channel_info.name as the local call sign rather than the
-// network name, so these names won't match any details response entry. Cold direct tuning is skipped for these - the guide grid handles them via
-// position-based inference. On the first guide grid tune, the in-page interceptor captures the affiliate's channel_id from the playlist request and caches
-// it under the channelSelector key (e.g., "abc" -> uuid). Subsequent tunes resolve via warm direct tuning.
-const NETWORK_NAMES_WITH_AFFILIATES = new Set([ "abc", "cbs", "cw", "fox", "nbc", "pbs" ]);
 
 /**
  * Position-based inference for local affiliates. When binary search returns "missing" (target name sorts between rendered channels but no exact match), this
@@ -1472,7 +1466,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
     // On cold cache, all channels fall through to the guide grid - the Channels tab click triggers full Details+Listing API expansion for all ~123 channels.
     // The affiliate/non-affiliate distinction is diagnostic only (both return null). Affiliates use position-based inference; non-affiliates use exact match.
-    if(NETWORK_NAMES_WITH_AFFILIATES.has(normalizedName)) {
+    if(BROADCAST_NETWORKS.has(normalizedName)) {
 
       LOG.debug("tuning:hulu", "resolveHuluDirectUrl: cold cache for %s (local affiliate). Falling through to guide grid.", channelSelector);
     } else {
@@ -2201,7 +2195,7 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
   // uses during binary search - a call sign channel occupies the alphabetical position where its network name would sort.
   const affiliateMap = new Map<string, string>();
 
-  for(const network of NETWORK_NAMES_WITH_AFFILIATES) {
+  for(const network of BROADCAST_NETWORKS) {
 
     const callSign = inferLocalAffiliate(indexedChannels, network);
 

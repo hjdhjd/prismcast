@@ -2,9 +2,9 @@
  *
  * youtubeTv.ts: YouTube TV EPG grid channel selection strategy.
  */
+import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
-import { attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels } from "./shared.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
@@ -181,12 +181,8 @@ async function discoverGuideChannels(page: Page): Promise<{ name: string; watchP
   }, []);
 }
 
-// Broadcast network names that have local affiliates displayed as "{Network} {Number}" (e.g., "NBC 5", "ABC 7") in the YouTube TV guide. Used to constrain
-// prefix+digit affiliate detection to actual broadcast networks and avoid false positives like "ESPN 2" or "Fox Sports 1".
-const YTTV_BROADCAST_NETWORKS = new Set([ "abc", "cbs", "cw", "fox", "nbc", "pbs" ]);
-
-// Pattern for detecting local affiliate channels displayed as "{Network} {Number}" (e.g., "NBC 5", "ABC 7"). The prefix is validated against
-// YTTV_BROADCAST_NETWORKS before tagging as an affiliate.
+// Pattern for detecting local affiliate channels displayed as "{Network} {Number}" (e.g., "NBC 5", "ABC 7"). The prefix is validated against the shared
+// BROADCAST_NETWORKS before tagging as an affiliate, which keeps the prefix+digit detection to actual broadcast networks and away from "ESPN 2" or "Fox Sports 1".
 const YTTV_AFFILIATE_PATTERN = /^(.+?) \d/;
 
 /**
@@ -222,7 +218,7 @@ function populateYttvChannelCache(rawChannels: { name: string; watchPath: string
     // from being tagged as affiliates.
     const prefixMatch = YTTV_AFFILIATE_PATTERN.exec(ch.name)?.[1];
 
-    if(prefixMatch && YTTV_BROADCAST_NETWORKS.has(prefixMatch.toLowerCase())) {
+    if(prefixMatch && BROADCAST_NETWORKS.has(prefixMatch.toLowerCase())) {
 
       entry.affiliate = prefixMatch.toUpperCase();
       entry.channelSelector = entry.affiliate;

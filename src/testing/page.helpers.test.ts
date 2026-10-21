@@ -219,6 +219,40 @@ describe("makeFakePage", () => {
     assert.equal(returned, fake.page, "and the page comes back for chaining");
   });
 
+  test("holds an evaluateOnNewDocument open the same way, and records the page function and arguments it was registered with", async () => {
+
+    // A test that needs to run a new-document script against a document of its own reads the function and its arguments from here, and an install that awaits
+    // the registration stays outstanding until the test answers it.
+    const fake = makeFakePage();
+    const script = (host: string): string => host;
+
+    let settled = "pending";
+
+    const registration = fake.page.evaluateOnNewDocument(script, "site.test").then(() => { settled = "resolved"; });
+
+    await flushMicrotasks(5);
+
+    assert.equal(fake.newDocumentScripts.length, 1, "the registration was recorded");
+    assert.deepEqual(fake.newDocumentScripts[0]?.args, [ script, "site.test" ], "carrying the page function and the argument it was registered with");
+    assert.equal(settled, "pending", "an unanswered registration stays outstanding");
+
+    fake.newDocumentScripts[0].resolve({ identifier: "1" });
+
+    await registration;
+
+    assert.equal(settled, "resolved", "the recorded handle answers the outstanding registration");
+  });
+
+  test("answers an evaluateOnNewDocument through its handler with the script's identifier", async () => {
+
+    // The handler form is what an install under test needs: Puppeteer resolves a registration with the script's identifier, and an install awaits it.
+    const fake = makeFakePage({ onEvaluateOnNewDocument: (registration, index) => { registration.resolve({ identifier: "script-" + String(index) }); } });
+
+    assert.deepEqual(await fake.page.evaluateOnNewDocument(() => 1), { identifier: "script-0" }, "first registration answered with its identifier");
+    assert.deepEqual(await fake.page.evaluateOnNewDocument(() => 2), { identifier: "script-1" }, "second registration answered with its own");
+    assert.equal(fake.newDocumentScripts.length, 2, "each registration recorded, in issue order");
+  });
+
   test("builds a document response whose ok() follows the HTTP success range", async () => {
 
     // Both edges of the range, because code that branches on ok() is deciding whether a site answered at all - and a polarity that is wrong at 299 or at 300
