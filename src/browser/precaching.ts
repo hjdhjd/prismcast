@@ -4,7 +4,7 @@
  */
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
-import { LOG, extractDomain, formatError, isNavigationTimeoutError, startTimer, timeoutSignal } from "../utils/index.ts";
+import { LOG, extractDomain, formatError, isNavigationTimeoutError, runOutsideStreamContext, startTimer, timeoutSignal } from "../utils/index.ts";
 import { clearDomainAuthRequirement, getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage, syncWindowVisibility,
   unregisterManagedPage } from "./index.ts";
@@ -277,7 +277,11 @@ export const defaultPrecachingDeps: PrecachingDeps = {
  */
 function armCycle(scope: PrecacheScope, deps: PrecachingDeps): void {
 
-  const timer = deps.clock.schedule(() => {
+  /* The cycle is the process's work rather than any stream's. A launch is usually requested by a stream's tune, so this timer is often armed inside that tune's
+   * stream context, and a timer carries the context it was armed in into its callback...the callback runs outside any stream context, so nothing the cycle does
+   * or logs is attributed to the tune that launched the browser.
+   */
+  const timer = deps.clock.schedule(() => runOutsideStreamContext(() => {
 
     const armed = schedule.cycle;
 
@@ -290,7 +294,7 @@ function armCycle(scope: PrecacheScope, deps: PrecachingDeps): void {
     }
 
     void runPrecacheCycle(armed.scope, deps);
-  }, PRECACHE_DELAY);
+  }), PRECACHE_DELAY);
 
   updateSchedule((scope.kind === "all") ? { cycle: { scope, timer }, retry: null } : { cycle: { scope, timer } });
 }
@@ -940,7 +944,8 @@ function armDeferredRetry(slugs: readonly string[], deps: PrecachingDeps): void 
   LOG.debug("precache", "Scheduling one deferred discovery re-attempt for %d service%s in %d minutes.", owed.length, (owed.length === 1) ? "" : "s",
     PRECACHE_RETRY_DELAY / 60000);
 
-  updateSchedule({ retry: { slugs: owed, timer: deps.clock.schedule(() => void runDeferredRetry(deps), PRECACHE_RETRY_DELAY) } });
+  // The re-attempt is the process's work as well, so its callback runs outside any stream context for the reason the cycle's does, whatever context arms it.
+  updateSchedule({ retry: { slugs: owed, timer: deps.clock.schedule(() => runOutsideStreamContext(() => void runDeferredRetry(deps)), PRECACHE_RETRY_DELAY) } });
 }
 
 /**

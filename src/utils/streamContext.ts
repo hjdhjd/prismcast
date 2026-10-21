@@ -10,8 +10,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * This is particularly useful for logging - log statements anywhere in the call chain automatically include the stream ID prefix without functions needing to accept
  * and pass through a streamId parameter.
  *
- * AsyncLocalStorage context is lost when entering a new async context, such as setInterval or setTimeout callbacks. For these cases, the context must be
- * re-established by calling runWithStreamContext() at the start of the callback.
+ * A timer's callback runs in the context its timer was armed in. A setInterval or setTimeout armed outside a stream therefore starts with no context, and a
+ * callback that serves a stream re-establishes the stream's context by calling runWithStreamContext() at its start. The opposite case is a timer armed inside a
+ * stream's context for work that belongs to the process rather than to that stream...its callback runs through runOutsideStreamContext(), so nothing the work
+ * does is attributed to the stream that happened to arm it.
  */
 
 /**
@@ -39,8 +41,8 @@ const streamContextStorage = new AsyncLocalStorage<StreamContext>();
 
 /**
  * Runs a function within a stream context. All async operations called within the function will have access to the stream context via getStreamContext() and
- * getStreamId(). This should be called at stream entry points (request handlers) and at the start of timer callbacks (setInterval, setTimeout) to re-establish
- * context.
+ * getStreamId(). This should be called at stream entry points (request handlers) and at the start of a timer callback that serves a stream when its timer was
+ * armed outside that stream's context, which is where the context has to be re-established.
  * @param context - The stream context containing streamId and optional metadata.
  * @param fn - The async function to run within the context.
  * @returns The result of the function.
@@ -48,6 +50,18 @@ const streamContextStorage = new AsyncLocalStorage<StreamContext>();
 export async function runWithStreamContext<T>(context: StreamContext, fn: () => Promise<T>): Promise<T> {
 
   return streamContextStorage.run(context, fn);
+}
+
+/**
+ * Runs a function as no stream's work. The stream context is cleared while the function runs, every continuation the function starts inherits the cleared
+ * context, and the enclosing context is back in place once the function returns. This is the one way a callback armed inside a stream's context runs as no
+ * stream's work, used by timers whose work belongs to the process rather than to the stream that armed them, so nothing they log carries that stream's ID.
+ * @param fn - The function to run outside any stream context.
+ * @returns The result of the function.
+ */
+export function runOutsideStreamContext<T>(fn: () => T): T {
+
+  return streamContextStorage.exit(fn);
 }
 
 /**

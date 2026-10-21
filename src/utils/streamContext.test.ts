@@ -1,11 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * streamContext.test.ts: Unit tests for the AsyncLocalStorage-based stream context in streamContext.ts. The exports work together: runWithStreamContext
- * establishes a context via ALS.run(), and the accessors read from the current store. Tests verify happy-path propagation, scope clearing with no leakage
- * on either the resolve or reject path, nested-context shadowing, parallel-run isolation, and the lazy showNameResolver pattern.
+ * establishes a context via ALS.run(), runOutsideStreamContext leaves it via ALS.exit(), and the accessors read from the current store. Tests verify happy-path
+ * propagation, scope clearing with no leakage on either the resolve or reject path, nested-context shadowing, parallel-run isolation, the context the exit
+ * clears and restores, and the lazy showNameResolver pattern.
  */
 import { describe, test } from "node:test";
-import { getStreamContext, getStreamId, resolveContextShowName, runWithStreamContext } from "./streamContext.ts";
+import { getStreamContext, getStreamId, resolveContextShowName, runOutsideStreamContext, runWithStreamContext } from "./streamContext.ts";
 import type { StreamContext } from "./streamContext.ts";
 import assert from "node:assert/strict";
 
@@ -176,6 +177,42 @@ describe("runWithStreamContext", () => {
 
     assert.ok(observations.includes("a-saw-a"), "context A saw streamId a");
     assert.ok(observations.includes("b-saw-b"), "context B saw streamId b");
+  });
+});
+
+describe("runOutsideStreamContext", () => {
+
+  test("clears the stream context while the function runs, restores it once the function returns, and passes the result through", async () => {
+
+    /* A timer armed inside a stream's context runs work that belongs to no stream through this helper. The function reads no stream ID, and neither does the
+     * continuation it starts, while the stream that armed it reads its own ID again the moment the helper returns rather than once the function's promise settles.
+     */
+    let inside: string | undefined = "unread";
+    let continued: string | undefined = "unread";
+    let after: string | undefined;
+    let result: string | undefined;
+
+    await runWithStreamContext({ streamId: "armed-in" }, async () => {
+
+      const pending = runOutsideStreamContext(async (): Promise<string> => {
+
+        inside = getStreamId();
+
+        await Promise.resolve();
+
+        continued = getStreamId();
+
+        return "work-result";
+      });
+
+      after = getStreamId();
+      result = await pending;
+    });
+
+    assert.equal(inside, undefined, "the function reads no stream context");
+    assert.equal(continued, undefined, "and neither does the continuation it starts");
+    assert.equal(after, "armed-in", "the enclosing stream's context is back once the helper returns");
+    assert.equal(result, "work-result", "the function's result passes through");
   });
 });
 

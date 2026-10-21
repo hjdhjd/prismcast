@@ -13,17 +13,21 @@
  * One row drives withProviderGuidePage for the page preparation the walk runs before its load. The walk resolves its guide's profile from the guide URL, so the row
  * names a guide on a registered provider's domain and sets a stub preparer on that provider's strategy entry for the row's duration, the entry the registry
  * already holds, since the provider declares no preparer of its own and the registry has no registration call.
+ *
+ * The rows that fire the scheduler's timers inside a stream's context read the context each fire runs in rather than what the cycle walks. A launch is usually
+ * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them inside a stream's
+ * context and reads the stream ID the fired timer's first dependency call sees.
  */
 import type { AuthWallIndicators, DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
+import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { defaultPrecachingDeps, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage } from "./precaching.ts";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
-import { LOG } from "../utils/index.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { PrecachingDeps } from "./precaching.ts";
-import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { huluProvider } from "./tuning/hulu.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
@@ -58,6 +62,9 @@ describe("startPrecaching", () => {
   // The delay the scheduler waits before the cycle runs, mirroring the module-private PRECACHE_DELAY in precaching.ts so the ledger below reads as a number the
   // row states rather than one it imports.
   const PRECACHE_DELAY_MS = 5000;
+
+  // The delay before the deferred re-attempt fires, mirroring the module-private PRECACHE_RETRY_DELAY in precaching.ts the same way.
+  const PRECACHE_RETRY_DELAY_MS = 300000;
 
   let originalServices: string[];
 
@@ -141,6 +148,110 @@ describe("startPrecaching", () => {
     stopPrecaching();
 
     assert.equal(clock.pending, 0, "the stop drained the pending cycle off the clock");
+  });
+
+  /**
+   * Builds a shutdown check that answers no shutdown and records the stream ID each call reads. The check is the first dependency a precache request, a fired
+   * cycle and a fired re-attempt each reach, so the record reads, call by call, the context each of them ran in.
+   * @param observed - The record each call appends its stream ID to.
+   * @returns The shutdown check to inject.
+   */
+  function recordingShutdownCheck(observed: (string | undefined)[]): () => boolean {
+
+    return (): boolean => {
+
+      observed.push(getStreamId());
+
+      return false;
+    };
+  }
+
+  test("fires the cycle outside the stream context it was armed in", async () => {
+
+    /* The row arms the cycle inside a tune's stream context and advances the clock there too. The test clock runs a timer's callback inside the advance, so the
+     * fire inherits the tune's context unless the scheduler's callback leaves it. The request's own shutdown check reads the tune's ID, which proves the context
+     * was live when the cycle was armed; the browser check then reports no browser, which ends the fired cycle before any walk.
+     */
+    const clock = new TestClock();
+    const observed: (string | undefined)[] = [];
+
+    CONFIG.channels.precacheServices = ["context-cycle"];
+
+    await runWithStreamContext({ streamId: "tune-cycle" }, async () => {
+
+      startPrecaching({ ...defaultPrecachingDeps, clock, isBrowserConnected: (): boolean => false, isGracefulShutdown: recordingShutdownCheck(observed) });
+      clock.advance(PRECACHE_DELAY_MS);
+    });
+
+    assert.deepEqual(observed, [ "tune-cycle", undefined ], "the request read the tune's context, and the fired cycle read none");
+  });
+
+  test("fires the deferred re-attempt outside any stream context, whatever context the clock fires it in", async () => {
+
+    /* The same shape one timer further on. The cycle walks one service whose guide page never finishes loading, which leaves the service unsettled and arms the
+     * re-attempt. The browser is then taken away, so the fired re-attempt stops at its browser check once its first dependency call, the shutdown check, has
+     * recorded the context it ran in. The cycle itself runs outside any stream context, so the re-attempt is armed with none; the test clock fires each callback
+     * in the context of the advance that fires it, and every advance here runs inside the tune's context, so the fire inherits it unless its own callback leaves it.
+     */
+    const clock = new TestClock();
+    const observed: (string | undefined)[] = [];
+    let browserConnected = true;
+    let retryObserved: (string | undefined)[] = [];
+
+    const page = {
+
+      close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
+      evaluateOnNewDocument: async (): Promise<void> => { /* No document to prepare. */ },
+      goto: async (): Promise<never> => {
+
+        throw Object.assign(new Error("Navigation timeout of 10000 ms exceeded"), { name: "TimeoutError" });
+      },
+      isClosed: (): boolean => false
+    } as unknown as Page;
+
+    const provider = {
+
+      guideUrl: "https://www.context-retry.test/guide",
+      handlesOwnNavigation: false,
+      label: "Context Retry",
+      slug: "context-retry",
+      strategy: {}
+    } as unknown as ProviderModule;
+
+    const deps: PrecachingDeps = {
+
+      ...defaultPrecachingDeps,
+      clock,
+      createDiscoveryPage: async (): Promise<Page> => page,
+      emulateLayoutSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+      getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
+      getProviderBySlug: (): ProviderModule => provider,
+      isBrowserConnected: (): boolean => browserConnected,
+      isGracefulShutdown: recordingShutdownCheck(observed),
+      registerManagedPage: (): void => { /* The stub page needs no bookkeeping. */ },
+      startOverlayHandling: async (): Promise<void> => { /* The overlay poll is not under test here. */ },
+      syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ },
+      unregisterManagedPage: (): void => { /* The stub page needs no bookkeeping. */ }
+    };
+
+    CONFIG.channels.precacheServices = ["context-retry"];
+
+    await runWithStreamContext({ streamId: "tune-retry" }, async () => {
+
+      startPrecaching(deps);
+      clock.advance(PRECACHE_DELAY_MS);
+
+      await settle();
+
+      const beforeRetry = observed.length;
+
+      browserConnected = false;
+      clock.advance(PRECACHE_RETRY_DELAY_MS);
+      retryObserved = observed.slice(beforeRetry);
+    });
+
+    assert.ok(clock.requested.includes(PRECACHE_RETRY_DELAY_MS), "the unsettled service armed the re-attempt");
+    assert.deepEqual(retryObserved, [undefined], "the fired re-attempt read no stream context");
   });
 });
 
