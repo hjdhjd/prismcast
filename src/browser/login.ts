@@ -20,7 +20,8 @@ import { systemClock } from "homebridge-plugin-utils";
  * The workflow:
  *
  * 1. User clicks "Login" on a channel in the web UI
- * 2. startLoginMode() opens a new tab with the channel's URL and brings the browser window on screen
+ * 2. startLoginMode() opens a new tab, prepares it for the site the way a tune's page is prepared, loads the channel's URL in it, and brings the browser window
+ *    on screen
  * 3. User completes authentication in the visible browser window
  * 4. User clicks "Done" in the web UI, or closes the tab, or the 15-minute timeout fires
  * 5. endLoginMode() closes the login tab (if still open) and settles the window against the visibility policy
@@ -49,8 +50,8 @@ let loginTimeoutHandle: Nullable<Disposable> = null;
 const LOGIN_TIMEOUT_MS = 15 * 60 * 1000;
 
 // Login's injected dependency set, supplied by browser/index.ts via setLoginDeps(). This avoids a circular dependency - login.ts needs getBrowserInstance, the
-// window-visibility sync and the idle relaunch of a marked browser from index.ts, which imports login functions. The setter/getter pattern matches
-// setChromeUserAgent in chromeFetch.ts and registerProviderModuleProfile in sites.ts.
+// page preparer, the window-visibility sync and the idle relaunch of a marked browser from index.ts, which imports login functions. The setter/getter pattern
+// matches setChromeUserAgent in chromeFetch.ts and registerProviderModuleProfile in sites.ts.
 interface LoginDeps {
 
   // The clock the login start instant and the fifteen-minute timeout read. Defaults to the system clock, so a caller that holds no clock supplies nothing; a test
@@ -58,6 +59,10 @@ interface LoginDeps {
   readonly clock?: Clock;
 
   readonly getBrowserInstance: () => Nullable<Browser>;
+
+  // Prepares the login tab for the site its URL names before the tab loads it, the way a tune's page is prepared for its strategy. Required rather than optional,
+  // so a composition that leaves the preparer out fails to compile instead of opening an unprepared tab.
+  readonly prepareLoginPage: (page: Page, url: string) => Promise<void>;
 
   // The idle relaunch of a browser marked unable to start captures. A login session holds that relaunch off, so the session's end is the earliest moment it can
   // run, and endLoginMode asks for it there.
@@ -183,8 +188,9 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
       }
     });
 
-    // Navigate to the login URL. This runs with loginModeActive still false, so the close listener above stays inert until there is a session for it to end and
-    // a failure here unwinds through the catch below rather than through login teardown.
+    // Prepare the tab for the site, then navigate to the login URL, all while loginModeActive is still false, so the close listener above stays inert until there
+    // is a session for it to end and a failure in this stretch unwinds through the catch below rather than through login teardown.
+    await loginDeps?.prepareLoginPage(page, url);
     await page.goto(url, { waitUntil: "domcontentloaded" });
 
     // Set login state.

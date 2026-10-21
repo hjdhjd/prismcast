@@ -9,7 +9,7 @@ import { clearDomainAuthRequirement, getDomainAuthState, markDomainAuth, markDom
 import { createDiscoveryPage, emulateLayoutSurface, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage, syncWindowVisibility,
   unregisterManagedPage } from "./index.ts";
 import { getPersistedLineup, persistProviderLineup } from "../config/providerLineups.ts";
-import { getProviderBySlug, getProvidersForDomain } from "./channelSelection.ts";
+import { getProviderBySlug, getProvidersForDomain, getStrategyPreparer } from "./channelSelection.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { BlockedPageClassification } from "./blockedPage.ts";
 import { CONFIG } from "../config/index.ts";
@@ -748,6 +748,10 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
     const { profile } = getProfileForUrl(provider.guideUrl);
 
     void deps.startOverlayHandling(page, profile, { clock: deps.clock, phase: "discovery", signal: overlayController.signal });
+
+    // Prepare the page for the guide's strategy before anything loads a document on it, the provider's own navigation included, so the walk's guide meets the
+    // same installs a tune's page does.
+    await getStrategyPreparer(profile)?.(page);
 
     // Navigate to the service's guide URL unless the provider module handles its own navigation (e.g., sets up response interception before navigating). We use
     // networkidle2 rather than load because SPA-based services (e.g., Hulu) have heavy async initialization that can prevent the load event from firing reliably.

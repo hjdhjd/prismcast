@@ -210,6 +210,18 @@ export function getStrategyNavigator(profile: ResolvedSiteProfile): StrategyNavi
 }
 
 /**
+ * Returns the strategy's own page preparation for the given profile, when its provider declares one. Every document load of a profile's page reads this first -
+ * the tune's navigation and reload in video.ts, the discovery walk in precaching.ts, and the login tab through the preparer browser/index.ts composes for
+ * login.ts - so a provider whose pages need an install before their scripts run is prepared on every path without the callers knowing which provider it is.
+ * @param profile - The resolved site profile.
+ * @returns The preparer, or undefined when the strategy's pages need nothing before they load.
+ */
+export function getStrategyPreparer(profile: ResolvedSiteProfile): ChannelStrategyEntry["prepare"] {
+
+  return strategies[profile.channelSelection.strategy]?.prepare;
+}
+
+/**
  * Returns all registered provider module slugs. Used for validation in the checkboxList setting for precache providers.
  * @returns Array of provider slugs.
  */

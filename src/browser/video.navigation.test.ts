@@ -10,13 +10,21 @@
  *
  * The guideGrid rows drive the real Hulu provider through the registry rather than a stand-in, because the registry lookup is half of what is under test: a
  * dispatch that found nothing would look exactly like a profile with no navigator.
+ *
+ * The preparation rows read the same registry. Neither strategy they drive declares a preparer of its own, and the registry has no registration call, so each row
+ * sets a stub preparer on the entry the registry already holds for the row's duration and removes it on the way out. What the stub records is how many calls the
+ * page double had received when it ran, which is what tells a preparer that ran first from one that ran after the route began.
  */
 import { describe, test } from "node:test";
 import { makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
+import type { ChannelStrategyEntry } from "../types/index.ts";
 import type { FakePage } from "../testing.helpers.ts";
+import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
+import { huluProvider } from "./tuning/hulu.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { navigateToPage } from "./video.ts";
+import { thumbnailRowStrategy } from "./tuning/thumbnailRow.ts";
 
 // The Hulu hub, declared here because the module keeps it private: the rows observe which URL was requested rather than which constant produced it.
 const HULU_HUB_URL = "https://www.hulu.com/hub/home";
@@ -79,6 +87,44 @@ function loadedUrls(fake: FakePage): string[] {
   return fake.navigations.map((call) => String(call.args[0]));
 }
 
+/**
+ * Counts every call a page double has received, of every kind it records.
+ * @param fake - The page double to read.
+ * @returns The total of its recorded calls.
+ */
+function receivedCalls(fake: FakePage): number {
+
+  return fake.elementEvaluations.length + fake.evaluations.length + fake.frameWaits.length + fake.functionWaits.length + fake.mouseClicks.length +
+    fake.navigations.length + fake.reloads.length + fake.selectorWaits.length;
+}
+
+/**
+ * Runs a body with a stub preparer set on a registered strategy entry, and removes the stub on the way out whether the body returns or throws.
+ * @param entry - The strategy entry the registry holds.
+ * @param fake - The page double the body drives, read when the stub runs.
+ * @param body - The navigation under test.
+ * @returns Each preparer run, with the page it was handed and the calls the double had received when it ran.
+ */
+async function withStubPreparer(entry: ChannelStrategyEntry, fake: FakePage, body: () => Promise<void>): Promise<{ page: Page; priorCalls: number }[]> {
+
+  const runs: { page: Page; priorCalls: number }[] = [];
+
+  entry.prepare = async (page: Page): Promise<void> => {
+
+    runs.push({ page, priorCalls: receivedCalls(fake) });
+  };
+
+  try {
+
+    await body();
+  } finally {
+
+    delete entry.prepare;
+  }
+
+  return runs;
+}
+
 describe("navigateToPage - the route a profile takes", () => {
 
   test("loads the URL plainly for a profile whose strategy declares no navigator", async () => {
@@ -105,5 +151,36 @@ describe("navigateToPage - the route a profile takes", () => {
 
     assert.deepEqual(loadedUrls(fake), [HULU_HUB_URL], "one document load, at the hub the provider enters its guide through rather than the URL it was handed");
     assert.equal((fake.navigations[0]?.args[1] as { waitUntil: string }).waitUntil, "networkidle2", "under the provider's own wait rather than the profile's");
+  });
+});
+
+describe("navigateToPage - the preparation that precedes whichever route it takes", () => {
+
+  test("prepares the page for its strategy before the plain load", async () => {
+
+    // A preparer's installs have to be registered before the document that needs them exists, so the stub must run while the double has received nothing.
+    const fake = makeRoutedPage();
+    const profile = makeProfile({ channelSelection: { strategy: "thumbnailRow" }, waitForNetworkIdle: false });
+
+    const runs = await withStubPreparer(thumbnailRowStrategy, fake, async () => navigateToPage(fake.page, "https://plain.test/watch", profile));
+
+    assert.equal(runs.length, 1, "the preparer runs once for one navigation");
+    assert.equal(runs[0]?.page, fake.page, "on the page being navigated");
+    assert.equal(runs[0].priorCalls, 0, "before the page received any call at all");
+    assert.deepEqual(loadedUrls(fake), ["https://plain.test/watch"], "and the plain load still follows, at the URL it was handed");
+  });
+
+  test("prepares the page for its strategy before the provider's own route takes over", async () => {
+
+    // The Hulu route clicks through its hub, so its first call to the page is the hub load. A preparer that ran after the route began would see that call.
+    const fake = makeRoutedPage();
+    const profile = makeProfile({ channelSelection: { strategy: "guideGrid" }, waitForNetworkIdle: false });
+
+    const runs = await withStubPreparer(huluProvider.strategy, fake, async () => navigateToPage(fake.page, HULU_LIVE_URL, profile));
+
+    assert.equal(runs.length, 1, "the preparer runs once for one navigation");
+    assert.equal(runs[0]?.page, fake.page, "on the page being navigated");
+    assert.equal(runs[0].priorCalls, 0, "before the navigator issued any call");
+    assert.deepEqual(loadedUrls(fake), [HULU_HUB_URL], "and the provider's route still runs, entering at its hub");
   });
 });

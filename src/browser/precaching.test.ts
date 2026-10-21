@@ -9,18 +9,23 @@
  * requestPrecache's merge-or-record logic - the isGracefulShutdown() drop, the merge into a pending cycle, and the request recorded while a run holds the
  * precacheInProgress guard - is covered in the sibling precaching.revalidation.test.ts, along with the full runPrecacheCycle/precacheService flow driven through
  * the PrecachingDeps injection point. The unit tests here lock the gate-behavior contract so that a refactor of the gate cannot silently regress it.
+ *
+ * One row drives withProviderGuidePage for the page preparation the walk runs before its load. The walk resolves its guide's profile from the guide URL, so the row
+ * names a guide on a registered provider's domain and sets a stub preparer on that provider's strategy entry for the row's duration, the entry the registry
+ * already holds, since the provider declares no preparer of its own and the registry has no registration call.
  */
 import type { AuthWallIndicators, DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
+import type { Browser, Page } from "puppeteer-core";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { defaultPrecachingDeps, recordDiscoveryOutcome, startPrecaching, stopPrecaching } from "./precaching.ts";
+import { defaultPrecachingDeps, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage } from "./precaching.ts";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
 import { LOG } from "../utils/index.ts";
-import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { PrecachingDeps } from "./precaching.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { huluProvider } from "./tuning/hulu.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // The reference instant every clock in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
@@ -473,6 +478,68 @@ describe("recordDiscoveryOutcome", () => {
       assert.deepEqual(persistedLineups, [], "a rejected walk still persists nothing");
       assert.equal(warn.mock.calls.length, 0, "and the incomplete-walk line is not emitted for it");
     });
+  });
+});
+
+describe("withProviderGuidePage - page preparation", () => {
+
+  test("prepares the guide page for its strategy before the walk's load", async () => {
+
+    /* The guide URL sits on Hulu's domain, so the walk resolves Hulu's profile and the preparer it reads is the stub on Hulu's strategy entry. The provider itself
+     * is a stand-in that leaves the navigation to the walk, which is the load the preparation has to precede; every page operation and the preparer write one
+     * shared record, so the order is read rather than inferred.
+     */
+    const events: string[] = [];
+    const page = {
+
+      close: async (): Promise<void> => { events.push("close"); },
+      evaluateOnNewDocument: async (): Promise<void> => { events.push("mute"); },
+      goto: async (): Promise<void> => { events.push("goto"); },
+      isClosed: (): boolean => false
+    } as unknown as Page;
+
+    const deps: PrecachingDeps = {
+
+      ...defaultPrecachingDeps,
+      clock: new TestClock(),
+      createDiscoveryPage: async (): Promise<Page> => page,
+      emulateLayoutSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+      getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
+      isGracefulShutdown: (): boolean => false,
+      registerManagedPage: (): void => { /* The stub page needs no bookkeeping. */ },
+      startOverlayHandling: async (): Promise<void> => { /* The overlay poll is not under test here. */ },
+      syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ },
+      unregisterManagedPage: (): void => { /* The stub page needs no bookkeeping. */ }
+    };
+
+    const provider = {
+
+      discoverChannels: async (): Promise<DiscoveredChannel[]> => [{ channelSelector: "Stub", name: "Stub" }],
+      guideUrl: "https://www.hulu.com/live",
+      handlesOwnNavigation: false,
+      label: "Stub Guide",
+      slug: "stub-guide",
+      strategy: {}
+    } as unknown as ProviderModule;
+
+    const prepared: Page[] = [];
+
+    huluProvider.strategy.prepare = async (preparedPage: Page): Promise<void> => {
+
+      prepared.push(preparedPage);
+      events.push("prepare");
+    };
+
+    try {
+
+      await withProviderGuidePage(provider, {}, deps);
+    } finally {
+
+      delete huluProvider.strategy.prepare;
+    }
+
+    assert.deepEqual(prepared, [page], "the walk prepares its own page, once");
+    assert.deepEqual(events.slice(0, events.indexOf("goto") + 1), [ "mute", "prepare", "goto" ], "the preparation lands before the walk loads the guide");
   });
 });
 

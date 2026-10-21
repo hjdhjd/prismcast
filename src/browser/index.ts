@@ -12,6 +12,7 @@ import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, get
   timeoutSignal } from "../utils/index.ts";
 import type { Platform, ProcessInfo } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
+import { clearChannelSelectionCaches, getStrategyPreparer } from "./channelSelection.ts";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
 import { getCachedTabId, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab } from "./tabSelection.ts";
@@ -26,13 +27,13 @@ import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
 import type { SharedWindowTabDeps } from "./tabSelection.ts";
 import type { SystemStatus } from "../streaming/statusEmitter.ts";
-import { clearChannelSelectionCaches } from "./channelSelection.ts";
 import { createBrowserSupervisor } from "./browserSupervisor.ts";
 import { createWindowVisibilitySync } from "./windowSync.ts";
 import { emitSystemStatusChanged } from "../streaming/statusEmitter.ts";
 import { evaluateStalePages } from "./pageStaleness.ts";
 import fs from "node:fs";
 import { getPresetViewport } from "../config/presets.ts";
+import { getProfileForUrl } from "../config/profiles.ts";
 import { launch } from "puppeteer-core";
 import path from "node:path";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
@@ -538,11 +539,23 @@ export async function syncWindowVisibility(page?: Page): Promise<void> {
   return windowVisibilitySync(page);
 }
 
-// Inject login's dependency set. This breaks the circular dependency (login needs the browser accessor, the window sync and the idle relaunch of a marked
-// browser, index needs login functions) using the same setter/getter pattern as setChromeUserAgent in chromeFetch.ts. Every accessor is a hoisted function
-// declaration, so this call reads each at module evaluation time regardless of where it sits in the file. No clock is supplied, so login runs on the system
-// clock the port defaults to.
-setLoginDeps({ getBrowserInstance, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
+/**
+ * Prepares a login tab for the site its URL names, the way a tune's page is prepared: the URL resolves to its domain's profile, and that profile's strategy
+ * runs its preparer on the tab, when it declares one. Login reaches this through its dependency set rather than importing the profile and strategy registries
+ * itself, so login.ts stays free of the registries.
+ * @param page - The login tab, not yet loaded.
+ * @param url - The URL the tab is about to load.
+ */
+export async function prepareLoginPage(page: Page, url: string): Promise<void> {
+
+  await getStrategyPreparer(getProfileForUrl(url).profile)?.(page);
+}
+
+// Inject login's dependency set. This breaks the circular dependency (login needs the browser accessor, the page preparer, the window sync and the idle relaunch
+// of a marked browser, index needs login functions) using the same setter/getter pattern as setChromeUserAgent in chromeFetch.ts. Every accessor is a hoisted
+// function declaration, so this call reads each at module evaluation time regardless of where it sits in the file. No clock is supplied, so login runs on the
+// system clock the port defaults to.
+setLoginDeps({ getBrowserInstance, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
 
 /**
  * The facts a system status is composed from: the browser and capture state, and the process and registry readings taken beside them. One shape, read by

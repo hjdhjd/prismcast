@@ -17,7 +17,8 @@ import assert from "node:assert/strict";
 
 /* PageStub is the minimal Page surface that startLoginMode and endLoginMode read. We capture the close listeners installed by startLoginMode in onCloseHandlers
  * so tests can dispatch a synthetic "close" event the same way Puppeteer would, without spinning up a real browser. Every page operation the start path issues
- * also appends its name to ops, so a row that cares about the order of those operations has it recorded.
+ * also appends its name to ops, so a row that cares about the order of those operations has it recorded, and each load records the URL and options it was issued
+ * with in loads, so a row can read what the tab was asked to load rather than only that it loaded.
  */
 interface PageStub {
 
@@ -27,6 +28,7 @@ interface PageStub {
   goto: (url: string, options?: unknown) => Promise<void>;
   isClosed: () => boolean;
   isClosedReturn: boolean;
+  loads: { options?: unknown; url: string }[];
   on: (event: string, handler: () => void) => void;
   onCloseHandlers: (() => void)[];
   ops: string[];
@@ -38,6 +40,7 @@ interface PageStub {
  */
 function makePageStub(overrides: Partial<{ closeShouldThrow: boolean; isClosedReturn: boolean }> = {}): PageStub {
 
+  const loads: { options?: unknown; url: string }[] = [];
   const onCloseHandlers: (() => void)[] = [];
   const ops: string[] = [];
 
@@ -54,15 +57,17 @@ function makePageStub(overrides: Partial<{ closeShouldThrow: boolean; isClosedRe
     },
     closeCalls: 0,
     closeShouldThrow: overrides.closeShouldThrow ?? false,
-    goto: async (): Promise<void> => {
+    goto: async (url: string, options?: unknown): Promise<void> => {
 
       ops.push("goto");
+      loads.push({ options, url });
     },
     isClosed: function(): boolean {
 
       return this.isClosedReturn;
     },
     isClosedReturn: overrides.isClosedReturn ?? false,
+    loads,
     on: (event: string, handler: () => void): void => {
 
       if(event === "close") {
@@ -115,6 +120,7 @@ function installLoginDeps(browser: Nullable<Browser>, clock?: Clock): { loginSta
 
     clock,
     getBrowserInstance: (): Nullable<Browser> => browser,
+    prepareLoginPage: async (): Promise<void> => { /* No site on a stub page needs preparing. */ },
     restartBrowserIfImpairedAndIdle: async (): Promise<void> => {
 
       counters.relaunchCalls++;
@@ -310,6 +316,7 @@ describe("startLoginMode", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => makeBrowserStub({ pageStub }),
+      prepareLoginPage: async (): Promise<void> => { /* No site on a stub page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => {
 
         relaunches.push("relaunch");
@@ -324,6 +331,36 @@ describe("startLoginMode", () => {
 
     assert.deepEqual(pages, [pageStub as unknown as Page], "the sync received the login page");
     assert.deepEqual(relaunches, [], "and a session's start asks for no relaunch");
+  });
+
+  test("prepares the tab with its page and URL before the tab loads, then loads it once at the login URL", async () => {
+
+    /* A preparer's installs have to be registered before the document that needs them exists, so the tab's own operation record has to read the preparation
+     * ahead of the load. The load's arguments are read too, because preparing the tab must leave what it loads, and how it waits, exactly as they were.
+     */
+    const pageStub = makePageStub();
+    const prepared: { page: Page; url: string }[] = [];
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Nullable<Browser> => makeBrowserStub({ pageStub }),
+      prepareLoginPage: async (page: Page, url: string): Promise<void> => {
+
+        prepared.push({ page, url });
+        pageStub.ops.push("prepare");
+      },
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
+      syncWindowVisibility: async (): Promise<void> => { /* Not measured here. */ }
+    });
+
+    await startLoginMode("https://example.test/login");
+
+    assert.equal(prepared.length, 1, "the tab is prepared once");
+    assert.equal(prepared[0]?.page, pageStub as unknown as Page, "the preparer received the login tab");
+    assert.equal(prepared[0].url, "https://example.test/login", "and the URL the tab is about to load");
+    assert.deepEqual(pageStub.ops, [ "prepare", "goto" ], "the preparation precedes the load");
+    assert.deepEqual(pageStub.loads, [{ options: { waitUntil: "domcontentloaded" }, url: "https://example.test/login" }],
+      "and the tab still loads once, at the login URL, waiting for domcontentloaded");
   });
 
   test("returns failure when login mode is already active (refuses to start a second session)", async () => {
@@ -348,6 +385,7 @@ describe("startLoginMode", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => null,
+      prepareLoginPage: async (): Promise<void> => { /* No browser, so no tab is ever prepared. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => {
 
         relaunches.push("relaunch");

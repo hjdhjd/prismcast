@@ -58,6 +58,7 @@ describe("validateChannel - login mode 503 branch", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Browser => makeStubBrowser(),
+      prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch in this test. */ },
       syncWindowVisibility: async (): Promise<void> => { /* Not exercised in this test. */ }
     });

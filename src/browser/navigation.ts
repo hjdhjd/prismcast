@@ -7,7 +7,8 @@ import { LOG, isNavigationTimeoutError } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Nullable } from "../types/index.ts";
 
-/* Every page navigation in the system runs on the two functions below: putting a page on a URL, and reloading the page it is on. They live in a leaf module so
+/* The tune path's navigations run on the two functions below, putting a page on a URL and reloading the page it is on, while the login tab, the discovery walk
+ * and its retry reload, a static capture's single load and the providers that load their own watch pages call Puppeteer directly. They live in a leaf module so
  * that the strategy-aware navigation in video.ts and a provider's own route into its guide share one implementation of the wait strategy, the timeout tolerance,
  * and the warning text, rather than each growing its own copy.
  *

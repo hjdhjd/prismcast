@@ -89,6 +89,14 @@ export interface ChannelStrategyEntry {
   navigate?: StrategyNavigator;
 
   /**
+   * Installs what this strategy's pages need before their first document load, a new-document script above all, so a script the site runs on load meets the
+   * install already in place. Every document load of a profile on this strategy runs it first: the tune's navigation and reload in browser/video.ts, the discovery
+   * walk's load in browser/precaching.ts, and the login tab's load in browser/login.ts. A static capture's single load has no strategy and runs none. It is safe
+   * to call more than once on one page, because the strategy guards its own installs. Undefined for every strategy whose pages need nothing before they load.
+   */
+  prepare?: (page: Page) => Promise<void>;
+
+  /**
    * Returns a watch URL for direct navigation, bypassing guide page loading. Implementations may perform async work such as fetching current asset IDs from
    * provider APIs. The page parameter allows setting up response interception or accessing browser context when needed (e.g., cold cache setup).
    */

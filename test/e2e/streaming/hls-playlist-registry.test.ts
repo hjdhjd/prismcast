@@ -33,7 +33,7 @@ import { deleteResumeData, getResumePosition, loadResumeState, saveResumeState }
 import { describe, test } from "node:test";
 import { endLoginMode, setLoginDeps, startLoginMode } from "../../../src/browser/login.ts";
 import { ensurePrerollVariant, generatePreroll, isPrerollReady, prerollVariantId } from "../../../src/streaming/preroll.ts";
-import { getBrowserInstance, restartBrowserIfImpairedAndIdle, syncWindowVisibility } from "../../../src/browser/index.ts";
+import { getBrowserInstance, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility } from "../../../src/browser/index.ts";
 import { getStream, registerStream } from "../../../src/streaming/registry.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "../../../src/streaming/preroll.helpers.ts";
 import { setChannelStreamId, terminateStream } from "../../../src/streaming/lifecycle.ts";
@@ -546,6 +546,7 @@ describe("handlePlayStream request guards", () => {
     setLoginDeps({
 
       getBrowserInstance: (): Browser => fakeBrowser,
+      prepareLoginPage: async (): Promise<void> => { /* No site on the fake login page needs preparing. */ },
       restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch in tests. */ },
       syncWindowVisibility: async (): Promise<void> => { /* No window to drive in tests. */ }
     });
@@ -553,7 +554,7 @@ describe("handlePlayStream request guards", () => {
     ctx.registerCleanup(async () => {
 
       await endLoginMode();
-      setLoginDeps({ getBrowserInstance, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
+      setLoginDeps({ getBrowserInstance, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
     });
 
     const started = await startLoginMode("https://example.test/login");

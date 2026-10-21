@@ -6,7 +6,7 @@ import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError,
   waitWithTimeout } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { Nullable, ResolvedSiteProfile, TuneResult, VideoSelectorType } from "../types/index.ts";
-import { getProvidersForDomain, getStrategyNavigator, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
+import { getProvidersForDomain, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
 import { loadDocument, reloadDocument } from "./navigation.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -443,12 +443,15 @@ export async function startVideoPlayback(context: Frame | Page, selectorType: Vi
 /**
  * Puts the page on the given URL the way the profile's strategy enters its site: through the strategy's own navigator when its provider declares one, and
  * otherwise through a plain document load under the profile's wait preference. Every navigation on the tune path, the re-establishment path, and the recovery
- * route comes through here, which is what lets a provider that owns its route onto its site take over that route without any caller knowing.
+ * route comes through here, which is what lets a provider that owns its route onto its site take over that route without any caller knowing. The page is
+ * prepared for the strategy first, whichever route it then takes, so an install the strategy's pages need is in place before the document loads.
  * @param page - The Puppeteer page object.
  * @param url - The URL to navigate to.
  * @param profile - The site profile whose strategy and wait preference select the route.
  */
 export async function navigateToPage(page: Page, url: string, profile: ResolvedSiteProfile): Promise<void> {
+
+  await getStrategyPreparer(profile)?.(page);
 
   const navigate = getStrategyNavigator(profile);
 
@@ -468,11 +471,14 @@ export async function navigateToPage(page: Page, url: string, profile: ResolvedS
  * A first tune whose player's own first load failed - its first manifest refused, or its readiness wait lapsed on a page that classifies as unknown - loads the
  * page again carrying the state the failed load set, which is what lets such a player resolve its stream on the second load. A guide that never rendered is
  * cured the same way: the reload is what gives channel selection a fresh surface to read. A strategy that owns its route re-enters at the page's current URL
- * through that route rather than reloading it, so the reload lands wherever the strategy would have put the page.
+ * through that route rather than reloading it, so the reload lands wherever the strategy would have put the page. The page is prepared for the strategy
+ * first, as a navigation prepares it, so the reloaded document meets the same installs.
  * @param page - The Puppeteer page object.
  * @param profile - The site profile, whose strategy and waitForNetworkIdle flag select the reload route and its wait condition.
  */
 async function reloadPage(page: Page, profile: ResolvedSiteProfile): Promise<void> {
+
+  await getStrategyPreparer(profile)?.(page);
 
   const navigate = getStrategyNavigator(profile);
 

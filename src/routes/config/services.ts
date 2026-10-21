@@ -711,7 +711,7 @@ export function setupProfileRoutes(app: Express): void {
   });
 
   // POST /config/profiles/test - Start a test flow by navigating a visible browser tab to the candidate profile's URL for manual selector
-  // verification (no profile behaviors are applied).
+  // verification (no profile behaviors are applied, though the page is prepared for its site's strategy before the load, since the flow starts login mode).
   app.post("/config/profiles/test", async (req: Request, res: Response): Promise<void> => {
 
     try {
