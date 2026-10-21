@@ -11,6 +11,7 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
 import { coxProvider } from "./tuning/cox.ts";
 import { directvProvider } from "./tuning/directv.ts";
+import { fiosProvider } from "./tuning/fios.ts";
 import { foxProvider } from "./tuning/fox.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { hboProvider } from "./tuning/hbo.ts";
@@ -58,7 +59,7 @@ import { yttvProvider } from "./tuning/youtubeTv.ts";
 // Provider module registry. The primary registry for all provider-level operations. Each entry bundles identity metadata, tuning strategy, and channel discovery.
 // Future capabilities become additional methods on ProviderModule - no new registries needed.
 const providerModules: readonly ProviderModule[] = [
-  coxProvider, directvProvider, foxProvider, hboProvider, huluProvider, slingProvider, spectrumProvider, xfinityProvider, yttvProvider
+  coxProvider, directvProvider, fiosProvider, foxProvider, hboProvider, huluProvider, slingProvider, spectrumProvider, xfinityProvider, yttvProvider
 ];
 
 // Strategy dispatch registry. Derived from provider modules (keyed by strategyName) plus generic strategies that are not provider-level registrations.

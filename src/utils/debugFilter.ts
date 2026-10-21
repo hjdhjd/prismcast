@@ -260,6 +260,7 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   { category: "tuning:cache", description: "Cached direct watch URLs: retention decisions when a tune fails." },
   { category: "tuning:cox", description: "Cox Contour TV: channelmap API interception, SPA channel switching, Watch Now modal dismissal." },
   { category: "tuning:directv", description: "DirecTV Stream: interceptor tuning, cache, logo click fallback." },
+  { category: "tuning:fios", description: "Fios TV guide: lineup read, row scroll, program card, player mount." },
   { category: "tuning:fox", description: "Fox.com guide grid: console bridge, page errors, request failures, channel-switch diagnostics." },
   { category: "tuning:hbo", description: "HBO Max: hub entry, channel rail, navigation." },
   { category: "tuning:hulu", description: "Hulu Live guide grid: binary search, cache, click retries." },

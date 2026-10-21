@@ -22,6 +22,7 @@
  *     tab-selection executor is given so an opener-anchored tab can be placed and confirmed)
  *   - CaptureLaunchError (the launch failure whose message composes its cause chain, so the launch failure's log line names the cause)
  *   - createDiscoveryPage (the guide page opened as a shared-window tab and presented, driven through a recording opener)
+ *   - prepareLoginPage (the login tab's preparation, composed from the profile its URL resolves to and that profile's strategy preparer, driven on the page double)
  *   - makeFocusReaffirmCallback (the pure factory behind the tab-activation heal, driven with an injected re-issue and an injected clock)
  *   - healActivatedCaptureTab (the heal's report-side trigger, driven against pages enrolled through installActivationHeal with injected collaborators)
  *   - observeCaptureExtensionClosed (the capture extension's closed reader, driven against connected and disconnected browser doubles with an injected mark)
@@ -48,6 +49,7 @@ import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserAdapter, BrowserAdapterPorts, EncoderFacts } from "./index.ts";
 import { CONFIG, getCustomCaptureCodecAllowlist } from "../config/index.ts";
 import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
+import type { CaptureBrowserDouble, FakePage } from "../testing.helpers.ts";
 import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, cleanupStalePages, closeBrowser,
   composeSystemStatus, confirmSharedWindowPlacement, createBrowserAdapter, createDiscoveryPage, decideHardwareEncoding, decideRestartQuietPeriod,
   defaultBrowserAdapterPorts, describeAllowlistWithoutHardware, describeConstantModeWithoutHold,
@@ -56,20 +58,19 @@ import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChange
   installBrowserAdapter,
   isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteBrowserCaptureRestored,
   noteSharedWindow,
-  observeCaptureExtensionClosed, pickCarrierPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier, restartBrowserIfImpairedAndIdle,
-  seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
-  unregisterManagedPage } from "./index.ts";
+  observeCaptureExtensionClosed, pickCarrierPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier,
+  restartBrowserIfImpairedAndIdle, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
+  stopStalePageCleanup, unregisterManagedPage } from "./index.ts";
 import type { Config, Nullable, StreamingMode } from "../types/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { firstOf, makeCaptureBrowserDouble, nthOf, withTempDir } from "../testing.helpers.ts";
+import { firstOf, makeCaptureBrowserDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "../streaming/registry.ts";
 import { BrowserUnavailableError } from "./browserSupervisor.ts";
-import type { CaptureBrowserDouble } from "../testing.helpers.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigChange } from "../config/reactivity.ts";
 import { DEFAULTS } from "../config/userConfig.ts";
@@ -1328,6 +1329,26 @@ describe("createDiscoveryPage", () => {
     const discovery = firstOf(opened, "opened page");
 
     assert.equal(discovery.closeCalls, 1, "the page the creator opened is closed exactly once");
+  });
+});
+
+describe("prepareLoginPage", () => {
+
+  test("prepares a login tab with the preparer of the strategy its URL resolves to, and leaves a tab on a site whose strategy declares none alone", async () => {
+
+    /* Login reaches the preparers only through this composition, so the row drives it as login does: a fresh tab and the URL it is about to load. The Fios
+     * strategy declares a preparer that registers its store finder and its document preparation as new-document scripts, and Hulu's strategy declares none.
+     */
+    const answering = (): FakePage => makeFakePage({ onEvaluateOnNewDocument: (registration) => { registration.resolve({ identifier: "script" }); } });
+    const fios = answering();
+    const hulu = answering();
+
+    await prepareLoginPage(fios.page, "https://tv.verizon.com/watch/home/");
+    await prepareLoginPage(hulu.page, "https://www.hulu.com/live");
+
+    assert.equal(fios.newDocumentScripts.length, 2, "the Fios tab carries its strategy's new-document scripts before it loads");
+    assert.equal(fios.newDocumentScripts[1]?.args[1], "tv.verizon.com", "the second being the document preparation, handed the site's host");
+    assert.equal(hulu.newDocumentScripts.length, 0, "and a tab on a site whose strategy declares no preparer registers nothing");
   });
 });
 

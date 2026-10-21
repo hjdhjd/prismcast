@@ -15,6 +15,9 @@ import type { Nullable } from "./shared.ts";
  *
  * - "directvGrid": Tune via webpack injection - captures __webpack_require__, extracts the Redux store from the React fiber tree, matches by channel name, and
  *   dispatches playConsumable. Falls back to logo aria-label click when the interceptor fails. Used by DirecTV Stream.
+ * - "fiosGuide": Read the lineup from the guide's Redux store, close any dialog over the guide, wait for the channel's guide row to render and scroll it into view,
+ *   wait for its current program cell, click it, then click Watch now on the program card. Used by Fios TV, whose pages it prepares before every load with an
+ *   opt-out from the site's devtools detector, the notification and push API the site's messaging checks for, and a watcher that closes the site's own prompts.
  * - "foxGrid": Find channel by station code in a non-virtualized guide grid, click the channel logo button via DOM .click(). Used by Fox.com.
  * - "guideGrid": Find channel by data-testid in a virtualized guide grid via binary search, click the on-now program cell, then click the play button tile.
  *   Optionally clicks a tab to reveal the list first. Used by Hulu Live TV.
@@ -38,7 +41,7 @@ import type { Nullable } from "./shared.ts";
  * - "youtubeGrid": Find channel by aria-label in a non-virtualized EPG grid, extract the watch URL, and navigate directly. Used by YouTube TV.
  */
 export type ChannelSelectionStrategy =
-  "coxDirect" | "directvGrid" | "foxGrid" | "guideGrid" | "hboGrid" | "none" | "slingGrid" | "spectrumGrid" | "thumbnailRow" | "tileClick" |
+  "coxDirect" | "directvGrid" | "fiosGuide" | "foxGrid" | "guideGrid" | "hboGrid" | "none" | "slingGrid" | "spectrumGrid" | "thumbnailRow" | "tileClick" |
   "xfinityDirect" | "youtubeGrid";
 
 /**

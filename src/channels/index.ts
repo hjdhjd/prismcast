@@ -15,7 +15,7 @@ const SITE_KEY = "site";
 
 /* Nested channel definitions. Each entry maps a channel key to a ChannelDefinition with identity fields (name, stationId) and a services map keyed by service
  * slug. The "site" key represents the channel's own streaming website. All other keys are multi-service platform slugs, such as cox, directv, disneyplus,
- * foxone, hulu, paramountplus, sling, spectrum, usa, xfinity, and yttv.
+ * fios, foxone, hulu, paramountplus, sling, spectrum, usa, xfinity, and yttv.
  *
  * At module load, the flattener compiles these nested definitions into the flat ChannelMap consumed by the rest of the codebase. Each variant entry gets
  * canonicalKey set to its parent definition's key, which buildServiceGroups in services.ts uses to assemble service groups.
@@ -45,6 +45,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "ABC", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "ABC", url: "https://stream.directv.com" },
+      fios: { channelSelector: "ABC", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "ABC", url: "https://www.hulu.com/live" },
       site: { url: "https://abc.com/watch-live" },
       sling: { channelSelector: "ABC", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -76,6 +77,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "A&E", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "A&E", url: "https://stream.directv.com" },
+      fios: { channelSelector: "A&E", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "A&E", url: "https://www.hulu.com/live" },
       site: { url: "https://play.aetv.com/live" },
       sling: { channelSelector: "A&E", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -91,6 +93,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "78808",
     services: {
       cox: { channelSelector: "American Heroes", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "AHCTV", url: "https://tv.verizon.com/watch/guide/" },
       site: { url: "https://watch.foodnetwork.com/channel/ahc" },
       spectrum: { channelSelector: "American Heroes Channel", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "American Heroes", url: "https://www.xfinity.com/stream/listings" },
@@ -105,6 +108,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "AMC", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "AMC", url: "https://stream.directv.com" },
+      fios: { channelSelector: "AMC", url: "https://tv.verizon.com/watch/guide/" },
       sling: { channelSelector: "AMC", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "AMC", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "AMC", url: "https://www.xfinity.com/stream/listings" },
@@ -130,6 +134,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Animal Planet", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Animal Planet", url: "https://stream.directv.com" },
+      fios: { channelSelector: "ANPL", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Animal Planet", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/animal-planet" },
       spectrum: { channelSelector: "Animal Planet", url: "https://watch.spectrum.net/guide" },
@@ -158,6 +163,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "BBC America", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "BBC America", url: "https://stream.directv.com" },
+      fios: { channelSelector: "BBC AM", url: "https://tv.verizon.com/watch/guide/" },
       sling: { channelSelector: "BBC America", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "BBC America", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "BBC America", url: "https://www.xfinity.com/stream/listings" },
@@ -172,6 +178,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "BBC News", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "BBC News", url: "https://stream.directv.com" },
+      fios: { channelSelector: "BBC News", url: "https://tv.verizon.com/watch/guide/" },
       sling: { channelSelector: "BBC News", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "BBC World News", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "BBC News", url: "https://www.xfinity.com/stream/listings" },
@@ -187,6 +194,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "BET", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "BET", url: "https://stream.directv.com" },
+      fios: { channelSelector: "BET", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "BET", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "BET", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "BET", url: "https://watch.spectrum.net/guide" },
@@ -203,6 +211,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "BET Her", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "BET Her", url: "https://stream.directv.com" },
+      fios: { channelSelector: "BET Her", url: "https://tv.verizon.com/watch/guide/" },
       spectrum: { channelSelector: "BET Her", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "BET Her", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "BET Her", url: "https://tv.youtube.com/live" },
@@ -232,6 +241,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Bloomberg", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Bloomberg TV", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Bloom", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Bloomberg Television", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Bloomberg TV+", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "Bloomberg TV", url: "https://watch.spectrum.net/guide" },
@@ -256,6 +266,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Bravo", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Bravo", url: "https://stream.directv.com" },
+      fios: { channelSelector: "BRAVO", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Bravo", url: "https://www.hulu.com/live" },
       site: { url: "https://www.nbc.com/live?brand=bravo&callsign=bravo_east" },
       sling: { channelSelector: "Bravo", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -282,6 +293,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Cartoon Network", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Cartoon Network", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CARTOON", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Cartoon Network (East)", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "Cartoon Network", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Cartoon Network", url: "https://www.xfinity.com/stream/listings" },
@@ -304,6 +316,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "CBS", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "CBS", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CBS", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "CBS", url: "https://www.hulu.com/live" },
       paramountplus: { url: "https://www.paramountplus.com/live-tv/" },
       site: { url: "https://www.cbs.com/live-tv/stream" },
@@ -329,6 +342,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "59250",
     services: {
       cox: { channelSelector: "CBS Sports Network", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "CBSSN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "CBS Sports Network", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "CBS Sports Network", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "CBS Sports Network", url: "https://www.xfinity.com/stream/listings" },
@@ -344,6 +358,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "CMT", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "CMT", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CMT", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "CMT", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "CMT", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "CMT", url: "https://www.xfinity.com/stream/listings" },
@@ -358,6 +373,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "CNBC", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "CNBC", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CNBC", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "CNBC", url: "https://www.hulu.com/live" },
       site: { url: "https://www.cnbc.com/live-tv" },
       spectrum: { channelSelector: "CNBC", url: "https://watch.spectrum.net/guide" },
@@ -373,6 +389,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "26849",
     services: {
       directv: { channelSelector: "CNBC World", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CNBC WRL", url: "https://tv.verizon.com/watch/guide/" },
       spectrum: { channelSelector: "CNBC World", url: "https://watch.spectrum.net/guide" },
     },
   },
@@ -384,6 +401,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "CNN", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "CNN", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CNN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "CNN", url: "https://www.hulu.com/live" },
       site: { url: "https://www.cnn.com/videos/cnn" },
       sling: { channelSelector: "CNN", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -399,6 +417,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "83110",
     services: {
       directv: { channelSelector: "CNNi HD East", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CNN IN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "CNN International", url: "https://www.hulu.com/live" },
       site: { url: "https://www.cnn.com/videos/cnn-i" },
       yttv: { channelSelector: "CNN International", url: "https://tv.youtube.com/live" },
@@ -413,6 +432,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Comedy Central", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Comedy Central", url: "https://stream.directv.com" },
+      fios: { channelSelector: "COMEDY", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Comedy Central", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Comedy Central", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "Comedy Central", url: "https://watch.spectrum.net/guide" },
@@ -428,6 +448,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Cooking Channel", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Cooking Channel", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Cooking", url: "https://tv.verizon.com/watch/guide/" },
       site: { url: "https://watch.foodnetwork.com/channel/cooking-channel" },
       spectrum: { channelSelector: "Cooking Channel", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Cooking Channel", url: "https://www.xfinity.com/stream/listings" },
@@ -441,6 +462,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "C-SPAN", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "C-SPAN", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CSPAN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "C-SPAN", url: "https://www.hulu.com/live" },
       site: { url: "https://www.c-span.org/networks/?autoplay=true&channel=c-span" },
       spectrum: { channelSelector: "C-SPAN", url: "https://watch.spectrum.net/guide" },
@@ -456,6 +478,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "CPN2D", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "C-SPAN2", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CSPAN2", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "C-SPAN2", url: "https://www.hulu.com/live" },
       site: { url: "https://www.c-span.org/networks/?autoplay=true&channel=c-span-2" },
       spectrum: { channelSelector: "C-SPAN 2", url: "https://watch.spectrum.net/guide" },
@@ -470,6 +493,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "68332",
     services: {
       cox: { channelSelector: "CPN3H", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "CSPAN3", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "C-SPAN3", url: "https://www.hulu.com/live" },
       site: { url: "https://www.c-span.org/networks/?autoplay=true&channel=c-span-3" },
       spectrum: { channelSelector: "C-SPAN 3", url: "https://watch.spectrum.net/guide" },
@@ -484,6 +508,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "CW TV", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "CW", url: "https://stream.directv.com" },
+      fios: { channelSelector: "CW", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "CW", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "CW", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "CW TV", url: "https://www.xfinity.com/stream/listings" },
@@ -498,6 +523,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Destination America", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Destination America HD", url: "https://stream.directv.com" },
+      fios: { channelSelector: "DestAm", url: "https://tv.verizon.com/watch/guide/" },
       site: { url: "https://watch.foodnetwork.com/channel/destination-america" },
       spectrum: { channelSelector: "Destination America", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Destination America", url: "https://www.xfinity.com/stream/listings" },
@@ -512,6 +538,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Discovery Channel", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Discovery", url: "https://stream.directv.com" },
+      fios: { channelSelector: "DISC", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Discovery", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/discovery" },
       sling: { channelSelector: "Discovery", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -528,6 +555,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Discovery Life", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Discovery Life", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Disc Life", url: "https://tv.verizon.com/watch/guide/" },
       site: { url: "https://watch.foodnetwork.com/channel/discovery-life" },
       spectrum: { channelSelector: "Discovery Life", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Discovery Life", url: "https://www.xfinity.com/stream/listings" },
@@ -541,6 +569,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Discovery Turbo", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Discovery Turbo", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Discovery Turbo", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Discovery Turbo", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/motortrend" },
       sling: { channelSelector: "Discovery Turbo", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -558,6 +587,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Disney Channel", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Disney Channel", url: "https://stream.directv.com" },
+      fios: { channelSelector: "DISNEY", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Disney Channel", url: "https://www.hulu.com/live" },
       site: { url: "https://disneynow.com/watch-live?brand=004" },
       sling: { channelSelector: "Disney Channel", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -590,6 +620,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "60006",
     services: {
       cox: { channelSelector: "Disney XD", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "DIS XD", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Disney XD", url: "https://www.hulu.com/live" },
       site: { url: "https://disneynow.com/watch-live?brand=009" },
       spectrum: { channelSelector: "Disney XD", url: "https://watch.spectrum.net/guide" },
@@ -605,6 +636,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "E!", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "E!", url: "https://stream.directv.com" },
+      fios: { channelSelector: "E!", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "E!", url: "https://www.hulu.com/live" },
       site: { channelSelector: "E-_East", url: "https://www.usanetwork.com/live" },
       sling: { channelSelector: "E!", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -631,6 +663,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
       cox: { channelSelector: "ESPN", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "ESPN", url: "https://stream.directv.com" },
       disneyplus: { channelSelector: "poster_linear_espn_none", url: "https://www.disneyplus.com/browse/live" },
+      fios: { channelSelector: "ESPN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "ESPN", url: "https://www.hulu.com/live" },
       site: { url: "https://www.espn.com/watch/player?network=espn" },
       sling: { channelSelector: "ESPN", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -648,6 +681,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
       cox: { channelSelector: "ES2HD", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "ESPN2", url: "https://stream.directv.com" },
       disneyplus: { channelSelector: "poster_linear_espn2_none", url: "https://www.disneyplus.com/browse/live" },
+      fios: { channelSelector: "ESPN2", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "ESPN2", url: "https://www.hulu.com/live" },
       site: { url: "https://www.espn.com/watch/player?network=espn2" },
       sling: { channelSelector: "ESPN2", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -665,6 +699,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
       cox: { channelSelector: "ACC Network", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "ACC Network", url: "https://stream.directv.com" },
       disneyplus: { channelSelector: "poster_linear_acc-network_none", url: "https://www.disneyplus.com/browse/live" },
+      fios: { channelSelector: "ACCNet", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "ACC Network", url: "https://www.hulu.com/live" },
       site: { url: "https://www.espn.com/watch/player?network=acc" },
       spectrum: { channelSelector: "ACC Network", url: "https://watch.spectrum.net/guide" },
@@ -680,6 +715,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "ESPN Deportes", url: "https://watchtv.cox.com/listings" },
       disneyplus: { channelSelector: "poster_linear_espn-deportes_none", url: "https://www.disneyplus.com/browse/live" },
+      fios: { channelSelector: "ESPNde", url: "https://tv.verizon.com/watch/guide/" },
       site: { url: "https://www.espn.com/watch/player?network=espndeportes" },
       spectrum: { channelSelector: "ESPN Deportes", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "ESPN Deportes", url: "https://www.xfinity.com/stream/listings" },
@@ -695,6 +731,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
       cox: { channelSelector: "ESWHD", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "ESPNews", url: "https://stream.directv.com" },
       disneyplus: { channelSelector: "poster_linear_espnews_none", url: "https://www.disneyplus.com/browse/live" },
+      fios: { channelSelector: "ESPNews", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "ESPNEWS", url: "https://www.hulu.com/live" },
       site: { url: "https://www.espn.com/watch/player?network=espnews" },
       spectrum: { channelSelector: "ESPNews", url: "https://watch.spectrum.net/guide" },
@@ -711,6 +748,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
       cox: { channelSelector: "SEC", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "SEC Network", url: "https://stream.directv.com" },
       disneyplus: { channelSelector: "poster_linear_sec-network_none", url: "https://www.disneyplus.com/browse/live" },
+      fios: { channelSelector: "SEC", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "SEC Network", url: "https://www.hulu.com/live" },
       site: { url: "https://www.espn.com/watch/player?network=sec" },
       spectrum: { channelSelector: "SEC Network", url: "https://watch.spectrum.net/guide" },
@@ -727,6 +765,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
       cox: { channelSelector: "ESPNU", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "ESPNU", url: "https://stream.directv.com" },
       disneyplus: { channelSelector: "poster_linear_espnu_none", url: "https://www.disneyplus.com/browse/live" },
+      fios: { channelSelector: "ESPN U", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "ESPNU", url: "https://www.hulu.com/live" },
       site: { url: "https://www.espn.com/watch/player?network=espnu" },
       spectrum: { channelSelector: "ESPNU", url: "https://watch.spectrum.net/guide" },
@@ -742,6 +781,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Fox Business", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Fox Business Network", url: "https://stream.directv.com" },
+      fios: { channelSelector: "FoxBus", url: "https://tv.verizon.com/watch/guide/" },
       foxone: { channelSelector: "FBN", url: "https://www.fox.com/live/channels" },
       hulu: { channelSelector: "Fox Business", url: "https://www.hulu.com/live" },
       site: { url: "https://www.foxbusiness.com/video/5640669329001" },
@@ -758,6 +798,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Fox News", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Fox News Channel", url: "https://stream.directv.com" },
+      fios: { channelSelector: "FOXNEWS", url: "https://tv.verizon.com/watch/guide/" },
       foxone: { channelSelector: "FNC", url: "https://www.fox.com/live/channels" },
       hulu: { channelSelector: "Fox News", url: "https://www.hulu.com/live" },
       site: { url: "https://www.foxnews.com/video/5614615980001" },
@@ -776,6 +817,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Food Network", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Food Network", url: "https://stream.directv.com" },
+      fios: { channelSelector: "FOOD", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Food Network", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/food-network" },
       sling: { channelSelector: "Food Network", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -791,6 +833,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Fox", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "FOX", url: "https://stream.directv.com" },
+      fios: { channelSelector: "FOX", url: "https://tv.verizon.com/watch/guide/" },
       foxone: { channelSelector: "FOXD2C", url: "https://www.fox.com/live/channels" },
       hulu: { channelSelector: "Fox", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "FOX", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -806,6 +849,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "72189",
     services: {
       cox: { channelSelector: "Fox Deportes", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "FxDeporte", url: "https://tv.verizon.com/watch/guide/" },
       foxone: { channelSelector: "FOXD", url: "https://www.fox.com/live/channels" },
       site: { url: "https://www.foxsports.com/live/foxdep" },
       spectrum: { channelSelector: "FOX Deportes", url: "https://watch.spectrum.net/guide" },
@@ -819,6 +863,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: ["Sports"],
     stationId: "66879",
     services: {
+      fios: { channelSelector: "FoxSoc+", url: "https://tv.verizon.com/watch/guide/" },
       site: { url: "https://www.foxsports.com/live/fsp" },
       yttv: { channelSelector: "FOX Soccer Plus", url: "https://tv.youtube.com/live" },
     },
@@ -851,6 +896,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Freeform", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Freeform HD", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Freeform", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Freeform", url: "https://www.hulu.com/live" },
       site: { url: "https://www.freeform.com/watch-live/885c669e-fa9a-4039-b42e-6c85c90cc86d" },
       spectrum: { channelSelector: "Freeform", url: "https://watch.spectrum.net/guide" },
@@ -875,6 +921,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "FOX Sports 1", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "FOX Sports 1", url: "https://stream.directv.com" },
+      fios: { channelSelector: "FS1", url: "https://tv.verizon.com/watch/guide/" },
       foxone: { channelSelector: "FS1", url: "https://www.fox.com/live/channels" },
       hulu: { channelSelector: "FS1", url: "https://www.hulu.com/live" },
       site: { url: "https://www.foxsports.com/live/fs1" },
@@ -892,6 +939,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "FOX Sports 2", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "FOX Sports 2", url: "https://stream.directv.com" },
+      fios: { channelSelector: "FoxSport2", url: "https://tv.verizon.com/watch/guide/" },
       foxone: { channelSelector: "FS2", url: "https://www.fox.com/live/channels" },
       hulu: { channelSelector: "FS2", url: "https://www.hulu.com/live" },
       site: { url: "https://www.foxsports.com/live/fs2" },
@@ -908,6 +956,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "FX", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "FX", url: "https://stream.directv.com" },
+      fios: { channelSelector: "FX", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "FX", url: "https://www.hulu.com/live" },
       site: { url: "https://abc.com/watch-live/93256af4-5e80-4558-aa2e-2bdfffa119a0" },
       sling: { channelSelector: "FX", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -925,6 +974,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "FXM", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "FX Movie Channel", url: "https://stream.directv.com" },
+      fios: { channelSelector: "FXM", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "FXM", url: "https://www.hulu.com/live" },
       site: { url: "https://abc.com/watch-live/d298ab7e-c6b1-4efa-ac6e-a52dceed92ee" },
       spectrum: { channelSelector: "FXM", url: "https://watch.spectrum.net/guide" },
@@ -949,6 +999,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "FXX", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "FXX", url: "https://stream.directv.com" },
+      fios: { channelSelector: "FXX", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "FXX", url: "https://www.hulu.com/live" },
       site: { url: "https://abc.com/watch-live/49f4a471-8d36-4728-8457-ea65cbbc84ea" },
       spectrum: { channelSelector: "FXX", url: "https://watch.spectrum.net/guide" },
@@ -974,6 +1025,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "FYI", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "FYI", url: "https://stream.directv.com" },
+      fios: { channelSelector: "fyi", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "FYI", url: "https://www.hulu.com/live" },
       site: { url: "https://play.fyi.tv/live" },
       spectrum: { channelSelector: "FYI", url: "https://watch.spectrum.net/guide" },
@@ -989,6 +1041,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Game Show Network", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "GSN HD", url: "https://stream.directv.com" },
+      fios: { channelSelector: "GMSHW", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Game Show Network", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "Game Show Network", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Game Show Network", url: "https://www.xfinity.com/stream/listings" },
@@ -1003,6 +1056,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Golf Channel", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Golf Channel", url: "https://stream.directv.com" },
+      fios: { channelSelector: "GOLF", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Golf Channel", url: "https://www.hulu.com/live" },
       site: { url: "https://www.golfchannel.com/watch/live" },
       spectrum: { channelSelector: "Golf Channel", url: "https://watch.spectrum.net/guide" },
@@ -1020,6 +1074,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Hallmark Channel", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Hallmark Channel", url: "https://stream.directv.com" },
+      fios: { channelSelector: "HALMRK", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Hallmark Channel", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "Hallmark Channel", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Hallmark Channel", url: "https://www.xfinity.com/stream/listings" },
@@ -1033,6 +1088,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "105723",
     services: {
       cox: { channelSelector: "HFM", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "Hallmark Family", url: "https://tv.verizon.com/watch/guide/" },
       spectrum: { channelSelector: "Hallmark Family", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "HFM", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "Hallmark Family", url: "https://tv.youtube.com/live" },
@@ -1046,6 +1102,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "46710",
     services: {
       cox: { channelSelector: "HMYS", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "Hallmark Mystery", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Hallmark Mystery", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "Hallmark Mystery", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "HMYS", url: "https://www.xfinity.com/stream/listings" },
@@ -1059,6 +1116,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "19548",
     services: {
       cox: { channelSelector: "HBO", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "HBO", url: "https://tv.verizon.com/watch/guide/" },
       site: { channelSelector: "HBO", url: "https://play.hbomax.com/channels" },
       xfinity: { channelSelector: "HBO", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "HBO East", url: "https://tv.youtube.com/live" },
@@ -1071,6 +1129,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "59839",
     services: {
       cox: { channelSelector: "HBOCH", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "HBOCOM", url: "https://tv.verizon.com/watch/guide/" },
       site: { channelSelector: "HBO Comedy", url: "https://play.hbomax.com/channels" },
       xfinity: { channelSelector: "HBOCH", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "HBO Comedy East", url: "https://tv.youtube.com/live" },
@@ -1083,6 +1142,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "59363",
     services: {
       cox: { channelSelector: "HBOSH", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "HBODRMA", url: "https://tv.verizon.com/watch/guide/" },
       site: { channelSelector: "HBO Drama", url: "https://play.hbomax.com/channels" },
       xfinity: { channelSelector: "HBOSH", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "HBO Drama East", url: "https://tv.youtube.com/live" },
@@ -1095,6 +1155,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "59368",
     services: {
       cox: { channelSelector: "HBO2H", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "HBOHITS", url: "https://tv.verizon.com/watch/guide/" },
       site: { channelSelector: "HBO Hits", url: "https://play.hbomax.com/channels" },
       xfinity: { channelSelector: "HBO2H", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "HBO Hits East", url: "https://tv.youtube.com/live" },
@@ -1107,6 +1168,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "59845",
     services: {
       cox: { channelSelector: "HBOZH", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "HBOMOV", url: "https://tv.verizon.com/watch/guide/" },
       site: { channelSelector: "HBO Movies", url: "https://play.hbomax.com/channels" },
       xfinity: { channelSelector: "HBOZH", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "HBO Movies East", url: "https://tv.youtube.com/live" },
@@ -1121,6 +1183,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "HGTV", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "HGTV", url: "https://stream.directv.com" },
+      fios: { channelSelector: "HGTV", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "HGTV", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/hgtv" },
       sling: { channelSelector: "HGTV", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -1138,6 +1201,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "History", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "HISTORY", url: "https://stream.directv.com" },
+      fios: { channelSelector: "HIST", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "The HISTORY Channel", url: "https://www.hulu.com/live" },
       site: { url: "https://play.history.com/live" },
       sling: { channelSelector: "History", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -1153,6 +1217,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "HLN", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "HLN", url: "https://stream.directv.com" },
+      fios: { channelSelector: "HLN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "HLN", url: "https://www.hulu.com/live" },
       site: { url: "https://www.cnn.com/videos/hln" },
       sling: { channelSelector: "HLN", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -1170,6 +1235,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Investigation Discovery", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Investigation Discovery", url: "https://stream.directv.com" },
+      fios: { channelSelector: "ID", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Investigation Discovery", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/investigation-discovery" },
       sling: { channelSelector: "Investigation Discovery", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -1187,6 +1253,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "IFC", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "IFC", url: "https://stream.directv.com" },
+      fios: { channelSelector: "IFC", url: "https://tv.verizon.com/watch/guide/" },
       sling: { channelSelector: "IFC", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "IFC", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "IFC", url: "https://www.xfinity.com/stream/listings" },
@@ -1199,6 +1266,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "65795",
     services: {
+      fios: { channelSelector: "IndiePlex", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "IndiePlex (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "IndiePlex", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "IndiePlex", url: "https://watch.spectrum.net/guide" },
@@ -1222,6 +1290,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Lifetime", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Lifetime", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Lifetm", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Lifetime", url: "https://www.hulu.com/live" },
       site: { url: "https://play.mylifetime.com/live" },
       sling: { channelSelector: "Lifetime", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -1238,6 +1307,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Lifetime Movies", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Lifetime Movie Network", url: "https://stream.directv.com" },
+      fios: { channelSelector: "LMN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "LMN", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "LMN", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Lifetime Movies", url: "https://www.xfinity.com/stream/listings" },
@@ -1252,6 +1322,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Magnolia Network", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Magnolia Network", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Magnolia Network", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Magnolia Network", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/magnolia-network-preview-atve-us" },
       spectrum: { channelSelector: "Magnolia Network", url: "https://watch.spectrum.net/guide" },
@@ -1268,6 +1339,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "MGM+", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "MGM+", url: "https://stream.directv.com" },
+      fios: { channelSelector: "MGM+", url: "https://tv.verizon.com/watch/guide/" },
       xfinity: { channelSelector: "MGM+", url: "https://www.xfinity.com/stream/listings" },
     },
   },
@@ -1279,6 +1351,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "MLB Network", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "MLB Network", url: "https://stream.directv.com" },
+      fios: { channelSelector: "MLBN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "MLB Network", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "MLB Network", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "MLB Network", url: "https://www.xfinity.com/stream/listings" },
@@ -1311,6 +1384,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "35402",
     services: {
       directv: { channelSelector: "MSG", url: "https://stream.directv.com" },
+      fios: { channelSelector: "MSG", url: "https://tv.verizon.com/watch/guide/" },
     },
   },
 
@@ -1320,6 +1394,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "35383",
     services: {
       directv: { channelSelector: "MSG Sportsnet HD 635", url: "https://stream.directv.com" },
+      fios: { channelSelector: "MSG Plus", url: "https://tv.verizon.com/watch/guide/" },
     },
   },
 
@@ -1330,6 +1405,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "MS NOW", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "MS Now", url: "https://stream.directv.com" },
+      fios: { channelSelector: "MS NOW", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "MS NOW", url: "https://www.hulu.com/live" },
       site: { url: "https://www.ms.now/live" },
       sling: { channelSelector: "MS NOW", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -1348,6 +1424,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "MTV", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "MTV", url: "https://stream.directv.com" },
+      fios: { channelSelector: "MTV", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "MTV", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "MTV", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "MTV", url: "https://www.xfinity.com/stream/listings" },
@@ -1363,6 +1440,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "MTV2", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "MTV2", url: "https://stream.directv.com" },
+      fios: { channelSelector: "MTV2", url: "https://tv.verizon.com/watch/guide/" },
       spectrum: { channelSelector: "MTV2", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "MTV2", url: "https://www.xfinity.com/stream/listings" },
     },
@@ -1375,6 +1453,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "MTV Classic", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "MTV Classic", url: "https://stream.directv.com" },
+      fios: { channelSelector: "MTVClassic", url: "https://tv.verizon.com/watch/guide/" },
       spectrum: { channelSelector: "MTV Classic", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "MTV Classic", url: "https://www.xfinity.com/stream/listings" },
     },
@@ -1387,6 +1466,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Nat Geo", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "National Geographic Channel", url: "https://stream.directv.com" },
+      fios: { channelSelector: "NG", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "National Geographic", url: "https://www.hulu.com/live" },
       site: { url: "https://www.nationalgeographic.com/tv/watch-live/0826a9a3-3384-4bb5-8841-91f01cb0e3a7" },
       sling: { channelSelector: "National Geographic", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -1412,6 +1492,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "National Geographic WILD", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Nat Geo WILD", url: "https://stream.directv.com" },
+      fios: { channelSelector: "NG Wild", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Nat Geo WILD", url: "https://www.hulu.com/live" },
       site: { url: "https://www.nationalgeographic.com/tv/watch-live/239b9590-583f-4955-a499-22e9eefff9cf" },
       spectrum: { channelSelector: "NatGeo Wild", url: "https://watch.spectrum.net/guide" },
@@ -1427,6 +1508,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "NBA TV", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "NBA TV", url: "https://stream.directv.com" },
+      fios: { channelSelector: "NBA TV", url: "https://tv.verizon.com/watch/guide/" },
       site: { url: "https://www.nba.com/watch/nba-tv" },
       spectrum: { channelSelector: "NBA TV", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "NBA TV", url: "https://www.xfinity.com/stream/listings" },
@@ -1440,6 +1522,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "NBC", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "NBC", url: "https://stream.directv.com" },
+      fios: { channelSelector: "NBC", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "NBC", url: "https://www.hulu.com/live" },
       site: { url: "https://www.nbc.com/live?brand=nbc&callsign=nbc" },
       sling: { channelSelector: "NBC", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -1525,6 +1608,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "NFL Network", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "NFL Network", url: "https://stream.directv.com" },
+      fios: { channelSelector: "NFLNET", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "NFL Network", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "NFL Network", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "NFL Network", url: "https://watch.spectrum.net/guide" },
@@ -1540,6 +1624,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "NHL Network", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "NHL Network HD", url: "https://stream.directv.com" },
+      fios: { channelSelector: "NHL Net", url: "https://tv.verizon.com/watch/guide/" },
       spectrum: { channelSelector: "NHL Network", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "NHL Network", url: "https://www.xfinity.com/stream/listings" },
     },
@@ -1552,6 +1637,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "OWN", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "OWN", url: "https://stream.directv.com" },
+      fios: { channelSelector: "OWN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Oprah Winfrey Network", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/own" },
       spectrum: { channelSelector: "OWN", url: "https://watch.spectrum.net/guide" },
@@ -1567,6 +1653,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Oxygen True Crime", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Oxygen True Crime", url: "https://stream.directv.com" },
+      fios: { channelSelector: "OXYGEN", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Oxygen True Crime", url: "https://www.hulu.com/live" },
       site: { channelSelector: "Oxygen_East", url: "https://www.usanetwork.com/live" },
       spectrum: { channelSelector: "Oxygen", url: "https://watch.spectrum.net/guide" },
@@ -1590,6 +1677,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "59186",
     services: {
       cox: { channelSelector: "Paramount Network", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "PARAMNT", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Paramount Network", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "Paramount Network", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Paramount Network", url: "https://www.xfinity.com/stream/listings" },
@@ -1612,6 +1700,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "PBS", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "PBS", url: "https://stream.directv.com" },
+      fios: { channelSelector: "PBS", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "PBS", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "PBS", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "PBS", url: "https://www.xfinity.com/stream/listings" },
@@ -1644,6 +1733,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "65791",
     services: {
+      fios: { channelSelector: "RetroPlex", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "RetroPlex (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "RetroPlex", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "RetroPlex", url: "https://watch.spectrum.net/guide" },
@@ -1666,6 +1756,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Science Channel", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Science", url: "https://stream.directv.com" },
+      fios: { channelSelector: "SCI", url: "https://tv.verizon.com/watch/guide/" },
       site: { url: "https://watch.foodnetwork.com/channel/science" },
       spectrum: { channelSelector: "Science", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Science Channel", url: "https://www.xfinity.com/stream/listings" },
@@ -1678,6 +1769,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "91620",
     services: {
       cox: { channelSelector: "PSHOh", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "Paramount+ SHOWTIME", url: "https://tv.verizon.com/watch/guide/" },
       paramountplus: { url: "https://www.paramountplus.com/live-tv/stream/showtime-east" },
       xfinity: { channelSelector: "PSHOh", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "Showtime East", url: "https://tv.youtube.com/live" },
@@ -1689,6 +1781,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Showtime" ],
     stationId: "91621",
     services: {
+      fios: { channelSelector: "Paramount+ with Showtime (West)", url: "https://tv.verizon.com/watch/guide/" },
       paramountplus: { url: "https://www.paramountplus.com/live-tv/stream/showtime-west" },
     },
   },
@@ -1701,6 +1794,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Smithsonian", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Smithsonian Channel HD", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Smithson", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Smithsonian Channel", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "Smithsonian Channel", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Smithsonian", url: "https://www.xfinity.com/stream/listings" },
@@ -1714,6 +1808,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "50038",
     services: {
       directv: { channelSelector: "SportsNet New York HD 639", url: "https://stream.directv.com" },
+      fios: { channelSelector: "SNY", url: "https://tv.verizon.com/watch/guide/" },
     },
   },
 
@@ -1723,6 +1818,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "34941",
     services: {
       cox: { channelSelector: "STARZ", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "STARZ", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ (East)", url: "https://www.hulu.com/live" },
       site: { url: "https://www.starz.com/us/en/play/2" },
       sling: { channelSelector: "STARZ", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -1735,6 +1831,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "67236",
     services: {
+      fios: { channelSelector: "STRZCI", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Cinema (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Cinema", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1754,6 +1851,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "57569",
     services: {
+      fios: { channelSelector: "STRZCO", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Comedy (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Comedy", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1773,6 +1871,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "57573",
     services: {
+      fios: { channelSelector: "STRZEG", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Edge (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Edge", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1793,6 +1892,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "36225",
     services: {
       cox: { channelSelector: "STZEH", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "STZENC", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Encore", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       xfinity: { channelSelector: "STZEH", url: "https://www.xfinity.com/stream/listings" },
@@ -1805,6 +1905,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "72015",
     services: {
       cox: { channelSelector: "STZAH", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "STZEAC", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore Action (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Encore Action", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       xfinity: { channelSelector: "STZAH", url: "https://www.xfinity.com/stream/listings" },
@@ -1826,6 +1927,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     stationId: "72014",
     services: {
       cox: { channelSelector: "STZBH", url: "https://watchtv.cox.com/listings" },
+      fios: { channelSelector: "STZEBK", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore Black (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Encore Black", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       xfinity: { channelSelector: "STZBH", url: "https://www.xfinity.com/stream/listings" },
@@ -1846,6 +1948,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "83404",
     services: {
+      fios: { channelSelector: "STZECL", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore Classic (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Encore Classic", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1865,6 +1968,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "72016",
     services: {
+      fios: { channelSelector: "STZESP", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore Español (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Encore Español", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1884,6 +1988,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Kids", "Movies", "Starz" ],
     stationId: "14886",
     services: {
+      fios: { channelSelector: "STZEFM", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore Family (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Encore Family", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1903,6 +2008,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "67237",
     services: {
+      fios: { channelSelector: "STZENw", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore (West)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Encore West", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1913,6 +2019,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "83076",
     services: {
+      fios: { channelSelector: "STZESU", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore Suspense (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Encore Suspense", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1932,6 +2039,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "14765",
     services: {
+      fios: { channelSelector: "STZEWS", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore Westerns (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Encore Westerns", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1942,6 +2050,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "103856",
     services: {
+      fios: { channelSelector: "STZEWw", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Encore Westerns (West)", url: "https://www.hulu.com/live" },
     },
   },
@@ -1951,6 +2060,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "67235",
     services: {
+      fios: { channelSelector: "STRZBL", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ in Black (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz in Black", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1970,6 +2080,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Kids", "Starz" ],
     stationId: "57581",
     services: {
+      fios: { channelSelector: "STRZKF", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ Kids (East)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz Kids", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -1989,6 +2100,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     tags: [ "Movies", "Starz" ],
     stationId: "34949",
     services: {
+      fios: { channelSelector: "STARZw", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "STARZ (West)", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "Starz West", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
     },
@@ -2002,6 +2114,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "SundanceTV", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Sundance TV", url: "https://stream.directv.com" },
+      fios: { channelSelector: "SUND", url: "https://tv.verizon.com/watch/guide/" },
       spectrum: { channelSelector: "SundanceTV", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "SundanceTV", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "SundanceTV", url: "https://tv.youtube.com/live" },
@@ -2015,6 +2128,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "SYFY", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Syfy", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Syfy", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "SYFY", url: "https://www.hulu.com/live" },
       site: { channelSelector: "Syfy_East", url: "https://www.usanetwork.com/live" },
       sling: { channelSelector: "SYFY", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -2040,6 +2154,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "TBS", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "TBS", url: "https://stream.directv.com" },
+      fios: { channelSelector: "TBS", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "TBS (East)", url: "https://www.hulu.com/live" },
       site: { url: "https://www.tbs.com/watchtbs/east" },
       sling: { channelSelector: "TBS", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -2066,6 +2181,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "TCM", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "TCM", url: "https://stream.directv.com" },
+      fios: { channelSelector: "TCM", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "TCM (East)", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "TCM", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "TCM", url: "https://www.xfinity.com/stream/listings" },
@@ -2092,6 +2208,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Tennis Channel", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Tennis Channel HD", url: "https://stream.directv.com" },
+      fios: { channelSelector: "TENNIS", url: "https://tv.verizon.com/watch/guide/" },
       spectrum: { channelSelector: "Tennis Channel", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Tennis Channel", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "Tennis Channel", url: "https://tv.youtube.com/live" },
@@ -2119,6 +2236,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "TLC", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "TLC", url: "https://stream.directv.com" },
+      fios: { channelSelector: "TLC", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "TLC", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/tlc" },
       sling: { channelSelector: "TLC", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -2135,6 +2253,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "TNT", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "TNT", url: "https://stream.directv.com" },
+      fios: { channelSelector: "TNT", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "TNT (East)", url: "https://www.hulu.com/live" },
       site: { url: "https://www.tntdrama.com/watchtnt/east" },
       sling: { channelSelector: "TNT", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -2162,6 +2281,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Travel Channel", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "Travel Channel", url: "https://stream.directv.com" },
+      fios: { channelSelector: "TRAVEL", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Travel Channel", url: "https://www.hulu.com/live" },
       site: { url: "https://watch.foodnetwork.com/channel/travel-channel" },
       sling: { channelSelector: "Travel Channel", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -2179,6 +2299,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "truTV", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "truTV", url: "https://stream.directv.com" },
+      fios: { channelSelector: "truTV", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "truTV (East)", url: "https://www.hulu.com/live" },
       site: { url: "https://www.trutv.com/watchtrutv/east" },
       sling: { channelSelector: "truTV", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -2205,6 +2326,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "TV Land", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "TV Land", url: "https://stream.directv.com" },
+      fios: { channelSelector: "TVLAND", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "TV Land", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "TV Land", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "TV Land", url: "https://www.xfinity.com/stream/listings" },
@@ -2219,6 +2341,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "USA", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "USA Network", url: "https://stream.directv.com" },
+      fios: { channelSelector: "USA", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "USA", url: "https://www.hulu.com/live" },
       site: { channelSelector: "USA_East", url: "https://www.usanetwork.com/live" },
       sling: { channelSelector: "USA", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
@@ -2245,6 +2368,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "VH1", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "VH1", url: "https://stream.directv.com" },
+      fios: { channelSelector: "VH1", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "VH1", url: "https://www.hulu.com/live" },
       site: { url: "https://www.vh1.com/live-tv" },
       spectrum: { channelSelector: "VH1", url: "https://watch.spectrum.net/guide" },
@@ -2261,6 +2385,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "VICE", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "VICE", url: "https://stream.directv.com" },
+      fios: { channelSelector: "VICE", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "Vice", url: "https://www.hulu.com/live" },
       sling: { channelSelector: "VICE", url: "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z" },
       spectrum: { channelSelector: "Vice", url: "https://watch.spectrum.net/guide" },
@@ -2275,6 +2400,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "Weather Channel", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "The Weather Channel HD", url: "https://stream.directv.com" },
+      fios: { channelSelector: "Weather", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "The Weather Channel", url: "https://www.hulu.com/live" },
       spectrum: { channelSelector: "The Weather Channel", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "Weather Channel", url: "https://www.xfinity.com/stream/listings" },
@@ -2290,6 +2416,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
     services: {
       cox: { channelSelector: "WE tv", url: "https://watchtv.cox.com/listings" },
       directv: { channelSelector: "WE TV", url: "https://stream.directv.com" },
+      fios: { channelSelector: "WE tv", url: "https://tv.verizon.com/watch/guide/" },
       spectrum: { channelSelector: "WE tv", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "WE tv", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "WE tv", url: "https://tv.youtube.com/live" },

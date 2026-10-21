@@ -337,15 +337,15 @@ describe("Pacific auto-generation: Step 1 (generate from pacificStationId)", () 
 
   test("auto-generated Pacific inherits all East services that lack East/West selectors", () => {
 
-    // ae has 8 services (cox, directv, hulu, site, sling, spectrum, xfinity, yttv) with no East/West selectors. After Pacific generation, aep must carry every
-    // one of them. Site wins canonical, so aep canonical's url is the East site URL and the others appear as variants.
+    // None of ae's services carries an East/West selector. After Pacific generation, aep must carry every one of them. Site wins canonical, so aep canonical's
+    // url is the East site URL and the others appear as variants.
     const aep = CHANNELS["aep"] as CanonicalChannel | undefined;
 
     assert.ok(aep, "aep must be auto-generated");
     assert.equal(aep.url, "https://play.aetv.com/live", "Pacific canonical inherits East site URL when no manual override exists");
 
     // Each non-canonical East service should appear as a Pacific variant.
-    for(const slug of [ "cox", "directv", "hulu", "sling", "spectrum", "xfinity", "yttv" ]) {
+    for(const slug of [ "cox", "directv", "fios", "hulu", "sling", "spectrum", "xfinity", "yttv" ]) {
 
       const variantKey = "aep-" + slug;
       const variant = CHANNELS[variantKey];
@@ -379,9 +379,9 @@ describe("Pacific auto-generation: Step 2 (merge East services into Pacific)", (
 
   test("Step 2 merges East services into a manual Pacific definition", () => {
 
-    // Even though bravop is manually defined, Step 2 fills in services that bravop didn't declare. The manual bravop has only 'site'; cox/directv/hulu/sling/
-    // spectrum/xfinity/yttv from bravo East must be merged in as variants of bravop.
-    for(const slug of [ "cox", "directv", "hulu", "sling", "spectrum", "xfinity", "yttv" ]) {
+    // Even though bravop is manually defined, Step 2 fills in services that bravop didn't declare. The manual bravop has only 'site', so every other service
+    // bravo East declares must be merged in as a variant of bravop.
+    for(const slug of [ "cox", "directv", "fios", "hulu", "sling", "spectrum", "xfinity", "yttv" ]) {
 
       const variantKey = "bravop-" + slug;
       const variant = CHANNELS[variantKey];
@@ -509,7 +509,8 @@ describe("isTimezoneSpecificSelector", () => {
    */
   const parenthesizedSkips = [
 
-    "Cartoon Network (East)", "Cartoon Network (West)", "IndiePlex (East)", "IndiePlex (West)", "MoviePlex (East)", "MoviePlex (West)", "RetroPlex (East)",
+    "Cartoon Network (East)", "Cartoon Network (West)", "IndiePlex (East)", "IndiePlex (West)", "MoviePlex (East)", "MoviePlex (West)",
+    "Paramount+ with Showtime (West)", "RetroPlex (East)",
     "RetroPlex (West)", "STARZ (East)", "STARZ (West)", "STARZ Cinema (East)", "STARZ Cinema (West)", "STARZ Comedy (East)", "STARZ Comedy (West)", "STARZ Edge (East)",
     "STARZ Edge (West)", "STARZ Encore (East)", "STARZ Encore (West)", "STARZ Encore Action (East)", "STARZ Encore Action (West)", "STARZ Encore Black (East)",
     "STARZ Encore Black (West)", "STARZ Encore Classic (East)", "STARZ Encore Classic (West)", "STARZ Encore Español (East)", "STARZ Encore Español (West)",

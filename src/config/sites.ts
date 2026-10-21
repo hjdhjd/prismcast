@@ -68,7 +68,7 @@ import type { DomainConfig, ResolvedSiteProfile, SiteProfile } from "../types/in
  * - embeddedVolumeLock: Embedded + volume property locking (extends embeddedPlayer)
  *
  * Provider profiles (internal, not user-selectable - in PROVIDER_PROFILES table or registered by provider modules):
- * - coxStream, directvStream, disneyNow, disneyPlus, foxLive, hboMax, huluLive, slingLive, spectrum, xfinityStream, youtubeTV
+ * - coxStream, directvStream, disneyNow, disneyPlus, fiosTV, foxLive, hboMax, huluLive, slingLive, spectrum, xfinityStream, youtubeTV
  *
  * Each profile includes a description field documenting its purpose. This is metadata only - it's stripped during profile resolution and exists purely for
  * documentation.
@@ -339,6 +339,8 @@ export const DOMAIN_CONFIG: Record<string, DomainConfig> = {
   "tbs.com": { profile: "fullscreenApi", service: "TBS.com" },
   "tntdrama.com": { profile: "fullscreenApi", service: "TNT" },
   "trutv.com": { profile: "fullscreenApi", service: "truTV" },
+  "tv.verizon.com": { iconUrl: "https://tv.verizon.com/favicon.ico", loginUrl: "https://tv.verizon.com/watch/home/", profile: "fiosTV", service: "Fios TV",
+    serviceTag: "fios" },
   "tv.youtube.com": { iconUrl: "https://www.youtube.com/yts/img/favicon_144-vfliLAfaB.png", profile: "youtubeTV", service: "YouTube TV", serviceTag: "yttv" },
   "usanetwork.com": { iconUrl: "https://usanetwork.asset.viewlift.com/images/brand/2025/09/30/usa_favicon-1759230411162.ico",
     profile: "keyboardDynamicMultiVideo", service: "USA Network", serviceTag: "usa" },
