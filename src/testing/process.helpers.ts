@@ -1,10 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * process.helpers.ts: Process-level test helpers. Exposes assertNoUnhandledRejections and expectAt. Both bridge between the test body and the surrounding Node
- * process surface - one captures unhandled rejections via the process's emitter, the other yields to the microtask queue while waiting for a predicate to
- * become true.
+ * process.helpers.ts: Process-level test helpers. assertNoUnhandledRejections and expectAt bridge between the test body and the surrounding Node process
+ * surface - assertNoUnhandledRejections captures unhandled rejections via the process's emitter, and expectAt yields to the microtask queue while waiting for a
+ * predicate to become true - and makeChildProcessDouble stands in for a child process a teardown signals and waits on.
  */
-import type { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import type { Nullable } from "../types/index.ts";
 
 /**
  * Registers a per-test handler that fails the test if any unhandled promise rejection occurs during the test body. Use this for tests of code that fires
@@ -74,4 +76,90 @@ export async function expectAt<T>(predicate: () => T | undefined, options: { ite
   }
 
   throw new Error("expectAt: predicate did not yield a value within " + String(max) + " microtask iterations");
+}
+
+/**
+ * A child process double: the handle a teardown reads, every signal it was sent, and the trigger that ends it.
+ */
+export interface ChildProcessDouble {
+
+  // Ends the process with an exit code or the signal that ended it, as the OS reports a reaped child: its codes are set and its exit listeners fire, once.
+  readonly exit: (code: Nullable<number>, signal: Nullable<NodeJS.Signals>) => void;
+
+  // The handle as a teardown reads it: its pid, its exit and signal codes, which read null while it runs, its exit listener registration and its kill.
+  readonly process: ChildProcess;
+
+  // Every signal the handle's kill was sent, in the order it was sent.
+  readonly signals: NodeJS.Signals[];
+}
+
+/**
+ * What a child process double does with the signals it is sent.
+ */
+export interface ChildProcessDoubleOptions {
+
+  // The signals the process exits on, ending at once with that signal. A signal it is not listed for is recorded and ignored, as a wedged process ignores it.
+  readonly exitsOn?: readonly NodeJS.Signals[];
+
+  // The process id the handle reports.
+  readonly pid?: number;
+}
+
+/**
+ * Builds a child process double for a teardown that signals a process and waits for its exit event. The double answers the members such a teardown reads off
+ * Puppeteer's ChildProcess handle, records each signal its kill is sent, and exits on the signals it is told to, or when the row triggers its exit. An exit
+ * fires its listeners once and sets the codes a running process reads null for, so a second exit, or a signal after the first, changes nothing.
+ * @param options - The signals the process exits on, none by default, and its pid.
+ * @returns The double: its handle, the signals it was sent and its exit trigger.
+ */
+export function makeChildProcessDouble({ exitsOn = [], pid = 4242 }: ChildProcessDoubleOptions = {}): ChildProcessDouble {
+
+  const emitter = new EventEmitter();
+  const signals: NodeJS.Signals[] = [];
+  const state: { exitCode: Nullable<number>; exited: boolean; signalCode: Nullable<NodeJS.Signals> } = { exitCode: null, exited: false, signalCode: null };
+
+  const exit = (code: Nullable<number>, signal: Nullable<NodeJS.Signals>): void => {
+
+    if(state.exited) {
+
+      return;
+    }
+
+    state.exited = true;
+    state.exitCode = code;
+    state.signalCode = signal;
+    emitter.emit("exit", code, signal);
+  };
+
+  const handle = {
+
+    get exitCode(): Nullable<number> {
+
+      return state.exitCode;
+    },
+    kill: (signal: NodeJS.Signals = "SIGTERM"): boolean => {
+
+      signals.push(signal);
+
+      if(exitsOn.includes(signal)) {
+
+        exit(null, signal);
+      }
+
+      return true;
+    },
+    once: (event: string, listener: (...args: unknown[]) => void): unknown => {
+
+      emitter.once(event, listener);
+
+      return handle;
+    },
+    pid,
+    get signalCode(): Nullable<NodeJS.Signals> {
+
+      return state.signalCode;
+    }
+  };
+
+  return { exit, process: handle as unknown as ChildProcess, signals };
 }

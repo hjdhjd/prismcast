@@ -16,6 +16,7 @@ import type { SessionRenewalProvider } from "./channelSelection.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
 import { getAllStreams } from "../streaming/registry.ts";
 import { isLoginModeActive } from "./login.ts";
+import { requestCookieCarry } from "./cookieCarry.ts";
 import { startOverlayHandling } from "./consent.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -118,8 +119,9 @@ let stopController = new AbortController();
 /* SessionRenewalDeps is the surface the scheduler composes on: the shared page helper's own members, the clock among them, and every gate a cycle reads before it
  * opens a page - the shutdown flag, the browser-connected check that keeps the scheduler from ever launching a browser, the capture impairment, the provider
  * registry's in-use rule, the login session, the stream registry and the domain match it is read through, the helper's record of held pages, and the registry
- * of declaring providers. It is injected as a default parameter threaded through the module's functions, so a test drives the whole schedule on a virtual clock
- * with stub gates and a stub browser - no loader mock - while production uses defaultSessionRenewalDeps, built from the functions this module already imports.
+ * of declaring providers - and the cookie carry a cycle asks for once it has read the login live. It is injected as a default parameter threaded through the
+ * module's functions, so a test drives the whole schedule on a virtual clock with stub gates and a stub browser - no loader mock - while production uses
+ * defaultSessionRenewalDeps, built from the functions this module already imports.
  */
 export interface SessionRenewalDeps extends ProviderPageDeps {
 
@@ -132,6 +134,7 @@ export interface SessionRenewalDeps extends ProviderPageDeps {
   readonly isLoginModeActive: typeof isLoginModeActive;
   readonly isProviderInUse: typeof isProviderInUse;
   readonly isProviderPageHeld: typeof isProviderPageHeld;
+  readonly requestCookieCarry: typeof requestCookieCarry;
 }
 
 export const defaultSessionRenewalDeps: SessionRenewalDeps = {
@@ -150,6 +153,7 @@ export const defaultSessionRenewalDeps: SessionRenewalDeps = {
   isProviderInUse,
   isProviderPageHeld,
   registerManagedPage,
+  requestCookieCarry,
   startOverlayHandling,
   syncWindowVisibility,
   unregisterManagedPage
@@ -580,11 +584,13 @@ function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, si
   }
 
   /* A renewal or a current session read the login live, so it is recorded as a confirmed login on the provider's guide domain, the domain a signed-out finding
-   * marks and the in-use rule reads. The record comes before the re-arm branch, so a run a launch or a sign-in interrupted still records what its page read.
+   * marks and the in-use rule reads. The record comes before the re-arm branch, so a run a launch or a sign-in interrupted still records what its page read. The
+   * same finding asks for a cookie carry, with the page already closed, so a session cookie its load set again is persistent ahead of the schedule's next tick.
    */
   if((outcome.kind === "current") || (outcome.kind === "renewed")) {
 
     markDomainAuth(resolveProviderAuthDomain(provider));
+    deps.requestCookieCarry();
   }
 
   const lastExpiry = (outcome.kind === "transient") ? slot.lastExpiry : outcome.expiry;

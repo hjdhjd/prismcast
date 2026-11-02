@@ -16,7 +16,7 @@ import type { AcquireCaptureStreamContext, CaptureStream, CaptureStreamOptions }
 import type { Browser, Page } from "puppeteer-core";
 import type { CaptureProbeOutcome, CreatePageWithCaptureDeps } from "./setup.ts";
 import { DirectUrlEstablishmentError, StreamSetupError, createPageWithCapture, setupStream } from "./setup.ts";
-import { LOG, TimeLimitError, getAbortController, unregisterAbortController } from "../utils/index.ts";
+import { LOG, TimeLimitError, getAbortController, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import type { PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { evictPersistedWatchUrl, getPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
@@ -38,6 +38,7 @@ import os from "node:os";
 import path from "node:path";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
 import { tuneToChannel } from "../browser/video.ts";
+import { waitUntil } from "homebridge-plugin-utils/testing";
 
 // The HBO Max guide URL and the channel the persisted lineup names. HBO is incidental: it is simply a registered provider whose strategy publishes both a
 // resolveDirectUrl hook and an invalidateDirectUrl hook, so the coordinator's whole decision path is live rather than partially stubbed.
@@ -323,6 +324,51 @@ describe("the cached direct URL when the tune's stream ends its wait", () => {
 
       return true;
     }, "the stream's reason leaves the first tune raw");
+
+    assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "after the one load, on the cached URL");
+    assert.equal(invalidate.mock.calls.length, 0, "the live entry is kept");
+    assert.equal(getPersistedWatchUrl("hbomax", "HBO"), PERSISTED_WATCH_URL, "and so is the persisted hint");
+  });
+
+  test("a registered stream stopped with no reason while its video wait on the cached URL runs keeps them too", async (t) => {
+
+    /* The tune runs under its registered stream, so its video wait listens to the stream's own signal. The cached URL loads, the video never shows, and the stream
+     * is stopped as stream teardown stops it, naming no reason, so the wait ends with the platform's AbortError, which says nothing about the URL.
+     */
+    const strategy = getProviderBySlug("hbomax")?.strategy;
+
+    assert.ok(strategy?.invalidateDirectUrl, "the HBO strategy publishes an invalidateDirectUrl hook");
+
+    const invalidate = t.mock.method(strategy as Required<Pick<typeof strategy, "invalidateDirectUrl">>, "invalidateDirectUrl");
+    const stream = new AbortController();
+    const videoWaits: string[] = [];
+    const page = Object.assign(makeStubPage(), {
+
+      goto: async (url: string): Promise<null> => {
+
+        gotoUrls.push(url);
+
+        return null;
+      },
+      waitForSelector: async (selector: string): Promise<never> => {
+
+        videoWaits.push(selector);
+
+        return Promise.withResolvers<never>().promise;
+      }
+    });
+
+    registerAbortController("cached-url-stream", stream);
+    t.after(() => { unregisterAbortController("cached-url-stream"); });
+
+    const tune = runWithStreamContext({ streamId: "cached-url-stream" }, async () => createPageWithCapture({ ...makeOptions(), signal: stream.signal },
+      { ...deps, openSharedWindowTab: async (): Promise<Page> => page }));
+
+    void tune.catch(() => { /* Read below. */ });
+    await waitUntil(() => videoWaits.length > 0, { description: "the tune to reach its video wait on the cached URL" });
+    stream.abort();
+
+    await assert.rejects(tune, { name: "AbortError" }, "the tune leaves on the stream's own reason");
 
     assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "after the one load, on the cached URL");
     assert.equal(invalidate.mock.calls.length, 0, "the live entry is kept");

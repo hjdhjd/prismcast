@@ -2,9 +2,10 @@
  *
  * process.helpers.test.ts: Tests for assertNoUnhandledRejections and expectAt. The first wires a per-test handler against an injected emitter (so synthetic
  * events don't conflict with the test runner); the second polls a microtask-yielding predicate within a bounded iteration budget. Coverage asserts the rejection
- * accumulation, listener detachment, deterministic re-throw, and the off-by-one boundaries on the polling budget.
+ * accumulation, listener detachment, deterministic re-throw, and the off-by-one boundaries on the polling budget. The child process double has a row of its
+ * own, asserting the signals it records, the ones it exits on, and its one exit.
  */
-import { assertNoUnhandledRejections, expectAt } from "./process.helpers.ts";
+import { assertNoUnhandledRejections, expectAt, makeChildProcessDouble } from "./process.helpers.ts";
 import { describe, test } from "node:test";
 import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
@@ -234,5 +235,53 @@ describe("expectAt", () => {
 
     assert.equal(result, "ok", "single-attempt budget should still allow a successful predicate");
     assert.equal(calls, 1, "predicate should be called exactly once");
+  });
+});
+
+describe("makeChildProcessDouble", () => {
+
+  test("records each signal, ignores one it is not told to exit on, and exits once on one it is, firing its exit listeners once", () => {
+
+    /* A teardown reads the codes as null while the process runs and waits on one exit event, so the double holds its codes until an exit and never repeats one.
+     * A listener registered after an exit is how a repeat would show, since each listener is registered to fire once: the guard holds whatever codes the first
+     * exit reported, none among them.
+     */
+    const wedged = makeChildProcessDouble();
+    const exits: unknown[][] = [];
+
+    wedged.process.once("exit", (...args: unknown[]) => { exits.push(args); });
+
+    assert.equal(wedged.process.kill("SIGTERM"), true, "the kill is accepted");
+    assert.deepEqual(wedged.signals, ["SIGTERM"], "and recorded");
+    assert.ok((wedged.process.exitCode === null) && (wedged.process.signalCode === null) && (exits.length === 0), "a signal it ignores leaves it running");
+
+    wedged.exit(0, null);
+    wedged.exit(1, null);
+
+    assert.deepEqual(exits, [[ 0, null ]], "the triggered exit fires its listeners once, and a second exit changes nothing");
+    assert.equal(wedged.process.exitCode, 0, "the exit code reads as the first exit set it");
+
+    const obedient = makeChildProcessDouble({ exitsOn: ["SIGTERM"], pid: 77 });
+    const obedientExits: unknown[][] = [];
+
+    obedient.process.once("exit", (...args: unknown[]) => { obedientExits.push(args); });
+    obedient.process.kill("SIGTERM");
+    obedient.process.once("exit", (...args: unknown[]) => { obedientExits.push(args); });
+    obedient.process.kill("SIGTERM");
+
+    assert.equal(obedient.process.pid, 77, "the handle reports its pid");
+    assert.equal(obedient.process.signalCode, "SIGTERM", "a signal it exits on ends it with that signal");
+    assert.deepEqual(obedient.signals, [ "SIGTERM", "SIGTERM" ], "every signal is recorded");
+    assert.deepEqual(obedientExits, [[ null, "SIGTERM" ]], "and the first fires its exit listeners once, a signal after it firing none");
+
+    const unreported = makeChildProcessDouble();
+    const unreportedExits: unknown[][] = [];
+
+    unreported.process.once("exit", (...args: unknown[]) => { unreportedExits.push(args); });
+    unreported.exit(null, null);
+    unreported.process.once("exit", (...args: unknown[]) => { unreportedExits.push(args); });
+    unreported.exit(null, null);
+
+    assert.deepEqual(unreportedExits, [[ null, null ]], "an exit that reports no code still fires its listeners once");
   });
 });

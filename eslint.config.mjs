@@ -16,11 +16,11 @@ import path from "node:path";
  *   the barrel (src/testing.helpers.ts), not from individual submodules. The submodules are implementation details; holding callers to the barrel keeps a
  *   single canonical entry point and lets the implementation evolve without rippling through the suite.
  *
- * - clock-port: time is read and timers are armed through the library's Clock port. A direct wall-clock read, a platform timer call, a platform timeout
- *   signal, a platform timer handle held as a type, or an import of node:timers/promises outside a page-context callback is a completeness gap, because it is
- *   a moment a test cannot drive and production cannot redirect. The page-callback exemption is decided by ancestry - a read inside the callback each page
- *   method takes as its first argument, or the one evaluateWithAbort takes as its second, runs in the browser rather than in Node - and the client-script
- *   and helper files are exempt by path.
+ * - clock-port: time is read and timers are armed through the library's Clock port. A direct wall-clock read, a monotonic or uptime read through
+ *   process.hrtime or process.uptime where clock.monotonic() carries the reading, a platform timer call, a platform timeout signal, a platform timer handle held
+ *   as a type, or an import of node:timers/promises outside a page-context callback is a completeness gap, because it is a moment a test cannot drive and
+ *   production cannot redirect. The page-callback exemption is decided by ancestry - a read inside the callback each page method takes as its first argument,
+ *   or the one evaluateWithAbort takes as its second, runs in the browser rather than in Node - and the client-script and helper files are exempt by path.
  *
  * - config-write-entry: the configuration is written only through config/index.ts, by saveConfiguration for the settings surface and writeProcessFields
  *   for the fields the process owns, so the file and the running configuration move together. Outside src/config/index.ts, an import or a
@@ -198,6 +198,9 @@ export const rules = {
       const pageMethods = new Set([ "evaluate", "evaluateHandle", "evaluateOnNewDocument" ]);
       const timerGlobals = new Set([ "clearInterval", "clearTimeout", "setInterval", "setTimeout" ]);
 
+      // The process members whose readings clock.monotonic() carries, each mapped to the message that names the port's form for it.
+      const processClockReads = new Map([ [ "hrtime", "processHrtime" ], [ "uptime", "processUptime" ] ]);
+
       const isPageCallback = (fn) => {
 
         const call = fn.parent;
@@ -274,6 +277,17 @@ export const rules = {
           }
         },
 
+        // The member itself is matched rather than a call of it, so process.hrtime(), process.hrtime.bigint() and a bare reference handed elsewhere each read the
+        // platform clock once and each report once. A computed member is not read.
+        MemberExpression(node) {
+
+          if(!node.computed && (node.object.type === "Identifier") && (node.object.name === "process") && (node.property.type === "Identifier") &&
+            processClockReads.has(node.property.name)) {
+
+            report(node, processClockReads.get(node.property.name));
+          }
+        },
+
         NewExpression(node) {
 
           if((node.callee.type === "Identifier") && (node.callee.name === "Date") && (node.arguments.length === 0)) {
@@ -326,8 +340,8 @@ export const rules = {
 
       docs: {
 
-        description: "Time is read and timers are armed through the library's Clock port. Direct wall-clock reads and platform timer calls outside a " +
-          "page-context callback are a completeness gap."
+        description: "Time is read and timers are armed through the library's Clock port. Direct wall-clock reads, monotonic and uptime reads that " +
+          "clock.monotonic() carries, and platform timer calls outside a page-context callback are a completeness gap."
       },
       messages: {
 
@@ -336,7 +350,9 @@ export const rules = {
           "by its ancestry.",
         globalTimer: "Arm and clear timers through the Clock port (clock.schedule, clock.delay, or a TimerRegistry), never the platform's {{name}}.",
         newDate: "Build a Date from an instant the Clock port supplied (new Date(clock.now())), never from the argument-less constructor.",
-        performanceNow: "Measure elapsed time through the Clock port (startTimer(clock) or clock.now()), never performance.now().",
+        performanceNow: "Measure elapsed time through the Clock port (clock.monotonic() or startTimer(clock)), never performance.now().",
+        processHrtime: "Read the monotonic clock through the Clock port (clock.monotonic()), never process.hrtime.",
+        processUptime: "Read the process uptime through getProcessUptime() in utils/timing.ts, which counts on clock.monotonic(), never process.uptime().",
         timerHandleType: "Hold an armed timer as the Clock port's Disposable handle or under a TimerRegistry key, never as the platform's {{name}} handle type.",
         timersImport: "Sleep through the Clock port (clock.delay or the delay policy in utils/delay.ts), never node:timers/promises."
       },

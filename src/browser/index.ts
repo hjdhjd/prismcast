@@ -10,8 +10,9 @@ import type { CaptureBrowser, CaptureExtension, HardwareSupport, HardwareSupport
 import type { CaptureCodec, Config, Nullable, PixelSize } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { EvaluateOptions, Platform, ProcessInfo } from "../utils/index.ts";
-import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, getPlatform, isProcessRunning, listProcesses, setChromeUserAgent, startTimer,
-  timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { GRACEFUL_CLOSE_BOUND_MS, closeChromeGracefully } from "./gracefulClose.ts";
+import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform, getProcessUptime, isProcessRunning, listProcesses,
+  setChromeUserAgent, startTimer, timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearChannelSelectionCaches, getStrategyPreparer } from "./channelSelection.ts";
 import { clearLoginState, isLoginModeActive, isLoginOnScreen, setLoginDeps } from "./login.ts";
@@ -60,18 +61,21 @@ const { promises: fsPromises } = fs;
  */
 const RELAUNCH_COOLDOWN_LADDER_MS: readonly number[] = [ 5 * 60 * 1000, 15 * 60 * 1000, 60 * 60 * 1000 ];
 
-/* How long Chrome is given to exit after SIGTERM, and then after SIGKILL. The escalation is SIGTERM-first so Chrome can flush its profile databases (LevelDB,
- * extension state, session storage) instead of having them corrupted by an immediate kill, and the SIGTERM window is generous because containerized environments
- * with software rendering and shared CPU may need all of it. Every path that signals Chrome - the orderly close of a running instance and the startup sweep of
- * stale ones - shares this pair, so the escalation behaves identically wherever it runs.
+/* How long Chrome is given to exit after SIGTERM, and then after SIGKILL. The teardown shares this pair with the stale-Chrome sweep, so the escalation behaves
+ * identically wherever it runs: it is the teardown's fallback once Chrome's own close (gracefulClose.ts) has not ended it, and the whole of the sweep's
+ * escalation, since the sweep holds no DevTools connection to close over. On macOS and Linux, SIGTERM ahead of SIGKILL lets Chrome commit its preferences and
+ * record its session as ended rather than crashed, and Chrome then ends at once, without the cookie store's final commit. On Windows, SIGTERM is as abrupt as
+ * SIGKILL, so Chrome's own close is the only clean stop there. The SIGTERM window is generous because containerized environments with software rendering and
+ * shared CPU may need all of it.
  */
 const TERM_WAIT_MS = 5000;
 const KILL_WAIT_MS = 2000;
 
-/* The worst case a browser teardown can take before the Chrome process is certainly gone. The supervisor's closing state hands this to requests that arrive
- * mid-drain as their retry horizon, so it is derived from the waits above rather than restated: the bound cannot drift from what the teardown actually allows.
+/* The worst case a browser teardown can take before the Chrome process is certainly gone: Chrome's own close at its bound, and then the whole ladder. The
+ * supervisor's closing state hands this to requests that arrive mid-drain as their retry horizon, so it is derived from the bounds it sums rather than restated:
+ * the bound cannot drift from what the teardown actually allows.
  */
-const BROWSER_TEARDOWN_DRAIN_BOUND_MS = TERM_WAIT_MS + KILL_WAIT_MS;
+const BROWSER_TEARDOWN_DRAIN_BOUND_MS = GRACEFUL_CLOSE_BOUND_MS + TERM_WAIT_MS + KILL_WAIT_MS;
 
 /* How long Puppeteer waits for the first page of the Chrome it started to appear on the pipe before it fails the launch and stops that process, Puppeteer's own
  * default stated outright. The connection's first commands run under PROTOCOL_TIMEOUT_MS rather than this, so Puppeteer bounds the whole of Chrome's start
@@ -637,7 +641,7 @@ export async function emitCurrentSystemStatus(): Promise<void> {
    * consumers receive it, so the later of two racing emits is also the truer one.
    */
   emitSystemStatusChanged(composeSystemStatus({ browser, captureImpaired: getCaptureImpairment() !== null, memory: process.memoryUsage(), pageCount,
-    streams: { active: getStreamCount(), limit: CONFIG.streaming.maxConcurrentStreams }, uptime: process.uptime() }));
+    streams: { active: getStreamCount(), limit: CONFIG.streaming.maxConcurrentStreams }, uptime: getProcessUptime() }));
 }
 
 /**
@@ -908,10 +912,11 @@ export function findProfileHolder(processes: readonly ProcessInfo[], profileDir:
  * via the OS process table (utils/processInspector) and filtered to Chrome processes using our profile directory whose ownership belongs to us - either because
  * we spawned them (ppid === process.pid) or because their parent is no longer alive (orphaned from a previous instance).
  *
- * The termination strategy escalates from SIGTERM to SIGKILL. SIGTERM is sent first, giving Chrome up to 5 seconds to flush its profile databases (LevelDB,
- * extension state, session storage) and exit cleanly. If Chrome does not exit, SIGKILL is sent as a fallback. This escalation is critical when called from the
- * process exit handler: Chrome may be running normally (e.g., after a capture probe timeout) and an immediate SIGKILL would corrupt its profile databases,
- * poisoning the Docker volume for subsequent container restarts.
+ * The termination strategy escalates from SIGTERM to SIGKILL, the same escalation the teardown falls back to once Chrome's own close has not ended it. The sweep
+ * holds no DevTools connection to ask Chrome to close over, so the signals are all it has. On macOS and Linux, SIGTERM first lets Chrome commit its
+ * preferences and record its session as ended rather than crashed, and Chrome then ends at once, without the cookie store's final commit; on Windows, SIGTERM is
+ * as abrupt as SIGKILL. If Chrome does not exit within the SIGTERM wait, SIGKILL is sent as a fallback. The order matters most from the process exit handler,
+ * where Chrome may still be running normally (e.g., after a capture probe timeout).
  *
  * The ownership filter and the holder test together make this function safe to call from any context, including a rejected-duplicate startup's exit handler: a
  * duplicate that never spawned Chrome finds nothing matching its ownership criteria, signals nothing, and leaves the profile's lock files to the live Chrome
@@ -934,9 +939,8 @@ export function killStaleChrome(): void {
 
     try {
 
-      // Send SIGTERM first to give Chrome a chance to flush its profile databases (LevelDB, extension state, session storage) before exiting. This is critical
-      // when called from the process exit handler - Chrome may be running normally (e.g., after a capture probe timeout) and SIGKILL would corrupt its profile
-      // databases, poisoning the Docker volume for subsequent restarts.
+      // Send SIGTERM first, which on macOS and Linux lets Chrome commit its preferences and record its session as ended before it exits, where SIGKILL leaves the
+      // session recorded as crashed. From the process exit handler Chrome may still be running normally (e.g., after a capture probe timeout).
       process.kill(pid, "SIGTERM");
 
       LOG.debug("browser:lifecycle", "Sent SIGTERM to Chrome process %d.", pid);
@@ -956,7 +960,7 @@ export function killStaleChrome(): void {
 
         if(!waitForChromeExit(pid, KILL_WAIT_MS, POLL_INTERVAL_MS)) {
 
-          LOG.warn("Chrome process %d did not exit after %dms of signal escalation. Proceeding anyway.", pid, TERM_WAIT_MS + KILL_WAIT_MS);
+          LOG.warn("Chrome process %d did not exit after %s of signal escalation. Proceeding anyway.", pid, formatProseDuration(TERM_WAIT_MS + KILL_WAIT_MS));
         }
       }
     } catch(error: unknown) {
@@ -1261,9 +1265,10 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
 
     /* PrismCast owns process signals, so the launcher's own listeners are off. Left on, the puppeteer launcher installs handlers for SIGHUP, SIGINT, and SIGTERM
      * on the node process and, on SIGTERM or SIGHUP, ends Chrome's entire process group with SIGKILL - and on SIGINT it kills the group and then exits the process
-     * outright. Each of them races the shutdown handler app.ts installs for the same signal and preempts terminateChromeInstance's SIGTERM ladder below, so
-     * Chrome gets no shutdown at all and forfeits whatever it had pending: a window placement inside its save debounce, its session state. With the listeners off, every
-     * one of these signals reaches PrismCast's own handlers, the graceful path runs, and Chrome exits through the ladder with its pending writes committed.
+     * outright. Each of them races the shutdown handler app.ts installs for the same signal and preempts terminateChromeInstance's teardown below, so Chrome
+     * gets no shutdown at all and forfeits whatever it had pending: a window placement inside its save debounce, its session state, its recent cookie writes. With
+     * the listeners off, every one of these signals reaches PrismCast's own handlers and the exit sequence runs, whose browser close asks Chrome to close through
+     * its own shutdown, which is what commits Chrome's pending writes, with the SIGTERM and SIGKILL ladder as its fallback.
      */
     handleSIGHUP: false,
     handleSIGINT: false,
@@ -1900,7 +1905,7 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
         for(const { codec, query } of hardwareSupportQueries(facts)) {
 
           const ceiling = timeoutSignal(HARDWARE_ANSWER_CEILING_MS,
-            { reason: new Error("The hardware encoding question ran past " + String(HARDWARE_ANSWER_CEILING_MS) + " ms.") });
+            { reason: new Error("The hardware encoding question ran past " + formatProseDuration(HARDWARE_ANSWER_CEILING_MS) + ".") });
 
           try {
 
@@ -2057,8 +2062,9 @@ export interface BrowserAdapterChromePorts {
   // Seeds the Chrome profile in the given directory with what the capture extension needs, before Chrome reads the profile.
   readonly seedProfile: (profileDir: string) => void;
 
-  // Ends one Chrome: signals its process, waits a bounded time for it to exit, drops the DevTools connection and sweeps the profile's lock files.
-  readonly terminateChrome: (browser: Browser) => Promise<void>;
+  // Ends one Chrome: closes it through its own shutdown while its DevTools connection is live, with the signal ladder as the fallback, waits a bounded time for
+  // it to exit, drops the DevTools connection and sweeps the profile's lock files. The close and every bounded wait run on the clock it is handed, the adapter's.
+  readonly terminateChrome: (browser: Browser, clock: Clock) => Promise<void>;
 }
 
 /**
@@ -2323,14 +2329,14 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
        */
       const handshakeElapsed = startTimer(ports.clock);
       const handshakeBound = timeoutSignal(initTimeout,
-        { clock: ports.clock, reason: new Error("The capture extension's handshake ran past " + String(initTimeout) + " ms.") });
+        { clock: ports.clock, reason: new Error("The capture extension's handshake ran past " + formatProseDuration(initTimeout) + ".") });
 
       try {
 
         await extension.connected(handshakeBound.signal);
       } catch(error) {
 
-        throw new CaptureLaunchError("The capture extension did not connect within " + String(initTimeout) + " ms.", { cause: error });
+        throw new CaptureLaunchError("The capture extension did not connect within " + formatProseDuration(initTimeout) + ".", { cause: error });
       } finally {
 
         handshakeBound.cancel();
@@ -2436,17 +2442,17 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
    * Tears down a specific Chrome instance and is the single teardown primitive: the supervisor's `close` port (for disposing an orphaned superseded launch), the
    * launch-failure cleanup in launchReadyBrowser, the scheduled-restart teardown in executeBrowserRestart, and the full-server close all route through it. It
    * owns no lifecycle state - the supervisor is the single source of truth for that. It first removes the disconnect listener so this intentional teardown does not
-   * trip handleDisconnect: the SIGTERM-induced "disconnected" event can arrive after this function returns, and without the removal it could supersede a fresh
-   * launch the caller has already started (the late-disconnect race). The terminateChrome port then ends the Chrome itself.
+   * trip handleDisconnect: the "disconnected" event Chrome's close causes can arrive after this function returns, and without the removal it could supersede a
+   * fresh launch the caller has already started (the late-disconnect race). The terminateChrome port then ends the Chrome itself.
    * @param browser - The Chrome instance to terminate.
    */
   async function closeInstance(browser: Browser): Promise<void> {
 
-    // Remove the disconnect handler before signalling. Every call here is an intentional teardown, so the resulting "disconnected" event must not invoke the
+    // Remove the disconnect handler before Chrome is closed. Every call here is an intentional teardown, so the resulting "disconnected" event must not invoke the
     // unexpected-disconnect handler - which would clear caches, log an error, and (critically) call noteReadinessLost(), superseding any launch the caller starts next.
     browser.off("disconnected", handleDisconnect);
 
-    await ports.terminateChrome(browser);
+    await ports.terminateChrome(browser, ports.clock);
   }
 
   // The body behind closeBrowser, whose comment states its contract.
@@ -2778,7 +2784,7 @@ export function noteBrowserCaptureRestored(browser: Browser, mark: CaptureImpair
  * gone took them all with it and no later capture can start on this browser; the relaunch the impairment mark runs is the recovery, and there is nothing to re-arm.
  *
  * The reader logs nothing of its own and marks only a browser that is still connected. The supervisor's alarm logs a mark that lands and refuses one outside the
- * ready state, which is what keeps an intentional teardown silent: every teardown leaves the ready state before Chrome is signalled, so the socket closing as
+ * ready state, which is what keeps an intentional teardown silent: every teardown leaves the ready state before Chrome is closed, so the socket closing as
  * Chrome exits marks nothing. On a Chrome crash the document's socket can close before the disconnect event, so the alarm may log ahead of the disconnect line,
  * and the disconnect handler then supersedes the mark.
  * @param browser - The browser whose capture extension is watched.
@@ -2883,52 +2889,94 @@ export async function getBrowserPages(): Promise<Page[]> {
   }
 }
 
+/* The teardown begun for each Chrome, so a later call for the same Chrome joins it rather than beginning another. The map is keyed weakly on the browser, so an
+ * entry goes with the Chrome it ended and nothing removes one by hand.
+ */
+const chromeTeardowns = new WeakMap<Browser, Promise<void>>();
+
 /**
  * Ends one Chrome instance, the production terminateChrome port: the adapter's teardown primitive awaits it once that primitive has removed its disconnect
  * listener, so the "disconnected" event this teardown causes reaches no handler.
  *
- * Chrome termination uses Puppeteer's ChildProcess handle and its `exit` event for detection:
+ * Each Chrome is ended once. The first call begins the teardown and records it, and every later call for the same Chrome, whenever it comes, returns that
+ * teardown rather than beginning another. The launch closes one Chrome twice on purpose, once when the extension's install outlives its bound and again when that
+ * install lands late, and the join keeps the second close from running a second close stage, or the signal ladder, in the middle of the first one's shutdown.
+ *
+ * A Chrome whose DevTools connection is live is first asked to close through its own shutdown (gracefulClose.ts), which commits its pending writes and removes its
+ * profile lock files. Only a close that does not end Chrome within its bound, or a Chrome whose connection is already gone, falls back to the signal ladder:
+ * SIGTERM, and then SIGKILL, each with a bounded wait. A Chrome that has already exited costs no wait at all. Chrome's exit is detected through Puppeteer's
+ * ChildProcess handle and its `exit` event, rather than through Puppeteer's own close or disconnect, or a poll:
  *
  * - browser.close() sends CDP Browser.close and waits for Chrome's process to exit, with no bound of its own on that wait.
  * - browser.disconnect() drops the DevTools connection instantly but orphans Chrome as a Node child process, creating a zombie that process.kill(pid, 0) cannot detect.
  * - Synchronous polling (Atomics.wait) blocks the event loop, preventing Node from processing SIGCHLD to reap the child - Chrome becomes a zombie regardless
  *   of how SIGTERM was sent.
  *
- * Instead, we send SIGTERM through the ChildProcess handle and listen for the `exit` event. This keeps the event loop running so Node can process SIGCHLD and reap
- * Chrome properly. The exit event fires only after the process is fully reaped - no zombies, no polling, no event loop blocking. The await on the exit event is what
- * lets the caller relaunch immediately afterward without contending on Chrome's profile lock.
+ * Instead, Chrome's own close and each signal alike wait on the ChildProcess handle's `exit` event. This keeps the event loop running so Node can process SIGCHLD
+ * and reap Chrome properly. The exit event fires only after the process is fully reaped - no zombies, no polling, no event loop blocking. The await on the exit
+ * event is what lets the caller relaunch immediately afterward without contending on Chrome's profile lock. The close and each signal wait run on the clock the
+ * adapter hands in, so the teardown's bounds come due on the same timeline as the launch and restart they serve.
  * @param browser - The Chrome instance to terminate.
+ * @param clock - The adapter's clock, which the close and the signal ladder's waits run on.
  */
-async function terminateChromeInstance(browser: Browser): Promise<void> {
+async function terminateChromeInstance(browser: Browser, clock: Clock): Promise<void> {
 
-  // Send SIGTERM through Puppeteer's ChildProcess handle and wait for the `exit` event. The ChildProcess handle is only available when Puppeteer launched Chrome
-  // (not when connecting to an existing browser), but PrismCast always launches Chrome directly.
+  let teardown = chromeTeardowns.get(browser);
+
+  if(!teardown) {
+
+    teardown = endChromeInstance(browser, clock);
+    chromeTeardowns.set(browser, teardown);
+  }
+
+  return teardown;
+}
+
+/**
+ * The body of one Chrome's teardown, begun once per Chrome by terminateChromeInstance, whose comment states its contract.
+ * @param browser - The Chrome instance to end.
+ * @param clock - The clock the close and the signal ladder's waits run on.
+ */
+async function endChromeInstance(browser: Browser, clock: Clock): Promise<void> {
+
+  // Close Chrome and wait for the `exit` event on Puppeteer's ChildProcess handle: through Chrome's own shutdown first, and through SIGTERM and then SIGKILL when
+  // that does not end it. The ChildProcess handle is only available when Puppeteer launched Chrome (not when connecting to an existing browser), but PrismCast
+  // always launches Chrome directly.
   const chromeProcess = browser.process();
 
-  if(chromeProcess?.pid && !chromeProcess.killed) {
+  // The process's exitCode and signalCode read null only while it is still running. A Chrome that has already exited would never fire the listener below, since
+  // its exit event has come and gone, and every wait would sit out its whole bound, so it is waited on for nothing.
+  if(chromeProcess?.pid && (chromeProcess.exitCode === null) && (chromeProcess.signalCode === null)) {
 
-    // Listen for the exit event before sending the signal. The event fires after the OS reaps the process, so there is no zombie window. The promise only ever
-    // resolves, so a null from either bounded wait below means the exit never came.
-    const { promise: exitPromise, resolve: signalExit } = Promise.withResolvers<true>();
+    // Listen for the exit event before anything asks Chrome to end. The event fires after the OS reaps the process, so there is no zombie window. The promise
+    // only ever resolves, so a null from any bounded wait on it means the exit never came.
+    const { promise: exited, resolve: signalExit } = Promise.withResolvers<true>();
 
-    chromeProcess.on("exit", () => { signalExit(true); });
+    chromeProcess.once("exit", () => { signalExit(true); });
 
-    chromeProcess.kill("SIGTERM");
+    // A live DevTools connection lets Chrome close through its own shutdown, which commits its pending writes. A false answer, or a connection already gone, falls
+    // back to the ladder.
+    const closed = browser.connected && (await closeChromeGracefully({ browser, clock, exited }));
 
-    LOG.debug("browser:lifecycle", "Sent SIGTERM to Chrome process %d.", chromeProcess.pid);
+    if(!closed) {
 
-    // Wait for Chrome to exit after SIGTERM, with a bound. If Chrome doesn't exit in time, escalate to SIGKILL.
-    const exitedAfterTerm = await boundedWait(exitPromise, TERM_WAIT_MS);
+      chromeProcess.kill("SIGTERM");
 
-    if(!exitedAfterTerm) {
+      LOG.debug("browser:lifecycle", "Sent SIGTERM to Chrome process %d.", chromeProcess.pid);
 
-      // SIGTERM didn't work within the bound. Escalate to SIGKILL. A wedged or hung Chrome can fail to exit on SIGTERM within the bound.
-      LOG.debug("browser:lifecycle", "Chrome did not exit after SIGTERM. Escalating to SIGKILL.");
+      // Wait for Chrome to exit after SIGTERM, with a bound. If Chrome doesn't exit in time, escalate to SIGKILL.
+      const exitedAfterTerm = await boundedWait(exited, TERM_WAIT_MS, { clock });
 
-      chromeProcess.kill("SIGKILL");
+      if(!exitedAfterTerm) {
 
-      // The same exit promise serves the second wait: if it already resolved, this returns its value immediately.
-      await boundedWait(exitPromise, KILL_WAIT_MS);
+        // SIGTERM didn't work within the bound. Escalate to SIGKILL. A wedged or hung Chrome can fail to exit on SIGTERM within the bound.
+        LOG.debug("browser:lifecycle", "Chrome did not exit after SIGTERM. Escalating to SIGKILL.");
+
+        chromeProcess.kill("SIGKILL");
+
+        // The same exit promise serves the second wait: if it already resolved, this returns its value immediately.
+        await boundedWait(exited, KILL_WAIT_MS, { clock });
+      }
     }
   }
 

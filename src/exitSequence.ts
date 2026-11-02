@@ -358,7 +358,7 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
   guardStep({ name: "session renewal stop", step: deps.stopSessionRenewal });
 
   // Terminate all streams. terminateStream() runs every per-stream cleanup except the page close, which it skips during graceful shutdown because the browser
-  // close below signals Chrome, and every page dies with it.
+  // close below closes Chrome, and every page dies with it.
   const streams = deps.getAllStreams();
 
   // Save the capture streams' resume state before termination destroys their segmenters.

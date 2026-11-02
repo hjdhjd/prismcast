@@ -565,6 +565,19 @@ describe("invalidateDirectUrl retention policy", () => {
     assert.equal(invalidate.mock.calls.length, 0, "the stream's own cancellation is not evidence against the URL");
   });
 
+  test("retains the cached URL when the stream's own signal ended a wait mid-tune", (t) => {
+
+    // A stream is stopped with no reason, so a wait its signal ends rejects with the platform's AbortError, and that wait reached no verdict about the URL either.
+    const strategy = hboStrategy();
+    const invalidate = t.mock.method(strategy, "invalidateDirectUrl", () => { /* Captured via the mock. */ });
+    const stream = new AbortController();
+
+    stream.abort();
+
+    assert.equal(invalidateDirectUrl(hboProfile(), stream.signal.reason), false, "the coordinator reports the retention");
+    assert.equal(invalidate.mock.calls.length, 0, "a wait the stream ended is not evidence against the URL");
+  });
+
   test("retains the cached URL when a profile selection screen stopped the tune", (t) => {
 
     // The screen stands in front of every address on the site, the cached watch URL included, so a tune it stopped reached no verdict about that URL.

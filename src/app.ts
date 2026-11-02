@@ -11,8 +11,8 @@ import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, get
   setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
 import { applyServiceFilterPicks, requestLoginCheck, resumeRequestedReads, setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
-import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown, killStaleChrome,
-  setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
+import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getBrowserInstance, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown,
+  isLoginOnScreen, killStaleChrome, setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
   syncWindowVisibility } from "./browser/index.ts";
 import { ensureAllMigrated, snapshotAllForRelease } from "./config/persistence.ts";
 import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/preroll.ts";
@@ -21,6 +21,7 @@ import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChan
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
 import { installLoginAlertBridge, refreshLoginAlert, reportLoginCheck } from "./routes/root/loginAlert.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
+import { requestCookieCarry, startCookieCarrying, stopCookieCarrying } from "./browser/cookieCarry.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
 import { startPretunePolling, stopPretunePolling } from "./streaming/pretune.ts";
 import { startShowInfoPolling, stopShowInfoPolling } from "./streaming/showInfo.ts";
@@ -33,6 +34,7 @@ import { claimInstanceSlot } from "./instanceSlot.ts";
 import { cleanupIdleStreams } from "./streaming/hls.ts";
 import compression from "compression";
 import express from "express";
+import { getAllStreams } from "./streaming/registry.ts";
 import { initializeUserProfiles } from "./config/userProfiles.ts";
 import { installHealthBridge } from "./routes/config/channels/healthBridge.ts";
 import { installRequestPipeline } from "./routes/requestPipeline.ts";
@@ -477,6 +479,9 @@ function startBackgroundServices(backgroundServices: AsyncDisposableStack): void
   startBrowserRestartChecking();
   backgroundServices.defer(stopBrowserRestartChecking);
 
+  startCookieCarrying({ clock: systemClock, getAllStreams, getBrowserInstance, isGracefulShutdown, isLoginOnScreen });
+  backgroundServices.defer(stopCookieCarrying);
+
   startIdleCleanup();
   backgroundServices.defer(stopIdleCleanup);
 
@@ -779,13 +784,15 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   /* Wire the login-end observer: when login mode ends, the precache scheduler checks the login with a fresh read of the guide of the service the session was
    * opened for, or of every provider on the domain of its page when it named none, whatever that domain's login state, and the session renewal resumes for every
    * provider on the domain, the one way a renewal a signed-out session stopped is armed again. The check goes on the requested-read queue ahead of the picks
-   * waiting there and behind any read holding the guard, and its request starts the run, which also runs the picks the login session held back. Composition-root
-   * wiring - login.ts stays free of discovery and renewal knowledge.
+   * waiting there and behind any read holding the guard, and its request starts the run, which also runs the picks the login session held back. A cookie carry
+   * comes last, so a sign-in the session kept in session cookies is persistent ahead of the schedule's next tick. Composition-root wiring - login.ts stays free of
+   * discovery, renewal and carry knowledge.
    */
   setLoginModeEndObserver(({ service, url }): void => {
 
     requestLoginCheck({ service, url });
     resumeSessionRenewal(url);
+    requestCookieCarry();
   });
 
   /* Wire the login check observer: each login check reaches every open page as pop-ups, Checking when the check starts and then its result, and the snapshot a

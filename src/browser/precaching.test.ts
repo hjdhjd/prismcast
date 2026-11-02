@@ -3,8 +3,9 @@
  * precaching.test.ts: Unit tests for the precaching scheduler's launch request and the discovery-outcome recorder in precaching.ts. The module exports
  * startPrecaching (the launch's request tested here), stopPrecaching (the shutdown-time canceller), precacheService (the per-service primitive), and
  * recordDiscoveryOutcome (the discovery-outcome policy, covered by the matrix below with the login verdict each case returns and the read order an accepted
- * walk takes). startPrecaching reads nothing about which services are in use - the cycle reads that when it fires - so the rows here cover what a launch arms:
- * one cycle at the settle delay and one periodic tick, each replaced by the next launch's.
+ * walk takes, beside the deferred re-attempt's failure line for a walk that ran past its budget). startPrecaching reads nothing about which services are in
+ * use - the cycle reads that when it fires - so the rows here cover what a launch arms: one cycle at the settle delay and one periodic tick, each replaced by
+ * the next launch's.
  *
  * requestPrecache's merge logic - the isGracefulShutdown() drop and the merge into a pending cycle - and the cycle's own gates, the precacheInProgress guard's
  * hand-off among them, are covered in the sibling precaching.revalidation.test.ts, along with the full runPrecacheCycle/precacheService flow driven through the
@@ -24,10 +25,11 @@
  */
 import type { AuthWallIndicators, DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
+import { DISCOVERY_WALK_TIMEOUT, walkIntoDraft } from "./tuning/shared.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead,
   precacheService, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
-import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
+import { LOG, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { LoginVerdict, PrecachingDeps } from "./precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -46,7 +48,6 @@ import { huluProvider } from "./tuning/hulu.ts";
 import { nthOf } from "../testing.helpers.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
-import { walkIntoDraft } from "./tuning/shared.ts";
 
 // The reference instant every clock in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
 const BASE_TIME_MS = 1700000000000;
@@ -730,6 +731,58 @@ describe("recordDiscoveryOutcome", () => {
 
       assert.deepEqual(pass, { skipped: true, walked: false }, "the walk confirmed the login and settled the re-attempt, its lineup withheld or not");
       assert.deepEqual(persistedLineups, [], "and the walk's lineup was withheld");
+    });
+  });
+
+  describe("the deferred re-attempt's failure lines", () => {
+
+    // The delay before the deferred re-attempt fires, mirroring the module-private PRECACHE_RETRY_DELAY in precaching.ts.
+    const PRECACHE_RETRY_DELAY_MS = 300000;
+
+    let originalEnabled: string[] = [];
+
+    beforeEach(() => {
+
+      originalEnabled = getEnabledServices();
+    });
+
+    afterEach(() => {
+
+      setEnabledServices(originalEnabled);
+      stopPrecaching();
+    });
+
+    test("warns that a re-attempt's walk ran past its budget and was stopped, naming the budget in seconds", async (t) => {
+
+      // The re-attempt's walk fails on the walk's own budget, so the pass's one failure line names that budget and leaves the service there.
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const clock = new TestClock(BASE_TIME_MS);
+      const provider = makeProvider({ guideUrl: "https://www.case-budget.test/guide", slug: "case-budget" });
+      const deps: PrecachingDeps = {
+
+        ...defaultPrecachingDeps,
+        clock,
+        getCaptureImpairment: (): null => null,
+        getCurrentBrowser: async (): Promise<Browser> => {
+
+          throw new DiscoveryWalkTimeoutError(provider.label, DISCOVERY_WALK_TIMEOUT);
+        },
+        getProviderBySlug: (): ProviderModule => provider,
+        getStreamCount: (): number => 0,
+        isBrowserConnected: (): boolean => true,
+        isGracefulShutdown: (): boolean => false,
+        syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ }
+      };
+
+      t.mock.method(LOG, "debug", () => { /* The pass's debug lines are not what this row reads. */ });
+      setEnabledServices([provider.slug]);
+      armDeferredRetry(provider, "rejected", deps);
+      clock.advance(PRECACHE_RETRY_DELAY_MS);
+
+      await settle(10);
+
+      assert.deepEqual(warn.mock.calls.map((call) => format(...call.arguments)), [provider.label + "'s discovery walk exceeded its " +
+        formatProseDuration(DISCOVERY_WALK_TIMEOUT, { beforeNoun: true }) + " budget and was stopped."], "the pass warned once, naming the walk's budget");
     });
   });
 });

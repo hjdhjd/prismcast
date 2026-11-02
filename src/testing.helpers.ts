@@ -26,7 +26,8 @@
  *                             PageRequestOptions, makePageRequest (a request double for a page's request events), isDocumentReadinessRead (whether a page
  *                             function is the page wait's read of the document's readiness)
  *   - parity.helpers.ts       assertSameShape, declareKeysOf (factory parity checks)
- *   - process.helpers.ts      assertNoUnhandledRejections, expectAt
+ *   - process.helpers.ts      assertNoUnhandledRejections, expectAt, ChildProcessDouble, ChildProcessDoubleOptions, makeChildProcessDouble (a child process a
+ *                             teardown signals and waits on, recording each signal and exiting on the ones it is told to)
  *   - server.helpers.ts       closeServer (a test server's close, every open connection ended first)
  *   - status.helpers.ts       collectStreamStatuses, StreamStatusCollector (one stream's health statuses, collected until the collector is disposed)
  *
@@ -36,6 +37,7 @@
 export type { CaptureBrowserDouble } from "./testing/browser.helpers.ts";
 export type { CapturedCdpCommand, CdpAnswer, CdpSessionListenerOp } from "./testing/cdp.helpers.ts";
 export type { CapturedLogLine, TestLogger } from "./testing/loggers.helpers.ts";
+export type { ChildProcessDouble, ChildProcessDoubleOptions } from "./testing/process.helpers.ts";
 export type { DocumentLifecycleEvent, FakePage, FakePageOptions, PageRequestOptions, PendingPageCall } from "./testing/page.helpers.ts";
 export type { FakeExecFile, FakeExecFileResult } from "./testing/exec.helpers.ts";
 export type { PauseSettle, SettleOnMockTimersOptions } from "./testing/mockTimers.helpers.ts";
@@ -44,7 +46,7 @@ export type { TopLayerCall, TopLayerShim } from "./testing/document.helpers.ts";
 export { FakeCdpSession, FakeConnection } from "./testing/cdp.helpers.ts";
 export { PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeCaptureBrowserDouble, makeTargetWait } from "./testing/browser.helpers.ts";
 export { TMPDIR_PREFIX, withTempDir } from "./testing/fs.helpers.ts";
-export { assertNoUnhandledRejections, expectAt } from "./testing/process.helpers.ts";
+export { assertNoUnhandledRejections, expectAt, makeChildProcessDouble } from "./testing/process.helpers.ts";
 export { assertSameShape, declareKeysOf } from "./testing/parity.helpers.ts";
 export { assertTopLayerShowing, installTopLayerShim, requireElement, seedVideoSelector, stubRect, toDomRect, withDocument } from "./testing/document.helpers.ts";
 export { bufferOrStringToString, execFileAlwaysSucceeds, execFileFromMap, makeExecFileError } from "./testing/exec.helpers.ts";

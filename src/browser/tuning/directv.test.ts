@@ -12,7 +12,9 @@
  *
  * The provider takes no clock, so a row whose walk reaches the poll's sleep puts its pauses on the runner's mock timers through mockPagePauses and awaits the
  * walk through the settle it returns, which steps the mocked clock until the walk answers. Each row enables the mock itself, never the file for every row, so a
- * tune row's bound stays on the real timer it arms in production.
+ * tune row's bound stays on the real timer it arms in production. The discovery rows whose walk reaches that sleep enable it through mockPagePauses; the rows
+ * that move a tune's or a guide load's own bounds, the silent interceptor's tune timeout, the fallback and discovery guide loads that never finish, and the
+ * guide waits, enable it directly; every other row runs on the real timers.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, PauseSettle } from "../../testing.helpers.ts";

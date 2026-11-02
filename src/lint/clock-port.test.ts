@@ -43,6 +43,26 @@ describe("prismcast/clock-port", () => {
     });
   });
 
+  test("fires on every monotonic and uptime read of the process outside a page callback", () => {
+
+    // The member itself is what the rule matches, so the call, the bigint form and a bare reference handed elsewhere each report once, and a page callback's
+    // read runs in the browser like any other.
+    ruleTester.run("clock-port", rule, {
+
+      invalid: [
+        { code: "const t = process.hrtime();", errors: [{ messageId: "processHrtime" }] },
+        { code: "const t = process.hrtime.bigint();", errors: [{ messageId: "processHrtime" }] },
+        { code: "const read = process.hrtime;", errors: [{ messageId: "processHrtime" }] },
+        { code: "const u = process.uptime();", errors: [{ messageId: "processUptime" }] },
+        { code: "const read = process.uptime;", errors: [{ messageId: "processUptime" }] }
+      ],
+      valid: [
+        { code: "declare const page: { evaluate<T>(fn: () => T): Promise<T> }; await page.evaluate(() => process.hrtime.bigint());" },
+        { code: "declare const page: { evaluate<T>(fn: () => T): Promise<T> }; await page.evaluate(() => process.uptime());" }
+      ]
+    });
+  });
+
   test("fires on every platform timer reference outside a page callback, the handle type included", () => {
 
     // The message names the timer it caught, and a handle held as ReturnType<typeof setTimeout> is the platform timer kept as a type rather than armed.
@@ -95,13 +115,14 @@ describe("prismcast/clock-port", () => {
 
   test("does NOT fire on reads and timers that go through the port", () => {
 
-    // The member forms are the port's own surface: a clock's now, delay, and schedule, a registry's keyed timers, a Date built from a supplied instant, and a
-    // handle held as the port's Disposable.
+    // The member forms are the port's own surface: a clock's now, monotonic, delay, and schedule, a registry's keyed timers, a Date built from a supplied instant,
+    // and a handle held as the port's Disposable.
     ruleTester.run("clock-port", rule, {
 
       invalid: [],
       valid: [
         { code: "declare const clock: { now(): number }; const t = clock.now();" },
+        { code: "declare const clock: { monotonic(): number }; const t = clock.monotonic();" },
         { code: "declare const clock: { schedule(cb: () => void, ms: number): void }; clock.schedule(() => {}, 5);" },
         { code: "declare const clock: { delay(ms: number): Promise<void> }; await clock.delay(5);" },
         { code: "declare const timers: { setTimeout(key: string, cb: () => void, ms: number): void }; timers.setTimeout(\"k\", () => {}, 5);" },

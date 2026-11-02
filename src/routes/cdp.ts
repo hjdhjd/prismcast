@@ -25,13 +25,12 @@
  * emits a synthetic `Target.detachedFromTarget` to the client and removes the corresponding entry from the session map. Puppeteer's `disconnected` event closes
  * every active WS with code 1001 (going away) so external clients see a clean teardown when the browser crashes or is closed.
  */
-import type { Browser, CDPSession, Connection } from "puppeteer-core";
+import type { Browser, CDPSession, Connection, Protocol } from "puppeteer-core";
 import type { Express, Request, Response } from "express";
 import type { Server as HttpServer, IncomingMessage } from "node:http";
 import { LOG, formatError, getPackageVersion, isCategoryEnabled } from "../utils/index.ts";
 import { WebSocket, WebSocketServer } from "ws";
 import type { Nullable } from "../types/index.ts";
-import type { Protocol } from "devtools-protocol";
 import type { Socket } from "node:net";
 import { getBrowserInstance } from "../browser/index.ts";
 
@@ -53,8 +52,8 @@ let wss: Nullable<WebSocketServer> = null;
  */
 const CDP_ALLOWED_ORIGINS: ReadonlySet<string> = new Set(["devtools://devtools"]);
 
-/* CDP wire types. We model what the proxy exchanges over the WebSocket; the Protocol namespace from devtools-protocol gives us the per-domain types so the
- * synthesized Target.* messages stay byte-compatible with what Chrome itself would emit.
+/* CDP wire types. We model what the proxy exchanges over the WebSocket; the Protocol namespace gives us the per-domain types so the synthesized Target.*
+ * messages stay byte-compatible with what Chrome itself would emit.
  */
 
 /**

@@ -45,6 +45,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "loadedUrlsOf",
   "makeBox",
   "makeCaptureBrowserDouble",
+  "makeChildProcessDouble",
   "makeDocumentResponse",
   "makeExecFileError",
   "makeFakeCdpPage",

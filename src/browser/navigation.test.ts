@@ -2,9 +2,9 @@
  *
  * navigation.test.ts: Unit tests for the document-load primitives. Every load and reload issues its navigation once, with Puppeteer's own timer just past the
  * load's ceiling, and waits through the page wait, which holds while the page makes progress and gives up only when the page stalls or the ceiling arrives,
- * before that timer can. What the rows guard is where
- * each readiness ends: the load event; the main frame's own DOMContentLoaded once this navigation has committed, never a goto's lifecycle wait, which also
- * waits on every child frame; and that followed by one bounded network settle, which goes on past a busy network with a warning.
+ * before that timer can. What the rows guard is where each readiness ends: the load event; the main frame's own DOMContentLoaded once this navigation has
+ * committed, never a goto's lifecycle wait, which also waits on every child frame; and that followed by one bounded network settle, which goes on past a busy
+ * network with a warning.
  *
  * The give-ups are what the rows guard most closely. The retry ladder the tune path runs these loads under reads a give-up's type to choose between a fresh
  * attempt and the end of its step, so a load that stopped throwing on a give-up would hand channel selection a page that never loaded, and a settle that

@@ -143,7 +143,7 @@ function disposeStreamResources(entry: StreamRegistryEntry): void {
   }
 
   // Close the browser page last - after the capture stream's destroy sent the recording's stop while the browser was still connected. Skip during graceful
-  // shutdown: closeBrowser() signals Chrome and its pages die with it, so a close sent page by page meanwhile yields "Target closed" errors. The page is null for a
+  // shutdown: closeBrowser() closes Chrome and its pages die with it, so a close sent page by page meanwhile yields "Target closed" errors. The page is null for a
   // pending entry whose async setup never created one.
   if(entry.page && !isGracefulShutdown() && !entry.page.isClosed()) {
 

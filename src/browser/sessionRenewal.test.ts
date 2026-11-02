@@ -12,7 +12,7 @@
  *
  * The describes split the lifecycle table, one row per boundary, from the hold's own rules: the baseline and the hold's ceiling, the renewal's re-arm and its
  * clamp, the bound on transient failures with its warning and its resets, the re-arm a launch or a sign-in asks for during a run, and the stop. The confirmed
- * login a cycle records when it finds the session live has a describe of its own.
+ * login a cycle records when it finds the session live has a describe of its own, with the cookie carry the same finding asks for.
  */
 import type { Browser, Page } from "puppeteer-core";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
@@ -39,6 +39,7 @@ import { isLoginModeActive } from "./login.ts";
 import { isProviderPageHeld } from "./precaching.ts";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { nthOf } from "../testing.helpers.ts";
+import { requestCookieCarry } from "./cookieCarry.ts";
 import { startOverlayHandling } from "./consent.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
@@ -102,6 +103,7 @@ interface PageRecord {
 
 // The mutable state the stubs read, so a row shapes each gate and each page by assignment. Every row starts from the state the shared beforeEach writes.
 let acquisitions = 0;
+let carryRequests = 0;
 let browserConnected = true;
 let clock = new TestClock(START);
 let deps: SessionRenewalDeps;
@@ -207,6 +209,7 @@ function makeDeps(rowClock: TestClock): SessionRenewalDeps {
 
       registrations.push(options ?? {});
     },
+    requestCookieCarry: (): void => { carryRequests++; },
     startOverlayHandling: async (): Promise<void> => {
 
       overlayPolls++;
@@ -314,6 +317,7 @@ beforeEach(async () => {
   browserConnected = true;
   clock = new TestClock(START);
   deps = makeDeps(clock);
+  carryRequests = 0;
   expiryAnswers = [];
   fallbackAnswer = null;
   heldSlugs = new Set<string>();
@@ -1266,6 +1270,42 @@ describe("session renewal - the confirmed login", () => {
     assert.equal(confirmations(), 2, "and that renewal was recorded too");
   });
 
+  test("a renewal and a current session each ask for one cookie carry once the page has closed", async () => {
+
+    const firesAt = START + REARM_DELAY_MS;
+    const baseline = firesAt + 200000;
+    const page = await launchAndOpen([ baseline, baseline, firesAt + HOLD_CADENCE_MS + 1800000 ], baseline);
+
+    await step(HOLD_CADENCE_MS);
+
+    assert.equal(page.closed, true, "precondition: the renewal landed and the run ended");
+    assert.equal(carryRequests, 1, "the renewal asked for one carry");
+
+    // The next cycle's first read lies further out than the lead, so the session reads current and the page closes at once.
+    expiryAnswers = [nextFire() + LEAD_MS + 600000];
+
+    await fireArmed();
+
+    assert.equal(nthOf(pageRecords, pageRecords.length - 1, "the current cycle's page").closed, true, "precondition: the current cycle's page closed");
+    assert.equal(carryRequests, 2, "the current session asked for one carry more");
+  });
+
+  test("a transient failure and a signed-out finding ask for no cookie carry", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    await launchAndFire([], UNREADABLE_EXPIRY);
+
+    assert.equal(carryRequests, 0, "a transient failure asks for no carry");
+
+    fallbackAnswer = null;
+
+    await fireArmed();
+
+    assert.equal(getDomainAuthState(DOMAIN)?.status, "needsLogin", "precondition: the second cycle read the session signed out");
+    assert.equal(carryRequests, 0, "and a signed-out finding asks for none");
+  });
+
   test("a transient failure and a signed-out finding record no confirmed login", async (t) => {
 
     t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
@@ -1342,6 +1382,7 @@ describe("defaultSessionRenewalDeps", () => {
       isProviderInUse,
       isProviderPageHeld,
       registerManagedPage,
+      requestCookieCarry,
       startOverlayHandling,
       syncWindowVisibility,
       unregisterManagedPage

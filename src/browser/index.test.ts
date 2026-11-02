@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * index.test.ts: Unit tests for the testable, non-Chrome-driving pieces of browser/index.ts. The pieces that drive Chrome itself (detectBrowserCapabilities'
- * probing, terminateChromeInstance, cleanupStalePages) require Puppeteer integration, and no automated suite exercises them: the integration tier under test/
- * never launches Chrome. The lifecycle core around them takes each of those steps as a port, so it is driven here over doubles.
+ * probing, cleanupStalePages) require Puppeteer integration, and no automated suite exercises them: the integration tier under test/ never launches Chrome. The
+ * lifecycle core around them takes each of those steps as a port, so it is driven here over doubles, and the production teardown port's signal ladder runs here
+ * over a child process double on a virtual clock, the adapter's own hand-off of its clock proven by the recording teardown port.
  *
  * The unit tests here cover the surface that does not touch Chrome:
  *
@@ -53,7 +54,7 @@ import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserAdapter, BrowserAdapterPorts, EncoderFacts } from "./index.ts";
 import { CONFIG, getCustomCaptureCodecAllowlist } from "../config/index.ts";
 import type { CaptureBrowser, CaptureExtension, LaunchPort } from "../capture/index.ts";
-import type { CaptureBrowserDouble, FakePage } from "../testing.helpers.ts";
+import type { CaptureBrowserDouble, ChildProcessDouble, FakePage } from "../testing.helpers.ts";
 import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChanges, buildLaunchOptions, cleanStaleProfileFiles, cleanupStalePages, closeBrowser,
   composeSystemStatus, confirmSharedWindowPlacement, createBrowserAdapter, createDiscoveryPage, decideHardwareEncoding, decideRestartQuietPeriod,
   defaultBrowserAdapterPorts, describeAllowlistWithoutHardware, describeConstantModeWithoutHold,
@@ -66,21 +67,22 @@ import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChange
   restartBrowserIfImpairedAndIdle, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
   stopStalePageCleanup, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import type { Config, Nullable, StreamingMode } from "../types/index.ts";
+import { LOG, formatProseDuration } from "../utils/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { firstOf, makeCaptureBrowserDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
+import { firstOf, makeCaptureBrowserDouble, makeChildProcessDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "../streaming/registry.ts";
 import { BrowserUnavailableError } from "./browserSupervisor.ts";
+import type { ChildProcess } from "node:child_process";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigChange } from "../config/reactivity.ts";
 import { DEFAULTS } from "../config/userConfig.ts";
 import type { GpuCapabilities } from "./display.ts";
-import { LOG } from "../utils/index.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
 import type { OpenSharedWindowTabContext } from "./tabSelection.ts";
 import { PROTOCOL_TIMEOUT_MS } from "../types/index.ts";
@@ -1278,9 +1280,9 @@ describe("CaptureLaunchError", () => {
     thrown.name = "ReferenceError";
 
     const cause = new Error("The capture extension's handshake failed.", { cause: thrown });
-    const error = new CaptureLaunchError("The capture extension did not connect within 3000 ms.", { cause });
+    const error = new CaptureLaunchError("The capture extension did not connect within 3 seconds.", { cause });
 
-    assert.equal(error.message, "The capture extension did not connect within 3000 ms: The capture extension's handshake failed: ReferenceError: connectHost is " +
+    assert.equal(error.message, "The capture extension did not connect within 3 seconds: The capture extension's handshake failed: ReferenceError: connectHost is " +
       "not defined.");
     assert.equal(error.cause, cause, "the cause itself is kept");
     assert.equal(error.name, "CaptureLaunchError", "and the type the setup layer answers with a back-off is unchanged");
@@ -2601,9 +2603,10 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
 
       // Every row that registers a stream supplies its own terminator, so the readiness losses that reach this one terminate nothing.
     }),
-    terminateChrome: async (browser: Browser): Promise<void> => {
+    // The teardown is handed the adapter's own clock, so a teardown handed any other is recorded under another name and no row reading the teardown finds it.
+    terminateChrome: async (browser: Browser, teardownClock: Clock): Promise<void> => {
 
-      doubleOf(browser).timeline.push("terminateChrome");
+      doubleOf(browser).timeline.push((teardownClock === clock) ? "terminateChrome" : "terminateChrome on a clock not the adapter's");
 
       if(world.teardownHold) {
 
@@ -2976,9 +2979,9 @@ describe("createBrowserAdapter", () => {
     await until(() => failure !== undefined, "the launch to give up its handshake");
 
     assert.ok(failure instanceof CaptureLaunchError, "the launch fails as a capture launch failure");
-    assert.equal(failure.message, "The capture extension did not connect within " + String(BOUND_MS) + " ms: The capture extension's handshake ran past " +
-      String(BOUND_MS) + " ms.", "naming the bound it waited under");
-    assert.ok((failure.cause instanceof Error) && (failure.cause.message === "The capture extension's handshake ran past " + String(BOUND_MS) + " ms."),
+    assert.equal(failure.message, "The capture extension did not connect within " + formatProseDuration(BOUND_MS) + ": The capture extension's handshake ran past " +
+      formatProseDuration(BOUND_MS) + ".", "naming the bound it waited under");
+    assert.ok((failure.cause instanceof Error) && (failure.cause.message === "The capture extension's handshake ran past " + formatProseDuration(BOUND_MS) + "."),
       "caused by the bound's lapse");
     assert.ok(double.timeline.includes("terminateChrome"), "and tears down the Chrome it started");
     assert.equal(world.adapter.current(), null, "publishing nothing");
@@ -3004,7 +3007,7 @@ describe("createBrowserAdapter", () => {
     await until(() => failure !== undefined, "the launch to give up its version read");
 
     assert.ok(failure instanceof Error, "the launch fails");
-    assert.equal(failure.message, "Evaluate timed out after " + String(BOUND_MS) + "ms.", "with the bound's own lapse");
+    assert.equal(failure.message, "Evaluate timed out after " + formatProseDuration(BOUND_MS) + ".", "with the bound's own lapse");
     assert.ok(double.timeline.includes("terminateChrome"), "and tears down the Chrome it started");
     assert.equal(world.adapter.current(), null, "publishing nothing");
   });
@@ -3051,7 +3054,8 @@ describe("createBrowserAdapter", () => {
     await until(() => failure !== undefined, "the launch to give up the install at its bound");
 
     assert.ok(failure instanceof CaptureLaunchError, "the launch fails as a capture launch failure");
-    assert.ok((failure.cause instanceof Error) && (failure.cause.message === "Evaluate timed out after " + String(BOUND_MS) + "ms."), "caused by the bound's lapse");
+    assert.ok((failure.cause instanceof Error) && (failure.cause.message === "Evaluate timed out after " + formatProseDuration(BOUND_MS) + "."),
+      "caused by the bound's lapse");
     assert.equal(closes(), 1, "the failed launch tore down the Chrome it started");
 
     // The install answers after the launch has failed, and the launcher hands the Chrome back late.
@@ -3707,13 +3711,122 @@ describe("describeConstantModeWithoutHold", () => {
   });
 });
 
+describe("the production teardown port's signal ladder", () => {
+
+  // The ladder's waits, mirrored from index.ts so each row reads its moments off the clock it drives: SIGKILL follows SIGTERM once the first wait runs out, and
+  // the teardown gives up on the exit once the second does.
+  const TERM_WAIT_MS = 5000;
+  const KILL_WAIT_MS = 2000;
+
+  // The close stage's bound on opening the session it asks Chrome to close through, mirrored from gracefulClose.ts the same way.
+  const PREPARATION_BOUND_MS = 2000;
+
+  /**
+   * Runs the production teardown over a child process double and a virtual clock, with the profile's lock-file sweep pointed at a temporary directory. The
+   * Chrome's DevTools connection is gone unless the row hands members of its own, so the teardown goes straight to the signal ladder.
+   * @param child - The Chrome process double.
+   * @param drive - What the row does with the clock and the teardown's end while the teardown runs.
+   * @param members - The browser members a row adds, a live connection among them.
+   */
+  const runTeardown = async (child: ChildProcessDouble, drive: (clock: TestClock, ended: () => boolean) => Promise<void>,
+    members: Record<string, unknown> = {}): Promise<void> => withTempDir(async (dir) => {
+
+    const savedProfileDir = CONFIG.paths.chromeDataDir;
+    const clock = new TestClock();
+    const browser = { connected: false, process: (): ChildProcess => child.process, ...members } as unknown as Browser;
+    let ended = false;
+
+    CONFIG.paths.chromeDataDir = dir;
+
+    try {
+
+      const teardown = defaultBrowserAdapterPorts.terminateChrome(browser, clock).then(() => { ended = true; });
+
+      await drive(clock, () => ended);
+      await teardown;
+    } finally {
+
+      CONFIG.paths.chromeDataDir = savedProfileDir;
+    }
+  });
+
+  test("sends SIGKILL to a Chrome that ignores SIGTERM once the SIGTERM wait runs out, and ends the teardown once the SIGKILL wait does", async () => {
+
+    // The process ignores every signal, as a wedged Chrome can, so each wait runs its whole length on the adapter's clock.
+    const child = makeChildProcessDouble();
+
+    await runTeardown(child, async (clock, ended) => {
+
+      await immediate();
+      clock.advance(TERM_WAIT_MS - 1);
+      await immediate();
+
+      assert.deepEqual(child.signals, ["SIGTERM"], "SIGTERM first, and nothing more before its wait runs out");
+
+      clock.advance(1);
+      await immediate();
+
+      assert.deepEqual(child.signals, [ "SIGTERM", "SIGKILL" ], "SIGKILL the moment it does");
+
+      clock.advance(KILL_WAIT_MS - 1);
+      await immediate();
+
+      assert.equal(ended(), false, "the teardown waits on the exit to the end of the SIGKILL wait");
+
+      clock.advance(1);
+      await immediate();
+
+      assert.equal(ended(), true, "and ends there");
+    });
+  });
+
+  test("asks a connected Chrome to close first, and falls to SIGTERM when the close's session does not open within its bound on the same clock", async () => {
+
+    // The close stage runs on the clock the teardown is handed, so a session that never opens holds the ladder back exactly to the stage's bound on that clock.
+    const child = makeChildProcessDouble({ exitsOn: ["SIGTERM"] });
+    const members = { connected: true, disconnect: async (): Promise<void> => undefined,
+      target: (): unknown => ({ createCDPSession: async (): Promise<never> => Promise.withResolvers<never>().promise }) };
+
+    await runTeardown(child, async (clock, ended) => {
+
+      await immediate();
+      clock.advance(PREPARATION_BOUND_MS - 1);
+      await immediate();
+
+      assert.deepEqual(child.signals, [], "no signal while the close stage waits on its session");
+
+      clock.advance(1);
+      await immediate();
+      await immediate();
+
+      assert.deepEqual(child.signals, ["SIGTERM"], "SIGTERM the moment the stage's bound runs out");
+      assert.equal(ended(), true, "and the teardown ended on the exit it brought");
+    }, members);
+  });
+
+  test("sends no SIGKILL to a Chrome that exits on SIGTERM, leaving no wait on the clock", async () => {
+
+    const child = makeChildProcessDouble({ exitsOn: ["SIGTERM"] });
+
+    await runTeardown(child, async (clock, ended) => {
+
+      await immediate();
+
+      assert.equal(ended(), true, "the teardown ended on the exit");
+      assert.deepEqual(child.signals, ["SIGTERM"], "after SIGTERM alone");
+      assert.equal(clock.pending, 0, "and its wait is gone from the clock");
+    });
+  });
+});
+
 /* Not exercised by any automated suite, because each path below requires Puppeteer/Chrome integration and the integration tier under test/ never launches Chrome:
  *
  * - detectBrowserCapabilities' probing (every step here drives Puppeteer or executes JS in a real browser context). The launch sequence that calls it is covered
  *   through createBrowserAdapter over a recording capability port, and its disposal of a page or session that lands after its bound through browser doubles.
  *
- * - terminateChromeInstance (sends SIGTERM/SIGKILL to a real Chrome ChildProcess and waits for the exit event). The close and restart paths that reach it are
- *   covered through createBrowserAdapter over a recording teardown port.
+ * - terminateChromeInstance against a real Chrome (a second call for the same Chrome joining the first, and the exit state and exit event of a real
+ *   ChildProcess). Its signal ladder is covered over a child process double and a virtual clock, the close stage it runs first over doubles in
+ *   gracefulClose.test.ts, and the close and restart paths that reach the teardown through createBrowserAdapter over a recording teardown port.
  *
  * - cleanupStalePages (browser.pages() + page.close()).
  *
