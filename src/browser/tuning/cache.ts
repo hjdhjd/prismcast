@@ -2,7 +2,7 @@
  *
  * cache.ts: Channel-cache data lifecycle shared by the provider tuning strategies. The page and DOM mechanics a strategy drives - installs, scrolling, clicking,
  * guide recovery - live in shared.ts. What lives here is the other half: the map a provider's channel entries sit in, the mark that says its lineup is complete,
- * and the projection that turns those entries into the discovery output its consumers read.
+ * the projection that turns those entries into the discovery output its consumers read, and the draft a guide read fills before it replaces the lineup.
  *
  * The division of labor is deliberate. A cache instance owns lifecycle - holding, gating, emptying, projecting - and never matching policy. How a provider finds
  * an entry (Hulu's fuzzy key resolution, Spectrum's callsign tiers, the prefix-plus-digit affiliate lookups) and how it fills the cache stay in the provider,
@@ -53,7 +53,49 @@ export function buildDiscoveredChannelsFromCache<Entry>(entries: Iterable<Entry>
 }
 
 /**
- * One provider's channel cache: the entry map, the completeness mark that gates cached reads, and the projection over both.
+ * One guide read's own copy of a provider's cache: an entry map and a completeness mark the read fills while the live cache goes on answering every reader, and
+ * the commit that hands the finished read to the live cache.
+ */
+export interface ProviderChannelCacheDraft<Entry> {
+
+  /**
+   * Replaces the live cache's entries with this draft's and takes this draft's completeness mark, when every one of these holds: no clear has run on the live
+   * cache since this draft was taken, this draft holds entries, and this draft is complete or the live cache is not. Otherwise the live cache stands as it is, so
+   * a read that found nothing never wipes what tunes filled, and a partial read never replaces a complete lineup. The replacement happens in place: the live map
+   * stays the same object, and every key this draft holds is copied with its entry object, aliases included, so an alias the read filed points at the entry the
+   * live cache holds after the commit.
+   */
+  readonly commit: () => void;
+
+  /**
+   * Answers whether this draft has been marked complete.
+   */
+  readonly complete: () => boolean;
+
+  /**
+   * Projects this draft's entries into discovery output, through the projection the live cache uses.
+   */
+  readonly discovered: () => DiscoveredChannel[];
+
+  /**
+   * This draft's entry map, which the read's writers fill.
+   */
+  readonly map: Map<string, Entry>;
+
+  /**
+   * Marks this draft complete, at the point the read knows it has enumerated the whole lineup.
+   */
+  readonly markComplete: () => void;
+}
+
+/**
+ * What a writer filling a cache from a guide read reaches: the entry map, and the completeness mark for a writer that knows when it has read the whole lineup. The
+ * live cache and a draft both carry these, so one writer fills the live cache on a tune and a walk's own draft on a discovery walk.
+ */
+export type ProviderChannelCacheTarget<Entry> = Pick<ProviderChannelCacheDraft<Entry>, "map" | "markComplete">;
+
+/**
+ * One provider's channel cache: the entry map, the completeness mark that gates cached reads, the projection over both, and the drafts a discovery walk reads into.
  */
 export interface ProviderChannelCache<Entry> {
 
@@ -64,7 +106,9 @@ export interface ProviderChannelCache<Entry> {
   readonly cached: () => Nullable<DiscoveredChannel[]>;
 
   /**
-   * Empties the map in place and drops the completeness mark, which is the state a browser restart leaves behind.
+   * Empties the map in place, drops the completeness mark, and advances the generation every draft records when it is taken. A browser restart runs it, and so does
+   * a whole-lineup provider's populate. Advancing the generation is what keeps a draft taken before the clear from ever committing, so a read begun in a browser
+   * session that has since ended never hands its lineup to the next one.
    */
   readonly clear: () => void;
 
@@ -89,6 +133,14 @@ export interface ProviderChannelCache<Entry> {
    * Marks the lineup complete, which is what lets cached() start answering. Belongs at the point a provider knows it has enumerated everything.
    */
   readonly markComplete: () => void;
+
+  /**
+   * Takes a draft for one discovery walk of a provider whose guide read arrives in pieces, page event by page event, while the walk runs. The walk fills the draft
+   * and the live cache goes on serving the lineup it holds, so a walk that fails, finds nothing, or is stopped leaves that lineup in place, and a walk that reads
+   * the guide replaces it whole through the draft's commit, dropping every channel the new read lacks. A walk whose page has closed by the time it returns never
+   * commits. A whole-lineup provider, whose one read is the whole lineup and lands in one synchronous replace, populates the live cache directly and takes no draft.
+   */
+  readonly refresh: () => ProviderChannelCacheDraft<Entry>;
 }
 
 /**
@@ -97,7 +149,7 @@ export interface ProviderChannelCache<Entry> {
  *
  * The map is created once and emptied in place for the instance's whole lifetime, never swapped for a fresh one. Providers capture entry references and file them
  * under additional alias keys, and a populate pass that updates an existing entry in place relies on every one of those aliases still pointing at the object it
- * updated. Handing back a fresh map on a clear would orphan all of them.
+ * updated. Handing back a fresh map on a clear would orphan all of them, which is why a draft's commit copies its keys into this map rather than installing its own.
  * @param toDiscovered - Projects one cached entry onto the discovered-channel shape this provider reports for it.
  * @returns A cache instance holding this provider's entries.
  */
@@ -107,7 +159,46 @@ export function createProviderChannelCache<Entry>(toDiscovered: (entry: Entry) =
 
   let complete = false;
 
+  // The count of clears this cache has run. A draft records it when it is taken, and a commit that finds it moved knows the live cache was cleared after the draft
+  // began.
+  let generation = 0;
+
   const discovered = (): DiscoveredChannel[] => buildDiscoveredChannelsFromCache(map.values(), toDiscovered);
+
+  const refresh = (): ProviderChannelCacheDraft<Entry> => {
+
+    const draftMap = new Map<string, Entry>();
+    const takenAt = generation;
+
+    let draftComplete = false;
+
+    return {
+
+      commit: (): void => {
+
+        if((generation !== takenAt) || (draftMap.size === 0) || (complete && !draftComplete)) {
+
+          return;
+        }
+
+        map.clear();
+
+        for(const [ key, entry ] of draftMap) {
+
+          map.set(key, entry);
+        }
+
+        complete = draftComplete;
+      },
+      complete: (): boolean => draftComplete,
+      discovered: (): DiscoveredChannel[] => buildDiscoveredChannelsFromCache(draftMap.values(), toDiscovered),
+      map: draftMap,
+      markComplete: (): void => {
+
+        draftComplete = true;
+      }
+    };
+  };
 
   return {
 
@@ -117,6 +208,7 @@ export function createProviderChannelCache<Entry>(toDiscovered: (entry: Entry) =
       map.clear();
 
       complete = false;
+      generation++;
     },
     discovered,
     invalidate: (channelSelector: string): void => {
@@ -127,6 +219,7 @@ export function createProviderChannelCache<Entry>(toDiscovered: (entry: Entry) =
     markComplete: (): void => {
 
       complete = true;
-    }
+    },
+    refresh
   };
 }

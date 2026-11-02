@@ -5,8 +5,9 @@
  * asks for is recorded. Those scroll counts are the instrument. A warm tune that scrolls once went straight to the row it remembered; a warm tune that scrolls
  * more than once fell back to searching for it.
  *
- * The describes split by behavior surface rather than by export, following the module's single provider object: the warm-cache shortcut, and the fast-path
- * resolution that can end a cold tune before it ever reaches the click.
+ * The describes split by behavior surface rather than by export, following the module's single provider object: the warm-cache shortcut, the fast-path
+ * resolution that can end a cold tune before it ever reaches the click, and the opening of the guide's channel list, with the guide entry and the discovery walk
+ * each introduced where its describe begins.
  *
  * What the shortcut has to get right is row recognition. It scrolls to a row number it cached, reads what rendered there, and has to decide whether the channel
  * it wants is on screen - and the name it asked for is frequently not the name that row displays. A local affiliate is filed under its network name and renders
@@ -59,6 +60,16 @@ interface GuidePage {
 
   // The Page-shaped stub to hand the provider.
   readonly stub: Page;
+
+  // Every selector the strategy waited for, in order.
+  readonly waits: string[];
+}
+
+// What a guide stub can be told to withhold: selectors whose first wait rejects, and the tab's layout, which leaves the pointer click answering false.
+interface GuidePageOptions {
+
+  readonly rejectFirstWaits?: readonly string[];
+  readonly tabUnlocated?: boolean;
 }
 
 // A guide tall enough to search but short enough to read: the first probe lands on row 9 and the whole lineup renders in one window there.
@@ -67,6 +78,12 @@ const TOTAL_ROWS = 20;
 // Where the Channels tab sits in the guide fixture's viewport. The strategy resolves the tab's own center before clicking it, so this is the point the click
 // lands on and the point a row reads back.
 const TAB_CENTER = { x: 120, y: 60 };
+
+// The guide's rows, which the strategy waits for once the Channels tab is open.
+const GUIDE_ROW_SELECTOR = "[data-testid=\"live-guide-row\"]";
+
+// Where the on-now cell sits in the guide fixture's viewport, the click that ends a tune's selection.
+const ON_NOW_CENTER = { x: 10, y: 20 };
 
 /* An affiliate market. The call sign occupies the DOM position where its network name would sort, which is exactly what position inference reads: "abc" sorts
  * after "aaa" and before "zulu", and the only call-sign-shaped row between those two anchors is the affiliate.
@@ -91,11 +108,13 @@ const PUNCTUATED_LINEUP: RenderedRow[] = [
  * canned answer for it. An evaluate whose source matches nothing throws rather than returning undefined, so a read this stub does not know about surfaces as a
  * failure naming itself instead of as a mystery further down the strategy.
  */
-function makeGuidePage(rows: RenderedRow[] = []): GuidePage {
+function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {}): GuidePage {
 
   const clicks: { x: number; y: number }[] = [];
   const locates: string[] = [];
+  const rejectOnce = new Set(options.rejectFirstWaits);
   const scrolls: number[] = [];
+  const waits: string[] = [];
 
   let lineup = rows;
   let releases = 0;
@@ -114,10 +133,11 @@ function makeGuidePage(rows: RenderedRow[] = []): GuidePage {
       return { present: false };
     }
 
-    // The coordinate resolver behind every pointer click, recognized by the rectangle it re-reads once the element has been scrolled into view.
+    // The coordinate resolver behind every pointer click, recognized by the rectangle it re-reads once the element has been scrolled into view. A tab with no
+    // layout resolves to nothing, which is the pointer click answering false.
     if(source.includes("scrolled")) {
 
-      return TAB_CENTER;
+      return (options.tabUnlocated === true) ? null : TAB_CENTER;
     }
 
     // The hit test the pointer click runs at those coordinates, recognized by its point lookup. The tab is always what paints there in this fixture.
@@ -177,7 +197,7 @@ function makeGuidePage(rows: RenderedRow[] = []): GuidePage {
 
       locates.push(String(args[0]));
 
-      return { x: 10, y: 20 };
+      return ON_NOW_CENTER;
     }
 
     throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
@@ -212,9 +232,17 @@ function makeGuidePage(rows: RenderedRow[] = []): GuidePage {
         return undefined;
       }
     },
-    waitForSelector: async (): Promise<null> => {
+    // Every wait is logged, and a selector on the reject list fails its first wait the way a lapsed wait does, answering every later one.
+    waitForSelector: async (selector: string): Promise<null> => {
+
+      waits.push(selector);
 
       await Promise.resolve();
+
+      if(rejectOnce.delete(selector)) {
+
+        throw new Error("Waiting failed for " + selector + ".");
+      }
 
       return null;
     }
@@ -235,7 +263,8 @@ function makeGuidePage(rows: RenderedRow[] = []): GuidePage {
 
       selfResolved = resolved;
     },
-    stub
+    stub,
+    waits
   };
 }
 
@@ -374,6 +403,52 @@ describe("cold tune fast path", () => {
     assert.equal(guide.releases(), 0, "a resolved playlist is never released back to the click flow");
     assert.deepEqual(guide.locates, [], "no on-now cell is looked up once the tune is resolved");
     assert.deepEqual(guide.clicks, [TAB_CENTER], "the tab that opened the guide is the only click; no cell click follows the resolution");
+  });
+});
+
+/* The channel-list describe drives how a tune opens the guide's channel list: the tab's visible wait and its click, then the rows' wait under a short first
+ * window and the full one. The tune's policy is that nothing in the list's opening is fatal on its own - a tab that will not open is warned about, and the row
+ * wait decides - so each row withholds one step and reads, off the wait log, that the row wait still ran.
+ */
+describe("guide channel list", () => {
+
+  test("clicks the tab once more when the rows miss their first window", async () => {
+
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { rejectFirstWaits: [GUIDE_ROW_SELECTOR] });
+
+    const result = await huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"));
+
+    assert.equal(result.success, true, "the tune succeeds once the rows render");
+    assert.deepEqual(guide.waits, [ "#CHANNELS", GUIDE_ROW_SELECTOR, GUIDE_ROW_SELECTOR ], "the tab's wait, the first row window, then the full row wait");
+    assert.deepEqual(guide.clicks, [ TAB_CENTER, TAB_CENTER, ON_NOW_CENTER ], "the tab clicked twice before the on-now cell");
+    assert.ok(captured.some((message) => message.includes("Retrying tab click for #CHANNELS")), "the retry announces itself");
+  });
+
+  test("warns when the tab will not open, and still waits for the rows", async () => {
+
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { rejectFirstWaits: ["#CHANNELS"] });
+
+    const result = await huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"));
+
+    assert.equal(result.success, true, "the tune carries on to the rows, which render");
+    assert.ok(captured.some((message) => message.includes("Could not click channel list selector #CHANNELS: Waiting failed for #CHANNELS.")),
+      "the tab's failure is warned about");
+    assert.deepEqual(guide.waits, [ "#CHANNELS", GUIDE_ROW_SELECTOR ], "the row wait runs after the tab's wait failed");
+    assert.deepEqual(guide.clicks, [ON_NOW_CENTER], "and no tab click was made, only the on-now cell's");
+  });
+
+  test("reaches the row wait when the tab click lands nowhere", async () => {
+
+    // The click's answer is not read: a tab with no layout to click answers false, and the list's opening settles and hands over to the row wait as a landed
+    // click does, with nothing warned.
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { tabUnlocated: true });
+
+    const result = await huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"));
+
+    assert.equal(result.success, true, "the tune succeeds on the rows that rendered");
+    assert.deepEqual(guide.waits, [ "#CHANNELS", GUIDE_ROW_SELECTOR ], "the tab's wait, then the row wait");
+    assert.ok(!captured.some((message) => message.includes("Could not click channel list selector")), "nothing is warned about the click");
+    assert.deepEqual(guide.clicks, [ON_NOW_CENTER], "and the on-now cell is the only pointer click");
   });
 });
 
@@ -676,5 +751,368 @@ describe("live guide entry", () => {
 
       return true;
     });
+  });
+});
+
+/* The discovery describe drives whole walks, from the hub entry through the Channels tab and the linear scan, on the general page double. Each walk's page
+ * answers the entry's named page functions by name and the scan's reads by the marker each carries in its source, as the shortcut stub above does, and the
+ * guide's details API responses arrive through the page's own response event, which is how Puppeteer hands them to the provider.
+ *
+ * The rows hold a lineup and then run a walk, because what discovery has to get right is what happens to a held lineup: a walk that reads the guide replaces it
+ * whole, and a walk that fails, is stopped, or throws leaves it in place. A tune leaves the live cache unmarked, so the rows that hold a tune's entries read
+ * them back through the direct-URL resolver, which answers the live guide's URL only for a channel whose identifier the live cache holds.
+ */
+
+// One details API item as the guide's details response carries it: the channel's identifier and its name.
+interface DetailsItem {
+
+  readonly "channel_info": { readonly id: string; readonly name: string };
+}
+
+/**
+ * Builds a guide details API response as Puppeteer hands it to a response listener.
+ * @param channels - The channels the response names, each with its identifier.
+ * @returns The response double.
+ */
+function detailsResponse(channels: readonly { id: string; name: string }[]): unknown {
+
+  const items: DetailsItem[] = channels.map((channel) => ({ "channel_info": channel }));
+
+  return {
+
+    json: async (): Promise<unknown> => ({ items }),
+    status: (): number => 200,
+    url: (): string => "https://guide.hulu.com/guide/details?batch=1"
+  };
+}
+
+/**
+ * Builds the rendered guide rows a scan reads, one per channel name, numbered in order.
+ * @param names - The channels' display names.
+ * @returns The rows.
+ */
+function guideRows(names: readonly string[]): RenderedRow[] {
+
+  return names.map((displayName, rowNumber) => ({ displayName, name: displayName.toLowerCase(), rowNumber }));
+}
+
+// The lineup a first walk reads, and the lineup a later read finds: one channel kept, one dropped, one added.
+const FIRST_GUIDE = guideRows([ "Alpha Network", "Bravo Network" ]);
+const SECOND_GUIDE = guideRows([ "Alpha Network", "Charlie Network" ]);
+
+// A guide carrying a local affiliate under its call sign. "aaa network" and "alpha network" bracket only "abc" among the broadcast networks, so position
+// inference reads the call sign between them as that one network's affiliate and no other's.
+const AFFILIATE_GUIDE = guideRows([ "AAA Network", "WXXD", "Alpha Network" ]);
+
+/**
+ * Builds a page double for a whole discovery walk over the rows given. The entry's waits, loads and clicks settle at once, the scan's grid read reports one
+ * screenful of rows, and each scan read answers the rows.
+ * @param rows - The guide rows the scan reads.
+ * @param options - A selector whose waits reject on the page's first walk, which is the walk's fast exit; and the page reads a row holds open to settle itself,
+ *   the grid read or the row read.
+ * @returns The page double.
+ */
+function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "rows"; rejectFirstWalkAt?: string } = {}): FakePage {
+
+  let rejected = false;
+
+  return makeFakePage({
+
+    onEvaluate: (call) => {
+
+      const source = String(call.args[0]);
+
+      switch((call.args[0] as { name?: string }).name) {
+
+        case "locateSelectorCoordinate": {
+
+          call.resolve(LIVE_LINK_CENTER);
+
+          return;
+        }
+
+        case "isSelectorAtPoint": {
+
+          call.resolve(true);
+
+          return;
+        }
+
+        default: {
+
+          break;
+        }
+      }
+
+      if(source.includes("ProfileSelectorModal")) {
+
+        call.resolve({ present: false });
+      } else if(source.includes("spacerHeight")) {
+
+        if(options.hold !== "grid") {
+
+          call.resolve({ gridDocTop: 0, rowHeight: 100, totalRows: rows.length });
+        }
+      } else if(source.includes("documentElement.scrollTop")) {
+
+        call.resolve(undefined);
+      } else if(source.includes("sr-only")) {
+
+        if(options.hold !== "rows") {
+
+          call.resolve(rows);
+        }
+      } else {
+
+        call.reject(new Error("The walk evaluated a page function these rows do not answer."));
+      }
+    },
+    onEvaluateOnNewDocument: (call, index) => { call.resolve({ identifier: "script-" + String(index) }); },
+    onGoto: (call) => { call.resolve(makeDocumentResponse(200)); },
+    onMouseClick: (call) => { call.resolve(undefined); },
+    onWaitForFrame: (call) => { call.resolve(undefined); },
+    onWaitForSelector: (call) => {
+
+      if(!rejected && (call.args[0] === options.rejectFirstWalkAt)) {
+
+        rejected = true;
+        call.reject(new Error("Waiting failed for " + String(call.args[0]) + "."));
+
+        return;
+      }
+
+      call.resolve({});
+    }
+  });
+}
+
+/**
+ * Waits, one turn of the event loop at a time, until the page double has received an evaluate whose source carries the marker given, so a row can act while the
+ * walk is held at that read.
+ * @param fake - The page double.
+ * @param marker - The marker the read's source carries.
+ * @returns The read, still pending.
+ */
+async function heldRead(fake: FakePage, marker: string): Promise<FakePage["evaluations"][number]> {
+
+  for(let turn = 0; turn < 500; turn++) {
+
+    const read = fake.evaluations.find((call) => String(call.args[0]).includes(marker));
+
+    if(read) {
+
+      return read;
+    }
+
+    // Sequential by definition: each turn lets the walk run up to its next wait before the double is read again. The walk's own delays run on real timers, so a
+    // turn here is a short sleep rather than a single event loop turn.
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+  }
+
+  throw new Error("The walk never reached the read carrying " + marker + ".");
+}
+
+/**
+ * Reads whether the live cache holds a channel's identifier, through the direct-URL resolver, which answers the live guide's URL only for such a channel.
+ * @param name - The channel name.
+ * @returns True when the live cache holds the channel's identifier.
+ */
+async function liveHoldsIdentifier(name: string): Promise<boolean> {
+
+  return (await huluProvider.strategy.resolveDirectUrl?.(name, makeWalkPage([]).page)) === HULU_LIVE_URL;
+}
+
+/**
+ * Projects a lineup down to the names it reports.
+ * @param channels - The lineup.
+ * @returns The names, in the order the lineup holds them.
+ */
+function lineupNames(channels: Nullable<{ name: string }[]>): string[] {
+
+  return (channels ?? []).map((channel) => channel.name);
+}
+
+describe("Hulu channel discovery", () => {
+
+  test("a walk that reads the guide replaces the held lineup whole, which serves readers until the read lands", async () => {
+
+    await huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page);
+
+    assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "precondition: the first walk left its lineup cached");
+
+    const fake = makeWalkPage(SECOND_GUIDE, { hold: "rows" });
+    const walk = huluProvider.discoverChannels(fake.page);
+    const read = await heldRead(fake, "sr-only");
+
+    assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "the held lineup answers while the walk reads the guide");
+
+    read.resolve(SECOND_GUIDE);
+
+    assert.deepEqual(lineupNames(await walk), [ "Alpha Network", "Charlie Network" ], "the walk answers its own read");
+    assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Charlie Network" ],
+      "the read replaced the held lineup, dropping the channel it lacks");
+  });
+
+  test("a walk whose guide entry fails keeps the held lineup", async () => {
+
+    await huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page);
+
+    const failed = await huluProvider.discoverChannels(makeWalkPage(SECOND_GUIDE, { rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR }).page);
+
+    assert.deepEqual(failed, [], "the failed walk answers an empty list");
+    assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
+  });
+
+  test("a walk its caller stops keeps the held lineup, even with the complete read it made", async () => {
+
+    // The page closes while the scan's last read is out, so the walk finishes that read, fills its draft and marks it complete before it returns: the only rule
+    // standing between the draft and the live cache is the closed page.
+    await huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page);
+
+    const fake = makeWalkPage(SECOND_GUIDE, { hold: "rows" });
+    const walk = huluProvider.discoverChannels(fake.page);
+    const read = await heldRead(fake, "sr-only");
+
+    fake.setClosed(true);
+    read.resolve(SECOND_GUIDE);
+
+    assert.deepEqual(lineupNames(await walk), [ "Alpha Network", "Charlie Network" ], "the stopped walk still answers the read it made");
+    assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
+  });
+
+  test("a walk whose deadline closes its page keeps the held lineup, even when the guide answers after the close", async () => {
+
+    await huluProvider.discoverChannels(makeWalkPage(FIRST_GUIDE).page);
+
+    const fake = makeWalkPage(SECOND_GUIDE, { hold: "grid" });
+    const walk = huluProvider.discoverChannels(fake.page);
+    const read = await heldRead(fake, "spacerHeight");
+
+    fake.setClosed(true);
+    read.resolve({ gridDocTop: 0, rowHeight: 100, totalRows: SECOND_GUIDE.length });
+
+    assert.deepEqual(lineupNames(await walk), [ "Alpha Network", "Charlie Network" ], "the walk answers the read it made after the close");
+    assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
+  });
+
+  test("a walk that throws keeps the entries a tune filled, even with the details it read", async () => {
+
+    // The tune's entries leave the live cache unmarked, which any read would replace, and the walk's details response lands before its grid read rejects.
+    const tunePage = makeWalkPage([]);
+
+    assert.equal(await huluProvider.strategy.resolveDirectUrl?.("Tuned Network", tunePage.page), null, "a cold tune resolves no direct URL");
+
+    tunePage.emit("response", detailsResponse([{ id: "uuid-tuned", name: "Tuned Network" }]));
+
+    const fake = makeWalkPage(SECOND_GUIDE, { hold: "grid" });
+    const walk = huluProvider.discoverChannels(fake.page);
+    const read = await heldRead(fake, "spacerHeight");
+
+    fake.emit("response", detailsResponse([{ id: "uuid-walked", name: "Walked Network" }]));
+
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+    read.reject(new Error("The grid read failed."));
+
+    await assert.rejects(walk, /The grid read failed/, "the walk rejects");
+    assert.equal(await liveHoldsIdentifier("Tuned Network"), true, "the tune's entry stands");
+    assert.equal(await liveHoldsIdentifier("Walked Network"), false, "and none of the walk's read reached the live cache");
+  });
+
+  test("a walk that finds no guide grid keeps the entries a tune filled, even with the details it read", async () => {
+
+    // The tune's entries leave the live cache unmarked, which any committed read would replace, and the walk's details response lands before its grid read
+    // finds no grid. The walk returns nothing, so its draft never commits, whatever its listeners filed in it.
+    const tunePage = makeWalkPage([]);
+
+    assert.equal(await huluProvider.strategy.resolveDirectUrl?.("Tuned Network", tunePage.page), null, "a cold tune resolves no direct URL");
+
+    tunePage.emit("response", detailsResponse([{ id: "uuid-tuned", name: "Tuned Network" }]));
+
+    const fake = makeWalkPage(SECOND_GUIDE, { hold: "grid" });
+    const walk = huluProvider.discoverChannels(fake.page);
+    const read = await heldRead(fake, "spacerHeight");
+
+    fake.emit("response", detailsResponse([{ id: "uuid-walked", name: "Walked Network" }]));
+
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+    read.resolve(null);
+
+    assert.deepEqual(await walk, [], "the walk answers an empty list");
+    assert.equal(await liveHoldsIdentifier("Tuned Network"), true, "the tune's entry stands");
+    assert.equal(await liveHoldsIdentifier("Walked Network"), false, "and none of the walk's read reached the live cache");
+  });
+
+  test("a walk files a local affiliate under its network's name and tags it, and the commit carries the alias and the tag to the live cache", async () => {
+
+    // The walk's affiliate inference writes an alias and a tag on the affiliate's entry in its draft, which reach the live cache only through the commit.
+    // The details response gives the affiliate the identifier the direct-URL resolver answers from, so finding it by the network's name reads the alias.
+    const fake = makeWalkPage(AFFILIATE_GUIDE, { hold: "rows" });
+    const walk = huluProvider.discoverChannels(fake.page);
+    const read = await heldRead(fake, "sr-only");
+
+    fake.emit("response", detailsResponse([{ id: "uuid-wxxd", name: "WXXD" }]));
+
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+    read.resolve(AFFILIATE_GUIDE);
+
+    assert.deepEqual(lineupNames(await walk), [ "AAA Network", "Alpha Network", "WXXD" ], "the walk answers its own read");
+    assert.equal(await liveHoldsIdentifier("ABC"), true, "the live cache resolves the affiliate by its network's name");
+    assert.deepEqual(huluProvider.getCachedChannels()?.find((channel) => channel.name === "WXXD"), { affiliate: "ABC", channelSelector: "ABC", name: "WXXD" },
+      "and its cached lineup tags the affiliate with its network");
+  });
+
+  test("a retry on the same page reads into a draft of its own, which commits", async () => {
+
+    // The empty-walk retry reruns discovery on the page the first walk used. The first walk's listeners are gone with that walk, so the retry's details response
+    // has to reach the retry's own draft, which the identifier it carries shows.
+    const fake = makeWalkPage(FIRST_GUIDE, { hold: "rows", rejectFirstWalkAt: HULU_LIVE_NAV_SELECTOR });
+
+    assert.deepEqual(await huluProvider.discoverChannels(fake.page), [], "the first walk on the page found nothing");
+
+    const walk = huluProvider.discoverChannels(fake.page);
+    const read = await heldRead(fake, "sr-only");
+
+    fake.emit("response", detailsResponse([{ id: "uuid-alpha", name: "Alpha Network" }]));
+
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+    read.resolve(FIRST_GUIDE);
+
+    assert.deepEqual(lineupNames(await walk), [ "Alpha Network", "Bravo Network" ], "the retry answers its own read");
+    assert.deepEqual(lineupNames(huluProvider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "its draft committed");
+    assert.equal(await liveHoldsIdentifier("Alpha Network"), true, "carrying the identifier the retry's own listener read");
+    assert.equal(fake.listeners.length, 0, "and neither walk left a listener on the page");
+  });
+
+  test("a tune's details response lands in the live cache", async () => {
+
+    const tunePage = makeWalkPage([]);
+
+    assert.equal(await huluProvider.strategy.resolveDirectUrl?.("Tuned Network", tunePage.page), null, "a cold tune resolves no direct URL");
+
+    tunePage.emit("response", detailsResponse([{ id: "uuid-tuned", name: "Tuned Network" }]));
+
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+    assert.equal(await liveHoldsIdentifier("Tuned Network"), true, "the tune's own listener filed the channel's identifier in the live cache");
+  });
+
+  test("a walk clicks the tab once more when the rows miss their first window", async () => {
+
+    // The walk opens the channel list through the tune's own tab click and row wait, so a first row window that lapses gets the same second tab click, announced
+    // the same way.
+    const fake = makeWalkPage(FIRST_GUIDE, { rejectFirstWalkAt: GUIDE_ROW_SELECTOR });
+    const tabLocates = (): number => fake.evaluations.filter((call) => ((call.args[0] as { name?: string }).name === "locateSelectorCoordinate") &&
+      (call.args[1] === "#CHANNELS")).length;
+
+    assert.deepEqual(lineupNames(await huluProvider.discoverChannels(fake.page)), [ "Alpha Network", "Bravo Network" ], "the walk reads the guide once the rows render");
+    assert.deepEqual(fake.selectorWaits.map((call) => call.args[0]), [ HULU_LIVE_NAV_SELECTOR, "#CHANNELS", GUIDE_ROW_SELECTOR, GUIDE_ROW_SELECTOR ],
+      "the Live link's wait, the tab's wait, the first row window, then the full row wait");
+    assert.equal(tabLocates(), 2, "the tab was clicked twice");
+    assert.ok(captured.some((message) => message.includes("Retrying tab click for #CHANNELS")), "and the walk announces its retry as the tune does");
   });
 });

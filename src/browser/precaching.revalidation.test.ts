@@ -159,8 +159,8 @@ function makeStubPage(): Page {
   } as unknown as Page;
 }
 
-/* Builds a stub ProviderModule for the revalidation flow. handlesOwnNavigation skips page.goto (a stub page has nothing to navigate), and strategy is present so
- * precacheService's optional clearCache call has an object to probe. The double-cast documents that the flow touches this subset, not the full provider surface.
+/* Builds a stub ProviderModule for the revalidation flow. handlesOwnNavigation skips page.goto (a stub page has nothing to navigate), and strategy is present
+ * because the provider shape requires one. The double-cast documents that the flow touches this subset, not the full provider surface.
  */
 function makeStubProvider(discoverChannels: (page: Page) => Promise<DiscoveredChannel[]>): ProviderModule {
 
@@ -504,9 +504,11 @@ describe("startPrecaching - graceful-shutdown guard", () => {
  * drive the whole schedule on the virtual clock: the cycle fires at its own delay, the re-attempt at the longer one, and cancellation is asserted by advancing past
  * the delay and finding that the walk never happened - not by inspecting a handle.
  *
- * The counter every row reads is precacheService invocations per provider, taken from the cache clear each invocation performs. It counts attempts rather than
- * guide walks, which keeps the assertions about the schedule rather than about what the guarded session does with each walk. The rows nested last
- * drive the same schedule from a save's request beside a launch's, since a save's cycle and a pending re-attempt share it.
+ * The counter every row reads is attempts per provider, taken at the first discovery call on each page, since every attempt opens a page of its own and an
+ * empty walk's retry calls discovery again on the same one. It counts attempts rather than guide walks, which keeps the assertions about the schedule rather
+ * than about what the guarded session does with each walk. An attempt whose guide page never finishes loading never reaches discovery, so the rows that drive
+ * one count the browser acquisitions each attempt makes instead. The rows nested last drive the same schedule from a save's request beside a launch's, since a
+ * save's cycle and a pending re-attempt share it.
  */
 describe("the deferred discovery re-attempt", () => {
 
@@ -564,14 +566,29 @@ describe("the deferred discovery re-attempt", () => {
     await settle(SETTLE_TURNS);
   }
 
-  /* Builds a provider whose walks return whatever walkResults holds for its slug and whose cache clear counts the precacheService invocation that performed it.
-   * handlesOwnNavigation keeps the stub page free of navigation, and getCachedChannels answers from cachedSlugs so a row can make a lineup appear mid-schedule.
+  /* Builds a provider whose discovery counts one attempt per page, at its first call on that page, and then runs the walk: by default one that counts itself in
+   * walks and returns whatever walkResults holds for its slug, or the walk a row supplies in its place. Counting at the first call per page is what makes the
+   * count attempts rather than walks, because an empty walk's retry runs on the same page and calls discovery again. handlesOwnNavigation keeps the stub page
+   * free of navigation, and getCachedChannels answers from cachedSlugs so a row can make a lineup appear mid-schedule.
    */
-  function deferredProvider(slug: string): ProviderModule {
+  function deferredProvider(slug: string, walk?: (page: Page) => Promise<DiscoveredChannel[]>): ProviderModule {
+
+    const attemptedPages = new WeakSet<Page>();
 
     return {
 
-      discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+      discoverChannels: async (page: Page): Promise<DiscoveredChannel[]> => {
+
+        if(!attemptedPages.has(page)) {
+
+          attemptedPages.add(page);
+          attempts[slug] = (attempts[slug] ?? 0) + 1;
+        }
+
+        if(walk) {
+
+          return walk(page);
+        }
 
         walks[slug] = (walks[slug] ?? 0) + 1;
 
@@ -582,13 +599,7 @@ describe("the deferred discovery re-attempt", () => {
       handlesOwnNavigation: true,
       label: slug,
       slug,
-      strategy: {
-
-        clearCache: (): void => {
-
-          attempts[slug] = (attempts[slug] ?? 0) + 1;
-        }
-      }
+      strategy: {}
     } as unknown as ProviderModule;
   }
 
@@ -731,7 +742,7 @@ describe("the deferred discovery re-attempt", () => {
      */
     const gate = Promise.withResolvers<DiscoveredChannel[]>();
 
-    mockProviders = { "deferred-full": { ...deferredProvider("deferred-full"), discoverChannels: async (): Promise<DiscoveredChannel[]> => gate.promise } };
+    mockProviders = { "deferred-full": deferredProvider("deferred-full", async (): Promise<DiscoveredChannel[]> => gate.promise) };
 
     CONFIG.channels.precacheServices = ["deferred-full"];
 
@@ -766,7 +777,7 @@ describe("the deferred discovery re-attempt", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const hang = Promise.withResolvers<DiscoveredChannel[]>();
 
-    mockProviders = { "deferred-wedged": { ...deferredProvider("deferred-wedged"), discoverChannels: async (): Promise<DiscoveredChannel[]> => hang.promise } };
+    mockProviders = { "deferred-wedged": deferredProvider("deferred-wedged", async (): Promise<DiscoveredChannel[]> => hang.promise) };
 
     CONFIG.channels.precacheServices = ["deferred-wedged"];
 
@@ -818,7 +829,7 @@ describe("the deferred discovery re-attempt", () => {
     assert.deepEqual(attempts, { "deferred-wedged": 1 }, "the cycle walked the service and found nothing, so the pass is armed");
 
     // The pass meets a walk that never answers.
-    mockProviders = { "deferred-wedged": { ...deferredProvider("deferred-wedged"), discoverChannels: async (): Promise<DiscoveredChannel[]> => hang.promise } };
+    mockProviders = { "deferred-wedged": deferredProvider("deferred-wedged", async (): Promise<DiscoveredChannel[]> => hang.promise) };
 
     await fire(PRECACHE_RETRY_DELAY);
     await fire(WALK_BUDGET);
@@ -850,13 +861,14 @@ describe("the deferred discovery re-attempt", () => {
 
     mockProviders = { "deferred-slow": { ...deferredProvider("deferred-slow"), handlesOwnNavigation: false } };
     stubBrowser = timingOutBrowser();
+    browserAcquisitions = 0;
     CONFIG.channels.precacheServices = ["deferred-slow"];
 
     startPrecaching(deps);
 
     await fire(PRECACHE_DELAY);
 
-    assert.deepEqual(attempts, { "deferred-slow": 1 }, "the cycle attempted the service");
+    assert.equal(browserAcquisitions, 1, "the cycle attempted the service, acquiring a browser for its page");
     assert.deepEqual(walks, {}, "and its walk never began, because the guide page never finished loading");
 
     const naming = warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow"));
@@ -882,7 +894,7 @@ describe("the deferred discovery re-attempt", () => {
 
     await fire(PRECACHE_RETRY_DELAY);
 
-    assert.deepEqual(attempts, { "deferred-slow": 2 }, "the timed-out service was re-attempted");
+    assert.equal(browserAcquisitions, 2, "the timed-out service was re-attempted");
     assert.deepEqual(walks, { "deferred-slow": 1 }, "and walked once its guide loaded");
   });
 
@@ -895,18 +907,19 @@ describe("the deferred discovery re-attempt", () => {
 
     mockProviders = { "deferred-slow": { ...deferredProvider("deferred-slow"), handlesOwnNavigation: false } };
     stubBrowser = timingOutBrowser();
+    browserAcquisitions = 0;
     CONFIG.channels.precacheServices = ["deferred-slow"];
 
     startPrecaching(deps);
 
     await fire(PRECACHE_DELAY);
 
-    assert.deepEqual(attempts, { "deferred-slow": 1 }, "the cycle attempted the service and queued it");
+    assert.equal(browserAcquisitions, 1, "the cycle attempted the service and queued it");
 
     // The pass meets the same timeout.
     await fire(PRECACHE_RETRY_DELAY);
 
-    assert.deepEqual(attempts, { "deferred-slow": 2 }, "the pass attempted the service once more");
+    assert.equal(browserAcquisitions, 2, "the pass attempted the service once more");
 
     const naming = warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow"));
 
@@ -927,7 +940,7 @@ describe("the deferred discovery re-attempt", () => {
 
     await fire(PRECACHE_RETRY_DELAY);
 
-    assert.deepEqual(attempts, { "deferred-slow": 2 }, "the timeout ended the schedule rather than restarting it");
+    assert.equal(browserAcquisitions, 2, "the timeout ended the schedule rather than restarting it");
   });
 
   test("a walk that throws is reported once and not queued, and the cycle goes on to walk the next service", async (t) => {
@@ -941,10 +954,10 @@ describe("the deferred discovery re-attempt", () => {
     mockProviders = {
 
       "deferred-full": deferredProvider("deferred-full"),
-      "deferred-throws": { ...deferredProvider("deferred-throws"), discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+      "deferred-throws": deferredProvider("deferred-throws", async (): Promise<DiscoveredChannel[]> => {
 
         throw new Error("The guide failed to render.");
-      } }
+      })
     };
 
     walkResults = { "deferred-full": ONE_CHANNEL };
@@ -1167,20 +1180,18 @@ describe("the deferred discovery re-attempt", () => {
       cachedSlugs = new Set([ "pass-cached", "pass-late-cached" ]);
       walks = {};
 
-      mockProviders = { ...mockProviders, "pass-walks": { ...deferredProvider("pass-walks"),
+      mockProviders = { ...mockProviders, "pass-walks": deferredProvider("pass-walks", async (): Promise<DiscoveredChannel[]> => {
 
-        discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+        walks["pass-walks"] = (walks["pass-walks"] ?? 0) + 1;
 
-          walks["pass-walks"] = (walks["pass-walks"] ?? 0) + 1;
+        await startStubLogin();
 
-          await startStubLogin();
-
-          return ONE_CHANNEL;
-        } } };
+        return ONE_CHANNEL;
+      }) };
 
       await fire(PRECACHE_RETRY_DELAY);
 
-      const skipped = debug.mock.calls.filter((call) => String(call.arguments[1]).includes("its lineup was discovered in the meantime"))
+      const skipped = debug.mock.calls.filter((call) => String(call.arguments[1]).includes("its lineup is cached"))
         .map((call) => String(call.arguments[2]));
 
       assert.deepEqual(skipped, [ "pass-cached", "pass-late-cached" ],
@@ -1211,9 +1222,8 @@ describe("the deferred discovery re-attempt", () => {
 
       let sessionStarted = false;
 
-      mockProviders = { "cycle-deferred": deferredProvider("cycle-deferred"), "cycle-unsettled": { ...deferredProvider("cycle-unsettled"),
-
-        discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+      mockProviders = { "cycle-deferred": deferredProvider("cycle-deferred"),
+        "cycle-unsettled": deferredProvider("cycle-unsettled", async (): Promise<DiscoveredChannel[]> => {
 
           walks["cycle-unsettled"] = (walks["cycle-unsettled"] ?? 0) + 1;
 
@@ -1226,7 +1236,7 @@ describe("the deferred discovery re-attempt", () => {
           }
 
           return [];
-        } } };
+        }) };
 
       CONFIG.channels.precacheServices = [ "cycle-unsettled", "cycle-deferred" ];
 
@@ -1248,8 +1258,8 @@ describe("the deferred discovery re-attempt", () => {
     });
   });
 
-  /* A save that adds services to the precache list requests a cycle scoped to them, and only while a browser is connected, so it warms what it selected without
-   * clearing any other provider's cache and never launches a browser. The rows drive the handler the way the reconcile does - CONFIG holds the running list and
+  /* A save that adds services to the precache list requests a cycle scoped to them, and only while a browser is connected, so it warms what it selected, leaves
+   * every other provider's lineup alone and never launches a browser. The rows drive the handler the way the reconcile does - CONFIG holds the running list and
    * the candidate the saved one while the handler runs, and the commit then assigns the saved list - and read the schedule off the row's clock: what was armed,
    * what each fire walked, and whether a walk reached for a browser at all.
    */
@@ -1303,7 +1313,7 @@ describe("the deferred discovery re-attempt", () => {
       return calls.filter((call) => String(call.arguments[0]).startsWith("Starting channel lineup precaching")).length;
     }
 
-    test("a save that adds a service beside a listed one arms one cycle that clears and walks only the added service", async () => {
+    test("a save that adds a service beside a listed one arms one cycle that walks only the added service", async () => {
 
       mockProviders = { "save-added": deferredProvider("save-added"), "save-listed": deferredProvider("save-listed") };
       walkResults = { "save-added": ONE_CHANNEL, "save-listed": ONE_CHANNEL };
@@ -1315,7 +1325,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await fire(PRECACHE_DELAY);
 
-      assert.deepEqual(attempts, { "save-added": 1 }, "only the added service's cache was cleared");
+      assert.deepEqual(attempts, { "save-added": 1 }, "only the added service was attempted");
       assert.deepEqual(walks, { "save-added": 1 }, "and only the added service was walked");
     });
 
@@ -1416,7 +1426,7 @@ describe("the deferred discovery re-attempt", () => {
       const gate = Promise.withResolvers<DiscoveredChannel[]>();
 
       mockProviders = { "save-added": deferredProvider("save-added"),
-        "save-listed": { ...deferredProvider("save-listed"), discoverChannels: async (): Promise<DiscoveredChannel[]> => gate.promise } };
+        "save-listed": deferredProvider("save-listed", async (): Promise<DiscoveredChannel[]> => gate.promise) };
       walkResults = { "save-added": ONE_CHANNEL };
       CONFIG.channels.precacheServices = ["save-listed"];
 
@@ -1594,13 +1604,13 @@ describe("the deferred discovery re-attempt", () => {
 
       mockProviders = {
 
-        "turn-first": { ...deferredProvider("turn-first"), discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+        "turn-first": deferredProvider("turn-first", async (): Promise<DiscoveredChannel[]> => {
 
           // The save commits while this walk runs, assigning a new array as the reconcile's commit does.
           CONFIG.channels.precacheServices = [ "turn-first", "turn-third" ];
 
           return ONE_CHANNEL;
-        } },
+        }),
         "turn-second": deferredProvider("turn-second"),
         "turn-third": deferredProvider("turn-third")
       };
@@ -1624,12 +1634,12 @@ describe("the deferred discovery re-attempt", () => {
 
       mockProviders = {
 
-        "gone-first": { ...deferredProvider("gone-first"), discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+        "gone-first": deferredProvider("gone-first", async (): Promise<DiscoveredChannel[]> => {
 
           browserConnected = false;
 
           return [];
-        } },
+        }),
         "gone-second": deferredProvider("gone-second")
       };
       walkResults = { "gone-second": ONE_CHANNEL };
@@ -1702,7 +1712,7 @@ describe("the deferred discovery re-attempt", () => {
 
       mockProviders = {
 
-        "pass-gone-first": { ...deferredProvider("pass-gone-first"), discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+        "pass-gone-first": deferredProvider("pass-gone-first", async (): Promise<DiscoveredChannel[]> => {
 
           walks["pass-gone-first"] = (walks["pass-gone-first"] ?? 0) + 1;
 
@@ -1713,7 +1723,7 @@ describe("the deferred discovery re-attempt", () => {
           }
 
           return [];
-        } },
+        }),
         "pass-gone-second": deferredProvider("pass-gone-second")
       };
       CONFIG.channels.precacheServices = [ "pass-gone-first", "pass-gone-second" ];

@@ -13,6 +13,27 @@ import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
 // Base URL for YouTube TV watch page navigation.
 const YOUTUBE_TV_BASE_URL = "https://tv.youtube.com";
 
+/**
+ * One lineup row as the in-page reader returns it: the channel's name as the guide labels its station, and the relative watch path of the channel's live stream.
+ */
+export interface YttvLineupRow {
+
+  readonly name: string;
+  readonly watchPath: string;
+}
+
+// One item of a guide section's contents, in the fields the reader takes from it: the station icon's accessibility label, which names the row's channel, and the
+// row's own watch endpoint, which names the channel's live stream. Every step is optional and every value read is unknown, because the reader takes the page's
+// data as it finds it and narrows each value it uses.
+interface YttvSectionItem {
+
+  epgRowRenderer?: {
+
+    navigationEndpoint?: { watchEndpoint?: { videoId?: unknown } };
+    station?: { epgStationRenderer?: { icon?: { accessibility?: { accessibilityData?: { label?: unknown } } } } };
+  };
+}
+
 // Internal cache entry combining discovery metadata and tuning data. The discovered field provides the API-facing DiscoveredChannel (name, channelSelector,
 // affiliate), and the watchUrl provides the direct navigation target for tuning. Both are populated from the same discoverGuideChannels() result, ensuring a single
 // source of truth for "what channels exist" and "how to tune to them."
@@ -22,8 +43,8 @@ interface YttvChannelEntry {
   watchUrl: string;
 }
 
-// Unified channel cache for YouTube TV. Maps lowercased guide names (e.g., "cnn", "nbc 5", "espn") to their combined discovery and tuning data. Populated during
-// the first tune (when the strategy enumerates all ~256 channels from the non-virtualized EPG grid) or the first discovery call. Both tuning (via findWatchUrl) and
+// Unified channel cache for YouTube TV. Maps lowercased guide names (e.g., "cnn", "espn") to their combined discovery and tuning data. Populated during
+// the first tune (when the strategy reads every row of the guide's lineup from its section data) or the first discovery call. Both tuning (via findWatchUrl) and
 // discovery (via getCachedChannels / discoverYttvChannels) read from this single cache. Cleared on browser disconnect via clearYttvCache().
 const yttvCache = createProviderChannelCache<YttvChannelEntry>((entry) => entry.discovered);
 
@@ -32,10 +53,10 @@ const yttvCache = createProviderChannelCache<YttvChannelEntry>((entry) => entry.
 // workers and cache storage) via CDP is warranted. Reset on any successful discovery (> 0 channels found) and on browser restart (via clearYttvCache).
 const emptyDiscoveryGuard = createEmptyDiscoveryGuard("YouTube TV");
 
-// Known alternate channel names for affiliates that vary by market. CW appears as "WGN" in some markets. PBS affiliates appear under local call letters (e.g.,
-// WTTW, KQED) or branded names (e.g., "Cascade PBS", "Lakeshore PBS") rather than "PBS", so we list the major market call letters and branded names to cover most
-// users. Each alternate is tried after the primary name fails both exact and prefix+digit matching. Users in smaller markets override via custom channel entries with
-// their local call letters as the channelSelector.
+// Known alternate channel names for affiliates that vary by market. CW appears under a local station's own name in some markets. PBS affiliates appear under
+// local call letters (e.g., KQED, WETA) or branded names (e.g., "Cascade PBS", "NJ PBS") rather than "PBS", so we list the major market call letters and branded
+// names to cover most users. Each alternate is tried after the primary name fails both exact and prefix+digit matching. Users in smaller markets override via
+// custom channel entries with their local call letters as the channelSelector.
 const CHANNEL_ALTERNATES: Record<string, string[]> = {
 
   "cw": ["WGN"],
@@ -50,8 +71,8 @@ const CHANNEL_ALTERNATES: Record<string, string[]> = {
  * channelSelector first, then any CHANNEL_ALTERNATES):
  *
  * 1. Exact match: cache key equals the lowercased name (e.g., "cnn" matches "cnn").
- * 2. Prefix+digit: cache key starts with the name followed by a space and a digit. Catches local affiliates displayed as "{Network} {Number}" (e.g., "nbc 5",
- *    "abc 7") while excluding unrelated channels that share the prefix (e.g., "nbc sports").
+ * 2. Prefix+digit: cache key starts with the name followed by a space and a digit. Catches local affiliates displayed as "{Network} {Number}" while excluding
+ *    unrelated channels that share the prefix (e.g., "nbc sports").
  * 3. Parenthetical suffix: cache key starts with the name followed by " (". Catches timezone/region variants like "magnolia network (pacific)".
  *
  * When a non-exact match succeeds, the result is also cached under the primary channelSelector key for O(1) lookup on subsequent calls. This function backs the
@@ -86,8 +107,8 @@ function findWatchUrl(channelName: string): Nullable<string> {
     }
 
     // Tier 2: Prefix+digit match for local affiliates. Iterate all cache entries to find one whose key starts with "{name} " followed by a digit, matching the
-    // "{Network} {Number}" pattern (e.g., "nbc 5", "abc 7") while excluding unrelated channels that share the prefix (e.g., "nbc sports"). The 48 and 57 bounds
-    // are the ASCII code points for '0' and '9', so the charCodeAt comparison tests that the character after the space is a digit.
+    // "{Network} {Number}" pattern while excluding unrelated channels that share the prefix (e.g., "nbc sports"). The 48 and 57 bounds are the ASCII code points
+    // for '0' and '9', so the charCodeAt comparison tests that the character after the space is a digit.
     for(const [ key, entry ] of yttvCache.map) {
 
       if(key.startsWith(name + " ") && (key.length > name.length + 1) && (key.charCodeAt(name.length + 1) >= 48) && (key.charCodeAt(name.length + 1) <= 57)) {
@@ -146,57 +167,79 @@ function exportYttvLineup(): Nullable<PersistedLineupChannel[]> {
 }
 
 /**
- * Discovers all channels from the YouTube TV EPG grid in a single evaluate round-trip. For each thumbnail endpoint with a valid watch/ href, extracts the channel
- * name (from the aria-label, stripping the "watch " prefix) and the watch path. Channels with "live" or "browse/" hrefs are premium add-ons or info pages and are
- * excluded. Returns an empty array if no channels are found (e.g., guide in a degraded state) or if the evaluate is aborted.
- * @param page - The Puppeteer page object positioned on the YouTube TV live guide.
- * @returns Array of discovered channel names and watch paths.
+ * In-page lineup reader. The guide mounts only the rows on screen, but each ytu-epg-section element's data holds every row of its section, so the lineup is read
+ * from that data rather than from the drawn tiles. A row names its channel through its station icon's accessibility label and the channel's live stream through
+ * its own watch endpoint. A recording in progress leaves that endpoint in place while it turns the channel's tile into a live link and its current airing into a
+ * join-live dialog, and an airing's own video id names the program rather than the channel, so the reader takes the row's endpoint alone. A row missing its label or
+ * its endpoint is skipped, and of names equal ignoring case the first is kept, because the channel cache keys each channel by its lowercased name.
+ *
+ * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only the page's document global. Exported so
+ * unit tests can run it against a synthetic document.
+ * @returns The lineup rows in guide order, or an empty array when no section on the page holds a row carrying a label and an endpoint.
  */
-async function discoverGuideChannels(page: Page): Promise<{ name: string; watchPath: string }[]> {
+export function readYttvLineup(): YttvLineupRow[] {
 
-  return await evaluateWithAbort(page, (): { name: string; watchPath: string }[] => {
+  const rows: YttvLineupRow[] = [];
+  const seen = new Set<string>();
 
-    const results: { name: string; watchPath: string }[] = [];
+  // A label or an id counts only as a non-empty string, whatever the page's data holds in its place.
+  const isText = (value: unknown): value is string => (typeof value === "string") && (value !== "");
 
-    for(const thumb of Array.from(document.querySelectorAll("ytu-endpoint.tenx-thumb[aria-label]"))) {
+  for(const section of Array.from(document.querySelectorAll("ytu-epg-section"))) {
 
-      const label = thumb.getAttribute("aria-label") ?? "";
+    const contents = (section as Element & { data?: Nullable<{ contents?: unknown }> }).data?.contents;
 
-      if(!label.startsWith("watch ")) {
+    if(!Array.isArray(contents)) {
+
+      continue;
+    }
+
+    for(const item of contents as Nullable<YttvSectionItem>[]) {
+
+      const renderer = item?.epgRowRenderer;
+      const name = renderer?.station?.epgStationRenderer?.icon?.accessibility?.accessibilityData?.label;
+      const videoId = renderer?.navigationEndpoint?.watchEndpoint?.videoId;
+
+      if(!isText(name) || !isText(videoId) || seen.has(name.toLowerCase())) {
 
         continue;
       }
 
-      const anchor = thumb.querySelector("a");
-      const href = anchor?.getAttribute("href") ?? "";
-
-      // Only include channels with streamable watch URLs. Channels with "live" or "browse/" hrefs are premium add-ons or info pages.
-      if(href.startsWith("watch/")) {
-
-        results.push({ name: label.slice(6), watchPath: href });
-      }
+      seen.add(name.toLowerCase());
+      rows.push({ name, watchPath: "watch/" + videoId });
     }
+  }
 
-    return results;
-  }, []);
+  return rows;
 }
 
-// Pattern for detecting local affiliate channels displayed as "{Network} {Number}" (e.g., "NBC 5", "ABC 7"). The prefix is validated against the shared
+/**
+ * Reads the guide's lineup in a single evaluate round-trip through the in-page reader. An empty answer comes only from a read that finds no rows, which is what a
+ * guide in a degraded state gives, and an aborted or timed-out evaluate throws rather than answering empty.
+ * @param page - The Puppeteer page object positioned on the YouTube TV live guide.
+ * @returns The lineup rows: each channel's name and the watch path of its live stream.
+ */
+async function discoverGuideChannels(page: Page): Promise<YttvLineupRow[]> {
+
+  return await evaluateWithAbort(page, readYttvLineup);
+}
+
+// Pattern for detecting local affiliate channels displayed as a network name followed by its channel number. The prefix is validated against the shared
 // BROADCAST_NETWORKS before tagging as an affiliate, which keeps the prefix+digit detection to actual broadcast networks and away from "ESPN 2" or "Fox Sports 1".
 const YTTV_AFFILIATE_PATTERN = /^(.+?) \d/;
 
 /**
  * Populates the unified channel cache from raw guide channel data. For each channel, builds a DiscoveredChannel with affiliate detection and pairs it with the
- * full watch URL. Detects affiliates via the following mechanisms: a prefix+digit pattern constrained to known broadcast networks (e.g., "NBC 5" -> affiliate
- * of "NBC"), and CHANNEL_ALTERNATES entries for affiliates that use different names entirely (e.g., "WGN" -> affiliate of "CW"). Shared by youtubeGridStrategy
- * (tuning-time population) and discoverYttvChannels (discovery endpoint).
+ * full watch URL. Detects affiliates via the following mechanisms: a prefix+digit pattern constrained to known broadcast networks (a network name followed by its
+ * channel number, tagged as that network's affiliate), and CHANNEL_ALTERNATES entries for affiliates that use different names entirely (e.g., "KQED" -> affiliate
+ * of "PBS"). Shared by youtubeGridStrategy (tuning-time population) and discoverYttvChannels (discovery endpoint).
  * @param rawChannels - Array of channel names and watch paths from discoverGuideChannels().
  */
-function populateYttvChannelCache(rawChannels: { name: string; watchPath: string }[]): void {
+function populateYttvChannelCache(rawChannels: YttvLineupRow[]): void {
 
-  // Every caller hands us a complete read of the non-virtualized guide grid, so the cache mirrors that read rather than accumulating the union of every lineup a
-  // browser session has seen. A channel the provider has dropped is absent from the next read, and starting from an empty cache is what keeps it out. The tiered
-  // alias keys go with it and are re-derived by the next lookup that needs one.
+  // Every caller hands us a complete read of the guide's lineup from its section data, so the cache mirrors that read rather than accumulating the union of every
+  // lineup a browser session has seen. A channel the provider has dropped is absent from the next read, and starting from an empty cache is what keeps it out. The
+  // tiered alias keys go with it and are re-derived by the next lookup that needs one.
   yttvCache.clear();
 
   // Build a reverse lookup from alternate names to their parent network for affiliate detection.
@@ -224,8 +267,8 @@ function populateYttvChannelCache(rawChannels: { name: string; watchPath: string
       entry.channelSelector = entry.affiliate;
     } else {
 
-      // Detect affiliates via CHANNEL_ALTERNATES (e.g., "WGN" -> affiliate of "CW", "WTTW" -> affiliate of "PBS"). Only checked when prefix+digit didn't
-      // match, since the two mechanisms target different affiliate naming patterns.
+      // Detect affiliates via CHANNEL_ALTERNATES (e.g., "KQED" -> affiliate of "PBS"). Only checked when prefix+digit didn't match, since the two mechanisms
+      // target different affiliate naming patterns.
       const altNetwork = alternateToNetwork.get(ch.name.toLowerCase());
 
       if(altNetwork) {
@@ -238,19 +281,19 @@ function populateYttvChannelCache(rawChannels: { name: string; watchPath: string
     yttvCache.map.set(ch.name.toLowerCase(), { discovered: entry, watchUrl: YOUTUBE_TV_BASE_URL + "/" + ch.watchPath });
   }
 
-  // The read this pass was built from covered the entire grid, so what sits in the cache at this point is the complete lineup and warm reads can be served
-  // from it.
+  // The read this pass was built from covered every row the guide's sections hold, so what sits in the cache at this point is the complete lineup and warm reads
+  // can be served from it.
   yttvCache.markComplete();
 }
 
 /**
- * YouTube TV grid strategy: discovers all channels from the non-virtualized EPG grid at tv.youtube.com/live in a single pass, populating the unified channel cache
- * so that subsequent tunes to any YTTV channel resolve via findWatchUrl() without loading the guide page. All ~256 channel rows are present in the DOM
- * simultaneously, so one querySelectorAll captures every channel's name and watch URL.
+ * YouTube TV grid strategy: reads every channel in the guide at tv.youtube.com/live in a single pass, populating the unified channel cache so that subsequent
+ * tunes to any YTTV channel resolve via findWatchUrl() without loading the guide page. The guide mounts only the rows on screen, so the lineup is read from the
+ * guide sections' data, which holds every row's channel name and live watch id whether the row is mounted or not.
  *
  * The selection process:
  * 1. Wait for ytu-epg-row elements to confirm the guide grid has loaded.
- * 2. Discover all channels: extract aria-label names and watch/ hrefs from every thumbnail endpoint.
+ * 2. Read the lineup: every row's station label and live watch path from the guide sections' data.
  * 3. If no channels are discovered (degraded guide state), attempt recovery by clearing cached site data via CDP and reloading.
  * 4. Populate the unified channel cache with all discovered channels (discovery metadata + watch URLs).
  * 5. Look up the target channel using tiered matching (exact, prefix+digit, parenthetical, alternates) against the cache.
@@ -263,7 +306,7 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
 
   const channelName = profile.channelSelector;
 
-  // Wait for the EPG grid to render. All ~256 rows load simultaneously (no virtualization), so once any row exists, all channels are queryable.
+  // Wait for the EPG grid to render. A row renders from its section's data, so once any row exists, the data the reader takes the lineup from is in place.
   try {
 
     await page.waitForSelector("ytu-epg-row", { timeout: CONFIG.streaming.videoTimeout });
@@ -272,7 +315,7 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
     return { guideUnavailable: true, reason: "YouTube TV guide grid did not load.", success: false };
   }
 
-  // Discover all channels from the guide grid.
+  // Read every channel from the guide sections' data.
   let allChannels = await discoverGuideChannels(page);
 
   // If the guide loaded but no channels were discovered, the guide is in a degraded state - the grid container rendered but channel entries were not populated.
@@ -364,22 +407,13 @@ async function resolveYttvDirectUrl(channelSelector: string, _page: Page): Promi
 }
 
 /**
- * Discovers all channels from the YouTube TV EPG grid. Returns cached results if the unified channel cache is populated from a prior tune or discovery call.
- * Otherwise, waits for the first grid row to confirm the guide has rendered (the route handler's networkidle2 navigation ensures all API data has arrived before
- * this function is called), then extracts all ~256 channels via discoverGuideChannels() and populates the cache (unless empty, to allow retries on transient
- * failures).
+ * Discovers all channels from the YouTube TV guide, reading the guide on every call: waits for the first grid row to confirm the guide has rendered (the route
+ * handler's networkidle2 navigation ensures all API data has arrived before this function is called), then reads every channel via discoverGuideChannels() and
+ * populates the cache. An empty read writes nothing, so the lineup the cache holds stands.
  * @param page - The Puppeteer page object.
  * @returns Array of discovered channels with affiliate tagging.
  */
 async function discoverYttvChannels(page: Page): Promise<DiscoveredChannel[]> {
-
-  // Return from the unified cache if a prior tune or discovery call already enumerated the lineup.
-  const cached = yttvCache.cached();
-
-  if(cached) {
-
-    return cached;
-  }
 
   // Wait for at least one EPG row to confirm the guide grid has rendered. The route handler navigates with networkidle2, which ensures all API data has arrived
   // before this function is called - no additional network idle wait is needed here.
@@ -393,12 +427,14 @@ async function discoverYttvChannels(page: Page): Promise<DiscoveredChannel[]> {
 
   const allChannels = await discoverGuideChannels(page);
 
-  // Do not cache empty results - leave the cache empty so subsequent calls retry the full walk. Empty results can indicate no subscription or transient failures.
+  // An empty read is never written over the held lineup. Empty results can indicate no subscription or transient failures.
   if(allChannels.length === 0) {
 
     return [];
   }
 
+  // A non-empty read ends any streak of empty guide loads, the same reset the tune strategy makes on its own successful read.
+  emptyDiscoveryGuard.reset();
   populateYttvChannelCache(allChannels);
 
   return yttvCache.discovered();
@@ -414,11 +450,11 @@ export const yttvProvider: ProviderModule = {
   guideUrl: "https://tv.youtube.com/live",
   label: "YouTube TV",
 
-  // Profile for YouTube TV (tv.youtube.com/live). The guide grid renders all ~256 channel rows in the DOM simultaneously (no virtualization), each containing a
-  // direct watch URL. The youtubeGrid strategy enumerates every channel in a single evaluate round-trip - one querySelectorAll reads all channel names and watch
-  // URLs into the unified cache - then resolves the target channel's watch URL from that cache and navigates directly, with no scrolling, clicking, or timing
-  // workarounds needed. Uses selectReadyVideo because the watch page has ~36 video elements (live preview thumbnails from the guide) but only one active stream
-  // with readyState >= 3 and videoWidth > 0. Extends fullscreenApi: the watch page's player exposes the JavaScript fullscreen API on the active video element.
+  // Profile for YouTube TV (tv.youtube.com/live). The guide mounts only the rows on screen, but its sections' data holds every row with the channel's name and
+  // the id of its live stream. The youtubeGrid strategy reads every channel from that data in a single evaluate round-trip into the unified cache, then resolves
+  // the target channel's watch URL from that cache and navigates directly, with no scrolling, clicking, or timing workarounds needed. Uses selectReadyVideo
+  // because the watch page carries video elements for the guide's live previews beside the one active stream, which is the video with readyState >= 3 that the
+  // ready selector takes. Extends fullscreenApi: the watch page's player exposes the JavaScript fullscreen API on the active video element.
   profile: {
 
     category: "multiChannel",

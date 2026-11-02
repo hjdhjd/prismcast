@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * cdp.helpers.ts: Shared structural stubs for puppeteer's CDP surface used by every test that exercises browser/tabNetworkObserver.ts or any module layered on
- * top of it (browser/hlsPlaylistObserver.ts; manifestInterceptor.ts's own tests inject a fake observe factory instead of driving raw CDP events through
- * these stubs).
+ * cdp.helpers.ts: Shared structural stubs for puppeteer's CDP surface, used by the tests that drive CDP commands and events through a shared session double: those of
+ * browser/tabNetworkObserver.ts and of the modules layered on top of it (browser/hlsPlaylistObserver.ts; manifestInterceptor.ts's own tests inject a fake observe
+ * factory instead of driving raw CDP events through these stubs), the shared tuning tests of the guide recovery's site-data clear, and the Comcast Polymer tests
+ * of the channelmap replay, which hand their session to the general page double in page.helpers.ts through its cdpSession option.
  */
 import type { CDPSession, Page } from "puppeteer-core";
 import { EventEmitter } from "node:events";
@@ -16,8 +17,8 @@ import { EventEmitter } from "node:events";
  *
  *   - FakeCdpSession extends EventEmitter and adds: a record of every send(method, params) call (sent), a detach() call counter, a per-event listener-op
  *     spy (listenerOps) that records every on/off/removeAllListeners invocation the observer makes, a connection() method returning the constructor arg
- *     (mirroring puppeteer's nullable Connection | undefined contract), and named emit helpers for each CDP event the observers consume
- *     (Network.responseReceived, Target.attachedToTarget, Target.detachedFromTarget).
+ *     (mirroring puppeteer's nullable Connection | undefined contract), and named emit helpers for each CDP event its consumers read (Network.responseReceived,
+ *     Target.attachedToTarget, Target.detachedFromTarget, Fetch.requestPaused).
  *   - FakeConnection holds a register/session map so tests can wire up child CDPSessions and have them resolved by sessionId in the way puppeteer's flatten
  *     mode does.
  *   - makeFakeCdpPage returns a Page-shaped object whose createCDPSession resolves with the supplied root session and whose isClosed() reflects the closed
@@ -161,6 +162,13 @@ export class FakeCdpSession extends EventEmitter {
   public emitDetached(sessionId: string): void {
 
     this.emit("Target.detachedFromTarget", { sessionId });
+  }
+
+  // Emits a Fetch.requestPaused event for a request paused at the request stage, carrying the supplied request id and URL, the fields a pause handler reads to
+  // decide whether it fulfils the request or continues it.
+  public emitRequestPaused(requestId: string, url: string): void {
+
+    this.emit("Fetch.requestPaused", { request: { url }, requestId });
   }
 }
 

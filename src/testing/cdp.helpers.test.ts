@@ -217,6 +217,25 @@ describe("FakeCdpSession", () => {
 
     assert.equal(captured[0]?.sessionId, "child-1", "sessionId forwarded");
   });
+
+  test("emitRequestPaused() dispatches a Fetch.requestPaused event with the supplied request id and URL", () => {
+
+    // Contract: emitRequestPaused drives a Fetch pause handler. The handler answers the pause by the request id and decides between a fulfil and a continue by
+    // the request's URL, so each arrives where CDP puts it: the id at the top of the payload and the URL inside its request.
+    const session = new FakeCdpSession(null);
+    const captured: { request: { url: string }; requestId: string }[] = [];
+
+    session.on("Fetch.requestPaused", (params: { request: { url: string }; requestId: string }) => {
+
+      captured.push(params);
+    });
+
+    session.emitRequestPaused("paused-request", "https://example.test/lineup");
+
+    assert.equal(captured.length, 1, "one event delivered");
+    assert.equal(captured[0]?.requestId, "paused-request", "request id forwarded");
+    assert.equal(captured[0].request.url, "https://example.test/lineup", "URL forwarded inside the request");
+  });
 });
 
 describe("FakeConnection", () => {

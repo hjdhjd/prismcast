@@ -1,0 +1,299 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * directv.test.ts: Unit tests for the DirecTV Stream provider. The provider's in-page interceptor reports everything it learns through console signals - the
+ * lineup as [DIRECTV-CHANNELS], a direct tune's outcome as [DIRECTV-TUNE-OK] or [DIRECTV-TUNE-FAIL] - so every row drives the provider from the general page
+ * double: the double answers the interceptor's new-document installs, holds the guide load open until the row settles it, and the row delivers each signal
+ * through the page's own console event, which is how Puppeteer hands it to the provider.
+ *
+ * The discovery rows hold a lineup from a first walk and then run a second one, because what discovery has to get right is what happens to a held lineup: a
+ * walk that reads the guide replaces it whole, and a walk that fails, is stopped, or throws leaves it in place. The walk polls its draft's completeness mark on
+ * the system clock at its own cadence, so a row that tells a draft-reading poll from a live-reading one delivers the lineup after the poll's first read. The tune rows
+ * drive each outcome the direct tune reports through the strategy's own resolve and execute hooks. Every channel name and identifier here is invented.
+ */
+import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import { afterEach, describe, test } from "node:test";
+import { makeFakePage, nthOf } from "../../testing.helpers.ts";
+import type { FakePage } from "../../testing.helpers.ts";
+import { LOG } from "../../utils/index.ts";
+import assert from "node:assert/strict";
+import { directvProvider } from "./directv.ts";
+import { setImmediate as immediate } from "node:timers/promises";
+import { makeProfile } from "../../config/profiles.helpers.ts";
+
+// The guide URL discovery loads and the logo click fallback opens.
+const DIRECTV_GUIDE_URL = "https://stream.directv.com/guide";
+
+// The lineup a first walk reads, and the lineup a later read finds: one channel kept, one dropped, one added.
+const FIRST_LINEUP: readonly string[] = [ "Alpha Network", "Bravo Network" ];
+const SECOND_LINEUP: readonly string[] = [ "Alpha Network", "Charlie Network" ];
+
+/**
+ * Builds the console message the interceptor emits for a lineup, each channel carrying the identifiers a tune dispatches with.
+ * @param names - The channel names the lineup lists.
+ * @returns The console message double.
+ */
+function lineupMessage(names: readonly string[]): unknown {
+
+  const channels = names.map((name, index) => ({ callSign: "C" + String(index), channelId: "ccid-" + String(index), channelName: name,
+    resourceId: "resource-" + name.toLowerCase().replaceAll(" ", "-") }));
+
+  return consoleMessage("[DIRECTV-CHANNELS] " + JSON.stringify(channels));
+}
+
+/**
+ * Builds a console message as Puppeteer hands it to a console listener.
+ * @param text - The message's text.
+ * @returns The console message double.
+ */
+function consoleMessage(text: string): unknown {
+
+  return { text: (): string => text };
+}
+
+/**
+ * Builds a page double that answers every new-document install the interceptor makes and holds every guide load open for the row to settle.
+ * @param options - Whether the first install rejects, which is the discovery walk's fast exit, and whether every guide load rejects.
+ * @returns The page double.
+ */
+function makeDirectvPage(options: { gotoRejects?: boolean; installRejects?: boolean } = {}): FakePage {
+
+  return makeFakePage({
+
+    onEvaluateOnNewDocument: (call, index) => {
+
+      if(options.installRejects && (index === 0)) {
+
+        call.reject(new Error("The new-document script could not be installed."));
+
+        return;
+      }
+
+      call.resolve({ identifier: "script-" + String(index) });
+    },
+    onGoto: options.gotoRejects ? (call): void => { call.reject(new Error("Navigation failed.")); } : undefined
+  });
+}
+
+/**
+ * Lets the walk run until it waits on its next timer, which for a walk past its guide load is the poll's cadence sleep after its first read.
+ */
+async function untilPollSleeps(): Promise<void> {
+
+  await immediate();
+}
+
+/**
+ * Waits, one turn of the event loop at a time, until the page double has received a guide load, so a row can settle it.
+ * @param fake - The page double.
+ * @param index - The load's position among the page's loads.
+ * @returns Resolves once the load has been issued.
+ */
+async function guideLoad(fake: FakePage, index = 0): Promise<void> {
+
+  for(let turn = 0; (turn < 50) && !fake.navigations[index]; turn++) {
+
+    // Sequential by definition: each turn lets the walk run up to its next wait before the double is read again.
+    // eslint-disable-next-line no-await-in-loop
+    await immediate();
+  }
+
+  nthOf(fake.navigations, index, "guide load").resolve(null);
+}
+
+/**
+ * Runs a discovery walk on a page that loads the guide and delivers the lineup while the walk's poll sleeps after its first read.
+ * @param names - The channel names the lineup lists.
+ * @param fake - The page the walk runs on; a fresh one when omitted.
+ * @param loadIndex - The guide load this walk makes, counted across the walks the page has run.
+ * @returns The walk's result.
+ */
+async function walkWithLineup(names: readonly string[], fake: FakePage = makeDirectvPage(), loadIndex = 0): Promise<DiscoveredChannel[]> {
+
+  const walk = directvProvider.discoverChannels(fake.page);
+
+  await guideLoad(fake, loadIndex);
+  await untilPollSleeps();
+
+  fake.emit("console", lineupMessage(names));
+
+  return walk;
+}
+
+/**
+ * Projects a lineup down to the names it reports.
+ * @param channels - The lineup.
+ * @returns The names, in the order the lineup holds them.
+ */
+function namesOf(channels: Nullable<DiscoveredChannel[]>): string[] {
+
+  return (channels ?? []).map((channel) => channel.name);
+}
+
+// Narrows a neutral profile to what the strategy requires: the DirecTV selection strategy and a non-null channel selector.
+function directvProfile(channelSelector: string): ChannelSelectionProfile {
+
+  return makeProfile({ channelSelection: { strategy: "directvGrid" }, channelSelector }) as ChannelSelectionProfile;
+}
+
+afterEach(() => {
+
+  // The channel cache is module state, so every row starts from the cleared state a browser restart produces.
+  directvProvider.strategy.clearCache?.();
+});
+
+describe("DirecTV channel discovery", () => {
+
+  test("a walk that reads the guide replaces the held lineup whole, which serves readers until the read lands", async () => {
+
+    await walkWithLineup(FIRST_LINEUP);
+
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "precondition: the first walk left its lineup cached");
+
+    const fake = makeDirectvPage();
+    const walk = directvProvider.discoverChannels(fake.page);
+
+    await guideLoad(fake);
+    await untilPollSleeps();
+
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "the held lineup answers while the walk waits for its read");
+
+    fake.emit("console", lineupMessage(SECOND_LINEUP));
+
+    assert.deepEqual(namesOf(await walk), SECOND_LINEUP, "the walk answers its own read");
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), SECOND_LINEUP, "the read replaced the held lineup, dropping the channel it lacks");
+  });
+
+  test("a walk whose interceptor fails to install keeps the held lineup", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The install failure's warning is not under test here. */ });
+
+    await walkWithLineup(FIRST_LINEUP);
+
+    assert.deepEqual(await directvProvider.discoverChannels(makeDirectvPage({ installRejects: true }).page), [], "the failed walk answers an empty list");
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
+  });
+
+  test("a walk its caller stops keeps the held lineup, even with the read it completed", async () => {
+
+    // The draft is full and marked complete before the page closes, so the only rule standing between it and the live cache is the closed page.
+    await walkWithLineup(FIRST_LINEUP);
+
+    const fake = makeDirectvPage();
+    const walk = directvProvider.discoverChannels(fake.page);
+
+    await guideLoad(fake);
+    await untilPollSleeps();
+
+    fake.emit("console", lineupMessage(SECOND_LINEUP));
+    fake.setClosed(true);
+
+    assert.deepEqual(namesOf(await walk), SECOND_LINEUP, "the stopped walk still answers the read it completed");
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
+  });
+
+  test("a walk whose deadline closes its page keeps the held lineup, even when the lineup lands after the close", async () => {
+
+    await walkWithLineup(FIRST_LINEUP);
+
+    const fake = makeDirectvPage();
+    const walk = directvProvider.discoverChannels(fake.page);
+
+    await guideLoad(fake);
+    await untilPollSleeps();
+
+    fake.setClosed(true);
+    fake.emit("console", lineupMessage(SECOND_LINEUP));
+
+    assert.deepEqual(namesOf(await walk), SECOND_LINEUP, "the walk answers the read that landed in its draft");
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
+  });
+
+  test("a walk that throws keeps the held lineup, even with the read it completed", async () => {
+
+    // The lineup arrives during the guide load, so the draft is full and marked when the load rejects, which the walk does not catch.
+    await walkWithLineup(FIRST_LINEUP);
+
+    const fake = makeDirectvPage();
+    const walk = directvProvider.discoverChannels(fake.page);
+
+    for(let turn = 0; (turn < 50) && !fake.navigations[0]; turn++) {
+
+      // eslint-disable-next-line no-await-in-loop
+      await immediate();
+    }
+
+    fake.emit("console", lineupMessage(SECOND_LINEUP));
+    nthOf(fake.navigations, 0, "guide load").reject(new Error("Navigation failed."));
+
+    await assert.rejects(walk, /Navigation failed/, "the walk rejects");
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
+  });
+
+  test("a retry on the same page reads into a draft of its own, which commits", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The first walk's install failure is not under test here. */ });
+
+    // The empty-walk retry reruns discovery on the page the first walk used. The first walk's listener is gone with that walk, so the retry's lineup has to
+    // reach the retry's own draft.
+    const fake = makeDirectvPage({ installRejects: true });
+
+    assert.deepEqual(await directvProvider.discoverChannels(fake.page), [], "the first walk on the page found nothing");
+    assert.deepEqual(namesOf(await walkWithLineup(FIRST_LINEUP, fake)), FIRST_LINEUP, "the retry answers its own read");
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and its draft committed");
+    assert.equal(fake.listeners.length, 0, "neither walk left a listener on the page");
+  });
+
+  test("a tune's lineup lands in the live cache", async () => {
+
+    const fake = makeDirectvPage();
+
+    assert.equal(await directvProvider.strategy.resolveDirectUrl?.("Alpha Network", fake.page), null, "the tune resolves no direct URL");
+
+    fake.emit("console", lineupMessage(FIRST_LINEUP));
+
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "the tune's own listener filed the lineup in the live cache");
+  });
+});
+
+describe("DirecTV direct tune outcomes", () => {
+
+  /**
+   * Resolves a direct URL for a channel on a fresh page that already holds the lineup, then starts the strategy's execute on that page, which waits for the
+   * interceptor's tune signal.
+   * @param options - Whether the page's guide loads reject, for the logo click fallback's fast exit.
+   * @returns The page double and the strategy's pending result.
+   */
+  async function startTune(options: { gotoRejects?: boolean } = {}): Promise<{ fake: FakePage; result: ReturnType<typeof directvProvider.strategy.execute> }> {
+
+    const fake = makeDirectvPage(options);
+
+    assert.equal(await directvProvider.strategy.resolveDirectUrl?.("Alpha Network", fake.page), null, "the tune resolves no direct URL");
+
+    fake.emit("console", lineupMessage(FIRST_LINEUP));
+
+    return { fake, result: directvProvider.strategy.execute(fake.page, directvProfile("Alpha Network")) };
+  }
+
+  test("a tune the interceptor reports done succeeds as a direct tune and keeps the channel's entry", async () => {
+
+    const { fake, result } = await startTune();
+
+    fake.emit("console", consoleMessage("[DIRECTV-TUNE-OK]"));
+
+    assert.deepEqual(await result, { directTune: true, success: true }, "the reported success is the tune's result");
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the channel's entry stays cached");
+    assert.equal(fake.navigations.length, 0, "no fallback load followed");
+  });
+
+  test("a tune the interceptor reports failed drops the channel's entry and falls back to the logo click, which opens the guide", async () => {
+
+    const { fake, result } = await startTune({ gotoRejects: true });
+
+    fake.emit("console", consoleMessage("[DIRECTV-TUNE-FAIL] Channel \"Alpha Network\" not found in lineup."));
+
+    assert.deepEqual(await result, { guideUnavailable: true, reason: "DirecTV guide failed to load for the logo click fallback.", success: false },
+      "the fallback's guide load is what failed the tune");
+    assert.deepEqual(fake.navigations.map((call) => call.args[0]), [DIRECTV_GUIDE_URL], "the fallback opened the guide");
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), ["Bravo Network"], "and the failed channel's entry was dropped");
+  });
+});

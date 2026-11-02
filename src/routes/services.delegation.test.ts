@@ -13,24 +13,29 @@
  * genuinely detect delegation rather than passing vacuously. recordDiscoveryOutcome is left real: for the driven provider its non-empty result takes the
  * validator-rejected branch, which writes no auth state and persists nothing, so it records nothing to disk while its own coverage is exercised.
  *
- * A third run asserts the refresh path's sequencing through the same injection point with a controllable guide-page session: a refresh clears the provider's caches only
- * after the walk it aborted has settled, the replacement walk it registers is there for any request that arrives behind the abort, and a refresh with nothing in
- * flight still clears before the walk it starts. Those assertions drive ordering, so each one owns a private service slug and proves every ordering it relies on with an
- * awaited signal rather than with request order.
+ * A third run asserts the refresh path through the same injection point with a controllable guide-page session that reads into a draft of a real provider cache
+ * through the shared draft walk: a refresh is answered from the replacement walk it registers, and so is every request on the walk it aborted, whether that
+ * walk fails while the replacement runs or returns late after the replacement has settled, its late read never reaching the live lineup; a request that arrives
+ * behind the abort joins the replacement, and a refresh never clears the lineup a non-refresh request is served while the walk runs. Those assertions drive
+ * ordering, so each one owns a private service slug and proves every ordering it relies on with an awaited signal rather than with request order.
  */
-import type { AddressInfo, Server } from "node:net";
 import type { Browser, Page } from "puppeteer-core";
-import type { DiscoveredChannel, ProviderModule } from "../types/index.ts";
+import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
+import type { AddressInfo } from "node:net";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { PrecachingDeps } from "../browser/precaching.ts";
+import type { ProviderChannelCache } from "../browser/tuning/cache.ts";
+import type { Server } from "node:http";
 import type { ServiceDiscoveryDeps } from "./services.ts";
 import type { StartOverlayHandlingOptions } from "../browser/consent.ts";
 import assert from "node:assert/strict";
+import { createProviderChannelCache } from "../browser/tuning/cache.ts";
 import express from "express";
 import { setupServicesEndpoint } from "./services.ts";
 import { systemClock } from "homebridge-plugin-utils";
+import { walkIntoDraft } from "../browser/tuning/shared.ts";
 
 // The slug the injected getProviderBySlug resolves to the stub provider. getCachedChannels returns null so the route skips its warm-cache short-circuit and reaches
 // the discovery path, and validatePrecache returns false so the real recordDiscoveryOutcome takes its validator-rejected branch, which writes no auth state, rather
@@ -185,6 +190,9 @@ interface SequencedWalk {
 // cached-check expose.
 interface SequencedService {
 
+  // The service's channel cache, a real provider cache: the lineup its cached-check answers, and the one each walk's draft commits into.
+  cache: ProviderChannelCache<DiscoveredChannel>;
+
   // The barrier for the nth cached-check the route performs on this service. A non-refresh request calls getCachedChannels and then runs synchronously into the
   // coalesce block, so awaiting a check proves that request has already joined or created an in-flight entry.
   cacheCheck: (index: number) => PromiseWithResolvers<void>;
@@ -207,6 +215,9 @@ interface SequencedService {
 
 // The channels every sequenced replacement walk resolves with, distinct from the delegation runs' channels so an assertion's response assertion names its own fixture.
 const SEQUENCED_CHANNELS = [{ channelSelector: "TNT", name: "TNT" }] as unknown as DiscoveredChannel[];
+
+// The channels an aborted walk's read completes with, after the replacement walk has landed its own.
+const DOOMED_CHANNELS = [{ channelSelector: "Doomed", name: "Doomed" }] as unknown as DiscoveredChannel[];
 
 // The registry the sequencing deps resolve against. Registration is per assertion, so the route's module-level in-flight map - shared by every request in this process -
 // is partitioned by slug and no assertion can inherit another's in-flight residue.
@@ -253,15 +264,16 @@ function registerSequencedService(slug: string): SequencedService {
     return record;
   };
 
-  // The stub provider surface the route touches: the cached-check that always misses (so every request reaches the discovery path) and a clearCache that records
-  // its call in the shared event log, which is what makes the clear's position in the sequence observable.
+  // The stub provider surface the route touches: the cached-check, which answers the real cache's lineup and misses until a walk commits one, and a clearCache
+  // that records any call in the shared event log, so a clear anywhere in the sequence is observable.
+  const cache = createProviderChannelCache<DiscoveredChannel>((entry) => entry);
   const provider = {
 
-    getCachedChannels: (): null => {
+    getCachedChannels: (): Nullable<DiscoveredChannel[]> => {
 
       cacheCheck(checks++).resolve();
 
-      return null;
+      return cache.cached();
     },
     guideUrl: "https://" + slug + ".test/guide",
     label: slug,
@@ -269,7 +281,7 @@ function registerSequencedService(slug: string): SequencedService {
     strategy: { clearCache: (): void => { events.push("cleared"); } }
   } as unknown as ProviderModule;
 
-  const service: SequencedService = { cacheCheck, claim: (): number => starts++, events, provider, started: (): number => starts, walk };
+  const service: SequencedService = { cache, cacheCheck, claim: (): number => starts++, events, provider, started: (): number => starts, walk };
 
   sequencedServices.set(slug, service);
 
@@ -277,10 +289,11 @@ function registerSequencedService(slug: string): SequencedService {
 }
 
 /* The sequencing route wiring: the registry lookup resolves each assertion's stub provider by slug, and the guide-page session is a controllable stand-in that records
- * the walk's start, forwards the abort signal to that walk's barrier, and returns a deferred the assertion settles by hand. The settlement is logged from a finally on
- * the deferred, so the event log carries the walk's settlement at the moment the route's own await of it can first observe it - which is what makes "the clear happened
- * after the aborted walk settled" an ordering the log can state rather than an inference. recordDiscoveryOutcome is real but never reached: this session never invokes
- * the afterWalk hook the route wires into it.
+ * the walk's start, forwards the abort signal to that walk's barrier, and runs the walk through the shared draft walk against the service's real cache. The walk reads
+ * the deferred the assertion settles by hand into its draft, and its page reports closed once the session's signal has aborted, which is what the guarded session's
+ * close-on-abort does to a real page - so whether a walk's read reaches the live lineup is decided by the production commit rule rather than by this stand-in. The
+ * settlement is logged from a finally, so the event log carries the walk's settlement at the moment the route's own await of it can first observe it.
+ * recordDiscoveryOutcome is real but never reached: this session never invokes the afterWalk hook the route wires into it.
  */
 const sequencedDeps: ServiceDiscoveryDeps = {
 
@@ -291,13 +304,30 @@ const sequencedDeps: ServiceDiscoveryDeps = {
 
     const service = sequencedServices.get(provider.slug)!;
     const walk = service.walk(service.claim());
+    const page = { isClosed: (): boolean => options?.signal?.aborted ?? false, off: (): void => { /* No listeners. */ },
+      on: (): void => { /* No listeners. */ } } as unknown as Page;
 
     walk.signal = options?.signal;
     options?.signal?.addEventListener("abort", (): void => walk.aborted.resolve(), { once: true });
     service.events.push("walk-started");
     walk.started.resolve();
 
-    return await walk.result.promise.finally((): void => {
+    return await walkIntoDraft({ cache: service.cache, listeners: () => ({}), page, walk: async (draft): Promise<DiscoveredChannel[]> => {
+
+      const channels = await walk.result.promise;
+
+      for(const channel of channels) {
+
+        draft.map.set(channel.name, channel);
+      }
+
+      if(channels.length > 0) {
+
+        draft.markComplete();
+      }
+
+      return channels;
+    } }).finally((): void => {
 
       service.events.push("walk-settled");
     });
@@ -327,6 +357,8 @@ function closeServer(server: Server): Promise<void> {
 
   return new Promise((resolve) => {
 
+    // Every connection still open is closed first, so a row that fails with its request outstanding cannot hold the close, or the hook awaiting it, open.
+    server.closeAllConnections();
     server.close(() => {
 
       resolve();
@@ -408,19 +440,18 @@ describe("setupServicesEndpoint - the delegation checks actually tell delegation
   });
 });
 
-describe("setupServicesEndpoint - a refresh sequences its cache clear behind the walk it aborts", () => {
+describe("setupServicesEndpoint - a refresh replaces the walk in flight, and only a completed read replaces the lineup", () => {
 
-  test("clears the service's caches only after the aborted walk settles, and answers the refresh from the replacement walk", async () => {
+  test("answers the refresh from the replacement walk, which starts at once, and the aborted walk's late read never reaches the live lineup", async () => {
 
     const slug = "stub-sequencing-settle";
     const service = registerSequencedService(slug);
     const doomed = service.walk(0);
     const replacement = service.walk(1);
 
-    /* Traced path: the first request creates the in-flight entry and its walk; the refresh request aborts that entry and registers a replacement whose promise
-     * awaits the doomed walk's settlement before clearing. The barriers are what make this a claim about ordering rather than about timing - the first proves the
-     * doomed walk is in flight before the refresh is dispatched, and the second proves the refresh's abort has already run, so everything the refresh does in its
-     * own synchronous turn has happened by the time the clear is asserted absent.
+    /* Traced path: the first request creates the in-flight entry and its walk; the refresh request aborts that entry and registers a replacement that walks at
+     * once, with nothing to wait for and nothing to clear. The barriers make this a claim about ordering rather than about timing - the first proves the doomed
+     * walk is in flight before the refresh is dispatched, and the second proves the replacement started while the doomed walk had not yet settled.
      */
     const doomedResponse = fetch(sequencedUrl(slug));
 
@@ -429,26 +460,32 @@ describe("setupServicesEndpoint - a refresh sequences its cache clear behind the
     const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
 
     await doomed.aborted.promise;
-
-    assert.deepEqual(service.events, ["walk-started"], "the caches are untouched while the aborted walk is still settling");
-
-    // An aborted walk settles by rejecting: the guarded session closes its page out from under the walk and the in-flight Puppeteer call fails. The route maps
-    // that rejection to its abort sentinel, which is what sends the first request around its retry loop.
-    doomed.result.reject(new Error("Discovery aborted."));
-
     await replacement.started.promise;
 
-    assert.deepEqual(service.events, [ "walk-started", "walk-settled", "cleared", "walk-started" ],
-      "the clear lands after the aborted walk settled and before the replacement walk starts");
+    assert.deepEqual(service.events, [ "walk-started", "walk-started" ], "the replacement started before the aborted walk settled, and nothing was cleared");
 
     replacement.result.resolve(SEQUENCED_CHANNELS);
 
-    const [ doomedRes, refreshRes ] = await Promise.all([ doomedResponse, refreshResponse ]);
-    const [ doomedBody, refreshBody ] = await Promise.all([ doomedRes.json() as Promise<DiscoveredChannel[]>, refreshRes.json() as Promise<DiscoveredChannel[]> ]);
+    const refreshRes = await refreshResponse;
+    const refreshBody = await refreshRes.json() as DiscoveredChannel[];
 
     assert.equal(refreshRes.status, 200, "the refresh request succeeds");
+    assert.equal(refreshRes.headers.get("x-prismcast-refresh"), null, "unmarked, since its read completed");
     assert.deepEqual(refreshBody.map((c) => c.name), ["TNT"], "the refresh is answered by the replacement walk it registered");
-    assert.deepEqual(doomedBody.map((c) => c.name), ["TNT"], "the aborted request retries onto the replacement rather than surfacing the abort");
+
+    /* The aborted walk's read completes after the replacement has settled. Its page closed with the abort, so its draft never commits, and the walk settles as
+     * an abort whatever it read, so the request that started it follows the entry the refresh started in its place, already settled, and is answered with that
+     * entry's read.
+     */
+    doomed.result.resolve(DOOMED_CHANNELS);
+
+    const doomedRes = await doomedResponse;
+    const doomedBody = await doomedRes.json() as DiscoveredChannel[];
+
+    assert.equal(doomedRes.status, 200, "the aborted walk's own request succeeds");
+    assert.deepEqual(doomedBody.map((c) => c.name), ["TNT"], "answered with the replacement walk's read");
+    assert.deepEqual(service.cache.cached()?.map((c) => c.name), ["TNT"], "and the live lineup is still the replacement's");
+    assert.ok(!service.events.includes("cleared"), "no request cleared the cache");
   });
 
   test("a request arriving behind the abort joins the replacement walk rather than starting its own", async () => {
@@ -467,8 +504,8 @@ describe("setupServicesEndpoint - a refresh sequences its cache clear behind the
 
     /* The late request is dispatched only after the abort has provably run, so the only in-flight state it can find is what the refresh left behind. Its
      * cached-check barrier proves its handler reached the coalesce block: a non-refresh request runs from that check into the coalesce block with nothing to await
-     * in between. Whether it coalesced onto the replacement or retried onto it through the loop, both paths prove a successor existed in the abort's own turn -
-     * and the walk count proves it joined that successor instead of starting a walk of its own.
+     * in between, and there it finds the replacement the refresh put in the map in the abort's own turn - the walk count proves it joined that walk instead of
+     * starting one of its own. The aborted walk then fails while the replacement runs, and the request that started it follows the replacement too.
      */
     const lateResponse = fetch(sequencedUrl(slug));
 
@@ -481,8 +518,11 @@ describe("setupServicesEndpoint - a refresh sequences its cache clear behind the
     replacement.result.resolve(SEQUENCED_CHANNELS);
 
     const [ doomedRes, refreshRes, lateRes ] = await Promise.all([ doomedResponse, refreshResponse, lateResponse ]);
-    const [ , , lateBody ] = await Promise.all([ doomedRes.json(), refreshRes.json(), lateRes.json() as Promise<DiscoveredChannel[]> ]);
+    const [ doomedBody, , lateBody ] = await Promise.all([ doomedRes.json() as Promise<DiscoveredChannel[]>, refreshRes.json(),
+      lateRes.json() as Promise<DiscoveredChannel[]> ]);
 
+    assert.equal(doomedRes.status, 200, "the aborted walk's own request succeeds");
+    assert.deepEqual(doomedBody.map((c) => c.name), ["TNT"], "answered by the replacement walk");
     assert.equal(lateRes.status, 200, "the late request succeeds");
     assert.deepEqual(lateBody.map((c) => c.name), ["TNT"], "the late request is answered by the replacement walk");
     assert.equal(service.started(), 2, "the late request joined the replacement instead of starting a third walk");
@@ -494,18 +534,28 @@ describe("setupServicesEndpoint - a refresh sequences its cache clear behind the
     assert.equal(replacement.signal.aborted, false, "the replacement walk was never cancelled by the request that piggybacked on it");
   });
 
-  test("a refresh with nothing in flight clears before the walk it starts", async () => {
+  test("a refresh never clears the held lineup, which answers a request that arrives while the refresh walks", async () => {
 
     const slug = "stub-sequencing-cold";
     const service = registerSequencedService(slug);
+    const held = service.cache.refresh();
+
+    // The service holds a lineup before the refresh, committed the way a completed walk commits one.
+    held.map.set("Held", { channelSelector: "Held", name: "Held" });
+    held.markComplete();
+    held.commit();
+
     const walk = service.walk(0);
     const response = fetch(sequencedUrl(slug, "?refresh=true"));
 
     await walk.started.promise;
 
-    // The claim is the clear's ORDER against the walk, which is what a rework that cleared after starting the walk would break. A clear merely deferred by a
-    // microtask while still preceding the walk is invisible to an order assertion and is not claimed here.
-    assert.deepEqual(service.events, [ "cleared", "walk-started" ], "the clear precedes the walk it makes room for");
+    const duringRes = await fetch(sequencedUrl(slug));
+    const duringBody = await duringRes.json() as DiscoveredChannel[];
+
+    assert.deepEqual(duringBody.map((c) => c.name), ["Held"], "a request arriving while the refresh walks is answered from the held lineup");
+    assert.equal(service.started(), 1, "without a walk of its own");
+    assert.deepEqual(service.events, ["walk-started"], "and nothing cleared the lineup");
 
     walk.result.resolve(SEQUENCED_CHANNELS);
 
@@ -514,5 +564,6 @@ describe("setupServicesEndpoint - a refresh sequences its cache clear behind the
 
     assert.equal(res.status, 200, "the refresh request succeeds");
     assert.deepEqual(body.map((c) => c.name), ["TNT"], "the response carries the fresh walk's channels");
+    assert.deepEqual(service.cache.cached()?.map((c) => c.name), ["TNT"], "which replaced the held lineup");
   });
 });

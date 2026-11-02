@@ -2,11 +2,12 @@
  *
  * comcastPolymer.ts: Shared Comcast Polymer SPA factory for providers built on the TV-APP platform (Xfinity Stream, Cox Contour TV).
  */
+import type { CDPSession, HTTPResponse, Page } from "puppeteer-core";
 import type { ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, delay, formatError, pollUntil } from "../../utils/index.ts";
-import { installOncePerPage, logAvailableChannels } from "./shared.ts";
+import { installOncePerPage, logAvailableChannels, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
-import type { Page } from "puppeteer-core";
+import type { ProviderChannelCacheTarget } from "./cache.ts";
 import { createProviderChannelCache } from "./cache.ts";
 import { logAutoDismiss } from "../consent.ts";
 
@@ -25,8 +26,9 @@ import { logAutoDismiss } from "../consent.ts";
  * with separate channel caches and channelmap response caches, parameterized by guide URL, branding, and strategy name.
  *
  * Tuning flow:
- * 1. resolveDirectUrl: sets up channelmap API response interception and installs the request-interception listener (once per page), returning null. On warm tunes the
- *    listener serves the cached channelmap response instantly, eliminating the 3-5s network round-trip.
+ * 1. resolveDirectUrl: sets up channelmap API response interception and opens the channelmap replay (once per page), a page-scoped CDP session that pauses only
+ *    channelmap requests, returning null. On warm tunes the replay serves the cached channelmap response instantly, eliminating the 3-5s network round-trip, and
+ *    every other request the guide makes loads untouched.
  * 2. The tune path (initial setup in streaming/setup.ts, or tuneToChannel in video.ts on recovery) navigates to the guide URL, loading the Polymer SPA.
  * 3. directStrategy: waits for `TV-APP.channelMap.channels` to populate, finds the target channel by callSign, and calls `_watchChannelEventHandler`.
  * 4. A fire-and-forget poll watches for a visible "Watch Now" modal button and clicks it if it appears.
@@ -131,6 +133,14 @@ interface ChannelmapResponse {
   };
 }
 
+// The fields of CDP's Fetch.requestPaused event the channelmap replay reads, modeled structurally as the tab network observer models its events, so the handler
+// is typed without leaning on Puppeteer's internal protocol types.
+interface PausedRequest {
+
+  readonly request: { readonly url: string };
+  readonly requestId: string;
+}
+
 /**
  * Configuration for creating a Comcast Polymer SPA provider instance. Each field parameterizes a provider-specific value that differs between Xfinity Stream
  * and Cox Contour TV while sharing all underlying Polymer SPA logic.
@@ -232,13 +242,15 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   // Per-provider mutable state. Each provider instance gets its own channel cache and channelmap response cache, isolated via closure scope.
 
   // Unified channel cache. Maps lowercased lookup keys to combined discovery and tuning data. Multiple keys may reference the same entry (callSign, stripped
-  // callSign, branchOf name). Populated during channelmap API interception or discovery. Cleared on browser disconnect via clearCache(). Only a complete
-  // channelmap API response marks the lineup complete, so a partially-populated cache is never served as the whole lineup.
+  // callSign, branchOf name). A tune's channelmap interception fills it directly, and a discovery walk reads into a draft that replaces it whole once the walk's
+  // read succeeds. Cleared on browser disconnect via clearCache(). Only a complete channelmap API response marks the lineup complete, so a partially-populated cache
+  // is never served as the whole lineup.
   const channelCache = createProviderChannelCache<ChannelEntry>((entry) => entry.discovered);
 
-  // Cached channelmap API response for CDP request interception on warm tunes. Replaced on every successful channelmap response, so it holds the latest one. The
-  // exact URL and headers are replayed so that interception is limited to that one URL. The SPA makes multiple requests to URLs matching the channelmap pattern
-  // and only one is the actual channel lineup, so the replayed URL is the lineup's only when the lineup is the last matching 200 response.
+  // The replay cells: the channelmap API response the replay serves on warm tunes. Each successful channelmap response overwrites them, so they hold the latest
+  // one. Only a paused request for the exact URL held here is fulfilled from them, with the headers held beside it, and every other paused request continues to
+  // the network. The SPA makes multiple requests to URLs matching the channelmap pattern and only one is the actual channel lineup, so the replayed URL is the
+  // lineup's only when the lineup is the last matching 200 response.
   let cachedBody: Nullable<string> = null;
   let cachedUrl: Nullable<string> = null;
   let cachedHeaders: Record<string, string> = {};
@@ -271,30 +283,31 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    * Priority rules for shared keys (stripped, branchOf): non-Pacific entries override Pacific entries, otherwise first-write-wins. This ensures that
    * display-name-based lookups (e.g., channelSelector "A&E") resolve to the primary East feed regardless of processing order. Primary callSign keys always use
    * first-write-wins since each callSign is unique. Broadcast network keys use unconditional write so local affiliates override national feeds.
+   * @param target - The map the entry is filed in: the live cache's on a tune, the walk's draft's on a discovery walk.
    * @param callSign - The raw callSign string (already validated non-null by caller).
    * @param branchOf - The branchOf/company/callSign value from the API.
    * @param entry - The unified cache entry to store.
    * @param affiliate - The broadcast network abbreviation (e.g., "NBC") or undefined for non-broadcast channels.
    * @returns True if the entry was cached (at least one key written), false if all keys were already occupied.
    */
-  function cacheChannelEntry(callSign: string, branchOf: string, entry: ChannelEntry, affiliate: string | undefined): boolean {
+  function cacheChannelEntry(target: Map<string, ChannelEntry>, callSign: string, branchOf: string, entry: ChannelEntry, affiliate: string | undefined): boolean {
 
     const callSignLower = callSign.toLowerCase();
     let keysWritten = 0;
 
     // Primary key: lowercased callSign (e.g., "cnnhd"). Always first-write-wins since each callSign is unique.
-    if(!channelCache.map.has(callSignLower)) {
+    if(!target.has(callSignLower)) {
 
-      channelCache.map.set(callSignLower, entry);
+      target.set(callSignLower, entry);
       keysWritten++;
     }
 
     // Secondary key: stripped callSign with common suffixes removed (e.g., "cnn" from "cnnhd" or "cnnhdp"). Non-Pacific overrides Pacific.
     const strippedKey = stripCallSignSuffix(callSign);
 
-    if((strippedKey !== callSignLower) && shouldClaimSharedKey(channelCache.map.get(strippedKey), entry)) {
+    if((strippedKey !== callSignLower) && shouldClaimSharedKey(target.get(strippedKey), entry)) {
 
-      channelCache.map.set(strippedKey, entry);
+      target.set(strippedKey, entry);
       keysWritten++;
     }
 
@@ -303,9 +316,9 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
       const branchKey = branchOf.toLowerCase();
 
-      if((branchKey !== callSignLower) && (branchKey !== strippedKey) && shouldClaimSharedKey(channelCache.map.get(branchKey), entry)) {
+      if((branchKey !== callSignLower) && (branchKey !== strippedKey) && shouldClaimSharedKey(target.get(branchKey), entry)) {
 
-        channelCache.map.set(branchKey, entry);
+        target.set(branchKey, entry);
         keysWritten++;
       }
     }
@@ -313,7 +326,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     // Broadcast network key (e.g., "nbc", "abc"). Unconditional write ensures local affiliates override any previously-cached national entry for the same network.
     if(affiliate) {
 
-      channelCache.map.set(affiliate.toLowerCase(), entry);
+      target.set(affiliate.toLowerCase(), entry);
       keysWritten++;
     }
 
@@ -334,8 +347,9 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    * in the display name, matching the convention from generatePacificDefinitions() in the predefined channel system. Non-Pacific entries take priority over Pacific
    * entries for shared cache keys (stripped callSign, branchOf) via shouldClaimSharedKey, ensuring that display-name-based lookups resolve to the East feed.
    * @param data - The parsed channelmap API response.
+   * @param target - The cache the response fills and marks complete: the live cache on a tune, the walk's draft on a discovery walk.
    */
-  function processChannelmapResponse(data: ChannelmapResponse): void {
+  function processChannelmapResponse(data: ChannelmapResponse, target: ProviderChannelCacheTarget<ChannelEntry>): void {
 
     const channels = data._embedded?.channels;
 
@@ -426,7 +440,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
           // non-TVE entries, which are always local to the subscriber's market.
           const networkKey = broadcastNetwork.toLowerCase();
           const isLocal = localBroadcastCallSigns.has(callSignLower);
-          const existingEntry = channelCache.map.get(networkKey);
+          const existingEntry = target.map.get(networkKey);
 
           if(existingEntry) {
 
@@ -443,13 +457,13 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
             // Better affiliate found: remove the old entry's cache keys so it doesn't appear as a duplicate in channel discovery.
             const oldCallSign = existingEntry.callSign.toLowerCase();
 
-            channelCache.map.delete(oldCallSign);
+            target.map.delete(oldCallSign);
 
             const oldStripped = stripCallSignSuffix(existingEntry.callSign);
 
             if(oldStripped !== oldCallSign) {
 
-              channelCache.map.delete(oldStripped);
+              target.map.delete(oldStripped);
             }
 
             count--;
@@ -483,7 +497,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
           pacific
         };
 
-        if(cacheChannelEntry(channel.callSign, branchOf, entry, affiliate)) {
+        if(cacheChannelEntry(target.map, channel.callSign, branchOf, entry, affiliate)) {
 
           count++;
         }
@@ -492,27 +506,22 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
     if(count > 0) {
 
-      channelCache.markComplete();
+      target.markComplete();
 
-      LOG.debug(config.debugCategory, "Channelmap API: cached %s channels (%s cache keys).", count, channelCache.map.size);
+      LOG.debug(config.debugCategory, "Channelmap API: cached %s channels (%s cache keys).", count, target.map.size);
     }
   }
 
   /**
-   * Sets up response interception on the page to capture the channelmap API response. The API fires automatically on guide page load and returns the complete
-   * channel lineup in a single response. Uses a WeakSet to prevent duplicate listener registration on the same page.
-   * @param page - The Puppeteer page object.
+   * Builds the response listener that captures the channelmap API response. The API fires automatically on guide page load and returns the complete channel
+   * lineup in a single response, which the listener files into the cache it is built for. Every captured response also refreshes the replay cells, which are
+   * session state rather than lineup state, so a discovery walk's response serves the next warm tune as a tune's own does.
+   * @param target - The cache the lineup is filed in: the live cache for a tune's listener, the walk's draft for a discovery walk's.
+   * @returns The listener.
    */
-  function setupChannelmapInterception(page: Page): void {
+  function createChannelmapListener(target: ProviderChannelCacheTarget<ChannelEntry>): (response: HTTPResponse) => void {
 
-    if(pagesWithListeners.has(page)) {
-
-      return;
-    }
-
-    pagesWithListeners.add(page);
-
-    page.on("response", (response) => {
+    return (response: HTTPResponse): void => {
 
       const url = response.url();
 
@@ -539,12 +548,29 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
         const data = JSON.parse(text) as ChannelmapResponse;
 
-        processChannelmapResponse(data);
+        processChannelmapResponse(data, target);
       }).catch(() => {
 
         // Response parsing failed - cold cache fallback handles it.
       });
-    });
+    };
+  }
+
+  /**
+   * Sets up a tune's response interception on the page, filing the channelmap API response in the live cache. Uses a WeakSet to prevent duplicate listener
+   * registration on the same page, since a recovery re-tune resolves a direct URL on the page again.
+   * @param page - The Puppeteer page object.
+   */
+  function setupChannelmapInterception(page: Page): void {
+
+    if(pagesWithListeners.has(page)) {
+
+      return;
+    }
+
+    pagesWithListeners.add(page);
+
+    page.on("response", createChannelmapListener(channelCache));
   }
 
   /**
@@ -614,11 +640,54 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   }
 
   /**
-   * Sets up channelmap API response interception for the upcoming page navigation and installs the request-interception listener (once per page). On warm tunes the
-   * listener serves the cached channelmap response instantly. Like DirecTV's resolveDirectUrl, this always returns null - all tuning happens in the strategy's execute
-   * function via `_watchChannelEventHandler`.
+   * Answers one channelmap request the replay's session paused. A request for the exact URL the replay cells hold is fulfilled from them, and every other paused
+   * request continues to the network, as does one whose fulfil the browser refuses, so the cold-cache path takes over. Every send swallows its own rejection,
+   * because a page that closes while a request is paused takes its session with it, and a closed page has no request left to answer.
+   * @param session - The page-scoped CDP session the request paused on.
+   * @param paused - The paused request.
+   */
+  async function answerPausedRequest(session: CDPSession, paused: PausedRequest): Promise<void> {
+
+    /* The cells are read when the request pauses rather than when the replay opens. The replay opens once per page, so a copy taken then would lock in the first
+     * tune's channelmap snapshot and invalidateCachedResponse() could never stop the session from replaying stale data. Reading the live cells means an
+     * invalidated cache, which holds no body, falls through to the network, so it self-heals on the next navigation, and a warm cache is served until it is
+     * invalidated.
+     */
+    const body = cachedBody;
+
+    if(body && cachedUrl && (paused.request.url === cachedUrl)) {
+
+      // Fetch.fulfillRequest takes the body as base64, so it goes out as its bytes in UTF-8, and the content-length is read from those bytes rather than from the
+      // string, whose length counts characters. The served line waits for the fulfil to land, so it reports a replay the browser took.
+      const bytes = Buffer.from(body, "utf8");
+      const served = await session.send("Fetch.fulfillRequest", {
+
+        body: bytes.toString("base64"),
+        requestId: paused.requestId,
+        responseCode: 200,
+        responseHeaders: [ ...Object.entries(cachedHeaders).map(([ name, value ]) => ({ name, value })), { name: "content-length", value: String(bytes.byteLength) } ]
+      }).then(() => true, () => false);
+
+      if(served) {
+
+        LOG.debug(config.debugCategory, "Channelmap API: served from cache.");
+
+        return;
+      }
+    }
+
+    await session.send("Fetch.continueRequest", { requestId: paused.requestId }).catch(() => {
+
+      // Page closed - ignore.
+    });
+  }
+
+  /**
+   * Sets up channelmap API response interception for the upcoming page navigation and opens the channelmap replay (once per page): a page-scoped CDP session whose
+   * Fetch domain pauses only channelmap requests, each answered by answerPausedRequest, so every other request the guide makes loads at the browser's own speed.
+   * Like DirecTV's resolveDirectUrl, this always returns null - all tuning happens in the strategy's execute function via `_watchChannelEventHandler`.
    * @param _channelSelector - The channel selector string (unused - channel lookup happens in the strategy).
-   * @param page - The Puppeteer page for response interception setup.
+   * @param page - The Puppeteer page for response interception setup and the replay's session.
    * @returns Always null - no direct URL navigation.
    */
   async function resolveDirectUrl(_channelSelector: string, page: Page): Promise<Nullable<string>> {
@@ -626,47 +695,22 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     // Set up response interception so the channelmap API response is captured during guide page navigation.
     setupChannelmapInterception(page);
 
-    // Install the request-interception listener that serves the cached channelmap response on warm tunes, eliminating the 3-5s network round-trip. The install is
-    // gated through installOncePerPage so a recovery re-tune on the same page does not re-enable request interception or stack a second `page.on("request")`
-    // listener - every tune resolves a direct URL first, so resolveDirectUrl runs again on the same page when the monitor re-tunes it.
-    // The listener reads the cache through the live closure cells (cachedUrl/cachedBody/cachedHeaders) on every request rather than capturing them by value at
-    // install time. This matters because the install runs once: a copy taken here would lock in the channelmap snapshot from the first tune and invalidateCachedResponse
-    // could never stop the listener from replaying stale data. Reading the live cells means a null cachedBody simply falls through to the network, so an invalidated
-    // cache self-heals on the next navigation, and a warm cache is served until it is invalidated.
+    /* Open the replay that serves the cached channelmap response on warm tunes, eliminating the 3-5s network round-trip. The install is gated through
+     * installOncePerPage so a recovery re-tune on the same page does not open a second session pausing the same requests - every tune resolves a direct URL first,
+     * so resolveDirectUrl runs again on the same page when the monitor re-tunes it. The session lives as long as the page's target, which a tune page loaded by goto
+     * keeps across its navigations, so the one install serves every tune on the page.
+     *
+     * The pause handler is registered before Fetch.enable, so no request can pause before something is listening to answer it. The pattern's leading and trailing
+     * wildcards match a URL holding the constant anywhere, the rule the response listener applies, and the request stage pauses a request before it reaches the
+     * network, where the replay can still answer it.
+     */
     await installOncePerPage(page, "channelmap-request-intercept", async () => {
 
-      await page.setRequestInterception(true);
+      const session = await page.createCDPSession();
 
-      page.on("request", (request) => {
+      session.on("Fetch.requestPaused", (paused: PausedRequest): void => { void answerPausedRequest(session, paused); });
 
-        // Read the cache through the live closure cells so invalidateCachedResponse() is observed by this long-lived listener. When the cache is cold or has been
-        // invalidated, cachedBody/cachedUrl are null and we fall through to request.continue() below.
-        if(cachedBody && cachedUrl && (request.url() === cachedUrl)) {
-
-          LOG.debug(config.debugCategory, "Channelmap API: served from cache.");
-
-          void request.respond({
-
-            body: cachedBody,
-            headers: cachedHeaders,
-            status: 200
-          }).catch(() => {
-
-            // Serve failed - fall back to the network so the cold-cache path takes over.
-            void request.continue().catch(() => {
-
-              // Page closed - ignore.
-            });
-          });
-
-          return;
-        }
-
-        void request.continue().catch(() => {
-
-          // Page closed - ignore.
-        });
-      });
+      await session.send("Fetch.enable", { patterns: [{ requestStage: "Request", urlPattern: "*" + CHANNELMAP_API_PATTERN + "*" }] });
     });
 
     return null;
@@ -866,50 +910,52 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   }
 
   /**
-   * Discovers all channels by navigating to the guide page and intercepting the channelmap API response. Returns cached results if the cache is already fully
-   * populated. Sets handlesOwnNavigation so the route handler does not navigate before calling this function.
+   * Discovers all channels by navigating to the guide page and intercepting the channelmap API response, reading the guide on every call. The walk reads into a
+   * draft of the channel cache, which replaces the live lineup only when the read succeeds, so the held lineup serves every reader while the walk runs and stays
+   * in place when the walk finds nothing. Sets handlesOwnNavigation so the route handler does not navigate before calling this function.
    * @param page - The Puppeteer page object (fresh page, not yet navigated).
    * @returns Array of discovered channels.
    */
   async function discoverChannels(page: Page): Promise<DiscoveredChannel[]> {
 
-    // Return from cache if a complete channelmap response has already been captured.
-    const cached = channelCache.cached();
+    // The walk's listener is registered before navigation so it captures the channelmap API response during page load.
+    return walkIntoDraft({
 
-    if(cached) {
+      cache: channelCache,
+      listeners: (draft) => ({ response: createChannelmapListener(draft) }),
+      page,
+      walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-      return cached;
-    }
+        try {
 
-    // Set up response interception before navigation so we capture the channelmap API response during page load.
-    setupChannelmapInterception(page);
+          await page.goto(config.guideUrl, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "networkidle2" });
+        } catch(error) {
 
-    try {
+          LOG.warn("Failed to load %s guide page: %s.", config.label, formatError(error));
 
-      await page.goto(config.guideUrl, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "networkidle2" });
-    } catch(error) {
+          // The channelmap response can land before the load fails, and its listener files the entries and the completeness mark together, so a draft holding
+          // entries holds the whole read. The walk answers that read at once rather than waiting on a guide that did not load, and answers nothing otherwise.
+          return (draft.map.size > 0) ? draft.discovered() : [];
+        }
 
-      LOG.warn("Failed to load %s guide page: %s.", config.label, formatError(error));
+        /* Poll for the draft's population through the project's poll policy: read the draft on a cadence under the walk's ceiling and stop the moment it fills.
+         * The page check ends the wait the moment the page is gone: a closed page can never deliver the channelmap interception, so polling out the remaining
+         * clock would only postpone the settlement of a walk its caller has already stopped. The outcome is deliberately unread, because the draft is the truth:
+         * the empty-draft path below reports the lineup whichever way the poll ended.
+         */
+        await pollUntil({ cadenceMs: CACHE_POLL_INTERVAL, ceilingMs: CONFIG.streaming.videoTimeout,
+          read: async (): Promise<boolean> => (draft.map.size > 0) || page.isClosed(), until: (done: boolean): boolean => done });
 
-      return [];
-    }
+        if(draft.map.size === 0) {
 
-    /* Poll for cache population through the project's poll policy: read the cache on a cadence under the walk's ceiling and stop the moment it fills. The page
-     * check ends the wait the moment the page is gone: a closed page can never deliver the channelmap interception, so polling out the remaining clock would only
-     * postpone this walk's settlement - and a refresh that cancelled this walk by closing its page waits on that settlement before it clears the caches. The
-     * outcome is deliberately unread, because the cache is the truth: the empty-cache path below reports the lineup whichever way the poll ended.
-     */
-    await pollUntil({ cadenceMs: CACHE_POLL_INTERVAL, ceilingMs: CONFIG.streaming.videoTimeout,
-      read: async (): Promise<boolean> => (channelCache.map.size > 0) || page.isClosed(), until: (done: boolean): boolean => done });
+          LOG.warn("%s channel lineup did not return any channels.", config.label);
 
-    if(channelCache.map.size === 0) {
+          return [];
+        }
 
-      LOG.warn("%s channel lineup did not return any channels.", config.label);
-
-      return [];
-    }
-
-    return channelCache.discovered();
+        return draft.discovered();
+      }
+    });
   }
 
   /**

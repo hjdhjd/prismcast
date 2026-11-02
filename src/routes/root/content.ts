@@ -654,7 +654,9 @@ export function generateApiReferenceContent(): string {
     getProviderModuleInfo().map((p) => "<code>" + escapeHtml(p.slug) + "</code>").sort().join(", ") +
     ". Returns cached results instantly when a prior tune or discovery call has already " +
     "enumerated the lineup. " +
-    "Add <code>?refresh=true</code> to clear caches and force a fresh discovery walk.</td>",
+    "Add <code>?refresh=true</code> to force a fresh discovery walk; the cached lineup is kept until a walk reads the guide successfully and is replaced by it. " +
+    "A refresh whose walk finds nothing or fails answers the cached lineup when there is one, with the response header " +
+    "<code>X-PrismCast-Refresh: incomplete</code>.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>PUT /config/channels/:key/service</code></td>",

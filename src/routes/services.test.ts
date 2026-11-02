@@ -6,14 +6,17 @@
  * run before any browser interaction: unknown slug returns 404 with a descriptive error, and the documented response shape for the unknown-slug branch is
  * locked. We also cover the lineup annotation a provider's warm cache answers, which runs before any browser work too, against the real channel store in a temp
  * data directory: the alternatives each channel reports and the lineups a user override's :predefined entry and selection annotate a discovered channel in.
+ * And we cover what a refresh answers, and what it logs, when its walk, stubbed at the route's injection point, finds nothing or fails.
  */
-import type { AddressInfo, Server } from "node:net";
-import type { DiscoveredChannel, ProviderModule } from "../types/index.ts";
+import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import { PREDEFINED_SUFFIX, getServiceGroup, setEnabledServices } from "../config/services.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { defaultPrecachingDeps, recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
+import { LOG } from "../utils/index.ts";
+import type { Server } from "node:http";
 import type { ServiceDiscoveryDeps } from "./services.ts";
 import assert from "node:assert/strict";
 import express from "express";
@@ -45,6 +48,8 @@ function closeServer(server: Server): Promise<void> {
 
   return new Promise((resolve) => {
 
+    // Every connection still open is closed first, so a row that fails with its request outstanding cannot hold the close, or the hook awaiting it, open.
+    server.closeAllConnections();
     server.close(() => {
 
       resolve();
@@ -139,6 +144,82 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (refresh/lineup q
 
     assert.equal(res.status, 404);
     await res.json();
+  });
+});
+
+describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose read finds nothing or fails answers the held lineup, marked incomplete)", () => {
+
+  /* A refresh reads the guide afresh, and the provider keeps its lineup until a read replaces it, so a refresh whose walk comes back empty or fails leaves the
+   * held lineup in place and answers it, marked by a response header so the caller knows the refresh did not complete. With nothing held, the answer is what
+   * the walk gave: an empty list, or the error. A failed walk logs the discovery-failure warning once whichever answer it gets, and an empty one logs nothing,
+   * since finding nothing is not a failure. Each row serves one request from a server of its own, its stub provider holding the lineup the row names and its
+   * stub guide-page session answering or failing the walk.
+   */
+  const HELD = [{ channelSelector: "Held", name: "Held" }] as unknown as DiscoveredChannel[];
+  const WALKED = [{ channelSelector: "Walked", name: "Walked" }] as unknown as DiscoveredChannel[];
+
+  /**
+   * Serves one refresh request against a stub provider and answers the response's status, refresh header and body.
+   * @param walk - What the stub guide-page session does with the walk.
+   * @param held - The lineup the stub provider's cache holds, or null.
+   * @returns The response's status, its refresh header, and its parsed body.
+   */
+  async function refreshWith(walk: () => Promise<DiscoveredChannel[]>, held: Nullable<DiscoveredChannel[]>):
+  Promise<{ body: unknown; header: Nullable<string>; status: number }> {
+
+    const provider = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => held, label: "Stub Refresh", slug: "stub-refresh", strategy: {} } as unknown as
+      ProviderModule;
+    const created = await makeServer({ getProviderBySlug: (): ProviderModule => provider, precachingDeps: defaultPrecachingDeps, recordDiscoveryOutcome,
+      withProviderGuidePage: walk });
+
+    try {
+
+      const res = await fetch("http://127.0.0.1:" + String(created.port) + "/services/stub-refresh/channels?refresh=true");
+
+      return { body: await res.json(), header: res.headers.get("x-prismcast-refresh"), status: res.status };
+    } finally {
+
+      await closeServer(created.server);
+    }
+  }
+
+  test("a refresh whose walk comes back empty answers the held lineup, marked incomplete", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Any warning is read from the mock's calls. */ });
+
+    assert.deepEqual(await refreshWith(async () => [], HELD), { body: HELD, header: "incomplete", status: 200 });
+    assert.equal(warn.mock.callCount(), 0, "a walk that found nothing logs no failure");
+  });
+
+  test("a refresh whose walk throws answers the held lineup, marked incomplete", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* The failure's warning is read from the mock's calls. */ });
+
+    assert.deepEqual(await refreshWith(async () => { throw new Error("The guide failed to render."); }, HELD), { body: HELD, header: "incomplete", status: 200 });
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Channel discovery failed for %s: %s.", "Stub Refresh", "The guide failed to render" ]],
+      "the failure logs the discovery-failure warning once, as an error answer would");
+  });
+
+  test("a refresh whose walk comes back empty with nothing held answers the empty list, unmarked", async () => {
+
+    assert.deepEqual(await refreshWith(async () => [], null), { body: [], header: null, status: 200 });
+  });
+
+  test("a refresh whose walk throws with nothing held answers the error", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* The failure's warning is read from the mock's calls. */ });
+
+    const answer = await refreshWith(async () => { throw new Error("The guide failed to render."); }, null);
+
+    assert.equal(answer.status, 500, "the failure is the answer");
+    assert.equal(answer.header, null, "unmarked");
+    assert.match((answer.body as { error: string }).error, /The guide failed to render/, "naming the walk's own error");
+    assert.equal(warn.mock.callCount(), 1, "and the failure logs its warning exactly once");
+  });
+
+  test("a refresh whose walk reads the guide answers that read, unmarked, whatever is held", async () => {
+
+    assert.deepEqual(await refreshWith(async () => WALKED, HELD), { body: WALKED, header: null, status: 200 });
   });
 });
 

@@ -449,21 +449,12 @@ async function resolveSpectrumDirectUrl(channelSelector: string, _page: Page): P
 }
 
 /**
- * Discovers all channels from the Spectrum TV guide. Returns cached results if the unified channel cache is populated from a prior tune or discovery call.
- * Otherwise, waits for the first channel header row to confirm the guide has rendered, then extracts all streamable channels via discoverGuideChannels() and
- * populates the cache (unless empty, to allow retries on transient failures).
+ * Discovers all channels from the Spectrum TV guide, reading the guide on every call: waits for the first channel header row to confirm the guide has rendered,
+ * then extracts all streamable channels via discoverGuideChannels() and populates the cache. An empty read writes nothing, so the lineup the cache holds stands.
  * @param page - The Puppeteer page object.
  * @returns Array of discovered channels with affiliate tagging and Gracenote station IDs.
  */
 async function discoverSpectrumChannels(page: Page): Promise<DiscoveredChannel[]> {
-
-  // Return from the unified cache if a prior tune or discovery call already enumerated the lineup.
-  const cached = spectrumCache.cached();
-
-  if(cached) {
-
-    return cached;
-  }
 
   // Wait for at least one channel header row to confirm the guide grid has rendered.
   try {
@@ -476,12 +467,14 @@ async function discoverSpectrumChannels(page: Page): Promise<DiscoveredChannel[]
 
   const allChannels = await discoverGuideChannels(page);
 
-  // Do not cache empty results - leave the cache empty so subsequent calls retry the full walk. Empty results can indicate no subscription or transient failures.
+  // An empty read is never written over the held lineup. Empty results can indicate no subscription or transient failures.
   if(allChannels.length === 0) {
 
     return [];
   }
 
+  // A non-empty read ends any streak of empty guide loads, the same reset the tune strategy makes on its own successful read.
+  emptyDiscoveryGuard.reset();
   populateSpectrumChannelCache(allChannels);
 
   return spectrumCache.discovered();

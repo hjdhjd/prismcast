@@ -1,10 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * youtubeTv.test.ts: Unit tests for the YouTube TV provider module. The EPG grid is not virtualized, so the strategy reads the entire lineup in one evaluate
- * round-trip - which is what makes the whole provider drivable from a page stub that hands back a canned guide read, with no browser and no DOM behind it.
+ * youtubeTv.test.ts: Unit tests for the YouTube TV provider module. The strategy reads the entire lineup from the guide sections' data in one evaluate of the
+ * exported in-page reader - which is what makes the whole provider drivable from a page stub that hands back a canned guide read for that reader, with no browser
+ * behind it.
  *
- * The describes split by behavior surface rather than by export: the module exports a single provider object, so a per-export organization would collapse into
- * one undifferentiated block. The tune flow, the discovery path, and the channel-cache lifecycle each get their own.
+ * The describes split by behavior surface. The reader rows run the exported in-page reader against a synthetic document whose guide sections carry fixture data,
+ * every channel name and id in it invented, and one of them runs the reader from its own source in a context holding only the page's globals, as the page does.
+ * The tune flow, the durable lineup export, the discovery path, and the channel-cache lifecycle each get their own block, over a stub that answers the reader
+ * alone, so a strategy that evaluates anything else fails them.
  *
  * The lifecycle block carries the assertion that matters most. Every guide read is complete, so the cache mirrors the read it was built from rather than accumulating
  * every lineup a browser session has ever seen: a channel dropped from the lineup has to be gone from discovery output after the next read. The tiered lookup's
@@ -13,17 +16,14 @@
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import { afterEach, describe, test } from "node:test";
+import { readYttvLineup, yttvProvider } from "./youtubeTv.ts";
+import { LOG } from "../../utils/index.ts";
 import type { Page } from "puppeteer-core";
+import type { YttvLineupRow } from "./youtubeTv.ts";
 import assert from "node:assert/strict";
 import { makeProfile } from "../../config/profiles.helpers.ts";
-import { yttvProvider } from "./youtubeTv.ts";
-
-// One raw guide row as the strategy reads it out of the EPG grid: the name carried in the thumbnail's aria-label, and the relative watch path from its anchor.
-interface GuideRow {
-
-  readonly name: string;
-  readonly watchPath: string;
-}
+import { runInNewContext } from "node:vm";
+import { withDocument } from "../../testing.helpers.ts";
 
 interface GuidePage {
 
@@ -33,18 +33,19 @@ interface GuidePage {
   // The Page-shaped stub to hand the provider.
   readonly page: Page;
 
-  // How many times the guide grid was read through page.evaluate, which is what distinguishes a cache hit from a fresh walk.
+  // How many times the guide was read through page.evaluate, which is what distinguishes a cache hit from a fresh read.
   readonly reads: () => number;
 
   // Swaps the lineup the next guide read returns, standing in for a channel joining or leaving between two tunes.
-  readonly setLineup: (rows: GuideRow[]) => void;
+  readonly setLineup: (rows: YttvLineupRow[]) => void;
 }
 
-/* makeGuidePage returns a Page-shaped stub carrying the three surfaces the provider touches - the grid wait, the evaluate that reads the lineup, and the
- * navigation to a watch URL - plus a record of what it did with them. evaluateWithAbort only ever calls .evaluate() on the context it is handed, so a stub whose
- * evaluate ignores the page function and returns the canned lineup is a faithful stand-in for the whole read.
+/* makeGuidePage returns a Page-shaped stub carrying the surfaces the provider touches - the grid wait, the evaluate that reads the lineup, and the navigation to
+ * a watch URL - plus a record of what it did with them. evaluateWithAbort only ever calls .evaluate() on the context it is handed, so a stub whose evaluate
+ * returns the canned lineup is a faithful stand-in for the whole read. It answers only when handed the exported reader itself and rejects any other page
+ * function, so a strategy that evaluates an inline copy of the reader, or anything else, fails every row built on the stub.
  */
-function makeGuidePage(rows: GuideRow[] = []): GuidePage {
+function makeGuidePage(rows: YttvLineupRow[] = []): GuidePage {
 
   const navigations: string[] = [];
 
@@ -53,11 +54,16 @@ function makeGuidePage(rows: GuideRow[] = []): GuidePage {
 
   const page = {
 
-    evaluate: async (): Promise<GuideRow[]> => {
-
-      reads++;
+    evaluate: async (pageFunction: unknown): Promise<YttvLineupRow[]> => {
 
       await Promise.resolve();
+
+      if(pageFunction !== readYttvLineup) {
+
+        throw new Error("The strategy evaluated a page function other than the exported lineup reader.");
+      }
+
+      reads++;
 
       return lineup;
     },
@@ -82,7 +88,7 @@ function makeGuidePage(rows: GuideRow[] = []): GuidePage {
     navigations,
     page,
     reads: (): number => reads,
-    setLineup: (next: GuideRow[]): void => {
+    setLineup: (next: YttvLineupRow[]): void => {
 
       lineup = next;
     }
@@ -102,22 +108,139 @@ function namesOf(channels: Nullable<DiscoveredChannel[]>): string[] {
 }
 
 // A guide read carrying two plainly-named channels and one local affiliate in the "{Network} {Number}" shape that the prefix-plus-digit lookup tier matches.
-const FULL_LINEUP: GuideRow[] = [
+const FULL_LINEUP: YttvLineupRow[] = [
   { name: "Alpha Channel", watchPath: "watch/alpha" },
   { name: "Beta Channel", watchPath: "watch/beta" },
-  { name: "NBC 5", watchPath: "watch/nbc5" }
+  { name: "NBC 99", watchPath: "watch/nbc99" }
 ];
 
 // The same guide read with one channel gone, standing in for a lineup that changed between two tunes.
-const TRIMMED_LINEUP: GuideRow[] = [
+const TRIMMED_LINEUP: YttvLineupRow[] = [
   { name: "Alpha Channel", watchPath: "watch/alpha" },
-  { name: "NBC 5", watchPath: "watch/nbc5" }
+  { name: "NBC 99", watchPath: "watch/nbc99" }
 ];
+
+/**
+ * Builds one item of a guide section's contents as the guide's data carries it. The row names its channel through its station icon's accessibility label and its
+ * live stream through its own watch endpoint. Its current airing carries a video id of its own that names the program, "program-" and the row's id, so it differs
+ * from the row's id on every row and a reader of the airing's id fails. A live row's airing opens the row's own endpoint, and a recording row's opens the guide's
+ * join-live dialog instead, so a reader of the airing's endpoint misses the recording channel.
+ * @param options - The row's station label and live id, each left out for a row that lacks it, and whether the channel has a recording in progress.
+ * @returns The contents item.
+ */
+function guideItem({ label, liveId, recording = false }: { label?: string; liveId?: string; recording?: boolean }): Record<string, unknown> {
+
+  const rowEndpoint = (liveId === undefined) ? { browseEndpoint: { browseId: "upsell" } } : { watchEndpoint: { videoId: liveId } };
+  const airingEndpoint = recording ? { unpluggedPopupEndpoint: { popup: {} } } : rowEndpoint;
+
+  return {
+
+    epgRowRenderer: {
+
+      airings: [{ epgAiringRenderer: { navigationEndpoint: airingEndpoint, videoId: "program-" + (liveId ?? "none") } }],
+      navigationEndpoint: rowEndpoint,
+      station: { epgStationRenderer: { icon: { accessibility: (label === undefined) ? {} : { accessibilityData: { label } } } } }
+    }
+  };
+}
+
+/**
+ * Runs a body against a synthetic document holding one ytu-epg-section element per entry, each element's data set to its entry the way the guide's own section
+ * elements carry their rows. An entry left undefined mounts an element with no data at all.
+ * @param sections - Each section element's data, in document order.
+ * @param body - What runs against the document.
+ * @returns What the body returns.
+ */
+function withSections<T>(sections: readonly unknown[], body: () => T): T {
+
+  return withDocument("<ytu-epg-section></ytu-epg-section>".repeat(sections.length), () => {
+
+    for(const [ index, element ] of Array.from(document.querySelectorAll("ytu-epg-section")).entries()) {
+
+      if(sections[index] !== undefined) {
+
+        (element as unknown as { data: unknown }).data = sections[index];
+      }
+    }
+
+    return body();
+  });
+}
 
 afterEach(() => {
 
   // The channel cache and the empty-discovery counter are module state, so every test has to start from the cleared state a browser restart produces.
   yttvProvider.strategy.clearCache?.();
+});
+
+describe("readYttvLineup - the in-page lineup reader", () => {
+
+  test("reads every row's station label and live watch path, section by section in guide order", () => {
+
+    const sections = [
+      { contents: [ guideItem({ label: "Harbor News", liveId: "harborLive" }), guideItem({ label: "Summit Sports", liveId: "summitLive" }) ] },
+      { contents: [guideItem({ label: "Meadow Movies", liveId: "meadowLive" })] }
+    ];
+
+    assert.deepEqual(withSections(sections, readYttvLineup), [
+      { name: "Harbor News", watchPath: "watch/harborLive" },
+      { name: "Summit Sports", watchPath: "watch/summitLive" },
+      { name: "Meadow Movies", watchPath: "watch/meadowLive" }
+    ], "each row's own live id rather than its airing's program id, and the second section's rows after the first's");
+  });
+
+  test("reads a recording channel's live watch path from its row while its current airing opens the join-live dialog", () => {
+
+    // A channel with a recording in progress shows a live link in place of its tile's watch link, and its current airing opens the guide's join-live dialog
+    // rather than the stream. The row's own watch endpoint still names the live stream, which is what a tune navigates to.
+    const sections = [{ contents: [guideItem({ label: "Lantern Kids", liveId: "lanternLive", recording: true })] }];
+
+    assert.deepEqual(withSections(sections, readYttvLineup), [{ name: "Lantern Kids", watchPath: "watch/lanternLive" }],
+      "the recording channel resolves to its live stream");
+  });
+
+  test("skips a row whose station carries no label or whose row carries no watch endpoint", () => {
+
+    const contents = [
+      guideItem({ liveId: "quietLive" }),
+      guideItem({ label: "", liveId: "blankLive" }),
+      guideItem({ label: "Orchard Premium" }),
+      guideItem({ label: "Harbor News", liveId: "harborLive" })
+    ];
+
+    assert.deepEqual(withSections([{ contents }], readYttvLineup), [{ name: "Harbor News", watchPath: "watch/harborLive" }],
+      "only the row carrying a name and a live id is read");
+  });
+
+  test("keeps the first of the rows whose names are equal ignoring case", () => {
+
+    // The channel cache keys each channel by its lowercased name, so rows whose names are equal ignoring case would collide there. The reader keeps the first in
+    // guide order, so the reader and the cache agree on the watch path the name resolves to.
+    const contents = [ guideItem({ label: "Harbor News", liveId: "harborLive" }), guideItem({ label: "HARBOR NEWS", liveId: "harborEast" }) ];
+
+    assert.deepEqual(withSections([{ contents }], readYttvLineup), [{ name: "Harbor News", watchPath: "watch/harborLive" }],
+      "the first row's name and watch path are kept");
+  });
+
+  test("answers empty for a page with no guide section, a section with no data, and data whose contents is not an array", () => {
+
+    assert.deepEqual(withSections([], readYttvLineup), [], "a page with no ytu-epg-section reads empty");
+    assert.deepEqual(withSections([undefined], readYttvLineup), [], "a section with no data reads empty");
+    assert.deepEqual(withSections([{ contents: { rows: [] } }], readYttvLineup), [], "data whose contents is not an array reads empty");
+  });
+
+  test("runs from its own source with nothing in scope but the page's document and window", () => {
+
+    /* The reader crosses page.evaluate as its source text, so a name it reaches outside its own body resolves in node through the module's scope and fails only
+     * in the page. Running the source in a fresh context holding only the page's globals gives it the page's scope, so such a name throws here. The answer is
+     * copied into this realm before it is compared, because the fresh context builds its arrays and objects on its own prototypes, which strict deep equality
+     * compares.
+     */
+    const sections = [{ contents: [guideItem({ label: "Harbor News", liveId: "harborLive" })] }];
+    const rows = withSections(sections, (): unknown => runInNewContext("(" + readYttvLineup.toString() + ")()", { document, window }));
+
+    assert.deepEqual(structuredClone(rows), [{ name: "Harbor News", watchPath: "watch/harborLive" }], "the reader's source runs in the page's scope alone");
+  });
 });
 
 describe("youtubeGrid tune flow", () => {
@@ -151,7 +274,7 @@ describe("durable lineup export", () => {
 
   test("reports nothing while the cache is cold", () => {
 
-    // The store must never be handed an empty lineup as though it were a statement about the provider, and a browser session that has walked no guide has nothing
+    // The store must never be handed an empty lineup as though it were a statement about the provider, and a browser session that has read no guide has nothing
     // to state. Null is what the recorder reads as "this provider contributed nothing", which is distinct from "this provider has no channels".
     assert.equal(yttvProvider.exportDurableLineup?.(), null, "a cold cache exports nothing");
   });
@@ -159,20 +282,20 @@ describe("durable lineup export", () => {
   test("exports one row per channel with its watch URL, however many alias keys point at it", async () => {
 
     /* The tiered lookup files an entry under the caller's own spelling when a non-exact tier matches, so tuning to "NBC" leaves two keys pointing at the single
-     * "NBC 5" entry object. Projecting the map's values without reducing them to distinct entries would persist that channel twice, and the duplicate would then
+     * "NBC 99" entry object. Projecting the map's values without reducing them to distinct entries would persist that channel twice, and the duplicate would then
      * carry into the channel-form suggestion list and every later boot's fallback.
      */
     const guide = makeGuidePage(FULL_LINEUP);
 
     await yttvProvider.strategy.execute(guide.page, makeYttvProfile("NBC"));
 
-    assert.deepEqual(guide.navigations, ["https://tv.youtube.com/watch/nbc5"], "the affiliate resolved through a non-exact tier, which is what writes the alias");
+    assert.deepEqual(guide.navigations, ["https://tv.youtube.com/watch/nbc99"], "the affiliate resolved through a non-exact tier, which is what writes the alias");
 
     assert.deepEqual(yttvProvider.exportDurableLineup?.(), [
 
       { channelSelector: "Alpha Channel", name: "Alpha Channel", watchUrl: "https://tv.youtube.com/watch/alpha" },
       { channelSelector: "Beta Channel", name: "Beta Channel", watchUrl: "https://tv.youtube.com/watch/beta" },
-      { channelSelector: "NBC", name: "NBC 5", watchUrl: "https://tv.youtube.com/watch/nbc5" }
+      { channelSelector: "NBC", name: "NBC 99", watchUrl: "https://tv.youtube.com/watch/nbc99" }
     ], "each channel is exported once, keyed by the selector a channel record would carry and holding the watch URL that survives a browser session");
   });
 });
@@ -185,20 +308,58 @@ describe("channel discovery", () => {
 
     const discovered = await yttvProvider.discoverChannels(guide.page);
 
-    assert.deepEqual(namesOf(discovered), [ "Alpha Channel", "Beta Channel", "NBC 5" ], "every guide row is discovered, sorted by name");
-    assert.equal(discovered.find((channel) => channel.name === "NBC 5")?.affiliate, "NBC", "a local affiliate is tagged with the network it belongs to");
+    assert.deepEqual(namesOf(discovered), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "every guide row is discovered, sorted by name");
+    assert.equal(discovered.find((channel) => channel.name === "NBC 99")?.affiliate, "NBC", "a local affiliate is tagged with the network it belongs to");
   });
 
-  test("serves the cached lineup on later calls without re-reading the guide", async () => {
+  test("reads the guide on every call with a complete lineup cached, and the new read replaces it", async () => {
+
+    // A caller that wants the held lineup reads it from the cache, so discovery itself always reads the guide: a refresh or a precache walk is a request for a
+    // fresh read, and a channel the provider dropped has to leave the cached lineup when that read lands.
+    const guide = makeGuidePage(FULL_LINEUP);
+
+    await yttvProvider.discoverChannels(guide.page);
+
+    assert.ok(yttvProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
+
+    guide.setLineup(TRIMMED_LINEUP);
+
+    const second = await yttvProvider.discoverChannels(guide.page);
+
+    assert.equal(guide.reads(), 2, "the second discovery call read the guide again");
+    assert.deepEqual(namesOf(second), [ "Alpha Channel", "NBC 99" ], "and answered what that read found");
+    assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "NBC 99" ], "the read replaced the cached lineup");
+  });
+
+  test("an empty read leaves the cached lineup in place", async () => {
 
     const guide = makeGuidePage(FULL_LINEUP);
 
     await yttvProvider.discoverChannels(guide.page);
 
+    guide.setLineup([]);
+
     const second = await yttvProvider.discoverChannels(guide.page);
 
-    assert.equal(guide.reads(), 1, "the second discovery call is served from the cache rather than walking the grid again");
-    assert.deepEqual(namesOf(second), [ "Alpha Channel", "Beta Channel", "NBC 5" ], "the cached result carries the same lineup the walk produced");
+    assert.deepEqual(second, [], "the empty read answers its own empty result");
+    assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "and the lineup the cache held stands");
+  });
+
+  test("a read that finds channels ends the streak of empty guide loads, so the next empty tune counts from one", async (t) => {
+
+    // Each empty tune warns with the streak's running length, which is what this row reads. The streak stays short of the recovery threshold throughout, so no
+    // tune reaches the site-data recovery.
+    const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
+    const profile = makeYttvProfile("Alpha Channel");
+
+    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page);
+    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    const streak = warn.mock.calls.filter((call) => String(call.arguments[0]).includes("no channels were discovered")).map((call) => call.arguments[2]);
+
+    assert.deepEqual(streak, [ 1, 2, 1 ], "the empty tune after the read counts from one");
   });
 });
 
@@ -210,14 +371,14 @@ describe("channel cache lifecycle", () => {
 
     await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
 
-    assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 5" ],
+    assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ],
       "the first guide read caches every channel it saw");
 
     guide.setLineup(TRIMMED_LINEUP);
 
     await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
 
-    assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "NBC 5" ],
+    assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "NBC 99" ],
       "a channel absent from the latest guide read is absent from the discovery output that read produced");
   });
 
@@ -231,7 +392,7 @@ describe("channel cache lifecycle", () => {
 
     const before = await yttvProvider.strategy.resolveDirectUrl?.("NBC", guide.page);
 
-    assert.equal(before, "https://tv.youtube.com/watch/nbc5", "the prefix-plus-digit tier resolves a network name to its local affiliate");
+    assert.equal(before, "https://tv.youtube.com/watch/nbc99", "the prefix-plus-digit tier resolves a network name to its local affiliate");
 
     guide.setLineup(TRIMMED_LINEUP);
 
@@ -239,7 +400,7 @@ describe("channel cache lifecycle", () => {
 
     const after = await yttvProvider.strategy.resolveDirectUrl?.("NBC", guide.page);
 
-    assert.equal(after, "https://tv.youtube.com/watch/nbc5", "the eviction is invisible to callers because the lookup re-derives the alias on the next resolve");
+    assert.equal(after, "https://tv.youtube.com/watch/nbc99", "the eviction is invisible to callers because the lookup re-derives the alias on the next resolve");
   });
 
   test("collapses an alias key onto the entry it points at so discovery reports one row per channel", async () => {
@@ -251,7 +412,7 @@ describe("channel cache lifecycle", () => {
 
     const discovered = yttvProvider.getCachedChannels() ?? [];
 
-    assert.equal(discovered.filter((channel) => channel.name === "NBC 5").length, 1, "the alias key the lookup wrote does not add a second row for one channel");
+    assert.equal(discovered.filter((channel) => channel.name === "NBC 99").length, 1, "the alias key the lookup wrote does not add a second row for one channel");
     assert.equal(discovered.length, 3, "the reported lineup is exactly the channels the guide carried");
   });
 

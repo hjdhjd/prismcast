@@ -171,8 +171,10 @@ export interface ProviderModule {
   categoryResolution?: CategoryResolutionConfig;
 
   /**
-   * Discovers all available channels from the provider's guide. The route handler navigates to guideUrl before calling this function unless handlesOwnNavigation
-   * is set. Returns a standardized DiscoveredChannel array.
+   * Discovers all available channels from the provider's guide, reading the guide on every call whatever the cache holds; a caller that wants the held lineup
+   * reads getCachedChannels first. The route handler navigates to guideUrl before calling this function unless handlesOwnNavigation is set. A read that succeeds
+   * replaces the provider's cached lineup, and a read that fails, finds nothing, or is stopped leaves it in place. Returns a standardized DiscoveredChannel
+   * array: this read's own result, which is empty when the read found nothing even while a lineup is held.
    */
   discoverChannels: (page: Page) => Promise<DiscoveredChannel[]>;
 
@@ -185,8 +187,10 @@ export interface ProviderModule {
   exportDurableLineup?: () => Nullable<PersistedLineupChannel[]>;
 
   /**
-   * Returns cached discovered channels if the provider has already fully enumerated its lineup from a previous tune or discovery call, or null if no enumeration
-   * has occurred. When non-null, the route handler can skip browser page creation entirely and return the cached result immediately.
+   * Returns the cached discovered channels when the provider holds a fully enumerated lineup from a previous tune or discovery call, or null when it holds none.
+   * The held lineup stands until a later read replaces it or the browser session ends, so it answers while a discovery walk runs. When non-null, the route
+   * handler can skip browser page creation entirely and return the cached result immediately, and a refresh whose read finds nothing or fails answers it instead,
+   * marked incomplete.
    */
   getCachedChannels: () => Nullable<DiscoveredChannel[]>;
 

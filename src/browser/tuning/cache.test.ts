@@ -12,10 +12,16 @@
  * browser restart triggers. Two of its guarantees carry real weight for the providers built on it. The gate has to withhold a lineup on every combination short
  * of marked-and-populated, because a partial cache served as the whole lineup is a channel list missing channels. And the map has to survive a clear as the same
  * object, because providers hand out entry references as aliases and update entries in place through them - a replacement map would orphan every one.
+ *
+ * The draft rows cover the refresh a discovery walk reads into. Its commit decides whether the walk's read replaces the lineup, so each case of that rule has a
+ * row: a complete read over a complete lineup, a partial read over a complete lineup, any read over a partial lineup, and an empty read over a lineup tunes
+ * filled. The commit keeps the map object for the same alias reason the clear does, and a clear between the refresh and the commit, which is what a browser
+ * session ending mid-walk does, keeps the draft out.
  */
 import { buildDiscoveredChannelsFromCache, createProviderChannelCache } from "./cache.ts";
 import { describe, test } from "node:test";
 import type { DiscoveredChannel } from "../../types/index.ts";
+import type { ProviderChannelCache } from "./cache.ts";
 import assert from "node:assert/strict";
 
 // A cache entry that already carries its projected row, which is the shape Spectrum, YouTube TV, HBO, and the Comcast Polymer providers hold.
@@ -315,5 +321,162 @@ describe("createProviderChannelCache", () => {
     first.clear();
 
     assert.deepEqual(second.cached()?.map((channel) => channel.name), ["CNN"], "clearing the first instance leaves the second untouched");
+  });
+});
+
+describe("createProviderChannelCache - a refresh's draft and its commit", () => {
+
+  /**
+   * Builds a cache holding the named channels, marked complete when asked, standing in for the lineup a provider holds when a walk begins.
+   * @param names - The channels the cache holds.
+   * @param complete - Whether the lineup is marked complete.
+   * @returns The cache.
+   */
+  function heldCache(names: readonly string[], complete: boolean): ProviderChannelCache<ProjectedEntry> {
+
+    const cache = createProviderChannelCache<ProjectedEntry>(projectedMapper);
+
+    for(const name of names) {
+
+      cache.map.set(name.toLowerCase(), row(name));
+    }
+
+    if(complete) {
+
+      cache.markComplete();
+    }
+
+    return cache;
+  }
+
+  /**
+   * Reads the names a cache's map projects, whatever its completeness mark says.
+   * @param cache - The cache to read.
+   * @returns The projected names, sorted.
+   */
+  function namesIn(cache: ProviderChannelCache<ProjectedEntry>): string[] {
+
+    return cache.discovered().map((channel) => channel.name);
+  }
+
+  test("a draft fills, marks and projects only itself while the live cache goes on answering", () => {
+
+    const cache = heldCache([ "CNN", "ESPN" ], true);
+    const draft = cache.refresh();
+
+    draft.map.set("tbs", row("TBS"));
+    draft.markComplete();
+
+    assert.equal(draft.complete(), true, "the draft answers its own mark");
+    assert.deepEqual(draft.discovered().map((channel) => channel.name), ["TBS"], "the draft projects its own entries through the cache's projection");
+    assert.deepEqual(cache.cached()?.map((channel) => channel.name), [ "CNN", "ESPN" ], "the live cache answers the held lineup until the draft commits");
+  });
+
+  test("a complete draft replaces a complete lineup whole, dropping a channel the new read lacks", () => {
+
+    const cache = heldCache([ "CNN", "ESPN" ], true);
+    const draft = cache.refresh();
+
+    draft.map.set("cnn", row("CNN"));
+    draft.map.set("tbs", row("TBS"));
+    draft.markComplete();
+    draft.commit();
+
+    assert.deepEqual(cache.cached()?.map((channel) => channel.name), [ "CNN", "TBS" ], "the live lineup is the draft's, and the channel it lacks is gone");
+  });
+
+  test("an incomplete draft never replaces a complete lineup", () => {
+
+    const cache = heldCache([ "CNN", "ESPN" ], true);
+    const draft = cache.refresh();
+
+    draft.map.set("tbs", row("TBS"));
+    draft.commit();
+
+    assert.deepEqual(cache.cached()?.map((channel) => channel.name), [ "CNN", "ESPN" ], "a partial read leaves the complete lineup in place, mark and all");
+  });
+
+  test("any non-empty draft replaces an incomplete lineup, and the live cache takes the draft's mark", () => {
+
+    const partialOverPartial = heldCache(["CNN"], false);
+    const unmarked = partialOverPartial.refresh();
+
+    unmarked.map.set("tbs", row("TBS"));
+    unmarked.commit();
+
+    assert.deepEqual(namesIn(partialOverPartial), ["TBS"], "an incomplete draft replaces an incomplete lineup");
+    assert.equal(partialOverPartial.cached(), null, "and leaves it unmarked, as the draft was");
+
+    const completeOverPartial = heldCache(["CNN"], false);
+    const marked = completeOverPartial.refresh();
+
+    marked.map.set("tbs", row("TBS"));
+    marked.markComplete();
+    marked.commit();
+
+    assert.deepEqual(completeOverPartial.cached()?.map((channel) => channel.name), ["TBS"], "a complete draft replaces an incomplete lineup and marks it complete");
+  });
+
+  test("an empty draft never replaces a lineup tunes filled, even a draft marked complete", () => {
+
+    // Tunes leave an unmarked cache holding the identifiers later tunes resolve from, and a walk that found nothing hands back an empty draft. Replacing the
+    // tunes' entries with nothing would cost every later tune its warm path.
+    const cache = heldCache([ "CNN", "ESPN" ], false);
+    const draft = cache.refresh();
+
+    draft.markComplete();
+    draft.commit();
+
+    assert.deepEqual(namesIn(cache), [ "CNN", "ESPN" ], "the entries tunes filled are still there");
+    assert.equal(cache.cached(), null, "and the mark is untouched");
+  });
+
+  test("the commit keeps the live map object and files every key the draft holds, aliases included, with its own entry object", () => {
+
+    const cache = heldCache(["CNN"], true);
+    const captured = cache.map;
+    const draft = cache.refresh();
+    const espn = row("ESPN");
+
+    draft.map.set("espn", espn);
+    draft.map.set("espn hd", espn);
+    draft.markComplete();
+    draft.commit();
+
+    assert.equal(cache.map, captured, "the live cache holds the same map object it held before the commit");
+    assert.equal(captured.get("espn"), espn, "the entry is the draft's own object");
+    assert.equal(captured.get("espn hd"), espn, "and the alias the read filed points at that same object");
+    assert.equal(captured.has("cnn"), false, "a key the draft lacks is gone from the map");
+  });
+
+  test("a clear between the refresh and the commit keeps the draft out and leaves the cache empty", () => {
+
+    // The draft is non-empty and complete, so the empty-draft rule and the partial-read rule would both let it commit: the clear is the only thing standing in
+    // its way, which is what a browser session ending while a walk runs looks like.
+    const cache = heldCache([ "CNN", "ESPN" ], true);
+    const draft = cache.refresh();
+
+    draft.map.set("tbs", row("TBS"));
+    draft.markComplete();
+    cache.clear();
+    draft.commit();
+
+    assert.equal(cache.map.size, 0, "the cleared cache stays empty");
+    assert.equal(cache.cached(), null, "and answers no lineup");
+  });
+
+  test("a draft taken after a clear commits as usual", () => {
+
+    const cache = heldCache(["CNN"], true);
+
+    cache.clear();
+
+    const draft = cache.refresh();
+
+    draft.map.set("tbs", row("TBS"));
+    draft.markComplete();
+    draft.commit();
+
+    assert.deepEqual(cache.cached()?.map((channel) => channel.name), ["TBS"], "a read begun after the clear belongs to the new session and lands");
   });
 });

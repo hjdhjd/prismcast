@@ -2,12 +2,13 @@
  *
  * directv.ts: DirecTV Stream channel selection via webpack injection for direct tuning, with logo click fallback.
  */
-import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName } from "./shared.ts";
+import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ConsoleMessage, Page } from "puppeteer-core";
 import { LOG, boundedWait, delay, formatError, pollUntil, startTimer } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
-import type { Page } from "puppeteer-core";
-import { buildDiscoveredChannelsFromCache } from "./cache.ts";
+import type { ProviderChannelCacheTarget } from "./cache.ts";
+import { createProviderChannelCache } from "./cache.ts";
 
 // Unified channel cache entry combining discovery metadata and tuning identifiers. Populated from the Redux store's channel lineup emitted via the
 // [DIRECTV-CHANNELS] console signal during page load. resourceId is the stable tuning artifact dispatched to the playConsumable action (as both programChannelId
@@ -20,16 +21,15 @@ interface DirectvChannelEntry {
   resourceId: string;
 }
 
-// Unified channel cache for DirecTV Stream. Maps normalized channel names to their combined discovery and tuning data. Populated by the webpack interceptor's
-// Redux store extraction, emitted as a [DIRECTV-CHANNELS] console signal and parsed by the console listener. Cleared on browser disconnect via clearDirectvCache().
-const directvChannelCache = new Map<string, DirectvChannelEntry>();
+/* Unified channel cache for DirecTV Stream. Maps normalized channel names to their combined discovery and tuning data. Populated by the webpack interceptor's
+ * Redux store extraction, emitted as a [DIRECTV-CHANNELS] console signal and parsed by the console listener: a tune's listener fills the cache directly, and a
+ * discovery walk reads into a draft that replaces the lineup once the walk's read succeeds. The Redux store holds the full lineup, so a single successful
+ * extraction fully enumerates it and marks the cache complete, which is what lets getCachedChannels() answer. Cleared on browser disconnect via
+ * clearDirectvCache().
+ */
+const directvCache = createProviderChannelCache<DirectvChannelEntry>((entry) => ({ channelSelector: entry.displayName, name: entry.displayName }));
 
-// Set to true after a complete discovery confirms the channel cache contains the full channel lineup. Individual tunes only populate the cache from the Redux store
-// extraction during that tune's page load, but the store contains the full lineup, so a single successful extraction fully enumerates. Without this flag,
-// getCachedChannels() would return null before the first successful extraction.
-let directvFullyDiscovered = false;
-
-// Tracks which pages have console listeners registered to avoid duplicate registrations.
+// Tracks which pages have a tune's console listener registered, to avoid duplicate registrations.
 const directvPagesWithListeners = new WeakSet<Page>();
 
 // Per-page tune state. Each entry holds the resolve function for the tune result promise and the promise itself. Keyed by Page so concurrent tunes on different
@@ -64,22 +64,22 @@ const TUNE_TIMEOUT = INTERCEPTOR_POLL_BUDGET_MS + 2000;
 const DISCOVERY_TIMEOUT = INTERCEPTOR_POLL_BUDGET_MS + 5000;
 
 /**
- * Clears all DirecTV state: the unified channel cache and the fully-discovered flag. Called by clearChannelSelectionCaches() in the coordinator when the browser
- * restarts, since cached state may be stale in a new browser session. The pendingTunes WeakMap is self-cleaning - entries are GC'd when their Page references are
- * released after page close.
+ * Clears all DirecTV state: the unified channel cache along with its completeness mark. Called by clearChannelSelectionCaches() in the coordinator when the
+ * browser restarts, since cached state may be stale in a new browser session. The pendingTunes WeakMap is self-cleaning - entries are GC'd when their Page
+ * references are released after page close.
  */
 function clearDirectvCache(): void {
 
-  directvChannelCache.clear();
-  directvFullyDiscovered = false;
+  directvCache.clear();
 }
 
 /**
- * Processes the channel lineup JSON emitted by the webpack interceptor's [DIRECTV-CHANNELS] console signal. Parses the JSON array and populates the unified
- * channel cache. Each entry contains channelId, channelName, callSign, and resourceId from the Redux store's channel lineup.
+ * Processes the channel lineup JSON emitted by the webpack interceptor's [DIRECTV-CHANNELS] console signal. Parses the JSON array and populates the cache it is
+ * handed. Each entry contains channelId, channelName, callSign, and resourceId from the Redux store's channel lineup.
  * @param json - The JSON string emitted by the console signal.
+ * @param target - The cache the lineup fills and marks complete: the live cache for a tune's listener, the walk's draft for a discovery walk's.
  */
-function processChannelLineup(json: string): void {
+function processChannelLineup(json: string, target: ProviderChannelCacheTarget<DirectvChannelEntry>): void {
 
   let channels: { callSign?: string; channelId?: string; channelName?: string; resourceId?: string }[];
 
@@ -102,7 +102,7 @@ function processChannelLineup(json: string): void {
   // from the previous call. Deleting them first ensures the aliasing pass below always re-establishes aliases against the current objects.
   for(const network of BROADCAST_NETWORKS) {
 
-    directvChannelCache.delete(network);
+    target.map.delete(network);
   }
 
   let count = 0;
@@ -113,7 +113,7 @@ function processChannelLineup(json: string): void {
 
       const normalized = normalizeChannelName(ch.channelName);
 
-      directvChannelCache.set(normalized, {
+      target.map.set(normalized, {
 
         callSign: ch.callSign ?? "",
         channelId: ch.channelId,
@@ -127,7 +127,7 @@ function processChannelLineup(json: string): void {
 
   if(count > 0) {
 
-    directvFullyDiscovered = true;
+    target.markComplete();
 
     LOG.debug("tuning:directv", "Channel lineup populated: %s channels.", count);
 
@@ -136,7 +136,7 @@ function processChannelLineup(json: string): void {
     for(const network of BROADCAST_NETWORKS) {
 
       // Skip if the network name itself is already an exact cache key (unlikely on DirecTV, but defensive).
-      if(directvChannelCache.has(network)) {
+      if(target.map.has(network)) {
 
         continue;
       }
@@ -145,7 +145,7 @@ function processChannelLineup(json: string): void {
       // resolution when a network has multiple affiliates in the same DMA (e.g., PBS-WQQC, PBS-WXXD, PBS-WZZC). For networks with a single affiliate this is a no-op.
       const affiliates: { entry: DirectvChannelEntry; key: string }[] = [];
 
-      for(const [ key, entry ] of directvChannelCache) {
+      for(const [ key, entry ] of target.map) {
 
         if(key.startsWith(network + "-")) {
 
@@ -159,7 +159,7 @@ function processChannelLineup(json: string): void {
 
       if(primaryAffiliate) {
 
-        directvChannelCache.set(network, primaryAffiliate.entry);
+        target.map.set(network, primaryAffiliate.entry);
 
         LOG.debug("tuning:directv", "Cross-referenced cache: %s -> %s.", network, primaryAffiliate.entry.displayName);
       }
@@ -168,28 +168,23 @@ function processChannelLineup(json: string): void {
 }
 
 /**
- * Sets up console listeners on the page to bridge in-page console signals from the evaluateOnNewDocument interceptor to the Node.js process. Handles the console
- * signal types the interceptor emits: [DIRECTV-CHANNELS] for channel lineup data, [DIRECTV-TUNE-OK] and [DIRECTV-TUNE-FAIL] for tune result signaling, and
- * [DIRECTV-DIAG] for diagnostic logging. Uses a WeakSet to prevent duplicate listener registration on the same page.
- * @param page - The Puppeteer page object.
+ * Builds the console listener that bridges in-page console signals from the evaluateOnNewDocument interceptor to the Node.js process. Handles the console signal
+ * types the interceptor emits: [DIRECTV-CHANNELS] for channel lineup data, which the listener files into the cache it is built for, [DIRECTV-TUNE-OK] and
+ * [DIRECTV-TUNE-FAIL] for tune result signaling, and [DIRECTV-DIAG] for diagnostic logging.
+ * @param page - The Puppeteer page whose pending tune the result signals settle.
+ * @param target - The cache the lineup fills: the live cache for a tune's listener, the walk's draft for a discovery walk's.
+ * @returns The listener.
  */
-function setupConsoleListeners(page: Page): void {
+function createConsoleListener(page: Page, target: ProviderChannelCacheTarget<DirectvChannelEntry>): (msg: ConsoleMessage) => void {
 
-  if(directvPagesWithListeners.has(page)) {
-
-    return;
-  }
-
-  directvPagesWithListeners.add(page);
-
-  page.on("console", (msg) => {
+  return (msg: ConsoleMessage): void => {
 
     const text = msg.text();
 
     // Channel lineup data emitted by the webpack interceptor's Redux store extraction.
     if(text.startsWith("[DIRECTV-CHANNELS] ")) {
 
-      processChannelLineup(text.slice("[DIRECTV-CHANNELS] ".length));
+      processChannelLineup(text.slice("[DIRECTV-CHANNELS] ".length), target);
 
       return;
     }
@@ -216,7 +211,24 @@ function setupConsoleListeners(page: Page): void {
 
       LOG.debug("tuning:directv", text);
     }
-  });
+  };
+}
+
+/**
+ * Sets up a tune's console listener on the page, filing the lineup in the live cache. Uses a WeakSet to prevent duplicate listener registration on the same page,
+ * since a recovery re-tune resolves a direct URL on the page again.
+ * @param page - The Puppeteer page object.
+ */
+function setupConsoleListeners(page: Page): void {
+
+  if(directvPagesWithListeners.has(page)) {
+
+    return;
+  }
+
+  directvPagesWithListeners.add(page);
+
+  page.on("console", createConsoleListener(page, directvCache));
 }
 
 /**
@@ -712,7 +724,7 @@ async function resolveDirectvDirectUrl(channelSelector: string, page: Page): Pro
 
   // Log cache state for diagnostics. Both warm and cold paths return null so channel selection always runs directvGridStrategy, which awaits the interceptor
   // result and falls back to logo click if it fails.
-  if(directvChannelCache.has(normalizedName)) {
+  if(directvCache.map.has(normalizedName)) {
 
     LOG.debug("tuning:directv", "Warm cache for %s. Interceptor will dispatch playConsumable during page load.", channelSelector);
   } else {
@@ -758,7 +770,7 @@ async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile)
     }
 
     // Invalidate the cache entry so the next tune rediscovers the channel with fresh IDs from the Redux store rather than retrying with the same stale data.
-    directvChannelCache.delete(normalizeChannelName(channelName));
+    directvCache.map.delete(normalizeChannelName(channelName));
 
     if(tuned === false) {
 
@@ -958,88 +970,66 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
 }
 
 /**
- * Converts the unified channel cache to a sorted DiscoveredChannel array.
- * @returns Sorted array of discovered channels.
- */
-function buildDirectvDiscoveredChannels(): DiscoveredChannel[] {
-
-  return buildDiscoveredChannelsFromCache(directvChannelCache.values(), (entry) => ({ channelSelector: entry.displayName, name: entry.displayName }));
-}
-
-/**
  * Discovers all channels from DirecTV Stream by installing the webpack interceptor with discoverOnly=true, navigating to the guide page, and waiting for the
- * Redux store extraction to emit the channel lineup. The Redux store contains the complete channel lineup, so a single page load fully enumerates all available
- * channels. Requires handlesOwnNavigation on the provider module because the interceptor must be installed before navigation.
+ * Redux store extraction to emit the channel lineup, reading the guide on every call. The Redux store contains the complete channel lineup, so a single page load
+ * fully enumerates all available channels. Requires handlesOwnNavigation on the provider module because the interceptor must be installed before navigation.
  *
- * Side effect: populates the module-level directvChannelCache, warming the tuning cache for subsequent channel tunes.
+ * The walk reads into a draft of the channel cache, which replaces the live lineup only when the read succeeds, so the held lineup serves every reader and tune
+ * while the walk runs and stays in place when the walk finds nothing.
  * @param page - The Puppeteer page object (fresh page, not yet navigated).
  * @returns Array of discovered channels.
  */
 async function discoverDirectvChannels(page: Page): Promise<DiscoveredChannel[]> {
 
-  // Return from the unified cache if a prior discovery or tune has fully enumerated the lineup.
-  if(directvFullyDiscovered && (directvChannelCache.size > 0)) {
+  // The walk's console listener is registered before navigation so it captures the [DIRECTV-CHANNELS] signal.
+  return walkIntoDraft({
 
-    return buildDirectvDiscoveredChannels();
-  }
+    cache: directvCache,
+    listeners: (draft) => ({ console: createConsoleListener(page, draft) }),
+    page,
+    walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-  // Set up console listeners before navigation so we capture the [DIRECTV-CHANNELS] signal.
-  setupConsoleListeners(page);
+      // Install the interceptor in discover-only mode - skip the playConsumable tune phase.
+      try {
 
-  // Install the interceptor in discover-only mode - skip the playConsumable tune phase.
-  try {
+        await installDirectTuneInterceptor(page, "", true);
+      } catch(error) {
 
-    await installDirectTuneInterceptor(page, "", true);
-  } catch(error) {
+        LOG.warn("Failed to install DirecTV discovery interceptor: %s.", formatError(error));
 
-    LOG.warn("Failed to install DirecTV discovery interceptor: %s.", formatError(error));
+        return [];
+      }
 
-    return [];
-  }
+      await page.goto(DIRECTV_GUIDE_URL, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
 
-  await page.goto(DIRECTV_GUIDE_URL, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+      /* Wait for the channel lineup to be emitted by the interceptor, through the project's poll policy: read the draft's completeness mark on a cadence under
+       * the discovery budget and stop the moment it is set. The Redux store extraction polls at 200ms intervals in the browser context. The page check ends the
+       * wait as soon as the page is gone: a closed page can never deliver another console signal, so waiting out the remaining clock would only postpone the
+       * settlement of a walk its caller has already stopped. The empty-result path below handles the early exit.
+       */
+      const elapsed = startTimer();
 
-  /* Wait for the channel lineup to be emitted by the interceptor, through the project's poll policy: read the discovery flag on a cadence under the discovery
-   * budget and stop the moment it flips. The Redux store extraction polls at 200ms intervals in the browser context. The page check ends the wait as soon as the
-   * page is gone: a closed page can never deliver another console signal, so waiting out the remaining clock would only postpone this walk's settlement - and a
-   * refresh that cancelled this walk by closing its page waits on that settlement before it clears the caches. The empty-result path below handles the early exit.
-   */
-  const elapsed = startTimer();
+      await pollUntil({ cadenceMs: 500, ceilingMs: DISCOVERY_TIMEOUT, read: async (): Promise<boolean> => draft.complete() || page.isClosed(),
+        until: (done: boolean): boolean => done });
 
-  await pollUntil({ cadenceMs: 500, ceilingMs: DISCOVERY_TIMEOUT, read: async (): Promise<boolean> => directvFullyDiscovered || page.isClosed(),
-    until: (done: boolean): boolean => done });
+      if(!draft.complete() || (draft.map.size === 0)) {
 
-  if(!directvFullyDiscovered || (directvChannelCache.size === 0)) {
+        LOG.debug("tuning:directv", "Discovery timed out or returned empty results after %sms.", elapsed());
 
-    LOG.debug("tuning:directv", "Discovery timed out or returned empty results after %sms.", elapsed());
+        return [];
+      }
 
-    return [];
-  }
+      LOG.debug("tuning:directv", "Discovery completed: %s channels in %sms.", draft.map.size, elapsed());
 
-  LOG.debug("tuning:directv", "Discovery completed: %s channels in %sms.", directvChannelCache.size, elapsed());
-
-  return buildDirectvDiscoveredChannels();
-}
-
-/**
- * Returns cached discovered channels if the provider has fully enumerated its lineup, or null if no enumeration has occurred. The Redux store extraction
- * produces the complete lineup on a single page load, so the fully-discovered flag is reliable.
- * @returns Sorted array of discovered channels or null.
- */
-function getDirectvCachedChannels(): Nullable<DiscoveredChannel[]> {
-
-  if(!directvFullyDiscovered || (directvChannelCache.size === 0)) {
-
-    return null;
-  }
-
-  return buildDirectvDiscoveredChannels();
+      return draft.discovered();
+    }
+  });
 }
 
 export const directvProvider: ProviderModule = {
 
   discoverChannels: discoverDirectvChannels,
-  getCachedChannels: getDirectvCachedChannels,
+  getCachedChannels: directvCache.cached,
   guideUrl: DIRECTV_GUIDE_URL,
   handlesOwnNavigation: true,
   label: "DirecTV Stream",

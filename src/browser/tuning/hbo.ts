@@ -304,20 +304,12 @@ async function resolveHboDirectUrlAsync(channelSelector: string, _page: Page): P
 }
 
 /**
- * Discovers all channels from the HBO Max channel rail. Returns cached results if the unified channel cache is populated from a prior tune or discovery call.
- * Otherwise reads the rail in place, on the /channels hub that withProviderGuidePage loads through provider.guideUrl before it calls this.
+ * Discovers all channels from the HBO Max channel rail, reading the rail on every call, in place on the /channels hub that withProviderGuidePage loads through
+ * provider.guideUrl before it calls this. A rail that is missing or lists nothing returns an empty list and leaves the lineup the cache holds in place.
  * @param page - The Puppeteer page object, on https://play.hbomax.com/channels as withProviderGuidePage loaded it.
  * @returns Array of discovered channels.
  */
 async function discoverHboChannels(page: Page): Promise<DiscoveredChannel[]> {
-
-  // Return from the unified cache if a prior tune or discovery call already read the rail.
-  const cached = hboCache.cached();
-
-  if(cached) {
-
-    return cached;
-  }
 
   // Read the channel rail directly, on the /channels hub withProviderGuidePage loaded through provider.guideUrl.
   const railResult = await readHboChannelRail(page);

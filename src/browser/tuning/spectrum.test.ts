@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * spectrum.test.ts: Unit tests for the Spectrum TV provider's watch-address construction and its durable lineup export. The guide is non-virtualized, so the whole
- * lineup arrives in one evaluate round-trip - which is what makes the provider drivable from a page stub handing back a canned guide read, with no browser behind
- * it, the same shape youtubeTv.test.ts uses.
+ * spectrum.test.ts: Unit tests for the Spectrum TV provider's watch-address construction, its durable lineup export, and its discovery read, which reads the guide
+ * on every call. The guide is non-virtualized, so the whole lineup arrives in one evaluate round-trip - which is what makes the provider drivable from a page stub
+ * handing back a canned guide read, with no browser behind it, the same shape youtubeTv.test.ts uses.
  *
  * What these rows exist to assert is a single-source-of-truth property rather than a behavior: the watch address has exactly one construction site, and all three of
  * its consumers - the strategy's direct navigation, the cached-URL resolver, and the durable-lineup export - produce the identical string for the same channel. A
@@ -14,6 +14,7 @@
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import { afterEach, describe, test } from "node:test";
+import { LOG } from "../../utils/index.ts";
 import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
 import { makeProfile } from "../../config/profiles.helpers.ts";
@@ -175,5 +176,38 @@ describe("durable lineup export", () => {
 
     assert.deepEqual(spectrumProvider.exportDurableLineup?.()?.map((channel) => channel.name).sort(), discovered.map((channel) => channel.name).sort(),
       "the durable lineup names the same channels the walk reported");
+  });
+});
+
+describe("channel discovery", () => {
+
+  test("reads the guide on every call with a complete lineup cached, and the new read replaces it", async () => {
+
+    // The second page carries only the cable channel, so an answer still naming the affiliate could only have come from the cache rather than from a read.
+    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
+
+    assert.ok(spectrumProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
+
+    const second = await spectrumProvider.discoverChannels(makeGuidePage(LINEUP.slice(0, 1)).page);
+
+    assert.deepEqual(second.map((channel) => channel.name), ["ESPN"], "the second call answered what its own read found");
+    assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), ["ESPN"], "and that read replaced the cached lineup");
+  });
+
+  test("a read that finds channels ends the streak of empty guide loads, so the next empty tune counts from one", async (t) => {
+
+    // Each empty tune warns with the streak's running length, which is what this row reads. The streak stays short of the recovery threshold throughout, so no
+    // tune reaches the site-data recovery.
+    const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
+    const profile = makeSpectrumProfile("ESPN");
+
+    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
+    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    const streak = warn.mock.calls.filter((call) => String(call.arguments[0]).includes("no channels were discovered")).map((call) => call.arguments[2]);
+
+    assert.deepEqual(streak, [ 1, 2, 1 ], "the empty tune after the read counts from one");
   });
 });

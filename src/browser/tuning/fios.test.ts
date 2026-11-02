@@ -8,7 +8,8 @@
  * and a synthetic document, and resolve the session renewal's page to the hook. The reader rows run the exported in-page reader against a synthetic root
  * carrying the real store finder, and the session expiry rows run the exported expiry reader against a stub window's local storage. The fold and resolution rows
  * read discovery's output and the guide row a tune resolves to, which the strategy names in its row wait, over a fixture lineup whose call letters and local
- * numbers are invented for these rows and name no market. The tune-flow rows walk the guide click from the row wait to the player and run the strategy's in-page
+ * numbers are invented for these rows and name no market. The discovery rows read the guide a second time over a held lineup, once with a read that replaces it
+ * and once with a read whose entitlements keep nothing. The tune-flow rows walk the guide click from the row wait to the player and run the strategy's in-page
  * dialog close against a synthetic document.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
@@ -124,12 +125,13 @@ function withGuideDialogs(body: (closed: string[]) => void, added = ""): void {
   });
 }
 
-// The answers a guide page double gives: the program card's state after the cell click, how many dialogs the close step clicks, whether the wait for the guide's
-// first rows fails, and, for a row that answers them itself, every selector wait.
+// The answers a guide page double gives: the program card's state after the cell click, how many dialogs the close step clicks, the lineup read when a row
+// reads one other than the fixture's, whether the wait for the guide's first rows fails, and, for a row that answers them itself, every selector wait.
 interface GuideAnswers {
 
   card?: unknown;
   closed?: number;
+  lineup?: FiosLineupRead;
   onWaitForSelector?: (call: PendingPageCall<unknown>, index: number) => void;
   rowWaitFails?: boolean;
 }
@@ -160,7 +162,7 @@ function makeGuidePage(answers: GuideAnswers = {}): FakePage {
 
         case "readFiosLineup":
 
-          call.resolve(FIXTURE);
+          call.resolve(answers.lineup ?? FIXTURE);
 
           break;
 
@@ -790,6 +792,35 @@ describe("Fios TV lineup fold", () => {
   });
 });
 
+describe("Fios TV channel discovery", () => {
+
+  test("reads the guide on every call with a complete lineup cached, and the new read replaces it", async () => {
+
+    // The second read keeps only HLN's station entitled, so an answer naming any other channel could only have come from the cache rather than from a read.
+    await discoverFixture();
+
+    assert.ok(fiosProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
+
+    const second = await fiosProvider.discoverChannels(makeGuidePage({ lineup: { entitled: ["90101"], rows: FIXTURE_ROWS } }).page);
+
+    assert.deepEqual(second.map((channel) => channel.channelSelector), ["HLN"], "the second call answered what its own read found");
+    assert.deepEqual(fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector), ["HLN"], "and that read replaced the cached lineup");
+  });
+
+  test("a read whose entitled fold yields no channel answers an empty list and keeps the held lineup", async () => {
+
+    /* A catalog read alongside an empty entitlement list is a read, not a missing one, so it reaches the fold, and the fold keeps no row. Writing that fold would
+     * wipe the lineup every tune resolves from, and answering the held lineup in its place would report the read as a success, so discovery answers the empty
+     * list its read produced and the cache stands.
+     */
+    const held = await discoverFixture();
+    const second = await fiosProvider.discoverChannels(makeGuidePage({ lineup: { entitled: [], rows: FIXTURE_ROWS } }).page);
+
+    assert.deepEqual(second, [], "the empty fold answers an empty list");
+    assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the lineup the first read cached stands, entry for entry");
+  });
+});
+
 describe("Fios TV resolution", () => {
 
   test("resolves a sign, its HD form and a bare number to one station's channel row", async (t) => {
@@ -949,6 +980,20 @@ describe("Fios TV tune flow", () => {
     assert.equal(result.success, false, "a refused channel fails the tune");
     assert.match(result.reason ?? "", /In home only/, "naming the card's first line");
     assert.equal(fake.evaluations.some((call) => pageFunctionName(call) === "isFiosPlayerMounted"), false, "without waiting for a player");
+  });
+
+  test("a tune whose entitled fold yields nothing keeps the held lineup and tunes from it", async () => {
+
+    // A tune reads the lineup and repopulates the cache from it, but a fold that keeps no row writes nothing, so the channel resolves from the lineup the cache
+    // already holds and the tune goes on to the player.
+    const held = await discoverFixture();
+    const fake = makeGuidePage({ lineup: { entitled: [], rows: FIXTURE_ROWS } });
+
+    const result = await fiosProvider.strategy.execute(fake.page, fiosProfile("CNN"));
+
+    assert.deepEqual(result, { success: true }, "the tune succeeds from the held lineup");
+    assert.match(String(fake.evaluations[3]?.args[1]), /data-attr="s0600"/, "on the CNN group's HD row the held lineup names");
+    assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the held lineup stands, entry for entry");
   });
 
   test("reports an unavailable guide when its rows never render", async () => {

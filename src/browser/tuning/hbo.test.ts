@@ -3,11 +3,13 @@
  * hbo.test.ts: Unit tests for the HBO Max provider module. The strategy reads one page, the /channels hub, so what these rows guard is how a page gets there:
  * every navigation and reload of a profile on this strategy goes through the strategy's own navigator, which enters the hub in place of the site's home page and
  * loads every other address as given. The page double records each document load with the arguments it was issued with, so a row reads where the navigator
- * sent the page rather than inferring it from what happened next.
+ * sent the page, and under which wait, rather than inferring them from what happened next.
  *
  * The navigator is driven through the strategy object's own navigate member rather than a module-private function, because that member is what the navigation
- * and reload functions in video.ts reach for. The last row runs a cold tune from the home page through the rail read to the watch page, then the warm tune that
- * follows it from the cached watch URL, which is what the navigator exists to make work before any discovery has run.
+ * and reload functions in video.ts reach for. The cold-cache rows run a cold tune from the home page through the rail read to the watch page: one follows it with
+ * the warm tune that loads the cached watch URL, which is what the navigator exists to make work before any discovery has run, and one invalidates that URL and
+ * reads that it then resolves to nothing. The discovery row reads the rail twice, each time off a page of its own, because discovery reads the rail on every call
+ * whatever the cache holds.
  */
 import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
@@ -89,6 +91,17 @@ function loadedUrls(fake: FakePage): string[] {
   return fake.navigations.map((call) => String(call.args[0]));
 }
 
+/**
+ * Reads back the arguments of every document load a page double received. The navigator loads with the plain load wait, which is a load handed its URL and
+ * nothing else, so a row reads the whole argument list rather than the URL alone: a wait option beside the URL is a load under another wait.
+ * @param fake - The page double to read.
+ * @returns Each load's arguments, in issue order.
+ */
+function loadArguments(fake: FakePage): (readonly unknown[])[] {
+
+  return fake.navigations.map((call) => call.args);
+}
+
 afterEach(() => {
 
   // The channel cache is module state, so every test starts from the empty cache a browser restart produces.
@@ -113,12 +126,7 @@ describe("HBO Max navigator", () => {
 
     for(const fake of [ withSlash, withoutSlash ]) {
 
-      const args = fake.navigations[0]?.args ?? [];
-
-      assert.equal(fake.navigations.length, 1, "the home page issued exactly one document load");
-      assert.equal(args[0], HUB_URL, "and that load was the hub");
-      assert.ok(args.length <= 2, "with at most a wait option beside the URL");
-      assert.notEqual((args[1] as { waitUntil?: unknown } | undefined)?.waitUntil, "networkidle2", "and no network-idle wait");
+      assert.deepEqual(loadArguments(fake), [[HUB_URL]], "one document load, to the hub, under the plain load wait");
     }
   });
 
@@ -129,7 +137,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, WATCH_URL);
 
-    assert.deepEqual(loadedUrls(fake), [WATCH_URL], "one document load, to the watch URL unchanged");
+    assert.deepEqual(loadArguments(fake), [[WATCH_URL]], "one document load, to the watch URL unchanged, under the plain load wait");
   });
 
   test("loads the hub as given when handed the hub, which is a reload of a page on the hub", async () => {
@@ -139,7 +147,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, HUB_URL);
 
-    assert.deepEqual(loadedUrls(fake), [HUB_URL], "one document load, to the hub unchanged");
+    assert.deepEqual(loadArguments(fake), [[HUB_URL]], "one document load, to the hub unchanged, under the plain load wait");
   });
 
   test("loads a content page a user names as given", async () => {
@@ -149,7 +157,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, CONTENT_URL);
 
-    assert.deepEqual(loadedUrls(fake), [CONTENT_URL], "one document load, to the content page unchanged");
+    assert.deepEqual(loadArguments(fake), [[CONTENT_URL]], "one document load, to the content page unchanged, under the plain load wait");
   });
 
   test("loads a content page whose path carries no watch segment as given", async () => {
@@ -159,7 +167,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, SERIES_URL);
 
-    assert.deepEqual(loadedUrls(fake), [SERIES_URL], "one document load, to the content page unchanged");
+    assert.deepEqual(loadArguments(fake), [[SERIES_URL]], "one document load, to the content page unchanged, under the plain load wait");
   });
 
   test("loads an address the URL parser refuses as given, rather than throwing before the load", async () => {
@@ -171,7 +179,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, UNPARSEABLE_URL);
 
-    assert.deepEqual(loadedUrls(fake), [UNPARSEABLE_URL], "one document load, to the address unchanged");
+    assert.deepEqual(loadArguments(fake), [[UNPARSEABLE_URL]], "one document load, to the address unchanged, under the plain load wait");
   });
 });
 
@@ -227,11 +235,14 @@ describe("HBO Max hub entry log line", () => {
 
 describe("HBO Max tune from a cold cache", () => {
 
-  test("a tune naming the home page enters the hub, reads the rail and loads the watch page, and the next tune loads the cached watch URL", async () => {
+  /**
+   * Builds a page double that carries a cold tune: every document load and selector wait settles at once, and the rail read's page reads answer from the rail
+   * fixture in the order the strategy issues them, a read the fixture does not script rejecting.
+   * @returns The page double.
+   */
+  function makeColdTunePage(): FakePage {
 
-    // One page carries the cold tune and the warm one, so the navigations it records are the whole route: the hub, the watch page the cold tune chose, then the
-    // warm tune's load.
-    const fake = makeFakePage({
+    return makeFakePage({
 
       onEvaluate: (call, index) => {
 
@@ -247,12 +258,27 @@ describe("HBO Max tune from a cold cache", () => {
       onGoto: (call) => { call.resolve(null); },
       onWaitForSelector: (call) => { call.resolve({}); }
     });
+  }
+
+  /**
+   * Runs a cold tune naming HBO from the home page, which enters the hub, reads the rail and caches HBO's watch URL on the way to loading it.
+   * @param fake - The page double the tune runs on.
+   */
+  async function tuneHboCold(fake: FakePage): Promise<void> {
 
     await navigateHbo(fake.page, HOME_URL);
 
-    const result = await hboProvider.strategy.execute(fake.page, makeHboProfile("HBO"));
+    assert.deepEqual(await hboProvider.strategy.execute(fake.page, makeHboProfile("HBO")), { success: true }, "the cold tune found HBO on the rail");
+  }
 
-    assert.deepEqual(result, { success: true }, "the cold tune found HBO on the rail");
+  test("a tune naming the home page enters the hub, reads the rail and loads the watch page, and the next tune loads the cached watch URL", async () => {
+
+    // One page carries the cold tune and the warm one, so the navigations it records are the whole route: the hub, the watch page the cold tune chose, then the
+    // warm tune's load.
+    const fake = makeColdTunePage();
+
+    await tuneHboCold(fake);
+
     assert.deepEqual(loadedUrls(fake), [ HUB_URL, WATCH_URL ], "the page entered at the hub, then loaded the channel's watch page");
     assert.deepEqual(fake.evaluations.map((call) => call.args[1]), [ RAIL_SELECTOR, RAIL_SELECTOR, RAIL_SELECTOR, RAIL_SELECTOR ],
       "every page read targeted the hub's channel rail: the scroll, the tile counts and the extraction");
@@ -270,5 +296,54 @@ describe("HBO Max tune from a cold cache", () => {
     hboProvider.strategy.clearCache?.();
 
     assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), null, "the cache clear empties the cache the cold tune filled");
+  });
+
+  test("after a cold tune, invalidating HBO's direct URL leaves the next tune nothing to resolve", async () => {
+
+    // A tune whose cached watch URL failed to play invalidates it, so the tune after it reads the rail again rather than loading the same page.
+    const fake = makeColdTunePage();
+
+    await tuneHboCold(fake);
+
+    assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), WATCH_URL, "precondition: the cold tune cached HBO's watch URL");
+
+    hboProvider.strategy.invalidateDirectUrl?.("HBO");
+
+    assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), null, "the invalidated watch URL resolves to nothing");
+  });
+});
+
+describe("HBO Max channel discovery", () => {
+
+  /**
+   * Builds a page double on the hub whose rail read answers with the tiles given: every selector wait settles, and the rail read's page reads answer the scroll,
+   * the two equal tile counts that stop the settle loop, then the extraction carrying the tiles.
+   * @param tiles - The tiles the extraction reads.
+   * @returns The page double.
+   */
+  function makeRailPage(tiles: { name: string; watchPath: string }[]): FakePage {
+
+    const answers: readonly unknown[] = [ undefined, 1, 1, tiles ];
+
+    return makeFakePage({
+
+      onEvaluate: (call, index) => {
+
+        call.resolve(answers[index]);
+      },
+      onWaitForSelector: (call) => { call.resolve({}); }
+    });
+  }
+
+  test("reads the rail on every call with a complete lineup cached, and the new read replaces it", async () => {
+
+    await hboProvider.discoverChannels(makeRailPage([{ name: "HBO", watchPath: WATCH_PATH }]).page);
+
+    assert.ok(hboProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
+
+    const second = await hboProvider.discoverChannels(makeRailPage([{ name: "HBO Hits", watchPath: "/channel/watch/hits/1" }]).page);
+
+    assert.deepEqual(second.map((channel) => channel.name), ["HBO Hits"], "the second call answered what its own read found");
+    assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), ["HBO Hits"], "and that read replaced the cached lineup");
   });
 });

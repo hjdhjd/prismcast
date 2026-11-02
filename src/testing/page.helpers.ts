@@ -11,8 +11,11 @@ import { systemClock } from "homebridge-plugin-utils";
  * held open so the test decides when - and whether - it answers. Holding a call open is the point. A test that needs to observe what happens while an evaluate
  * is outstanding, or while a navigation is in flight, cannot get there with a double that answers immediately.
  *
- * The CDP-shaped double in cdp.helpers.ts is a separate thing: it stands in for a Page as the entry to a CDP session, where this one stands in for a Page as a
- * document to read and navigate.
+ * The CDP-shaped double in cdp.helpers.ts is a separate thing: its makeFakeCdpPage stands in for a Page that is only the entry to a CDP session, for the network
+ * observers that read nothing else of the page, where this one stands in for a Page as a document to read and navigate. Code that opens a session on a page it
+ * also navigates, as the Comcast Polymer tune opens its channelmap replay, takes this double with its cdpSession option, which hands out a FakeCdpSession from
+ * cdp.helpers.ts. createCDPSession is the one asynchronous member answered rather than held open, because the session it hands out is itself the double the test
+ * drives.
  */
 
 /**
@@ -40,6 +43,10 @@ export interface PendingPageCall<T> {
  * handler that settles the call decides the answer, and one that leaves it alone leaves the call pending for the test to settle later.
  */
 export interface FakePageOptions {
+
+  // What createCDPSession() resolves with, a FakeCdpSession for code that opens a session beside the document. With none given, createCDPSession() rejects, as
+  // Puppeteer's does on a page that cannot open one.
+  cdpSession?: unknown;
 
   // The clock each call's issue timestamp is read from. A test driving production code on a virtual clock passes that clock, so the stamps it reads back sit on
   // the same timeline as the code it is driving. Defaults to the system clock.
@@ -73,6 +80,9 @@ export interface FakePageOptions {
   // Answers a waitForFunction call as it is issued.
   onWaitForFunction?: (call: PendingPageCall<unknown>, index: number) => void;
 
+  // Answers a waitForNetworkIdle call as it is issued. Puppeteer's own waitForNetworkIdle resolves with nothing, and the double mirrors that.
+  onWaitForNetworkIdle?: (call: PendingPageCall<undefined>, index: number) => void;
+
   // Answers a waitForSelector call as it is issued.
   onWaitForSelector?: (call: PendingPageCall<unknown>, index: number) => void;
 
@@ -91,6 +101,10 @@ export interface FakePage {
   // Every $eval call received, in issue order.
   readonly elementEvaluations: PendingPageCall<unknown>[];
 
+  // Emits a page event: calls every listener registered for the event and not yet removed, in registration order, with the arguments supplied. This is how a
+  // test stands in for Puppeteer delivering a console message or a network response to the code under test.
+  readonly emit: (event: string, ...args: unknown[]) => void;
+
   // Every evaluate call received, in issue order.
   readonly evaluations: PendingPageCall<unknown>[];
 
@@ -100,8 +114,12 @@ export interface FakePage {
   // Every waitForFunction call received, in issue order.
   readonly functionWaits: PendingPageCall<unknown>[];
 
-  // Every event listener registered through on(), in registration order. Registration is synchronous, so these are recorded rather than held open.
+  // Every event listener registered through on() and not yet removed through off(), in registration order. Registration is synchronous, so these are recorded
+  // rather than held open.
   readonly listeners: { event: string; listener: (...args: unknown[]) => void }[];
+
+  // Every waitForNetworkIdle call received, in issue order.
+  readonly networkIdleWaits: PendingPageCall<undefined>[];
 
   // Every mouse.click call received, in issue order, each carrying the coordinates it was issued with.
   readonly mouseClicks: PendingPageCall<undefined>[];
@@ -158,10 +176,11 @@ export function makeDocumentResponse(status: number): HTTPResponse {
 }
 
 /**
- * Builds a Page double covering the members page-driving production code reaches for: reading and navigating a document, waiting on the DOM, clicking with the mouse,
- * registering scripts to run on every new document, and registering event listeners. The cast through unknown is the established convention for these doubles: the
- * double implements what the code under test calls and nothing else, so a structural conformance to Puppeteer's full Page interface would be noise rather than
- * safety.
+ * Builds a Page double covering the members page-driving production code reaches for: reading and navigating a document, waiting on the DOM and on network idle,
+ * clicking with the mouse, registering scripts to run on every new document, opening a CDP session, and registering and removing event listeners, which the test
+ * fires through emit.
+ * The cast through unknown is the established convention for these doubles: the double implements what the code under test calls and nothing else, so a
+ * structural conformance to Puppeteer's full Page interface would be noise rather than safety.
  * @param options - Handlers and initial values for the double's members.
  * @returns The double and the handles for driving it.
  */
@@ -175,6 +194,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
   const listeners: FakePage["listeners"] = [];
   const mouseClicks: PendingPageCall<undefined>[] = [];
   const navigations: PendingPageCall<Nullable<HTTPResponse>>[] = [];
+  const networkIdleWaits: PendingPageCall<undefined>[] = [];
   const newDocumentScripts: PendingPageCall<NewDocumentScriptEvaluation>[] = [];
   const reloads: PendingPageCall<Nullable<HTTPResponse>>[] = [];
   const selectorWaits: PendingPageCall<unknown>[] = [];
@@ -198,6 +218,20 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
       return promise;
     },
     browser: (): unknown => ({ pages: async (): Promise<readonly unknown[]> => options.pages ?? [] }),
+
+    // The session is answered after a microtask yield, as makeFakeCdpPage answers its own, so the boundary Puppeteer's wire roundtrip puts between the call and
+    // its session is one the code under test crosses here too.
+    createCDPSession: async (): Promise<unknown> => {
+
+      await Promise.resolve();
+
+      if(options.cdpSession === undefined) {
+
+        throw new Error("The page double was given no CDP session.");
+      }
+
+      return options.cdpSession;
+    },
     evaluate: (...args: unknown[]): Promise<unknown> => {
 
       const { call, promise } = openCall<unknown>(clock, ...args);
@@ -241,6 +275,20 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
       }
     },
 
+    // Listener removal mirrors registration: synchronous, answering with the page, and removing the one registration of that listener for that event that came
+    // first, as an event emitter does.
+    off: (event: string, listener: (...args: unknown[]) => void): unknown => {
+
+      const index = listeners.findIndex((registration) => (registration.event === event) && (registration.listener === listener));
+
+      if(index >= 0) {
+
+        listeners.splice(index, 1);
+      }
+
+      return page;
+    },
+
     // Listener registration is synchronous and returns the page, which is what production code chains on, so this member records rather than holding open.
     on: (event: string, listener: (...args: unknown[]) => void): unknown => {
 
@@ -276,6 +324,15 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
 
       return promise;
     },
+    waitForNetworkIdle: (...args: unknown[]): Promise<undefined> => {
+
+      const { call, promise } = openCall<undefined>(clock, ...args);
+
+      networkIdleWaits.push(call);
+      options.onWaitForNetworkIdle?.(call, networkIdleWaits.length - 1);
+
+      return promise;
+    },
     waitForSelector: (...args: unknown[]): Promise<unknown> => {
 
       const { call, promise } = openCall<unknown>(clock, ...args);
@@ -290,12 +347,21 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
   return {
 
     elementEvaluations,
+    emit: (event: string, ...args: unknown[]): void => {
+
+      // A copy of the registrations, so a listener that removes itself while it runs does not shift the ones after it out of this emission.
+      for(const registration of listeners.filter((candidate) => candidate.event === event)) {
+
+        registration.listener(...args);
+      }
+    },
     evaluations,
     frameWaits,
     functionWaits,
     listeners,
     mouseClicks,
     navigations,
+    networkIdleWaits,
     newDocumentScripts,
     page,
     reloads,

@@ -18,8 +18,8 @@ interface FoxChannelInfo {
   stationCode: string;
 }
 
-// Cached discovery results, filled by whichever caller reads them first: the discovery endpoint's discoverFoxChannels call, or the tune path, where
-// resolveFoxCategorySelector falls through to an in-line discovery walk on a cold cache. Cleared on browser disconnect via clearFoxCache().
+// Cached discovery results, replaced by every discoverFoxChannels read that finds channels: a discovery walk, or the tune path, where resolveFoxCategorySelector
+// falls through to an in-line discovery walk on a cold cache. Cleared on browser disconnect via clearFoxCache().
 let cachedDiscoveredChannels: Nullable<DiscoveredChannel[]> = null;
 
 // Single source of truth for Fox's category-selector membership. Read by foxProvider.categoryResolution.selectors so the resolution layer in selectChannel() knows which
@@ -431,16 +431,12 @@ async function readFoxChannels(page: Page): Promise<FoxChannelInfo[]> {
  * navigation ensures all API data has arrived before this function is called), then reads station codes, internal codes, and lock status from each
  * GuideChannelContainer. For FOXD2C entries (local affiliates), the channelSelector and affiliate are set to the internal call sign to enable precise affiliate
  * selection. For all other channels, the channelSelector and name are the display station code. Locked channels (requiring TV provider authentication) are
- * tagged with tier "addon".
+ * tagged with tier "addon". The guide is read on every call, and a read that finds channels replaces the cached lineup whole; the tune path's category
+ * resolution checks the cache itself and walks only when it is empty.
  * @param page - The Puppeteer page object, expected to be on the Fox live channels page.
  * @returns Array of discovered channels with station codes, affiliate tagging, and tier information.
  */
 async function discoverFoxChannels(page: Page): Promise<DiscoveredChannel[]> {
-
-  if(cachedDiscoveredChannels) {
-
-    return cachedDiscoveredChannels;
-  }
 
   // Wait for at least one GuideChannelContainer to confirm the guide grid has rendered. The route handler navigates with networkidle2, which ensures all API data
   // has arrived before this function is called - no additional network idle wait is needed here.
@@ -454,7 +450,7 @@ async function discoverFoxChannels(page: Page): Promise<DiscoveredChannel[]> {
 
   const foxChannels = await readFoxChannels(page);
 
-  // Do not cache empty results - leave null so subsequent calls retry the full walk. Empty results can indicate no TV provider login.
+  // An empty read is never written over the held lineup. Empty results can indicate no TV provider login.
   if(foxChannels.length === 0) {
 
     return [];

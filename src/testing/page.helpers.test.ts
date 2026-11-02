@@ -210,13 +210,50 @@ describe("makeFakePage", () => {
     // listeners before navigating depends on both halves.
     const fake = makeFakePage();
 
-    const listener = (): void => { /* The listener is recorded, never invoked by the double. */ };
+    const listener = (): void => { /* The listener is recorded, never invoked by this row. */ };
     const returned = fake.page.on("console", listener);
 
     assert.equal(fake.listeners.length, 1, "the registration was recorded");
     assert.equal(fake.listeners[0]?.event, "console", "under the event it was registered for");
     assert.equal(fake.listeners[0].listener, listener, "carrying the listener itself");
     assert.equal(returned, fake.page, "and the page comes back for chaining");
+  });
+
+  test("emits an event to the listeners registered for it, and a listener removed through off hears nothing after", async () => {
+
+    // A walk registers its own listener and removes it when it ends, so the double has to deliver an event only to what is registered at the moment it fires.
+    const fake = makeFakePage();
+    const heard: string[] = [];
+    const first = (value: unknown): void => { heard.push("first:" + String(value)); };
+    const second = (value: unknown): void => { heard.push("second:" + String(value)); };
+
+    fake.page.on("response", first);
+    fake.page.on("response", second);
+    fake.page.on("console", first);
+    fake.emit("response", "a");
+
+    assert.equal(fake.page.off("response", first), fake.page, "removal answers with the page for chaining");
+
+    fake.emit("response", "b");
+
+    assert.deepEqual(heard, [ "first:a", "second:a", "second:b" ], "each emission reached the response listeners registered at that moment, in order");
+    assert.deepEqual(fake.listeners.map((registration) => registration.event), [ "response", "console" ], "and the removed registration is gone from the record");
+  });
+
+  test("holds a network-idle wait open the same way, answering through its handler", async () => {
+
+    const fake = makeFakePage({ onWaitForNetworkIdle: (call, index) => { if(index === 1) { call.resolve(undefined); } } });
+    const held = fake.page.waitForNetworkIdle({ idleTime: 500 });
+
+    await fake.page.waitForNetworkIdle({ idleTime: 500 });
+
+    assert.equal(fake.networkIdleWaits.length, 2, "both waits were recorded");
+    assert.deepEqual(fake.networkIdleWaits[0]?.args, [{ idleTime: 500 }], "with the options each was issued with");
+
+    // The first wait settles when the row settles it; a wait that ignored its handle would hold the row open until the runner's timeout failed it.
+    fake.networkIdleWaits[0].resolve(undefined);
+
+    await held;
   });
 
   test("holds an evaluateOnNewDocument open the same way, and records the page function and arguments it was registered with", async () => {
@@ -251,6 +288,27 @@ describe("makeFakePage", () => {
     assert.deepEqual(await fake.page.evaluateOnNewDocument(() => 1), { identifier: "script-0" }, "first registration answered with its identifier");
     assert.deepEqual(await fake.page.evaluateOnNewDocument(() => 2), { identifier: "script-1" }, "second registration answered with its own");
     assert.equal(fake.newDocumentScripts.length, 2, "each registration recorded, in issue order");
+  });
+
+  test("answers createCDPSession with the configured session after a microtask yield, and refuses one when none is configured", async () => {
+
+    // Code that opens a session beside the document awaits it before registering its handlers, so the double hands back the test's own session object, and only
+    // after a yield, the boundary Puppeteer's wire roundtrip puts there. A double built without one refuses rather than answering a session that is not there.
+    const session = { name: "test session" };
+    const fake = makeFakePage({ cdpSession: session });
+
+    let answered: unknown = "pending";
+
+    const opening = fake.page.createCDPSession().then((value) => { answered = value; });
+
+    await Promise.resolve();
+
+    assert.equal(answered, "pending", "the session is not answered within the caller's own turn");
+
+    await opening;
+
+    assert.equal(answered, session, "the configured session is the one handed out");
+    await assert.rejects(makeFakePage().page.createCDPSession(), /no CDP session/, "a double built without one refuses");
   });
 
   test("builds a document response whose ok() follows the HTTP success range", async () => {

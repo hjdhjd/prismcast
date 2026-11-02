@@ -2,9 +2,10 @@
  *
  * shared.ts: Shared utilities for channel selection tuning strategies.
  */
-import type { CDPSession, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import type { ChannelSelectionProfile, ClickTarget } from "../../types/index.ts";
+import type { CDPSession, ConsoleMessage, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
+import type { ChannelSelectionProfile, ClickTarget, DiscoveredChannel } from "../../types/index.ts";
 import { LOG, delay, formatError } from "../../utils/index.ts";
+import type { ProviderChannelCache, ProviderChannelCacheDraft } from "./cache.ts";
 import { CHANNELS } from "../../channels/index.ts";
 import { CONFIG } from "../../config/index.ts";
 
@@ -216,6 +217,90 @@ export async function installReduxStoreFinder(page: Page): Promise<void> {
       return { mount, prefix, store: null, visited };
     };
   }));
+}
+
+/**
+ * The page listeners a guide read fills a cache through. A tune registers its own once per page, into the live cache, and a discovery walk registers its own for
+ * that walk alone and removes them when it ends, so a later walk on the same page, the empty-walk retry among them, reads through listeners of its own.
+ */
+export interface GuideReadListeners {
+
+  // Receives the page's console messages, for a provider whose in-page script reports the lineup through a console signal.
+  readonly console?: (message: ConsoleMessage) => void;
+
+  // Receives the page's network responses, for a provider that reads the lineup from the guide's API responses.
+  readonly response?: (response: HTTPResponse) => void;
+}
+
+/**
+ * Options for walkIntoDraft().
+ */
+export interface DraftWalkOptions<Entry> {
+
+  // The provider's live cache, which hands the walk its draft and takes the draft's commit.
+  readonly cache: ProviderChannelCache<Entry>;
+
+  // Builds the listeners that fill the draft from page events while the walk runs.
+  readonly listeners: (draft: ProviderChannelCacheDraft<Entry>) => GuideReadListeners;
+
+  // The page the walk loads the guide on.
+  readonly page: Page;
+
+  // The walk itself. It reads, marks and returns only the draft it is handed, and its answer is the discovery result, which also decides whether the draft commits.
+  readonly walk: (draft: ProviderChannelCacheDraft<Entry>) => Promise<DiscoveredChannel[]>;
+}
+
+/**
+ * Runs one discovery walk of a provider whose guide read arrives in pieces through page events, into a draft of the provider's cache, and commits the draft once
+ * the walk returns. This is the one statement of that lifecycle every such provider shares. The listeners are bound to this walk's draft and removed in the
+ * finally, while a tune's own listeners, registered once per page, go on filling the live cache. The commit runs only when the walk returned at least one channel
+ * and its page is still open. The walk's result is the one success signal its commit, the precache settlement and the discovery-outcome recorder share, so a walk
+ * that throws or returns nothing never commits, whatever its listeners filed in the draft, and nor does a walk whose page has closed by the time it returns.
+ *
+ * A response body the walk's listener began reading before its removal can still land in the draft after the walk returns. For a draft that committed, that body
+ * updates entry objects the live cache holds after the commit, which is a fresh read from the same page and stops when the page closes.
+ * @param options - The cache, the listener builder, the page, and the walk. See DraftWalkOptions.
+ * @returns The walk's own result, whether or not its draft committed.
+ */
+export async function walkIntoDraft<Entry>({ cache, listeners, page, walk }: DraftWalkOptions<Entry>): Promise<DiscoveredChannel[]> {
+
+  const draft = cache.refresh();
+  const { console: onConsole, response: onResponse } = listeners(draft);
+
+  if(onConsole) {
+
+    page.on("console", onConsole);
+  }
+
+  if(onResponse) {
+
+    page.on("response", onResponse);
+  }
+
+  let channels: DiscoveredChannel[];
+
+  try {
+
+    channels = await walk(draft);
+  } finally {
+
+    if(onConsole) {
+
+      page.off("console", onConsole);
+    }
+
+    if(onResponse) {
+
+      page.off("response", onResponse);
+    }
+  }
+
+  if((channels.length > 0) && !page.isClosed()) {
+
+    draft.commit();
+  }
+
+  return channels;
 }
 
 /**

@@ -294,10 +294,9 @@ function generateProfileReference(profiles: ProfileInfo[]): string {
         "\u2192 use the portion after that prefix. The name may differ from the logo shown (e.g., \"FOX Sports 1\" not \"FS1\"). For local " +
         "affiliates (ABC, CBS, FOX, NBC), use the network name \u2014 PrismCast resolves the local station automatically.</dd>");
       lines.push("<dt>youtubeTV (channel name)</dt>");
-      lines.push("<dd>Inspect a channel thumbnail in the guide \u2192 find the <code>aria-label</code> attribute on the " +
-        "<code>ytu-endpoint</code> element \u2192 use the name after \"watch \" (e.g., <code>aria-label=\"watch CNN\"</code> \u2192 CNN). " +
-        "For locals, use the network name (e.g., NBC) \u2014 affiliates like \"NBC 5\" are resolved automatically. PBS resolves to the " +
-        "local affiliate in major markets.</dd>");
+      lines.push("<dd>Use the name shown under the channel's logo in the guide (e.g., CNN). " +
+        "For locals, use the network name (e.g., NBC) \u2014 a local affiliate listed as the network name followed by its channel number is resolved " +
+        "automatically. PBS resolves to the local affiliate in major markets.</dd>");
       lines.push("</dl>");
     }
 

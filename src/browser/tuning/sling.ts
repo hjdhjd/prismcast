@@ -3,11 +3,12 @@
  * sling.ts: Sling TV guide grid channel selection strategy with binary search and row caching.
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import type { HTTPResponse, Page } from "puppeteer-core";
 import { LOG, chromeFetch, delay, formatError, pollUntil, startTimer } from "../../utils/index.ts";
-import { logAvailableChannels, normalizeChannelName } from "./shared.ts";
+import { logAvailableChannels, normalizeChannelName, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
-import type { Page } from "puppeteer-core";
+import type { ProviderChannelCacheDraft } from "./cache.ts";
 import { createProviderChannelCache } from "./cache.ts";
 import { searchVirtualizedGrid } from "./gridSearch.ts";
 
@@ -27,10 +28,11 @@ interface SlingChannelEntry {
 }
 
 // Unified channel cache for Sling TV. Maps normalized channel names to their combined tuning and discovery data. Populated by intercepting grid guide API
-// responses during guide page load (both tuning and discovery paths). Channel GUIDs are permanent infrastructure identifiers that never change - only the
-// per-program asset_id rotates. Both tuning (via findChannelGuid / resolvePlayerUrl) and discovery (via the cache's own projection) read from this single cache.
-// Cleared on browser disconnect via clearSlingCache(). Only a complete discovery walk may mark the lineup complete: an individual tune populates the cache from
-// whichever API pages happen to arrive during its guide page load, which is a small subset, and serving that as the lineup would report an incomplete list.
+// responses during guide page load: a tune's listener fills the cache directly, and a discovery walk reads into a draft that replaces it whole once the walk's
+// read succeeds. Channel GUIDs are permanent infrastructure identifiers that never change - only the per-program asset_id rotates. Both tuning (via
+// findChannelGuid / resolvePlayerUrl) and discovery (via the cache's own projection) read from this single cache. Cleared on browser disconnect via
+// clearSlingCache(). Only a complete discovery walk may mark the lineup complete: an individual tune populates the cache from whichever API pages happen to arrive
+// during its guide page load, which is a small subset, and serving that as the lineup would report an incomplete list.
 const slingCache = createProviderChannelCache<SlingChannelEntry>((entry) => {
 
   const result: DiscoveredChannel = { channelSelector: entry.displayName, name: entry.displayName };
@@ -435,11 +437,12 @@ interface SlingGridApiResponse {
 
 /**
  * Processes a single Sling grid guide API response, extracting channel data and the playback info base URL. Called by the response interception listener for
- * each paginated grid_guide_a_z response. Populates the unified channel cache and, on the first tile with a PLAY_CONTENT action, captures
- * slingPlaybackInfoBase.
+ * each paginated grid_guide_a_z response. Populates the map it is handed and, on the first tile with a PLAY_CONTENT action, captures slingPlaybackInfoBase,
+ * which is session state rather than lineup state, so a discovery walk's response sets it for every later tune as a tune's own does.
  * @param data - The parsed JSON response from the grid guide API.
+ * @param target - The map the channels are filed in: the live cache's on a tune, the walk's draft's on a discovery walk.
  */
-function processGridApiResponse(data: SlingGridApiResponse): void {
+function processGridApiResponse(data: SlingGridApiResponse, target: Map<string, SlingChannelEntry>): void {
 
   if(!data.ribbons) {
 
@@ -465,7 +468,7 @@ function processGridApiResponse(data: SlingGridApiResponse): void {
       const packageName = tile?.actions?.DETAIL_VIEW?.adobe?.PackageName;
       const tier = packageName ? (packageName.includes("Freestream") ? "free" : "paid") : undefined;
 
-      slingCache.map.set(normalized, { displayName: channelName, guid: channelGuid, tier });
+      target.set(normalized, { displayName: channelName, guid: channelGuid, tier });
     }
 
     // Extract the playback info base URL from the first tile that has one. The CDN hostname varies (e.g., cbd46b77.cdn.cms.movetv.com), so we derive it
@@ -484,10 +487,37 @@ function processGridApiResponse(data: SlingGridApiResponse): void {
 }
 
 /**
- * Sets up response interception on the page to capture Sling's grid guide API responses. As the guide page loads, Sling fetches paginated channel data from the
- * grid_guide_a_z API. Each response contains ribbons with channel GUIDs (stitch_id) and channel names (DETAIL_VIEW.adobe.ChannelName). We intercept these to
- * populate the unified channel cache, enabling the API fast path on subsequent tunes. Also extracts the playback info base URL from the first PLAY_CONTENT tile
- * to avoid hardcoding the CDN hostname. Uses a WeakSet to prevent duplicate listener registration on the same page.
+ * Builds the response listener that captures Sling's grid guide API responses into the map it is built for. As the guide page loads, Sling fetches paginated
+ * channel data from the grid_guide_a_z API. Each response contains ribbons with channel GUIDs (stitch_id) and channel names (DETAIL_VIEW.adobe.ChannelName). We
+ * intercept these to populate the channel cache, enabling the API fast path on subsequent tunes. Also extracts the playback info base URL from the first
+ * PLAY_CONTENT tile to avoid hardcoding the CDN hostname.
+ * @param target - The map the channels are filed in: the live cache's for a tune's listener, the walk's draft's for a discovery walk's.
+ * @returns The listener.
+ */
+function createGridResponseListener(target: Map<string, SlingChannelEntry>): (response: HTTPResponse) => void {
+
+  return (response: HTTPResponse): void => {
+
+    const url = response.url();
+
+    if(!url.includes("pres/grid_guide_a_z") || (response.status() !== 200)) {
+
+      return;
+    }
+
+    void response.json().then((data: SlingGridApiResponse) => {
+
+      processGridApiResponse(data, target);
+    }).catch(() => {
+
+      // Response parsing failed - binary search fallback handles it.
+    });
+  };
+}
+
+/**
+ * Sets up a tune's response interception on the page, filing Sling's grid guide API responses in the live cache. Uses a WeakSet to prevent duplicate listener
+ * registration on the same page, since a recovery re-tune resolves a direct URL on the page again.
  * @param page - The Puppeteer page object.
  */
 function setupGridResponseInterception(page: Page): void {
@@ -499,23 +529,7 @@ function setupGridResponseInterception(page: Page): void {
 
   pagesWithListeners.add(page);
 
-  page.on("response", (response) => {
-
-    const url = response.url();
-
-    if(!url.includes("pres/grid_guide_a_z") || (response.status() !== 200)) {
-
-      return;
-    }
-
-    void response.json().then((data: SlingGridApiResponse) => {
-
-      processGridApiResponse(data);
-    }).catch(() => {
-
-      // Response parsing failed - binary search fallback handles it.
-    });
-  });
+  page.on("response", createGridResponseListener(slingCache.map));
 }
 
 /**
@@ -798,39 +812,37 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 /**
  * Discovers all channels from Sling TV by setting up grid API response interception, navigating to the guide page, and scrolling through the entire guide to
  * trigger all lazy-loaded API page fetches. The Sling guide API only delivers data for the currently visible viewport, so we scroll in viewport-sized increments
- * to ensure complete coverage, then wait for network idle to confirm all triggered API responses have arrived. Requires handlesOwnNavigation on the provider
- * module because response interception must be registered before navigation.
+ * to ensure complete coverage, then wait for network idle to confirm all triggered API responses have arrived, reading the guide on every call. Requires
+ * handlesOwnNavigation on the provider module because response interception must be registered before navigation.
  *
- * Side effect: populates the module-level channel cache, warming the tuning cache for subsequent channel tunes.
+ * The walk reads into a draft of the channel cache, which replaces the live lineup only when the read succeeds, so the held lineup serves every reader and tune
+ * while the walk runs and stays in place when the walk finds nothing, and a partial walk never replaces a complete lineup.
  * @param page - The Puppeteer page object (fresh page, not yet navigated).
  * @returns Array of discovered channels with tier tagging.
  */
 async function discoverSlingChannels(page: Page): Promise<DiscoveredChannel[]> {
 
-  // Return from the unified cache if a prior discovery walk has fully enumerated the lineup. Individual tunes only populate a subset of the cache, so we require
-  // the completeness mark to avoid returning an incomplete channel list.
-  const cached = slingCache.cached();
+  // The walk's listener is registered BEFORE navigation so it captures all paginated grid API responses during page load, filling the draft discovery reads.
+  return walkIntoDraft({
 
-  if(cached) {
+    cache: slingCache,
+    listeners: (draft) => ({ response: createGridResponseListener(draft.map) }),
+    page,
+    walk: async (draft): Promise<DiscoveredChannel[]> => walkSlingGuide(page, draft)
+  });
+}
 
-    return cached;
-  }
-
-  /* A full walk measures completeness from zero. Entries accumulated by earlier incomplete walks or by individual tunes must not count toward the threshold the
-   * completeness mark is gated on below, or the complete-lineup claim would certify a union of separately-incomplete captures and would keep serving channels a
-   * shrunken lineup has dropped. Dropping the mark alongside the cache also covers the corner where a set mark would outlive an emptied cache.
-   *
-   * The reset is deliberately narrower than clearSlingCache(): the row cache and the playback-info base are tune-path state this walk never writes (the row
-   * cache's writers are the binary-search locator and its affiliate alias), so wiping them here would open a degradation that outlives the walk instead of one
-   * the walk itself repairs...they keep their own lifecycles, the session-end clear and each tune's own stale-row self-heal. A tune racing this walk therefore
-   * reads the walk's partial channel cache and takes its normal miss fallback, which is what any mid-walk view of a progressively populated cache gives it. On
-   * the precache path the service's full cache clear runs first and this baseline reset is a no-op behind it.
-   */
-  slingCache.clear();
-
-  // Set up response interception BEFORE navigation so we capture all paginated grid API responses during page load. These responses populate the channel cache
-  // that discovery reads from.
-  setupGridResponseInterception(page);
+/**
+ * Walks the Sling guide for discovery, filling the draft it is handed. The draft starts empty, so the completeness threshold below measures this walk's own capture
+ * rather than a union with entries earlier walks or individual tunes left in the live cache. The row cache and the playback-info base are tune-path state the
+ * walk's draft does not hold, and they keep their own lifecycles: the session-end clear, and each tune's own stale-row self-heal.
+ * @param page - The Puppeteer page object (fresh page, not yet navigated).
+ * @param draft - The draft the walk reads, marks and projects.
+ * @returns Array of discovered channels with tier tagging, projected from the draft.
+ */
+async function walkSlingGuide(
+  page: Page, draft: Pick<ProviderChannelCacheDraft<SlingChannelEntry>, "discovered" | "map" | "markComplete">
+): Promise<DiscoveredChannel[]> {
 
   await page.goto(SLING_GUIDE_URL, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
 
@@ -885,18 +897,18 @@ async function discoverSlingChannels(page: Page): Promise<DiscoveredChannel[]> {
 
   // Phase 2: Wait for network idle to ensure all triggered API responses have arrived. The scroll pass above fires lazy-loaded API fetches for every viewport
   // region, but some responses may still be in flight when scrolling completes. Network idle (zero in-flight requests for 500ms) confirms all data has been
-  // received and processed by the response interceptor before we read the channel cache. On slow connections, the initial wait may time out before all pages
-  // arrive. If the cache looks incomplete (below PRECACHE_MIN_CHANNELS), retry up to PRECACHE_MAX_NETWORK_IDLE_RETRIES additional times to give the remaining
-  // responses time to land. This is a background task, so the extra patience costs nothing.
+  // received and processed by the response interceptor before we read the draft. On slow connections, the initial wait may time out before all pages arrive. If
+  // the draft looks incomplete (below PRECACHE_MIN_CHANNELS), retry up to PRECACHE_MAX_NETWORK_IDLE_RETRIES additional times to give the remaining responses
+  // time to land. This is a background task, so the extra patience costs nothing.
   try {
 
     await page.waitForNetworkIdle({ idleTime: 500, timeout: CONFIG.streaming.videoTimeout });
   } catch {
 
-    // Timeout is non-fatal - check cache completeness below.
+    // Timeout is non-fatal - check the draft's completeness below.
   }
 
-  for(let retry = 0; (retry < PRECACHE_MAX_NETWORK_IDLE_RETRIES) && (slingCache.map.size < PRECACHE_MIN_CHANNELS); retry++) {
+  for(let retry = 0; (retry < PRECACHE_MAX_NETWORK_IDLE_RETRIES) && (draft.map.size < PRECACHE_MIN_CHANNELS); retry++) {
 
     try {
 
@@ -904,30 +916,30 @@ async function discoverSlingChannels(page: Page): Promise<DiscoveredChannel[]> {
       await page.waitForNetworkIdle({ idleTime: 500, timeout: CONFIG.streaming.videoTimeout });
     } catch {
 
-      // Timeout is non-fatal - check cache completeness on next iteration.
+      // Timeout is non-fatal - check the draft's completeness on next iteration.
     }
   }
 
-  /* The walk has three exits, each with its own outcome for the completeness mark. An empty cache returns nothing and leaves the mark unset - no subscription or
-   * an API failure, and either way the next call retries the whole walk. A cache below PRECACHE_MIN_CHANNELS returns what this walk did capture, so the calling
-   * request is still served, but leaves the mark unset as well: the retry loop above already spent its full patience on a lineup that never filled out, and
-   * recording the complete-lineup claim over a truncated capture would teach every reader of the mark (the provider's cached read and this walk's own return)
-   * to serve that truncation for the life of the process. A cache at or above the threshold records the claim - and thanks to the reset at this walk's entry,
-   * the claim is about this walk's own capture rather than an accumulated union.
+  /* Each exit below has its own outcome for the completeness mark. An empty draft returns nothing and leaves the mark unset - no subscription or an API failure -
+   * and a walk that returns nothing never commits, so the held lineup stands. A draft below PRECACHE_MIN_CHANNELS returns what this walk did capture, so the
+   * calling request is still served, but leaves the mark unset as well: the retry loop above already spent its full patience on a lineup that never filled out,
+   * and recording the complete-lineup claim over a truncated capture would teach every reader of the mark to serve that truncation for the life of the process.
+   * An unmarked draft never replaces a complete lineup. A draft at or above the threshold records the claim, and since the draft started empty, the claim is
+   * about this walk's own capture rather than an accumulated union.
    *
    * The gate reuses the retry loop's completeness condition so the two stay one rule: what the loop waits for is exactly what the mark certifies.
    */
-  if(slingCache.map.size === 0) {
+  if(draft.map.size === 0) {
 
     return [];
   }
 
-  if(slingCache.map.size >= PRECACHE_MIN_CHANNELS) {
+  if(draft.map.size >= PRECACHE_MIN_CHANNELS) {
 
-    slingCache.markComplete();
+    draft.markComplete();
   }
 
-  return slingCache.discovered();
+  return draft.discovered();
 }
 
 export const slingProvider: ProviderModule = {

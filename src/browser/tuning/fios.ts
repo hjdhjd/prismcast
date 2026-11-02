@@ -360,8 +360,9 @@ async function readLineup(page: Page): Promise<Nullable<FiosLineupRead>> {
 }
 
 /**
- * Populates the channel cache from one lineup read, folding the guide's rows into one channel per station group. The cache is cleared first, because every read
- * is the account's whole lineup, and only rows whose station the account is entitled to are kept.
+ * Populates the channel cache from one lineup read, folding the guide's rows into one channel per station group. Only rows whose station the account is entitled
+ * to are kept. A fold that yields channels replaces the cache whole, because every read is the account's whole lineup; a fold that yields none writes nothing,
+ * so a read that came back without the account's entitlements never wipes the lineup the cache holds. The tune path and discovery share this one rule.
  *
  * The fold: rows sharing a station id are one station, its rows in lineup order, and a station carrying an HD row is an HD station. A group is an HD station with
  * every SD station that names one of its rows through its HD-row number (by numeric value, "600" naming "0600") or shares its bare sign, the sign without its HD
@@ -375,10 +376,9 @@ async function readLineup(page: Page): Promise<Nullable<FiosLineupRead>> {
  * number, a member key already filed staying with the first entry in lineup order. Writing the selectors first is also what keeps the map's entry order the
  * groups' lineup order, which the affiliate match in findFiosEntry reads.
  * @param read - The lineup read.
+ * @returns True when the fold yielded channels and replaced the cache, false when it yielded none and the cache was left as it stands.
  */
-function populateFiosCache(read: FiosLineupRead): void {
-
-  fiosCache.clear();
+function populateFiosCache(read: FiosLineupRead): boolean {
 
   const entitled = new Set(read.entitled);
   const stations = new Map<string, FiosStation>();
@@ -470,6 +470,13 @@ function populateFiosCache(read: FiosLineupRead): void {
     return { entry, members: group.members };
   });
 
+  if(entries.length === 0) {
+
+    return false;
+  }
+
+  fiosCache.clear();
+
   for(const { entry } of entries) {
 
     fiosCache.map.set(entry.discovered.channelSelector.toLowerCase(), entry);
@@ -488,6 +495,8 @@ function populateFiosCache(read: FiosLineupRead): void {
 
   // The read covered the account's whole lineup, so the cache holds it complete.
   fiosCache.markComplete();
+
+  return true;
 }
 
 /**
@@ -770,20 +779,13 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
 }
 
 /**
- * Discovers the account's subscribed Fios TV channels. Returns the cache when a prior tune or discovery completed it; otherwise waits for the guide's rows on
- * the page the walk already loaded, reads the lineup and populates the cache. A read that never answers returns an empty list and caches nothing, so the next
- * walk tries again.
+ * Discovers the account's subscribed Fios TV channels, reading the guide on every call: waits for the guide's rows on the page the walk already loaded, reads
+ * the lineup and populates the cache. A read that never answers, or whose entitled fold yields no channel, returns an empty list and writes nothing, so the
+ * lineup the cache holds stands and the next walk tries again.
  * @param page - The Puppeteer page on the Fios guide.
  * @returns The discovered channels.
  */
 async function discoverFiosChannels(page: Page): Promise<DiscoveredChannel[]> {
-
-  const cached = fiosCache.cached();
-
-  if(cached) {
-
-    return cached;
-  }
 
   try {
 
@@ -800,9 +802,12 @@ async function discoverFiosChannels(page: Page): Promise<DiscoveredChannel[]> {
     return [];
   }
 
-  populateFiosCache(lineup);
-
   LOG.debug("tuning:fios", "Discovery read: %s rows, %s entitled stations.", lineup.rows.length, lineup.entitled.length);
+
+  if(!populateFiosCache(lineup)) {
+
+    return [];
+  }
 
   return fiosCache.discovered();
 }

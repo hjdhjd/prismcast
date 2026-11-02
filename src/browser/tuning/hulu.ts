@@ -2,13 +2,15 @@
  *
  * hulu.ts: Hulu Live TV channel selection. Fetch interception for direct tuning, with guide grid fallback (binary search, position-based inference, row caching).
  */
-import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, scrollAndClick } from "./shared.ts";
+import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, scrollAndClick, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ConsoleMessage, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, delay, evaluateWithAbort, formatError, isNavigationTimeoutError } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
-import type { Page } from "puppeteer-core";
+import type { GuideReadListeners } from "./shared.ts";
+import type { ProviderChannelCacheTarget } from "./cache.ts";
 import { clickSelectorByCoordinate } from "../consent.ts";
 import { createProviderChannelCache } from "./cache.ts";
 import { loadDocument } from "../navigation.ts";
@@ -29,7 +31,8 @@ interface HuluChannelEntry {
 }
 
 // Unified channel cache for Hulu. Maps normalized channel names to their combined entry. Aliases (e.g., "abc" -> same entry as "wxxd") share object references for
-// automatic propagation of fresh programs and EAB data. Cleared on browser disconnect via clearHuluCache(). An affiliate projects into discovery output with its
+// automatic propagation of fresh programs and EAB data. A tune's interception and guide reads fill it directly, and a discovery walk reads into a draft that
+// replaces it whole once the walk's read succeeds. Cleared on browser disconnect via clearHuluCache(). An affiliate projects into discovery output with its
 // network name as the channelSelector; every other channel projects with its display name.
 const huluCache = createProviderChannelCache<HuluChannelEntry>((entry) => {
 
@@ -65,6 +68,10 @@ const HULU_LIVE_NAV_SELECTOR = "a[href=\"/live\"]";
 
 // The guide's path the Live link routes to: what the hub entry waits for the main frame to reach before handing the page back.
 const HULU_LIVE_PATH = "/live";
+
+// The guide's Channels tab, which reveals the channel list and triggers the guide's full API expansion. The provider profile below declares it as its list
+// selector, which the tune reads, and the discovery walk opens the list through it.
+const HULU_CHANNELS_TAB_SELECTOR = "#CHANNELS";
 
 // How every Hulu document load waits. The guide is a heavy single-page application whose load event is unreliable, so the wait is for network idle; the
 // provider profile below declares the same preference from this one statement.
@@ -160,12 +167,13 @@ function findHuluChannelEntry(normalizedName: string): Nullable<HuluChannelEntry
 }
 
 /**
- * Populates the unified channel cache from a details API response. For each item with channel_info, creates or updates the entry keyed by normalized name,
- * joining the details data (name, UUID) with programs from the listing staging map. Updates existing entries in-place to preserve alias references and
- * supplementary fields (rowNumber, affiliate) that may have been set by guide grid operations.
+ * Populates a channel cache's map from a details API response. For each item with channel_info, creates or updates the entry keyed by normalized name, joining
+ * the details data (name, UUID) with programs from the listing staging map. Updates existing entries in-place to preserve alias references and supplementary
+ * fields (rowNumber, affiliate) that may have been set by guide grid operations.
  * @param items - Array of details response items containing channel_info with name and id.
+ * @param target - The map the entries are filed in: the live cache's on a tune, the walk's draft's on a discovery walk.
  */
-function populateHuluChannelCache(items: HuluDetailsItem[]): void {
+function populateHuluChannelCache(items: HuluDetailsItem[], target: Map<string, HuluChannelEntry>): void {
 
   const channelsSeen = new Set<string>();
 
@@ -176,7 +184,7 @@ function populateHuluChannelCache(items: HuluDetailsItem[]): void {
     if(info?.name && info.id) {
 
       const normalized = normalizeChannelName(info.name);
-      const existing = huluCache.map.get(normalized);
+      const existing = target.get(normalized);
       const programs = huluListingStaging.get(info.id) ?? existing?.programs;
 
       if(existing) {
@@ -191,14 +199,14 @@ function populateHuluChannelCache(items: HuluDetailsItem[]): void {
         }
       } else {
 
-        huluCache.map.set(normalized, { displayName: info.name, programs, uuid: info.id });
+        target.set(normalized, { displayName: info.name, programs, uuid: info.id });
       }
 
       channelsSeen.add(info.name);
     }
   }
 
-  LOG.debug("tuning:hulu", "Details API: %s items, %s unique channels. Channel cache size: %s.", items.length, channelsSeen.size, huluCache.map.size);
+  LOG.debug("tuning:hulu", "Details API: %s items, %s unique channels. Channel cache size: %s.", items.length, channelsSeen.size, target.size);
 }
 
 /**
@@ -232,12 +240,13 @@ interface RenderedChannel {
 }
 
 /**
- * Reads all rendered channel containers from the guide grid, extracting their names from data-testid attributes and row numbers from sr-only text. Populates the
- * unified channel cache with rowNumber and displayName as a side effect.
+ * Reads all rendered channel containers from the guide grid, extracting their names from data-testid attributes and row numbers from sr-only text. Populates a
+ * channel cache's map with rowNumber and displayName as a side effect.
  * @param page - The Puppeteer page object.
+ * @param target - The map the row numbers are filed in: the live cache's on a tune, the walk's draft's on a discovery walk.
  * @returns Array of rendered channels in DOM order, or null if no channels are rendered.
  */
-async function readRenderedChannels(page: Page): Promise<Nullable<RenderedChannel[]>> {
+async function readRenderedChannels(page: Page, target: Map<string, HuluChannelEntry>): Promise<Nullable<RenderedChannel[]>> {
 
   const channels = await page.evaluate((): Nullable<{ displayName: string; name: string; rowNumber: number }[]> => {
 
@@ -299,7 +308,7 @@ async function readRenderedChannels(page: Page): Promise<Nullable<RenderedChanne
     return null;
   }
 
-  // Assign DOM indices and populate the unified channel cache with row numbers and display names.
+  // Assign DOM indices and populate the target map with row numbers and display names.
   const rendered: RenderedChannel[] = [];
 
   for(const [ domIndex, ch ] of channels.entries()) {
@@ -309,14 +318,14 @@ async function readRenderedChannels(page: Page): Promise<Nullable<RenderedChanne
     // Cache the row number and display name for future direct-scroll lookups.
     if(ch.rowNumber >= 0) {
 
-      const existing = huluCache.map.get(ch.name);
+      const existing = target.get(ch.name);
 
       if(existing) {
 
         existing.rowNumber = ch.rowNumber;
       } else {
 
-        huluCache.map.set(ch.name, { displayName: ch.displayName, rowNumber: ch.rowNumber });
+        target.set(ch.name, { displayName: ch.displayName, rowNumber: ch.rowNumber });
       }
     }
   }
@@ -992,6 +1001,70 @@ async function enterHuluGuide(page: Page): Promise<void> {
 }
 
 /**
+ * Opens the guide's channel list: waits for the tab to become visible, clicks it, and settles for the tab switch and the virtualizer's start. The wait is for
+ * VISIBLE rather than present because the guide overlay may exist in the DOM while still hidden during page initialization or animation, and clicking a hidden
+ * tab dispatches a DOM event with no visual effect - the guide remains hidden and the virtualizer never populates rows. The click is dispatched as a real pointer
+ * chain at the tab's own coordinates, which is what React's handlers on Hulu's application answer to, and the click helper hit-tests the point first, so a
+ * spinner or an overlay covering the tab is reached by the in-page click instead. The click's answer is not read, so only a rejection of the wait or the click
+ * leaves this function, and each caller decides what that rejection means for its own path.
+ * @param page - The Puppeteer page object, on the live guide.
+ * @param tabSelector - The selector of the tab that reveals the channel list.
+ */
+async function openChannelList(page: Page, tabSelector: string): Promise<void> {
+
+  await page.waitForSelector(tabSelector, { timeout: CONFIG.streaming.videoTimeout, visible: true });
+  await clickSelectorByCoordinate(page, tabSelector);
+
+  // Brief delay for the tab switch animation and virtualizer initialization.
+  await delay(300);
+}
+
+/**
+ * Waits for the guide's channel rows to become visible, answering whether they did. Rows that do not appear within a short first window get the tab clicked once
+ * more, when the caller hands its selector, before the full wait: the first click may have fired during a transitional state before the guide was fully
+ * interactive, or while the guide was still animating open.
+ * @param page - The Puppeteer page object, on the live guide.
+ * @param tabSelector - The tab to click again when the first window lapses, or undefined when the caller opened no tab.
+ * @returns True when the rows rendered.
+ */
+async function waitForGuideRows(page: Page, tabSelector?: string): Promise<boolean> {
+
+  const rowsVisible = async (timeout: number): Promise<boolean> => {
+
+    try {
+
+      await page.waitForSelector("[data-testid=\"live-guide-row\"]", { timeout, visible: true });
+
+      return true;
+    } catch {
+
+      return false;
+    }
+  };
+
+  if(await rowsVisible(5000)) {
+
+    return true;
+  }
+
+  if(tabSelector) {
+
+    LOG.debug("tuning:hulu", "Guide rows not visible after initial wait. Retrying tab click for %s.", tabSelector);
+
+    try {
+
+      await clickSelectorByCoordinate(page, tabSelector);
+      await delay(500);
+    } catch {
+
+      // Retry click failed. Fall through to the final wait.
+    }
+  }
+
+  return rowsVisible(CONFIG.streaming.videoTimeout);
+}
+
+/**
  * Guide grid strategy: finds a channel in a virtualized, alphabetically sorted channel grid by scrolling the page to the target row using binary search, then
  * clicking the on-now program cell to open the playback overlay. This strategy works for sites like Hulu Live TV where the channel guide is rendered as a
  * virtualized list - only ~13 of ~124 rows exist in the DOM at any time, positioned absolutely within a tall spacer div. The virtualizer renders rows based on
@@ -1027,64 +1100,20 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   // this step, all downstream selectors (#CHANNELS, live-guide-row) fail because the picker overlay blocks them.
   await handleProfileSelectorIfPresent(page);
 
-  // Ensure the guide is open and on the correct tab. We wait for the tab button to become VISIBLE (not just present in the DOM) because the guide overlay may exist
-  // in the DOM structure while still hidden during page initialization or animation. Clicking a hidden button dispatches a DOM event but has no visual effect - the
-  // guide remains hidden and the virtualizer never populates rows. The click is dispatched as a real pointer chain at the tab's own coordinates, which is what
-  // React's handlers on Hulu's application answer to, and the helper hit-tests the point first, so a spinner or an overlay covering the tab is reached by the
-  // in-page click instead.
+  // Ensure the guide is open and on the correct tab. A tab that cannot be opened is warned about rather than fatal to the tune, because the row wait below still
+  // decides whether the guide rendered, clicking the tab once more when the rows are slow to appear.
   if(listSelector) {
 
     try {
 
-      await page.waitForSelector(listSelector, { timeout: CONFIG.streaming.videoTimeout, visible: true });
-      await clickSelectorByCoordinate(page, listSelector);
-
-      // Brief delay for the tab switch animation and virtualizer initialization.
-      await delay(300);
+      await openChannelList(page, listSelector);
     } catch(error) {
 
       LOG.warn("Could not click channel list selector %s: %s.", listSelector, formatError(error));
     }
   }
 
-  // Wait for channel grid rows to become visible. If rows don't appear within a short initial window, retry the tab click once - the first click may have fired
-  // during a transitional state before the guide was fully interactive, or the guide may have been animating open.
-  let rowsVisible = false;
-
-  for(let guideAttempt = 0; guideAttempt < 2; guideAttempt++) {
-
-    try {
-
-      const rowTimeout = (guideAttempt === 0) ? 5000 : CONFIG.streaming.videoTimeout;
-
-      // eslint-disable-next-line no-await-in-loop
-      await page.waitForSelector("[data-testid=\"live-guide-row\"]", { timeout: rowTimeout, visible: true });
-      rowsVisible = true;
-
-      break;
-    } catch {
-
-      // Rows not visible yet. On first failure, retry the tab click in case the guide wasn't fully interactive.
-      if((guideAttempt === 0) && listSelector) {
-
-        LOG.debug("tuning:hulu", "Guide rows not visible after initial wait. Retrying tab click for %s.", listSelector);
-
-        try {
-
-          // eslint-disable-next-line no-await-in-loop
-          await clickSelectorByCoordinate(page, listSelector);
-
-          // eslint-disable-next-line no-await-in-loop
-          await delay(500);
-        } catch {
-
-          // Retry click failed. Fall through to final wait attempt.
-        }
-      }
-    }
-  }
-
-  if(!rowsVisible) {
+  if(!await waitForGuideRows(page, listSelector)) {
 
     return { guideUnavailable: true, reason: "Channel grid rows did not render.", success: false };
   }
@@ -1115,7 +1144,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     await scrollToGuideRow(page, gridDocTop, rowHeight, cachedEntry.rowNumber);
 
     // Read rendered channels to update the cache and confirm the channel is present.
-    const rendered = await readRenderedChannels(page);
+    const rendered = await readRenderedChannels(page, huluCache.map);
 
     if(rendered) {
 
@@ -1187,7 +1216,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
       await scrollToGuideRow(page, gridDocTop, rowHeight, rowIndex);
 
       // Read all rendered channels, populating the unified cache with row numbers as a side effect.
-      const rendered = await readRenderedChannels(page);
+      const rendered = await readRenderedChannels(page, huluCache.map);
 
       // The rows go back in DOM order untouched, because DOM order is this guide's visual order: Hulu files most local affiliates under their hidden network
       // name, so sorting by the displayed name would scramble the very positions the affiliate inference reads.
@@ -1214,7 +1243,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   }
 
   // If binary search did not find the channel (and position inference didn't identify a local affiliate), fall back to a linear scan through all channels. This
-  // handles edge cases like raw call sign searches where localeCompare gives the wrong direction, or channels like "Lakeshore PBS" that sort by hidden network
+  // handles edge cases like raw call sign searches where localeCompare gives the wrong direction, or channels like "Cascade PBS" that sort by hidden network
   // name but don't match the W/K call sign pattern.
   if(!found) {
 
@@ -1226,7 +1255,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
       await scrollToGuideRow(page, gridDocTop, rowHeight, row);
 
       // eslint-disable-next-line no-await-in-loop
-      const rendered = await readRenderedChannels(page);
+      const rendered = await readRenderedChannels(page, huluCache.map);
 
       if(!rendered) {
 
@@ -1286,25 +1315,19 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 }
 
 /**
- * Sets up server-side response interception on the page to capture channel data from Hulu's guide APIs. As the live page loads, Hulu fetches program details from
- * guide.hulu.com/guide/details in batches and program schedules from guide.hulu.com/guide/listing. We intercept both responses to populate the unified channel
- * cache: listing data goes into the staging map (UUID -> programs), then details data triggers populateHuluChannelCache which joins name -> UUID with staged
- * programs. Also bridges in-page console signals (HULU-DIAG, HULU-CACHE, HULU-FAIL) to the Node.js LOG. Uses a WeakSet to prevent duplicate listener
- * registration.
- * @param page - The Puppeteer page object.
+ * Builds the listeners that capture channel data from Hulu's guide APIs into the map they are built for. As the live page loads, Hulu fetches program details from
+ * guide.hulu.com/guide/details in batches and program schedules from guide.hulu.com/guide/listing. The response listener reads both: listing data goes into the
+ * staging map (UUID -> programs), which is session state shared by every read, and is propagated to the entries the target already holds, then details data
+ * triggers populateHuluChannelCache, which joins name -> UUID with staged programs. The console listener bridges in-page console signals (HULU-DIAG, HULU-CACHE,
+ * HULU-FAIL) to the Node.js LOG, filing a [HULU-CACHE] alias in the target.
+ * @param target - The map the channel data is filed in: the live cache's for a tune's listeners, the walk's draft's for a discovery walk's.
+ * @returns The console and response listeners.
  */
-function setupDetailsResponseInterception(page: Page): void {
-
-  if(huluPagesWithListeners.has(page)) {
-
-    return;
-  }
-
-  huluPagesWithListeners.add(page);
+function createHuluListeners(target: Map<string, HuluChannelEntry>): Required<GuideReadListeners> {
 
   // Bridge in-page console.log("[HULU-DIAG]", ...) messages from the evaluateOnNewDocument interceptor to our LOG system. This is the only way to get
   // diagnostic output from code running in the browser context back to the Node.js process.
-  page.on("console", (msg) => {
+  const onConsole = (msg: ConsoleMessage): void => {
 
     const text = msg.text();
 
@@ -1328,7 +1351,7 @@ function setupDetailsResponseInterception(page: Page): void {
         // Find the existing entry by UUID to create an alias (shared object reference). If no entry exists yet, create a new one with programs from staging.
         let existingEntry: Nullable<HuluChannelEntry> = null;
 
-        for(const e of huluCache.map.values()) {
+        for(const e of target.values()) {
 
           if(e.uuid === channelUuid) {
 
@@ -1340,13 +1363,13 @@ function setupDetailsResponseInterception(page: Page): void {
 
         if(existingEntry) {
 
-          huluCache.map.set(name, existingEntry);
+          target.set(name, existingEntry);
         } else {
 
-          huluCache.map.set(name, { displayName: name, programs: huluListingStaging.get(channelUuid), uuid: channelUuid });
+          target.set(name, { displayName: name, programs: huluListingStaging.get(channelUuid), uuid: channelUuid });
         }
 
-        LOG.debug("tuning:hulu", "Cached affiliate UUID from playlist: %s -> %s. Channel cache size: %s.", name, channelUuid, huluCache.map.size);
+        LOG.debug("tuning:hulu", "Cached affiliate UUID from playlist: %s -> %s. Channel cache size: %s.", name, channelUuid, target.size);
       }
     }
 
@@ -1357,9 +1380,9 @@ function setupDetailsResponseInterception(page: Page): void {
 
       LOG.warn(text);
     }
-  });
+  };
 
-  page.on("response", (response) => {
+  const onResponse = (response: HTTPResponse): void => {
 
     const url = response.url();
 
@@ -1368,7 +1391,7 @@ function setupDetailsResponseInterception(page: Page): void {
       return;
     }
 
-    // Details API: populate the unified channel cache by joining name -> UUID from this response with programs from the listing staging map.
+    // Details API: populate the target by joining name -> UUID from this response with programs from the listing staging map.
     if(url.includes("guide.hulu.com/guide/details")) {
 
       void response.json().then((data: HuluDetailsResponse) => {
@@ -1378,7 +1401,7 @@ function setupDetailsResponseInterception(page: Page): void {
           return;
         }
 
-        populateHuluChannelCache(data.items);
+        populateHuluChannelCache(data.items, target);
       }).catch(() => {
 
         // CORS preflight responses (OPTIONS) return empty bodies that fail JSON parsing. This is expected and harmless.
@@ -1387,7 +1410,7 @@ function setupDetailsResponseInterception(page: Page): void {
       return;
     }
 
-    // Listing API: capture program schedules (EABs with airing times) into the staging map, then propagate fresh programs to existing unified cache entries. The
+    // Listing API: capture program schedules (EABs with airing times) into the staging map, then propagate fresh programs to the target's existing entries. The
     // app fires listing requests on every page load covering all ~130 channels with ~8 hours of programs.
     if(url.includes("guide.hulu.com/guide/listing")) {
 
@@ -1409,9 +1432,9 @@ function setupDetailsResponseInterception(page: Page): void {
           }
         }
 
-        // Propagate fresh programs to existing unified cache entries. Aliases share object references, so updating one entry automatically propagates to all
+        // Propagate fresh programs to the target's existing entries. Aliases share object references, so updating one entry automatically propagates to all
         // aliases for the same channel.
-        for(const entry of huluCache.map.values()) {
+        for(const entry of target.values()) {
 
           if(entry.uuid) {
 
@@ -1430,7 +1453,29 @@ function setupDetailsResponseInterception(page: Page): void {
         // CORS preflight responses (OPTIONS) return empty bodies that fail JSON parsing. This is expected and harmless.
       });
     }
-  });
+  };
+
+  return { console: onConsole, response: onResponse };
+}
+
+/**
+ * Sets up a tune's listeners on the page, filing Hulu's guide API data in the live cache. Uses a WeakSet to prevent duplicate listener registration, since a
+ * recovery re-tune resolves a direct URL on the page again.
+ * @param page - The Puppeteer page object.
+ */
+function setupDetailsResponseInterception(page: Page): void {
+
+  if(huluPagesWithListeners.has(page)) {
+
+    return;
+  }
+
+  huluPagesWithListeners.add(page);
+
+  const listeners = createHuluListeners(huluCache.map);
+
+  page.on("console", listeners.console);
+  page.on("response", listeners.response);
 }
 
 /**
@@ -2065,26 +2110,36 @@ function invalidateHuluDirectUrl(channelSelector: string): void {
 
 /**
  * Discovers all channels from Hulu Live TV by clicking the Channels tab to trigger full API expansion and performing a complete linear scan through the
- * virtualized guide grid. This function enters the live guide itself. Detects local affiliates using the same CALL_SIGN_PATTERN and position-based inference
- * logic as the tuning strategy. Affiliates get the network name as their selector; non-affiliates get their display name. Enriches unified cache entries with
- * affiliate metadata for subsequent getCachedChannels derivation.
+ * virtualized guide grid, reading the guide on every call. This function enters the live guide itself. The walk reads into a draft of the channel cache, which
+ * replaces the live lineup only when the read succeeds, so the held lineup serves every reader and tune while the walk runs and stays in place when the walk finds
+ * nothing.
  * @param page - The Puppeteer page object; this function enters the Hulu live guide on it.
  * @returns Array of discovered channels with affiliate detection and selector mapping.
  */
 async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
 
-  // Return from the unified cache if a full discovery walk (with affiliate inference) has already completed.
-  const cached = huluCache.cached();
+  /* The walk's listeners are registered BEFORE navigation so they capture the initial details and listing API responses during page load. These responses fill
+   * the draft with UUID, programs, and display names for all ~130 channels, which warms the tuning cache once the draft commits. The listeners come from the
+   * same createHuluListeners the tuning path registers, so every API response is processed by one code path.
+   */
+  return walkIntoDraft({
 
-  if(cached) {
+    cache: huluCache,
+    listeners: (draft) => createHuluListeners(draft.map),
+    page,
+    walk: async (draft): Promise<DiscoveredChannel[]> => walkHuluGuide(page, draft)
+  });
+}
 
-    return cached;
-  }
-
-  // Set up response interception BEFORE navigation so we capture the initial details and listing API responses during page load. These responses populate the
-  // unified channel cache with UUID, programs, and display names for all ~130 channels - warming the tuning cache as a side effect of discovery. The same
-  // setupDetailsResponseInterception function used by the tuning path ensures a single code path for all API response processing.
-  setupDetailsResponseInterception(page);
+/**
+ * Walks the Hulu live guide for discovery, filling the draft it is handed. Detects local affiliates using the same CALL_SIGN_PATTERN and position-based
+ * inference logic as the tuning strategy. Affiliates get the network name as their selector; non-affiliates get their display name. Enriches the draft's entries
+ * with affiliate metadata for the cache's projection, and marks the draft complete when the walk found channels.
+ * @param page - The Puppeteer page object; this function enters the Hulu live guide on it.
+ * @param draft - The draft the walk reads, writes and marks.
+ * @returns Array of discovered channels with affiliate detection and selector mapping, built from the guide rows the walk read.
+ */
+async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluChannelEntry>): Promise<DiscoveredChannel[]> {
 
   try {
 
@@ -2097,56 +2152,17 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
   // Clear the "Who's Watching?" profile-selector modal before any guide interaction (same logic guideGridStrategy uses on the tuning path).
   await handleProfileSelectorIfPresent(page);
 
-  // Click the Channels tab to reveal the channel list and trigger full API expansion. Matches the tuning path's retry logic - if guide rows don't appear after
-  // the first tab click, retry once with a longer delay in case the first click fired during a transitional state before the guide was fully interactive. The
-  // click is the same real pointer chain the tuning path dispatches, at the tab's own coordinates and hit-tested before it lands, with the in-page click
-  // reaching the tab when something covers it.
-  const listSelector = "#CHANNELS";
-
+  // Click the Channels tab to reveal the channel list and trigger full API expansion, through the same tab click and row wait the tuning path opens the list
+  // with. A walk has no use for a guide it cannot open, so a tab that fails or rows that never render end it with nothing found.
   try {
 
-    await page.waitForSelector(listSelector, { timeout: CONFIG.streaming.videoTimeout, visible: true });
-    await clickSelectorByCoordinate(page, listSelector);
-    await delay(300);
+    await openChannelList(page, HULU_CHANNELS_TAB_SELECTOR);
   } catch {
 
     return [];
   }
 
-  let rowsVisible = false;
-
-  for(let guideAttempt = 0; guideAttempt < 2; guideAttempt++) {
-
-    try {
-
-      const rowTimeout = (guideAttempt === 0) ? 5000 : CONFIG.streaming.videoTimeout;
-
-      // eslint-disable-next-line no-await-in-loop
-      await page.waitForSelector("[data-testid=\"live-guide-row\"]", { timeout: rowTimeout, visible: true });
-      rowsVisible = true;
-
-      break;
-    } catch {
-
-      // Rows not visible yet. On first failure, retry the tab click in case the guide wasn't fully interactive.
-      if(guideAttempt === 0) {
-
-        try {
-
-          // eslint-disable-next-line no-await-in-loop
-          await clickSelectorByCoordinate(page, listSelector);
-
-          // eslint-disable-next-line no-await-in-loop
-          await delay(500);
-        } catch {
-
-          // Retry click failed. Fall through to final wait attempt.
-        }
-      }
-    }
-  }
-
-  if(!rowsVisible) {
+  if(!await waitForGuideRows(page, HULU_CHANNELS_TAB_SELECTOR)) {
 
     return [];
   }
@@ -2171,7 +2187,7 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
     await scrollToGuideRow(page, gridDocTop, rowHeight, row);
 
     // eslint-disable-next-line no-await-in-loop
-    const rendered = await readRenderedChannels(page);
+    const rendered = await readRenderedChannels(page, draft.map);
 
     if(!rendered) {
 
@@ -2204,22 +2220,22 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
 
       affiliateMap.set(callSign, network.toUpperCase());
 
-      // Alias the network name to the affiliate's cache entry so that resolveHuluDirectUrl can look up local affiliates by their channelSelector (e.g., "PBS")
+      // Alias the network name to the affiliate's draft entry so that resolveHuluDirectUrl can look up local affiliates by their channelSelector (e.g., "PBS")
       // without falling through to the guide grid. Without this alias, the first tune after precaching would always be cold for local affiliates because the
       // cache is keyed by call sign (e.g., "wqqc") and findHuluChannelEntry("pbs") would find no match.
-      const affiliateEntry = huluCache.map.get(callSign);
+      const affiliateEntry = draft.map.get(callSign);
 
       if(affiliateEntry) {
 
-        huluCache.map.set(network, affiliateEntry);
+        draft.map.set(network, affiliateEntry);
       }
     }
   }
 
-  // Enrich unified cache entries with affiliate metadata so the cache's projection carries proper affiliate labeling on subsequent warm reads.
+  // Enrich the draft's entries with affiliate metadata so the cache's projection carries proper affiliate labeling on subsequent warm reads.
   for(const [ callSign, network ] of affiliateMap) {
 
-    const entry = huluCache.map.get(callSign);
+    const entry = draft.map.get(callSign);
 
     if(entry) {
 
@@ -2227,8 +2243,8 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
     }
   }
 
-  // Build discovery results from the walk data. The unified cache may have incomplete entries on cold start (no API data), so we build from the walk results
-  // directly to ensure all channels are included.
+  // Build discovery results from the walk data. The draft may hold incomplete entries on cold start (no API data), so we build from the walk results directly to
+  // ensure all channels are included.
   const discovered = indexedChannels.map((ch) => {
 
     const network = affiliateMap.get(ch.name);
@@ -2241,14 +2257,14 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
     return { channelSelector: ch.displayName, name: ch.displayName };
   });
 
-  // Do not cache empty results - leave the flag false so subsequent calls retry the full walk. Empty results can indicate no Hulu + Live TV subscription.
+  // An empty walk leaves the draft unmarked. Empty results can indicate no Hulu + Live TV subscription.
   if(discovered.length > 0) {
 
     discovered.sort((a, b) => a.name.localeCompare(b.name));
 
-    // A full walk with affiliate position inference is what makes the cache comprehensive enough to serve warm reads. Anything short of it leaves the cache
-    // unmarked, so a later discovery call runs the walk again rather than reporting a lineup missing its affiliate labeling.
-    huluCache.markComplete();
+    // A full walk with affiliate position inference is what makes the draft comprehensive enough to serve warm reads once it commits. Anything short of it
+    // leaves the draft unmarked, so it never replaces a complete lineup and never lets the live cache report a lineup missing its affiliate labeling.
+    draft.markComplete();
   }
 
   return discovered;
@@ -2276,7 +2292,7 @@ export const huluProvider: ProviderModule = {
   profile: {
 
     category: "multiChannel",
-    channelSelection: { listSelector: "#CHANNELS", playSelector: "[data-testid=\"generic-tile-thumbnail\"]", strategy: "guideGrid" },
+    channelSelection: { listSelector: HULU_CHANNELS_TAB_SELECTOR, playSelector: "[data-testid=\"generic-tile-thumbnail\"]", strategy: "guideGrid" },
     description: "Hulu Live TV with guide grid channel selection. Set Channel Selector to the channel's internal guide name (may differ from logo).",
     extends: "fullscreenApi",
     fullscreenSelector: "[aria-label=\"Maximize\" i]",

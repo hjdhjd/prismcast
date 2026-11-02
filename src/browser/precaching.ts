@@ -28,9 +28,10 @@ import { startOverlayHandling } from "./consent.ts";
  * CPU and GPU on resource-constrained systems. A cycle runs in the background after a settle delay, never on a request's path.
  *
  * A cycle is requested with a scope. A browser launch requests one over every listed service, because the launched browser starts with every provider cache
- * empty, and a settings save requests one over the services it adds to the list, so the save warms what it selected without clearing any other provider's
- * cache. Precaching never launches the browser: a cycle or a deferred pass that finds no browser running stops, and the next launch requests its own cycle. Each
- * service has its own try/catch - one failure does not stop the rest.
+ * empty, and a settings save requests one over the services it adds to the list, so the save warms what it selected and leaves every other provider's lineup
+ * alone. A walk never empties a cache before it reads: each provider's discovery reads its guide on every call and replaces the lineup it holds only when that
+ * read succeeds, so a walk that fails or finds nothing leaves the held lineup serving tunes. Precaching never launches the browser: a cycle or a deferred pass
+ * that finds no browser running stops, and the next launch requests its own cycle. Each service has its own try/catch - one failure does not stop the rest.
  *
  * This module also owns the discovery-outcome policy (recordDiscoveryOutcome): the single source of truth for how a completed discovery walk translates into domain
  * auth state and a persisted channel lineup, shared by the precache cycle here and the /services/:slug/channels endpoint. The routes layer never calls a health
@@ -93,7 +94,7 @@ export class DiscoveryWalkTimeoutError extends Error {
 
 /* What a precache request asks a cycle to walk: every listed service, or the listed services among a set of slugs. A browser launch asks for every service,
  * because its browser starts with every provider cache empty, and a save asks for the services it adds to the list. A cycle walks only the listed services its
- * scope admits, so a save's cycle clears and walks the services that save added and leaves every other provider's warm cache alone.
+ * scope admits, so a save's cycle walks the services that save added and leaves every other provider's warm cache alone.
  */
 type PrecacheScope = { readonly kind: "all" } | { readonly kind: "services"; readonly slugs: ReadonlySet<string> };
 
@@ -386,7 +387,7 @@ export function stopPrecaching(): void {
 /**
  * Requests a walk of the services a saved precache list adds. The candidate carries the saved list and CONFIG still holds the running one, because the reconcile
  * commits only after its handlers run, so the services the save adds are the candidate's slugs the running list lacks. They are requested as one scope while a
- * browser is connected, so the save precaches them without clearing any other provider's cache. A save that only removes services needs nothing here, because
+ * browser is connected, so the save precaches them and leaves every other provider's lineup alone. A save that only removes services needs nothing here, because
  * every reader of the list reads it when it walks, and with no browser running the save requests nothing, because a browser is never launched for a save and
  * the next launch requests every listed service. Requesting cannot fail, so the handler refuses nothing.
  * @param _changes - The change to the precache list; the candidate carries the list, so the handler reads that instead.
@@ -484,7 +485,7 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, channels:
 
     /* A walk far smaller than the lineup already on file reads as an incomplete pass over the guide rather than as a statement that the provider cut its channel
      * list, so the durable write is withheld and what is on file stands. The order here is the contract: the domain is marked above regardless, because channels
-     * came back and that proves access whatever the count says, and the live cache this walk already filled is untouched, so the session still tunes from what
+     * came back and that proves access whatever the count says, and the live cache stands as the walk's own commit left it, so the session still tunes from what
      * the walk did reach. Only the write to the store is given up.
      */
     const saved = deps.getPersistedLineup(provider.slug);
@@ -924,19 +925,16 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
 }
 
 /**
- * Precaches a single service: clears the service's cache, then walks its guide through the shared guarded page session, logging the timing and recording the
- * discovery outcome once the walk completes. The per-service primitive behind the precache cycle. Errors propagate to the caller, and no service filtering happens
- * here - the cycle loop owns both the filter skip and the per-service error containment.
+ * Precaches a single service: walks its guide through the shared guarded page session, logging the timing and recording the discovery outcome once the walk
+ * completes. The per-service primitive behind the precache cycle. The provider's discovery reads its guide on every call and replaces the lineup its cache holds
+ * only when the read succeeds, so the held lineup serves tunes while the walk runs and stays when the walk fails or finds nothing. Errors propagate to the
+ * caller, and no service filtering happens here - the cycle loop owns both the filter skip and the per-service error containment.
  * @param provider - The provider to precache.
- * @returns The discovered channels (possibly empty).
+ * @returns The walk's own discovered channels (possibly empty), never the held lineup, so the cycle counts a walk that found nothing as unsettled.
  */
 export async function precacheService(provider: ProviderModule, deps: PrecachingDeps = defaultPrecachingDeps): Promise<DiscoveredChannel[]> {
 
   const serviceElapsed = startTimer();
-
-  // Clear the service's cache before discovery to ensure a complete walk, even if a tune partially warmed the cache during the settle delay. Only the walked
-  // service's cache is cleared, so a cycle scoped to the services a save added leaves every other provider's warm cache alone.
-  provider.strategy.clearCache?.();
 
   return withProviderGuidePage(provider, {
 
@@ -1166,7 +1164,7 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
 
       if(provider.getCachedChannels()) {
 
-        LOG.debug("precache", "Skipping the deferred re-attempt for %s: its lineup was discovered in the meantime.", provider.label);
+        LOG.debug("precache", "Skipping the deferred re-attempt for %s: its lineup is cached.", provider.label);
 
         continue;
       }
@@ -1235,8 +1233,8 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
 }
 
 /**
- * Executes one sequential precache cycle over the listed services its scope admits, clearing each service's cache first to ensure a complete walk. The list is
- * read when the cycle fires, so a service removed during the settle delay is never walked, and again at each service's turn, so one removed while the cycle walks
+ * Executes one sequential precache cycle over the listed services its scope admits, each walk replacing its service's lineup only when its read succeeds. The list
+ * is read when the cycle fires, so a service removed during the settle delay is never walked, and again at each service's turn, so one removed while the cycle walks
  * an earlier service is skipped. Services the running service filter excludes are skipped as well. Services the cycle could not settle - they walked and found
  * nothing, their walk ran past its budget, their guide page did not finish loading within the navigation timeout, or a login session on screen kept them from
  * walking at all - are handed to the deferred re-attempt, minutes later, once whatever contention or user session may have starved them has passed.
