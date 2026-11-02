@@ -8,23 +8,9 @@ import type { Clock } from "homebridge-plugin-utils";
 import { getStreamId } from "./streamContext.ts";
 import { timeoutSignal } from "./delay.ts";
 
-/* This module provides a wrapper around Puppeteer's page.evaluate() and frame.evaluate() that adds two safety mechanisms:
- *
- * 1. Abort signal: When a stream is terminated, its AbortController is triggered, immediately rejecting all pending evaluate calls for that stream. This prevents zombie
- *    CDP calls from hanging for 180 seconds (Puppeteer's default protocolTimeout) when the browser becomes unresponsive.
- *
- * 2. Timeout: A configurable timeout (default 15 seconds) provides a safety net for evaluate calls that hang. This catches cases where the browser is unresponsive but
- *    the stream hasn't been explicitly terminated yet.
- *
- * The wrapper automatically retrieves the abort signal from this module's local AbortController map using the stream context from AsyncLocalStorage. If no
- * stream context is available (e.g., during browser initialization), it falls back to timeout-only behavior.
- *
- * Both interrupts are one kind of thing - an abort signal - so they compose into a single signal and the wait is one race rather than a race of races. That
- * composition is also what keeps the long-lived per-stream signal clean: the composed signal is built per call and registers its dependency internally, so no
- * user-visible listener ever accumulates on the stream's own signal no matter how many evaluate calls a stream makes.
- *
- * When aborting or timing out, the underlying CDP call is still pending in Puppeteer - we just stop waiting for it locally. Waiting through waitWithSignal
- * observes the evaluate promise on every path, which marks it handled so a CDP call that rejects after we have moved on raises no unhandled rejection.
+/* This module bounds the CDP calls PrismCast makes into a page. It keeps each stream's AbortController, keyed by the stream's id, and withEvaluateBound is the
+ * one bound those calls wait under: evaluateWithAbort's evaluate runs through it, and so does any other per-page call that has to end with its stream, such as the
+ * fullscreen chain read's frame-element lookup. withEvaluateBound's doc states what that bound is and why it is built the way it is.
  */
 
 // Default timeout for evaluate calls in milliseconds.
@@ -113,10 +99,74 @@ export interface EvaluateOptions {
 }
 
 /**
- * Executes a Puppeteer evaluate call with abort and timeout support. This wrapper provides immediate cancellation when a stream is terminated and a safety timeout to
- * prevent hanging on unresponsive browsers.
+ * Waits for one CDP call into a page under the bound every such call takes, the stream's abort signal composed with a timeout:
  *
- * If running within a stream context (via AsyncLocalStorage), the abort signal for that stream is used. If no stream context is available, only the timeout is applied.
+ * 1. Abort signal: when a stream is terminated, its AbortController is triggered, at once rejecting every pending call made for that stream. This keeps a zombie
+ *    CDP call from hanging for 180 seconds (Puppeteer's default protocolTimeout) when the browser becomes unresponsive.
+ *
+ * 2. Timeout: the options' timeoutMs, DEFAULT_EVALUATE_TIMEOUT when they name none, is the safety net for a call that hangs while the browser is unresponsive
+ *    and the stream has not been terminated yet.
+ *
+ * The abort signal is the one this module holds for the stream the AsyncLocalStorage context names. With no stream context (during browser initialization, for
+ * example) or no controller registered for it, the timeout is the whole bound. A stream that has already ended starts no call at all.
+ *
+ * The abort and the timeout are one kind of thing - an abort signal - so they compose into a single signal and the wait is one race rather than a race of races. That
+ * composition is also what keeps the long-lived per-stream signal clean: the composed signal is built per call and registers its dependency internally, so no
+ * user-visible listener ever accumulates on the stream's own signal no matter how many calls a stream makes. The composed signal's reason names which side
+ * fired: the timeout's own error, or - since lifecycle.ts aborts a stream with no argument - the platform's AbortError for a stream termination, which is
+ * translated to EvaluateAbortError. The call's own rejection is never the signal's reason, so it passes through verbatim.
+ *
+ * When the bound interrupts the wait, the underlying CDP call is still pending in Puppeteer - we just stop waiting for it locally, and a caller that has to clean
+ * up what such a call hands back late keeps the call's promise itself. Waiting through waitWithSignal observes the call's promise on every path, which marks it
+ * handled so a call that rejects after we have moved on raises no unhandled rejection.
+ * @param start - Starts the call. It runs only after the stream is known not to have ended, and inside the bound, so a call that throws as it starts still
+ *                disarms the timeout.
+ * @param options - The clock the bound arms on and how long the bound is.
+ * @returns What the call resolved with.
+ * @throws EvaluateAbortError if the stream was terminated.
+ * @throws EvaluateTimeoutError if the timeout was reached.
+ * @throws Any error from the call itself.
+ */
+export async function withEvaluateBound<T>(start: () => Promise<T>, options: EvaluateOptions = {}): Promise<T> {
+
+  const { clock, timeoutMs } = options;
+  const timeout = timeoutMs ?? DEFAULT_EVALUATE_TIMEOUT;
+
+  // Get stream context to find the abort signal.
+  const streamIdStr = getStreamId();
+  const streamSignal = streamIdStr !== undefined ? getAbortSignal(streamIdStr) : undefined;
+
+  // Check if already aborted before starting, so a stream that is already gone never issues a CDP call at all.
+  if(streamSignal?.aborted) {
+
+    throw new EvaluateAbortError();
+  }
+
+  // The timeout's reason is held in a local so the translation below can compare against it by reference. When there is no stream signal, composeSignals hands
+  // back the timeout signal unwrapped.
+  const timeoutReason = new EvaluateTimeoutError(timeout);
+  const timeoutHandle = timeoutSignal(timeout, { clock, reason: timeoutReason });
+  const signal = composeSignals(streamSignal, timeoutHandle.signal);
+
+  try {
+
+    return await waitWithSignal(start(), signal);
+  } catch(error) {
+
+    if((error === signal.reason) && (error !== timeoutReason)) {
+
+      throw new EvaluateAbortError();
+    }
+
+    throw error;
+  } finally {
+
+    timeoutHandle.cancel();
+  }
+}
+
+/**
+ * Executes a Puppeteer evaluate call under the bound withEvaluateBound states: the stream's abort signal composed with the evaluate timeout.
  * @param context - The Page or Frame to evaluate in.
  * @param pageFunction - The function to evaluate in the browser context.
  * @param args - Arguments to pass to the function (optional).
@@ -133,47 +183,11 @@ export async function evaluateWithAbort<T, Args extends unknown[]>(
   options: EvaluateOptions = {}
 ): Promise<T> {
 
-  const { clock, timeoutMs } = options;
-  const timeout = timeoutMs ?? DEFAULT_EVALUATE_TIMEOUT;
-
-  // Get stream context to find the abort signal.
-  const streamIdStr = getStreamId();
-  const streamSignal = streamIdStr !== undefined ? getAbortSignal(streamIdStr) : undefined;
-
-  // Check if already aborted before starting, so a stream that is already gone never issues a CDP call at all.
-  if(streamSignal?.aborted) {
-
-    throw new EvaluateAbortError();
-  }
-
-  // Start the evaluate call. We use 'as unknown as' to bypass TypeScript's strict function signature checking since Puppeteer's evaluate accepts various function
-  // signatures that are difficult to type precisely.
-  const evaluatePromise = args ?
-    context.evaluate(pageFunction as unknown as (...args: unknown[]) => T, ...args) :
-    context.evaluate(pageFunction);
-
-  // Hold the timeout's reason in a local so the translation below can compare against it by reference. Composing the stream signal with the timeout signal
-  // yields one interrupt source whose reason names which side fired: our own timeoutReason, or - since lifecycle.ts aborts a stream with no argument - the
-  // platform's AbortError for a stream termination. Those two can never be confused, and an evaluate rejection is never the signal's reason at all, so it falls
-  // through verbatim. When there is no stream signal, composeSignals hands back the timeout signal unwrapped and the bound is the whole story.
-  const timeoutReason = new EvaluateTimeoutError(timeout);
-  const timeoutHandle = timeoutSignal(timeout, { clock, reason: timeoutReason });
-  const signal = composeSignals(streamSignal, timeoutHandle.signal);
-
-  try {
-
-    return await waitWithSignal(evaluatePromise, signal);
-  } catch(error) {
-
-    if((error === signal.reason) && (error !== timeoutReason)) {
-
-      throw new EvaluateAbortError();
-    }
-
-    throw error;
-  } finally {
-
-    timeoutHandle.cancel();
-  }
+  /* The start hands the bound Puppeteer's own promise rather than wrapping it in an async function's, so the wait observes the evaluate itself and settles in
+   * the same turn it would without the bound. We use 'as unknown as' to bypass TypeScript's strict function signature checking since Puppeteer's evaluate
+   * accepts various function signatures that are difficult to type precisely.
+   */
+  return withEvaluateBound(() => (args ? context.evaluate(pageFunction as unknown as (...args: unknown[]) => T, ...args) : context.evaluate(pageFunction)),
+    options);
 }
 

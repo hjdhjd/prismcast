@@ -2,17 +2,19 @@
  *
  * video.ts: Video context and playback handling for PrismCast.
  */
-import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, isNavigationTimeoutError, pollUntil, startTimer,
-  waitWithTimeout } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, isNavigationTimeoutError, pollUntil, startTimer, timeoutSignal, waitWithTimeout,
+  withEvaluateBound } from "../utils/index.ts";
+import type { EvaluateOptions, PollOutcome } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
+import { LoginOnScreenError, withTabSelected } from "./tabSelection.ts";
 import type { Nullable, ResolvedSiteProfile, TuneResult, VideoSelectorType } from "../types/index.ts";
 import { ProfilePickerError, passProfilePicker, watchForProfilePicker } from "./profilePicker.ts";
 import { getProvidersForDomain, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
 import { loadDocument, reloadDocument } from "./navigation.ts";
+import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { DeclaredProfilePicker } from "../config/services.ts";
-import type { EvaluateOptions } from "../utils/index.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { ProfilePickerOutcome } from "./profilePicker.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
@@ -20,8 +22,6 @@ import { getProfilePicker } from "../config/services.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { markDomainAuthRequired } from "../config/health.ts";
 import { startOverlayHandling } from "./consent.ts";
-import { systemClock } from "homebridge-plugin-utils";
-import { withTabSelected } from "./tabSelection.ts";
 
 /* These functions manage the video element lifecycle for streaming capture. The key challenges we solve:
  *
@@ -99,28 +99,52 @@ export async function injectVideoSelector(page: Page): Promise<void> {
 }
 
 /* Fullscreen activation queue. Chrome grants the Fullscreen API only to the tab its window has selected, whether or not that window holds the focus (measured
- * 2026-10-15), so a sequence has to run with its own tab selected, and two streams activating at once would otherwise take the selection from each other
- * mid-sequence. The queue serializes the sequences of concurrent streams and bounds each at ten seconds; inside a queue entry, the sequence holds the tab
- * selection for its whole run through the selection executor and gives it back when it returns. The wrapper's lapse ends the queue entry, while the sequence's
- * own steps are each bounded and finish the hold.
+ * 2026-10-15), so a native sequence, and a correction that restores the fullscreen a sequence set up, each have to run with their own tab selected, and
+ * streams activating at once would otherwise take the selection from each other mid-run. The queue serializes the native sequences and the corrections of
+ * concurrent streams, each entry under FULLSCREEN_QUEUE_TIMEOUT; inside an entry, the work holds the tab selection through the selection executor and gives it
+ * back when it returns. The bound's lapse ends the entry's wait on its work and aborts the signal the work's tab hold carries, so a hold the executor has yet
+ * to grant takes nothing at its turn, while a hold already running finishes its own bounded steps. A native entry whose sequence never started then styles its
+ * video through the styling-only sequence, and the queue moves on once that styling ends.
  */
 let fullscreenQueue: Promise<void> = Promise.resolve();
 
-/* The ceiling on a fullscreen sequence's hold of the tab selection. A sequence is three attempts of roughly 1.2 s - the retry click, the styles, the trigger with
- * its 300 ms settle, the 200 ms verify wait, the 500 ms retry delay - plus the escalation tail, so about 4.4 s on a responsive page. Six seconds leaves that room
- * and still bounds a slow page: past the ceiling the selection goes back and the sequence's remaining steps run deselected into its own escalation and warning.
- * What queues behind the hold on the selection executor is an open turn, which carries a ceiling of its own and waits at most this long for its turn to begin.
+/* How long a player's fullscreen may take to land before the raise goes ahead. After a fullscreen button's click or a fullscreen key's press, the page waits for
+ * the change that trigger started and answers the moment it lands, so the bound is paid in full only by a trigger that starts no fullscreen. The page enforces it
+ * on its own timer, so a slow round trip to the browser never stretches it.
+ */
+const FULLSCREEN_LANDING_BOUND_MS = 300;
+
+/* The ceiling on a fullscreen sequence's hold of the tab selection. The longest sequence belongs to a profile that pairs a fullscreen button and a key with the
+ * native path, each trigger waiting out FULLSCREEN_LANDING_BOUND_MS: an attempt pays the activation click's 100 ms pause, each trigger's wait, the 200 ms verify
+ * wait and the 500 ms retry delay, the first attempt without the click and the last without the retry delay, and the escalation tail repeats the click, the
+ * triggers and the verify wait. Those waits sum to 4.5 s, and the round trips between the steps bring a responsive page to about 5 s. Six seconds leaves that
+ * room and still bounds a slow page: past the ceiling the selection goes back and the sequence's remaining steps run deselected into its own escalation and
+ * warning. A correction holds the selection under the same ceiling. Its longest body is a frame's: an ancestor's exit and its settle, then the request and its
+ * settle, each settle reading for at most FULLSCREEN_CHAIN_SETTLE_MS, which with their round trips come to about 2.5 s on a responsive page and fit inside the
+ * ceiling with room to spare. What queues behind the hold on the selection executor is an open turn, which carries a ceiling of its own and waits at most this
+ * long for its turn to begin.
  */
 const FULLSCREEN_SELECTION_CEILING_MS = 6000;
 
+// The wait between one read of the fullscreen chain and the next while a correction's step settles.
+const FULLSCREEN_CHAIN_POLL_MS = 100;
+
+// How long a correction's step in a frame reads the fullscreen chain for the video before it gives up on that step.
+const FULLSCREEN_CHAIN_SETTLE_MS = 1000;
+
+// The bound on one fullscreen queue entry's work, a native sequence's or a correction's, from the entry's turn to the moment the entry stops waiting on it.
+const FULLSCREEN_QUEUE_TIMEOUT = 10000;
+
 /**
- * The collaborator the fullscreen path composes on: the tab-selection primitive a native sequence runs inside. It is injected as a default parameter for the same
- * reason CreatePageWithCaptureDeps is in streaming/setup.ts - a test drives the sequence and observes the selection it takes with no live Chrome, while production
- * uses the real primitive this module already imports.
+ * The collaborators the fullscreen path composes on: the clock and the tab-selection primitive that a native sequence, and a correction restoring the fullscreen
+ * that sequence set up, each run inside, each joining the fullscreen queue. It is injected as a default parameter for the same reason CreatePageWithCaptureDeps
+ * is in streaming/setup.ts - a test drives the sequence or the correction and observes the selection it takes with no live Chrome, while production uses the
+ * real primitive this module already imports.
  */
 export interface FullscreenDeps {
 
-  // The clock the ladder's settle sleeps, its retry pauses, and the activation click's own pause run on, and the one the native path's queue bound arms on.
+  // The clock the ladder's settle sleeps, its retry pauses, and the activation click's own pause run on, the one the queue bound arms on, and the one a
+  // correction's reads are bounded on.
   readonly clock: Clock;
 
   readonly withTabSelected: typeof withTabSelected;
@@ -753,8 +777,8 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
 }
 
 /**
- * Applies fullscreen styling to the video element using CSS to maximize the capture area. This CSS-based approach works for all sites regardless of their native
- * fullscreen mechanism (keyboard shortcuts, JavaScript API, etc.).
+ * Applies fullscreen styling to the video element using CSS and raises it into the browser's top layer to maximize the capture area. This approach works for all
+ * sites regardless of their native fullscreen mechanism (keyboard shortcuts, JavaScript API, etc.).
  *
  * The styling:
  * - position: fixed - Removes the video from document flow and positions relative to viewport
@@ -768,11 +792,18 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
  *   transform says nothing about them, so each one is cleared on its own
  * - transition: none - A transition on transform would animate the clear rather than snapping it, leaving a verification sampled moments later reading a box
  *   still in motion
- * - zIndex: 999000 on the video and, within each one's own stacking context, on every ancestor - a z-index only ranks within its nearest stacking context,
- *   so the ancestors are lifted to the same layer
+ * - border: none; padding: 0 - The browser's own popover style frames a raised element with a border and padding, which would carry the box past the viewport's
+ *   edges
  * - objectFit: contain - Maintains aspect ratio while fitting within the viewport
  * - background: black - Fills any letterbox/pillarbox areas with black
  * - cursor: none - Hides the mouse cursor for cleaner capture
+ *
+ * The raise: the video is shown as a manual popover, which places it in the top layer. An element there is laid out against the viewport and painted above every
+ * stacking context on the page, so no ancestor's transform, containment, or stacking can trap or cover it, and the styling writes nothing on any element but the
+ * video. The video carries the popover attribute only while it shows, because the browser renders a hidden element that still carries it as display: none and
+ * refuses a native fullscreen request on a showing one. A video that is itself the fullscreen element already sits in the top layer and only sheds the
+ * attribute. When another element is fullscreen, native fullscreen placed that element later in the top layer than a video already showing, so the video is
+ * hidden and shown again to sit above it. A manual popover answers no light dismiss and no close request, so a click or an Escape on the page leaves it raised.
  * @param context - The frame or page containing the video element.
  * @param selectorType - The video selector type for finding the element.
  * @param important - When true, applies styles with !important priority to override site JavaScript that actively fights style changes.
@@ -789,15 +820,13 @@ export async function applyVideoStyles(context: Frame | Page, selectorType: Vide
       return;
     }
 
-    // Apply fullscreen-like styling via CSS. This is more reliable than the native fullscreen API because it doesn't require user gesture and can't be
-    // blocked by the site's CSP. When important is true, we use setProperty with "important" priority to override site JavaScript that re-applies its own
-    // styles after our basic assignment.
+    // Apply fullscreen-like styling via CSS. This is more reliable than the native fullscreen API because it needs no tab selection and can't be blocked by
+    // the site's CSP. When important is true, we use setProperty with "important" priority to override site JavaScript that re-applies its own styles after our
+    // basic assignment.
     const priority = useImportant ? "important" : "";
 
-    // The layer the video and its ancestors paint at. One value for both, because an ancestor lifted to any other tier would not carry the video with it.
-    const layer = "999000";
-
     video.style.setProperty("background", "black", priority);
+    video.style.setProperty("border", "none", priority);
     video.style.setProperty("cursor", "none", priority);
     video.style.setProperty("height", "100%", priority);
     video.style.setProperty("left", "0", priority);
@@ -805,6 +834,7 @@ export async function applyVideoStyles(context: Frame | Page, selectorType: Vide
     video.style.setProperty("max-height", "none", priority);
     video.style.setProperty("max-width", "none", priority);
     video.style.setProperty("object-fit", "contain", priority);
+    video.style.setProperty("padding", "0", priority);
     video.style.setProperty("position", "fixed", priority);
     video.style.setProperty("rotate", "none", priority);
     video.style.setProperty("scale", "none", priority);
@@ -813,32 +843,37 @@ export async function applyVideoStyles(context: Frame | Page, selectorType: Vide
     video.style.setProperty("transition", "none", priority);
     video.style.setProperty("translate", "none", priority);
     video.style.setProperty("width", "100%", priority);
-    video.style.setProperty("z-index", layer, priority);
 
-    /* A z-index ranks an element only inside its nearest stacking context, so a positioned ancestor with a modest z-index caps the video beneath any
-     * page element that outranks that ancestor - a site header ranked above the player's container covers the video's top edge even though the video
-     * carries the highest z-index on the page. Every ancestor is therefore lifted to the video's layer within its own context: it becomes positioned
-     * where it was static so a z-index applies to it, and takes the layer unless it already ranks at or above it, so the aggressive path's higher
-     * tiers are never lowered by a later standard pass. The ancestor's own box does not move; a static ancestor made relative does become the
-     * containing block for absolutely positioned descendants inside it. The walk stops at the body, where the root context decides the order.
-     */
-    let ancestor = video.parentElement;
+    const fullscreenElement = document.fullscreenElement;
 
-    while(ancestor && (ancestor !== document.body)) {
+    // A video that is the fullscreen element is already in the top layer, and the browser refuses to show a popover whose element is fullscreen.
+    if(fullscreenElement === video) {
 
-      const computed = window.getComputedStyle(ancestor);
+      video.removeAttribute("popover");
 
-      if(computed.position === "static") {
+      return;
+    }
 
-        ancestor.style.setProperty("position", "relative", priority);
+    try {
+
+      if(video.matches(":popover-open")) {
+
+        // A showing video already sits above the page. A fullscreen element may have entered the top layer after the video did, so the video is shown again.
+        if(!fullscreenElement) {
+
+          return;
+        }
+
+        video.hidePopover();
       }
 
-      if(!(Number(computed.zIndex) >= Number(layer))) {
+      video.setAttribute("popover", "manual");
+      video.showPopover();
+    } catch {
 
-        ancestor.style.setProperty("z-index", layer, priority);
-      }
-
-      ancestor = ancestor.parentElement;
+      // A show or hide the browser refuses leaves the video styled but outside the top layer, and the attribute goes with it so a hidden popover never renders as
+      // nothing. The verification that follows judges whether the styling alone fills the viewport.
+      video.removeAttribute("popover");
     }
   }, [ selectorType, important ]);
 }
@@ -910,36 +945,164 @@ export async function lockVolumeProperties(context: Frame | Page, selectorType: 
 }
 
 /**
+ * How the page's wait after a fullscreen button or key ended, and what it found there.
+ */
+export interface FullscreenWait {
+
+  // Whether the document had a fullscreen element when the wait answered.
+  readonly fullscreen: boolean;
+
+  // How long the wait ran in the page, in milliseconds.
+  readonly ms: number;
+
+  // How the wait ended: already when the document's fullscreen state differed from the read before the trigger as the wait began, change on the document's
+  // fullscreenchange, error on its fullscreenerror, and bound when FULLSCREEN_LANDING_BOUND_MS passed with neither.
+  readonly tag: "already" | "bound" | "change" | "error";
+}
+
+/**
+ * Waits in the page for the fullscreen change a fullscreen button's click or a fullscreen key's press started, and answers whether the document has a fullscreen
+ * element once the wait ends. A page's fullscreen request lands after the call that made it returns, and the styling that follows raises the video into the top
+ * layer, where a later entry draws above an earlier one: a raise ahead of the player's fullscreen is covered by the player's container, or makes the player's own
+ * request on the video fail the ready check that refuses a showing popover. The browser sets the fullscreen element before it fires fullscreenchange, so a change
+ * that landed before the wait began answers at once; otherwise the wait answers on the document's fullscreenchange, on its fullscreenerror for a request the
+ * browser refused, or at its bound for a trigger that started nothing. It removes its listeners and clears its timer before it answers, so nothing it armed
+ * outlives it, and each outcome is logged under browser:video.
+ * @param context - The frame or page containing the video element, whose document the wait watches.
+ * @param fullscreenBefore - Whether that document had a fullscreen element before the trigger ran.
+ * @param trigger - The trigger the wait follows, which its debug line names.
+ * @returns Whether the document has a fullscreen element as the wait ends, or the read before the trigger when the wait could not run.
+ * @throws EvaluateAbortError when the stream ends during the wait, the way the read before the triggers propagates it.
+ */
+async function waitForFullscreenChange(context: Frame | Page, fullscreenBefore: boolean, trigger: "button" | "key"): Promise<boolean> {
+
+  try {
+
+    const wait = await evaluateWithAbort(context, async (before: boolean, boundMs: number): Promise<FullscreenWait> => {
+
+      const started = performance.now();
+      const answer = (tag: FullscreenWait["tag"]): FullscreenWait => {
+
+        return { fullscreen: Boolean(document.fullscreenElement), ms: Math.round(performance.now() - started), tag };
+      };
+
+      const current = answer("already");
+
+      if(current.fullscreen !== before) {
+
+        return current;
+      }
+
+      const { promise, resolve } = Promise.withResolvers<FullscreenWait>();
+      const listeners = new AbortController();
+
+      const settle = (tag: FullscreenWait["tag"]): void => {
+
+        listeners.abort();
+        clearTimeout(timer);
+        resolve(answer(tag));
+      };
+
+      const timer = setTimeout(() => settle("bound"), boundMs);
+
+      document.addEventListener("fullscreenchange", () => settle("change"), { signal: listeners.signal });
+      document.addEventListener("fullscreenerror", () => settle("error"), { signal: listeners.signal });
+
+      return promise;
+    }, [ fullscreenBefore, FULLSCREEN_LANDING_BOUND_MS ]);
+
+    LOG.debug("browser:video", "The wait after the fullscreen %s answered %s in %sms.", trigger, wait.tag, wait.ms);
+
+    return wait.fullscreen;
+  } catch(error) {
+
+    if(error instanceof EvaluateAbortError) {
+
+      throw error;
+    }
+
+    LOG.debug("browser:video", "The wait after the fullscreen %s could not run, so it is read as reaching its bound: %s.", trigger, formatError(error));
+
+    return fullscreenBefore;
+  }
+}
+
+/**
  * Triggers fullscreen mode using the appropriate method for the site. Different sites have different fullscreen implementations:
  *
  * - Fullscreen button (fullscreenSelector): When configured, this is tried first by clicking the site's own fullscreen control, which uses the site's native
  *   mechanism and is the most reliable approach when the button is present.
  *
- * - Keyboard shortcuts (fullscreenKey): Many players use "f" as a keyboard shortcut for fullscreen. We send this keypress to activate the player's native
- *   fullscreen mode.
+ * - Keyboard shortcuts (fullscreenKey): Many players use "f" as a keyboard shortcut that toggles fullscreen. We send this keypress to activate the player's
+ *   native fullscreen mode, and only while nothing in the tab is fullscreen, because a retry or a monitor recovery that sent it again would take the player back
+ *   out.
  *
  * - JavaScript Fullscreen API (useRequestFullscreen): Some players require calling video.requestFullscreen() directly. This may trigger browser permission
- *   prompts or be blocked by CSP, but works on many sites.
+ *   prompts or be blocked by CSP, but works on many sites. The call runs only when the sequence uses the native API, because Chrome grants the request only to
+ *   its window's selected tab, which that sequence holds. Every evaluate carries a user gesture, so the selection is what a request made outside the sequence
+ *   lacks.
  *
  * Note that we also apply CSS-based fullscreen styling separately (in applyVideoStyles), which provides a reliable fallback when native fullscreen methods fail.
- * @param page - The Puppeteer page object, used for keyboard input and for clicking the fullscreen button when fullscreenSelector is configured.
+ * That styling raises the video into the top layer, so any native trigger first lowers it: the browser refuses a fullscreen request on a showing popover, and a
+ * video raised above the page would take a click meant for the site's own fullscreen control. The raise also has to follow the fullscreen a trigger starts,
+ * because a later entry in the top layer draws above an earlier one. The API branch awaits its own request, while a button's click and a key's press return
+ * before the player's fullscreen lands, so after each the page waits for the change that trigger started, bounded by FULLSCREEN_LANDING_BOUND_MS.
+ *
+ * The step before the triggers reads whether the video's document already has a fullscreen element, which each wait measures its change against and the key's
+ * guard reads. When the video sits in a frame, the guard also reads the page's main frame, because every fullscreen in the tab shows on the top document while
+ * one made on the top page never reaches the frame's. The wait and the guard each have a limit on a profile whose video sits in a frame and which carries a
+ * fullscreen button: page.click acts on the main frame, so the fullscreen the button starts lands on the top document, where the frame's wait never sees it and
+ * runs to its bound, and the guard's read of the main frame, taken before the click, misses it too.
+ * @param page - The Puppeteer page object, used for keyboard input, for clicking the fullscreen button when fullscreenSelector is configured, and for reading the
+ *   main frame when the video sits in a frame.
  * @param context - The frame or page containing the video element.
  * @param profile - The site profile indicating fullscreen method.
  * @param selectorType - The video selector type for finding the element.
- * @param clock - The clock the settle pause after a button click runs on.
+ * @param useNativeFullscreen - Whether the sequence uses the native Fullscreen API, which gates the requestFullscreen() call.
  */
 export async function triggerFullscreen(
   page: Page,
   context: Frame | Page,
   profile: ResolvedSiteProfile,
   selectorType: VideoSelectorType,
-  clock: Clock
+  useNativeFullscreen: boolean
 ): Promise<void> {
+
+  // A profile that declares no trigger, on a sequence that does not use the API, has nothing to run here and pays no round trip.
+  if(!profile.fullscreenSelector && !profile.fullscreenKey && !useNativeFullscreen) {
+
+    return;
+  }
+
+  /* Every fullscreen in the tab shows on the top document, while one made on the top page never reaches a frame's document, so when the video sits in a frame
+   * the key's guard also reads the page's main frame. That read comes first, because the lowering below depends on whether the key will go out.
+   */
+  const topFullscreen = (profile.fullscreenKey && (context !== page)) ?
+    await evaluateWithAbort(page, (): boolean => Boolean(document.fullscreenElement)) : false;
+
+  /* Read whether the video's document already has a fullscreen element, and lower the video out of the top layer when a trigger will run: the button, the API,
+   * or the key while nothing in the tab is fullscreen. Removing the popover attribute hides a showing popover and leaves no hidden one behind, where
+   * hidePopover() would leave the attribute on a video the browser then renders as display: none, even once that video is the fullscreen element. The styling
+   * that follows the triggers raises the video again, and a video no trigger will meet keeps its place in the top layer.
+   */
+  let fullscreen = await evaluateWithAbort(context, (type: string, lowerForTrigger: boolean, lowerForKey: boolean): boolean => {
+
+    const fullscreenNow = Boolean(document.fullscreenElement);
+
+    if(lowerForTrigger || (lowerForKey && !fullscreenNow)) {
+
+      window.__prismcastSelectVideo?.(type)?.removeAttribute("popover");
+    }
+
+    return fullscreenNow;
+  }, [ selectorType, Boolean(profile.fullscreenSelector) || useNativeFullscreen, Boolean(profile.fullscreenKey) && !topFullscreen ]);
 
   // Try clicking a fullscreen button if configured. This fires before keyboard and API methods because clicking the site's own fullscreen control is the most
   // reliable approach - it uses the site's native mechanism. The element existence check guards against toggle buttons that have changed state or disappeared
   // (e.g., after the player is already maximized). Keyboard and API methods serve as fallbacks below.
   if(profile.fullscreenSelector) {
+
+    let clicked = false;
 
     try {
 
@@ -949,25 +1112,32 @@ export async function triggerFullscreen(
 
         await page.click(profile.fullscreenSelector);
 
-        // Brief delay for the site's fullscreen animation to complete before subsequent checks.
-        await clock.delay(300);
+        clicked = true;
       }
     } catch(error) {
 
       LOG.warn("Could not click fullscreen button %s: %s.", profile.fullscreenSelector, formatError(error));
     }
+
+    // The fullscreen a click starts lands after the click returns, so the page waits for that change before anything that follows reads or raises the video.
+    if(clicked) {
+
+      fullscreen = await waitForFullscreenChange(context, fullscreen, "button");
+    }
   }
 
-  // Try keyboard shortcut if configured. The fullscreenKey is typically "f" for most video players.
-  if(profile.fullscreenKey) {
+  // Try the keyboard shortcut if configured, typically "f". Common players toggle fullscreen on that key, so it goes out only while neither the video's document,
+  // as last read, nor the page's main frame shows a fullscreen element, and the page then waits for the change the keypress started.
+  if(profile.fullscreenKey && !fullscreen && !topFullscreen) {
 
     await page.keyboard.type(profile.fullscreenKey);
+    await waitForFullscreenChange(context, fullscreen, "key");
   }
 
-  // Try JavaScript Fullscreen API if configured. This calls video.requestFullscreen() which may trigger browser fullscreen mode. We await the promise to ensure
-  // the fullscreen transition has started before returning to the verification step. The catch suppresses errors (the retry logic in ensureFullscreen handles
+  // Try the JavaScript Fullscreen API when the sequence uses it. This calls video.requestFullscreen() which may trigger browser fullscreen mode. We await the
+  // promise so the styling that follows meets the fullscreen state the request settled. The catch suppresses errors (the retry logic in ensureFullscreen handles
   // failures via document.fullscreenElement checking).
-  if(profile.useRequestFullscreen) {
+  if(useNativeFullscreen) {
 
     try {
 
@@ -983,7 +1153,7 @@ export async function triggerFullscreen(
             await video.requestFullscreen();
           } catch {
 
-            // Fullscreen may be blocked by browser policy, CSP, or missing user activation. The retry logic in ensureFullscreen handles this.
+            // Fullscreen may be refused by browser policy, by CSP, or for a tab its window has not selected. The retry logic in ensureFullscreen handles this.
           }
         }
       }, [selectorType]);
@@ -1050,8 +1220,9 @@ export async function verifyFullscreen(context: Frame | Page, selectorType: Vide
 
 /**
  * Checks whether the browser's native fullscreen mode is active by examining document.fullscreenElement. This is a stronger signal than CSS dimension checking
- * because it confirms the browser has actually entered fullscreen mode, which hides the site's player chrome, overlays, and navigation. Used to verify
- * requestFullscreen() succeeded for profiles that rely on the JavaScript Fullscreen API.
+ * because it confirms the picture got past the player's own box: for a player embedded in an iframe, the dimension check measures the video against the frame's
+ * viewport, which is the box the site sized on the top page, and only native fullscreen carries the picture beyond it. Used to verify requestFullscreen()
+ * succeeded for profiles that rely on the JavaScript Fullscreen API.
  * @param context - The frame or page to check.
  * @returns True if native fullscreen is active, false otherwise.
  */
@@ -1071,15 +1242,15 @@ async function isNativeFullscreenActive(context: Frame | Page): Promise<boolean>
 }
 
 /**
- * Clicks the center of the video element to establish user activation in the browser. The Fullscreen API requires a recent user gesture (transient activation)
- * to succeed. Without it, requestFullscreen() is silently rejected. This function provides that activation by clicking the video via page.mouse.click(), which
+ * Clicks the center of the video element, a second source of user activation beside the one every evaluate carries. Puppeteer issues each evaluate with a user
+ * gesture, so the request a retry sends has its activation whether or not the click lands, and the click adds a trusted one of its own: page.mouse.click()
  * dispatches real pointer events that Chrome recognizes as user gestures. The click may toggle play/pause on some players - the health monitor handles
  * re-starting playback if needed.
  *
  * Note: page.mouse.click() uses page-level coordinates, while getBoundingClientRect() inside an iframe returns iframe-relative coordinates. A profile that turns
  * the native call on for an iframe-embedded player carries both useRequestFullscreen and needsIframeHandling, so for those tunes the computed point can be
- * offset from the real video position. That is tolerated here: the click exists only to register a trusted user gesture for transient activation, which any in-page
- * click satisfies - it does not need to land precisely on the video - and a missed activation is recovered by the health monitor.
+ * offset from the real video position. That is tolerated here: the click only adds a trusted user gesture, which any in-page click provides - it does not need
+ * to land precisely on the video - and the evaluate's own gesture stands whether or not it lands.
  * @param page - The Puppeteer page object.
  * @param context - The frame or page containing the video element.
  * @param selectorType - The video selector type for finding the element.
@@ -1110,99 +1281,8 @@ async function clickVideoForActivation(page: Page, context: Frame | Page, select
     }
   } catch {
 
-    // Click failure is non-fatal - the fullscreen retry will continue without activation.
+    // Click failure is non-fatal - the retry's request still carries the user gesture its own evaluate supplies.
   }
-}
-
-/**
- * Applies aggressive fullscreen styling when standard styling fails. This function uses multiple techniques to force the video to fill the viewport:
- *
- * 1. CSS !important flags: Overrides any site CSS that might be constraining the video element.
- *
- * 2. Hide sibling elements: Sets display: none on sibling elements in the video's parent container, removing player controls, overlays, and other UI that might
- *    be obscuring the video.
- *
- * 3. Expand parent containers: Walks up the DOM tree and applies fullscreen styling to parent elements, breaking out of any constrained containers.
- *
- * This is more invasive than standard styling and may break site functionality, but ensures the video fills the viewport for capture.
- * @param context - The frame or page containing the video element.
- * @param selectorType - The video selector type for finding the element.
- */
-async function applyAggressiveFullscreen(context: Frame | Page, selectorType: VideoSelectorType): Promise<void> {
-
-  await evaluateWithAbort(context, (type: string): void => {
-
-    // Find the video element using the appropriate selection strategy.
-    const video = window.__prismcastSelectVideo?.(type) ?? null;
-
-    if(!video) {
-
-      return;
-    }
-
-    // Apply fullscreen styling with !important flags to override any site CSS. Using cssText replaces all existing inline styles, ensuring a clean slate.
-    video.style.cssText = [
-      "background: black !important",
-      "cursor: none !important",
-      "height: 100% !important",
-      "left: 0 !important",
-      "margin: 0 !important",
-      "max-height: none !important",
-      "max-width: none !important",
-      "object-fit: contain !important",
-      "position: fixed !important",
-      "rotate: none !important",
-      "scale: none !important",
-      "top: 0 !important",
-      "transform: none !important",
-      "transition: none !important",
-      "translate: none !important",
-      "width: 100% !important",
-      "z-index: 999999 !important"
-    ].join("; ");
-
-    // Hide sibling elements that might be overlaying the video (player controls, progress bars, channel logos, etc.).
-    const parent = video.parentElement;
-
-    if(parent) {
-
-      for(const sibling of Array.from(parent.children)) {
-
-        if((sibling !== video) && (sibling instanceof HTMLElement)) {
-
-          sibling.style.setProperty("display", "none", "important");
-        }
-      }
-    }
-
-    /* Expand parent containers up the DOM tree. Sites often wrap videos in multiple container divs with constrained dimensions. We need to break out of these.
-     * Each container's transform is cleared alongside its dimensions because a transformed element becomes the containing block for fixed-position descendants
-     * inside it: the video would anchor to that ancestor's box rather than to the viewport, and no amount of styling on the video itself corrects that. The
-     * independent transform properties are cleared beside it because each one creates that containing block on its own, and clearing transform does not reach
-     * them. The paired transition clear makes the correction snap, so a verification sampled moments later reads the settled layout rather than a box still in
-     * motion.
-     */
-    let container = video.parentElement;
-
-    while(container && (container !== document.body)) {
-
-      container.style.cssText = [
-        "height: 100% !important",
-        "left: 0 !important",
-        "position: fixed !important",
-        "rotate: none !important",
-        "scale: none !important",
-        "top: 0 !important",
-        "transform: none !important",
-        "transition: none !important",
-        "translate: none !important",
-        "width: 100% !important",
-        "z-index: 999998 !important"
-      ].join("; ");
-
-      container = container.parentElement;
-    }
-  }, [selectorType]);
 }
 
 /**
@@ -1214,7 +1294,9 @@ async function applyAggressiveFullscreen(context: Frame | Page, selectorType: Vi
  * @param profile - The site profile indicating fullscreen method.
  * @param selectorType - The video selector type for finding the element.
  * @param skipNativeFullscreen - When true, skips Fullscreen API-specific actions (click-for-activation, native fullscreen verification, API retries). CSS styling
- *   and keyboard shortcuts still run. Used during monitor recovery where user activation is unavailable and click-for-activation can interfere with playback.
+ *   still runs, and so do the fullscreen button and the keyboard shortcut, each followed by the page's wait for the fullscreen it starts, the shortcut only while
+ *   nothing in the tab is fullscreen. Used during monitor recovery, which holds no tab selection for a request to run in and where click-for-activation can
+ *   interfere with playback.
  * @param deps - The injected tab-selection collaborator; defaults to defaultFullscreenDeps. Threaded so a test observes the selection a sequence takes without a
  *   live Chrome, the same collaborator-injection boundary CreatePageWithCaptureDeps uses in streaming/setup.ts.
  */
@@ -1247,18 +1329,61 @@ export async function ensureFullscreen(
 
   // Native fullscreen path. Serialize through the fullscreen queue so only one tab at a time goes through select -> requestFullscreen -> verify. Without this,
   // concurrent streams take the selection from each other and all fullscreen attempts silently fail.
-  const FULLSCREEN_QUEUE_TIMEOUT = 10000;
+  fullscreenQueue = fullscreenQueue.then(async (): Promise<void> => {
 
-  fullscreenQueue = fullscreenQueue.then(async () => {
+    /* The entry's bound, as a signal the tab hold carries beside the wait below: a hold the selection executor has yet to grant when the bound lapses takes
+     * nothing at its turn, so a lapsed entry's native sequence never runs late on a page that has moved on.
+     */
+    const bound = timeoutSignal(FULLSCREEN_QUEUE_TIMEOUT, { clock: deps.clock, reason: new Error("Fullscreen queue entry timed out.") });
+
+    // Whether the body began the native sequence. It is widened to boolean because the compiler cannot see the assignment made inside the body's closure.
+    let started = false as boolean;
 
     try {
 
-      await waitWithTimeout(deps.withTabSelected(page, async (): Promise<void> => runFullscreenSequence(page, context, profile, selectorType, true, deps.clock),
-        { ceilingMs: FULLSCREEN_SELECTION_CEILING_MS }), FULLSCREEN_QUEUE_TIMEOUT,
-      { clock: deps.clock, reason: new Error("Fullscreen queue entry timed out.") });
+      await waitWithSignal(deps.withTabSelected(page, async (): Promise<void> => {
+
+        // A body that runs after the bound lapsed, its select having begun just before, leaves the page to the styling-only sequence the entry runs instead.
+        if(bound.signal.aborted) {
+
+          return;
+        }
+
+        started = true;
+
+        await runFullscreenSequence(page, context, profile, selectorType, true, deps.clock);
+      }, { ceilingMs: FULLSCREEN_SELECTION_CEILING_MS, signal: bound.signal }), bound.signal);
     } catch(error) {
 
-      LOG.warn("Fullscreen queue entry failed: %s.", formatError(error));
+      // A login on screen refused the hold before it took anything, which is no failure: the video is styled below, and the correction restores the native
+      // fullscreen once the login ends.
+      if(error instanceof LoginOnScreenError) {
+
+        LOG.debug("browser:video", "A login is on screen, so the video is styled without its native fullscreen.");
+      } else {
+
+        LOG.warn("Fullscreen queue entry failed: %s.", formatError(error));
+      }
+    } finally {
+
+      bound.cancel();
+    }
+
+    /* An entry whose native sequence never started still styles its video, through the styling-only sequence the CSS-only path runs, and does so before the
+     * queue moves on, so no later entry's sequence overlaps it. A sequence that started is left to finish inside its own hold when the bound lapses
+     * mid-sequence, so no second sequence ever runs beside it on the page. A styling-only sequence that fails warns, as the entry's other failures do, and the
+     * tune keeps recording, the monitor's styling pass meeting the page again. So no native entry rejects, and the queue chains on each entry with no failure for
+     * a later one to inherit.
+     */
+    if(!started) {
+
+      try {
+
+        await runFullscreenSequence(page, context, profile, selectorType, false, deps.clock);
+      } catch(error) {
+
+        LOG.warn("Fullscreen queue entry failed: %s.", formatError(error));
+      }
     }
   });
 
@@ -1268,14 +1393,17 @@ export async function ensureFullscreen(
 /**
  * Runs the fullscreen sequence with verification and retry logic. This function orchestrates the fullscreen process:
  *
- * 1. Initial attempt: Apply CSS styles and trigger fullscreen API
+ * 1. Initial attempt: Trigger native fullscreen by the profile's own mechanism, then apply the CSS styling that raises the video into the top layer
  * 2. Verify: Check video dimensions and, when the native Fullscreen API is in use, confirm document.fullscreenElement is set
- * 3. Simple retry: If verification fails, click the video for user activation and retry (the Fullscreen API requires a recent user gesture)
- * 4. Escalate: If simple retries fail, apply aggressive fullscreen styling, with a final Fullscreen API re-trigger when the native call is in use
+ * 3. Simple retry: If verification fails, click the video, a second source of user activation beside the evaluate's own, and retry
+ * 4. Escalate: If simple retries fail, re-apply the styling at important priority, after a final activation click and trigger when the native call is in use
  *
- * The retry approach handles both timing issues (page still initializing) and user activation issues (requestFullscreen requires a recent user gesture).
- * On retry, clicking the video provides fresh activation so the subsequent requestFullscreen() call can succeed. Escalation to aggressive techniques is a
- * last resort that may break site functionality but ensures video fills the viewport.
+ * The retry approach handles timing issues (page still initializing). Every evaluate already carries a user gesture, so a request has its activation on any
+ * attempt, and the click a retry adds on the native path is a trusted gesture of its own beside it; what the native path needs and monitor recovery lacks is
+ * the tab selection the caller holds for the whole sequence. The trigger runs before the styling because native fullscreen places its element in the top
+ * layer, and a raise that follows it is what keeps the video above that element. The escalation writes nothing beyond the video's own style: the top layer
+ * already keeps every other element from trapping or covering the video, so what is left to answer is a site that overrides the ordinary styling pass, which
+ * important priority outranks.
  * @param page - The Puppeteer page object for keyboard input.
  * @param context - The frame or page containing the video element.
  * @param profile - The site profile indicating fullscreen method.
@@ -1300,22 +1428,21 @@ async function runFullscreenSequence(
 
   for(let attempt = 1; attempt <= maxSimpleRetries; attempt++) {
 
-    // On retry when the native Fullscreen API is in use, click the video to provide fresh user activation. The Fullscreen API requires a recent user gesture (transient
-    // activation) to succeed - without it, requestFullscreen() is silently rejected. The initial attempt relies on activation from page navigation, but retries
-    // need an explicit click.
+    // On retry when the native Fullscreen API is in use, click the video, a second source of user activation beside the user gesture the request's own evaluate
+    // carries, so a retry meets the request with a trusted click's activation as well.
     if((attempt > 1) && useNativeFullscreen) {
 
       // eslint-disable-next-line no-await-in-loop
       await clickVideoForActivation(page, context, selectorType, clock);
     }
 
-    // Apply CSS styles to make the video fill the viewport.
+    // Trigger native fullscreen using the site's preferred method (fullscreen button, keyboard shortcut, or JavaScript API).
+    // eslint-disable-next-line no-await-in-loop
+    await triggerFullscreen(page, context, profile, selectorType, useNativeFullscreen);
+
+    // Apply CSS styles to make the video fill the viewport and raise it into the top layer, after the trigger so the raise follows any native request.
     // eslint-disable-next-line no-await-in-loop
     await applyVideoStyles(context, selectorType);
-
-    // Trigger native fullscreen using the site's preferred method (keyboard shortcut or JavaScript API).
-    // eslint-disable-next-line no-await-in-loop
-    await triggerFullscreen(page, context, profile, selectorType, clock);
 
     // Wait a moment for fullscreen to take effect. The browser needs time to process the style changes and any fullscreen API calls.
     // eslint-disable-next-line no-await-in-loop
@@ -1328,7 +1455,7 @@ async function runFullscreenSequence(
     if(isFullscreen) {
 
       // For profiles that use the Fullscreen API, also verify that native fullscreen is active. CSS styling alone makes verifyFullscreen() pass based on
-      // dimensions, but the browser's native fullscreen mode is needed to hide the site's player chrome and overlays.
+      // dimensions, but those are measured inside the player's own box, and the browser's native fullscreen mode is what carries an iframe player past it.
       if(useNativeFullscreen) {
 
         // eslint-disable-next-line no-await-in-loop
@@ -1366,31 +1493,27 @@ async function runFullscreenSequence(
     }
   }
 
-  // All simple retries exhausted. Escalate to aggressive fullscreen techniques.
-  LOG.warn("Fullscreen failed after %s attempts. Escalating to aggressive fullscreen.", maxSimpleRetries);
+  // All simple retries exhausted. Escalate by re-applying the styling at important priority.
+  LOG.warn("Fullscreen could not be verified after %s attempts. Re-applying the fullscreen styling at important priority.", maxSimpleRetries);
 
-  // Click for user activation before the aggressive attempt when the native Fullscreen API is in use.
+  // When the native Fullscreen API is in use, click for a second source of activation beside the evaluate's own and trigger once more, ahead of the styling so
+  // the raise follows the request.
   if(useNativeFullscreen) {
 
     await clickVideoForActivation(page, context, selectorType, clock);
+    await triggerFullscreen(page, context, profile, selectorType, useNativeFullscreen);
   }
 
-  await applyAggressiveFullscreen(context, selectorType);
+  await applyVideoStyles(context, selectorType, true);
 
-  // Re-trigger the Fullscreen API after aggressive styling - the aggressive CSS ensures the video fills the viewport, and the API call hides site UI.
-  if(useNativeFullscreen) {
-
-    await triggerFullscreen(page, context, profile, selectorType, clock);
-  }
-
-  // Final verification after aggressive techniques.
+  // Final verification after the escalation.
   await clock.delay(verifyDelay);
 
   const finalCheck = await verifyFullscreen(context, selectorType);
 
   if(!finalCheck) {
 
-    LOG.warn("Fullscreen could not be verified even after aggressive techniques. Video may not fill viewport.");
+    LOG.warn("Fullscreen could not be verified even at important priority. The video may not fill the viewport.");
 
     return;
   }
@@ -1402,13 +1525,605 @@ async function runFullscreenSequence(
 
     if(!nativeActive) {
 
-      LOG.warn("Video fills viewport but native fullscreen is not active. Site UI may be visible in capture.");
+      LOG.warn("The video fills its viewport but native fullscreen is not active. The capture may be confined to the player's own box.");
 
       return;
     }
   }
 
-  LOG.debug("browser:video", "Fullscreen succeeded after aggressive techniques.");
+  LOG.debug("browser:video", "Fullscreen succeeded after the styling was re-applied at important priority.");
+}
+
+// The fullscreen correction.
+
+/**
+ * Who holds the fullscreen chain a native sequence sets up: the video, another element in some document on the chain, or nobody, the fullscreen having dropped
+ * out.
+ */
+export type FullscreenOwner = "none" | "other" | "video";
+
+/**
+ * An ancestor holding another element above the frame below it on the way to a video its own document still holds: the takeover an ancestor's exit mends.
+ */
+interface FullscreenTakeover {
+
+  // The ancestor whose document holds another element.
+  readonly ancestor: Frame;
+
+  // The frame below the ancestor, whose element the ancestor's fullscreen element is compared with.
+  readonly frame: Frame;
+}
+
+/**
+ * The fullscreen chain as one walk reads it: who holds it, what the video's own document holds, and where an ancestor's exit can mend it.
+ */
+interface FullscreenChain {
+
+  // What the video's own document holds.
+  readonly own: FullscreenOwner;
+
+  // Who holds the whole chain, the answer readFullscreenOwner gives.
+  readonly owner: FullscreenOwner;
+
+  // The ancestor holding another element above a video its own document holds, or null when the walk found no such ancestor.
+  readonly takeover: Nullable<FullscreenTakeover>;
+}
+
+/**
+ * Runs one function in an ancestor's document against the element of the frame below it on the way to the video, so every such call, an ancestor's read and
+ * its exit among them, takes the one lookup. The frame's element is looked up under the evaluate bound, so a hung lookup holds the call no longer than any
+ * evaluate, and a lookup the bound interrupts has its handle disposed if one arrives later. The handle a lookup hands back is released once the function has
+ * run, whatever it answers.
+ * @param frame - The frame whose element the function is handed.
+ * @param parent - The ancestor, the frame's parent frame, whose document the function runs in.
+ * @param pageFunction - The function the ancestor's document runs, handed the frame's element.
+ * @param options - The clock the lookup and the evaluate are bounded on, and how long that bound is.
+ * @returns What the function answers, or null when the frame has no element to look up.
+ * @throws What the lookup or the ancestor's evaluate rejects with, the bound's own lapse among it.
+ */
+async function evaluateAgainstFrame<T>(frame: Frame, parent: Frame, pageFunction: (frameElement: unknown) => T,
+  options: EvaluateOptions): Promise<Nullable<Awaited<T>>> {
+
+  // The lookup's own promise once the bound has started it, held so a handle that arrives after the bound gave up on the lookup can still be released.
+  const started: { lookup?: ReturnType<Frame["frameElement"]> } = {};
+
+  const startLookup = (): ReturnType<Frame["frameElement"]> => {
+
+    started.lookup = frame.frameElement();
+
+    return started.lookup;
+  };
+
+  let element: Awaited<ReturnType<Frame["frameElement"]>>;
+
+  try {
+
+    element = await withEvaluateBound(startLookup, options);
+  } catch(error) {
+
+    // A lookup the bound gave up on can still hand back a handle, which nothing else holds to release.
+    void started.lookup?.then(async (late) => late?.dispose(), () => undefined);
+
+    throw error;
+  }
+
+  if(!element) {
+
+    return null;
+  }
+
+  try {
+
+    return await evaluateWithAbort(parent, pageFunction, [element], options);
+  } finally {
+
+    void element.dispose();
+  }
+}
+
+/**
+ * Reads whether one ancestor document holds the chain: whether its fullscreen element is the frame below it on the way to the video.
+ * @param frame - The frame whose element the ancestor's fullscreen element is compared with.
+ * @param parent - The ancestor, the frame's parent frame.
+ * @param options - The clock the lookup and the evaluate are bounded on, and how long that bound is.
+ * @returns "video" when the ancestor's fullscreen element is the frame, "other" when it is another element, "none" when it has none, and null when the frame
+ *          has no element to look up.
+ * @throws What the lookup or the ancestor's evaluate rejects with, the bound's own lapse among it.
+ */
+async function readAncestorHold(frame: Frame, parent: Frame, options: EvaluateOptions): Promise<Nullable<FullscreenOwner>> {
+
+  return evaluateAgainstFrame(frame, parent, (frameElement: unknown): FullscreenOwner => {
+
+    const fullscreenElement = document.fullscreenElement;
+
+    if(!fullscreenElement) {
+
+      return "none";
+    }
+
+    return (fullscreenElement === frameElement) ? "video" : "other";
+  }, options);
+}
+
+/**
+ * Exits a takeover in the ancestor's document that holds it. Exiting pops the other element from that document's fullscreen, which leaves the frame below it in
+ * front, so the chain comes back without the video ever leaving its own document's fullscreen. The document is read at the call, and it exits only while its
+ * fullscreen element is another element than that frame, so a takeover that ended before the call is left as it stands, the frame back in front or nothing
+ * fullscreen there at all.
+ * @param takeover - The ancestor holding another element, beside the frame below it.
+ * @param options - The clock the lookup and the evaluate are bounded on, and how long that bound is.
+ * @throws What the lookup, the ancestor's evaluate or its exit rejects with, the bound's own lapse among it.
+ */
+async function exitFullscreenTakeover(takeover: FullscreenTakeover, options: EvaluateOptions): Promise<void> {
+
+  await evaluateAgainstFrame(takeover.frame, takeover.ancestor, async (frameElement: unknown): Promise<void> => {
+
+    const fullscreenElement = document.fullscreenElement;
+
+    if(fullscreenElement && (fullscreenElement !== frameElement)) {
+
+      await document.exitFullscreen();
+    }
+  }, options);
+}
+
+/**
+ * Walks the fullscreen chain a native sequence sets up: the selected video as its document's fullscreen element and, when the video sits in a frame, each frame
+ * on the way up as its parent document's fullscreen element. The walk exists because no one document shows the whole chain: a takeover by the top page shows
+ * only in the top document, whose fullscreen element is then something other than the frame, and a frame's own takeover only in the frame's document, since
+ * every document above it still holds the frame.
+ *
+ * The video's document is read first, and another element fullscreen there is the owner with no ancestor read. Otherwise each ancestor is read against the
+ * element of the frame below it, and the first ancestor holding another element is the owner and ends the walk. That ancestor is named as the takeover only above
+ * a video its own document still holds, the one break an ancestor's exit mends; above a video its document does not hold, a request restores the chain. A frame
+ * that reads detached ends the walk with null rather than reading on, because a detached frame's parentFrame() reads as the top, and so does a frame whose
+ * element cannot be found.
+ * @param context - The frame or page containing the video element.
+ * @param selectorType - The video selector type for finding the element.
+ * @param options - The clock every evaluate and lookup of the walk is bounded on, and how long that bound is.
+ * @returns The chain, or null when the selector finds no video, a frame on the way up has no element to look up, or a frame reads detached.
+ * @throws What any evaluate or lookup of the walk rejects with, the bound's own lapse among it.
+ */
+async function walkFullscreenChain(context: Frame | Page, selectorType: VideoSelectorType, options: EvaluateOptions): Promise<Nullable<FullscreenChain>> {
+
+  const own = await evaluateWithAbort(context, (type: string): Nullable<FullscreenOwner> => {
+
+    const video = window.__prismcastSelectVideo?.(type) ?? null;
+
+    if(!video) {
+
+      return null;
+    }
+
+    const fullscreenElement = document.fullscreenElement;
+
+    if(!fullscreenElement) {
+
+      return "none";
+    }
+
+    return (fullscreenElement === video) ? "video" : "other";
+  }, [selectorType], options);
+
+  if(own === null) {
+
+    return null;
+  }
+
+  // A page is the top document, so only a frame has ancestors to read.
+  if((own === "other") || !("parentFrame" in context)) {
+
+    return { own, owner: own, takeover: null };
+  }
+
+  let owner: FullscreenOwner = own;
+
+  for(let frame: Frame = context; ;) {
+
+    if(frame.detached) {
+
+      return null;
+    }
+
+    const parent = frame.parentFrame();
+
+    if(!parent) {
+
+      return { own, owner, takeover: null };
+    }
+
+    // Sequential by design: each ancestor is read against the frame below it, and an ancestor holding another element ends the walk.
+    // eslint-disable-next-line no-await-in-loop
+    const held = await readAncestorHold(frame, parent, options);
+
+    if(held === null) {
+
+      return null;
+    }
+
+    if(held === "other") {
+
+      return { own, owner: "other", takeover: (own === "video") ? { ancestor: parent, frame } : null };
+    }
+
+    if(held === "none") {
+
+      owner = "none";
+    }
+
+    frame = parent;
+  }
+}
+
+/**
+ * Reads who holds the fullscreen chain a native sequence sets up, through the one walk a correction reads too, so the monitor's steady ticks and a correction
+ * never judge the chain by different reads.
+ * @param context - The frame or page containing the video element.
+ * @param selectorType - The video selector type for finding the element.
+ * @param options - The clock every evaluate and lookup of the read is bounded on, and how long that bound is.
+ * @returns "other" when any document on the chain holds a fullscreen element off it, "video" when the whole chain holds, "none" when the fullscreen dropped out,
+ *          and null when the selector finds no video or any read fails.
+ */
+export async function readFullscreenOwner(context: Frame | Page, selectorType: VideoSelectorType,
+  options: EvaluateOptions = {}): Promise<Nullable<FullscreenOwner>> {
+
+  try {
+
+    return (await walkFullscreenChain(context, selectorType, options))?.owner ?? null;
+  } catch {
+
+    return null;
+  }
+}
+
+/**
+ * How a correction answered. It declined when the caller's check before the tab hold read false, or when the tab hold was refused because a login is on screen,
+ * and was not needed when the chain held, could not be read, or the stream ended; once it took the tab hold, it restored the chain or failed, and each of those
+ * answers carries the cause the chain read found.
+ */
+export type FullscreenRestore = { readonly result: "declined" | "not-needed" } |
+  { readonly cause: Exclude<FullscreenOwner, "video">; readonly result: "failed" | "restored" };
+
+/* A correction's progress through its queue entry, the one value the queue bound's lapse, the check right before the tab hold and the tab hold's body each read:
+ * reading the chain; holding, from the moment the work asks the selection executor for the tab hold, with the cause the read found; or answered.
+ */
+type CorrectionProgress = { readonly phase: "answered" } | { readonly cause: Exclude<FullscreenOwner, "video">; readonly phase: "holding" } |
+  { readonly phase: "reading" };
+
+/**
+ * Restores the fullscreen chain a native sequence set up once a site takes it or it drops out. The correction is one entry on the fullscreen queue, so it runs
+ * after any native sequence in flight and before any queued after it. At its turn it reads the chain and stops there when the chain holds or cannot be read.
+ * Otherwise it asks the caller whether it may take the tab hold, and with leave runs its steps inside a hold of the tab selection under
+ * FULLSCREEN_SELECTION_CEILING_MS. Every evaluate carries a user gesture, so the tab selection is all an exit or a request needs beyond it.
+ *
+ * When the chain read found the video's own document holding the video under an ancestor holding another element, that ancestor's document exits its
+ * fullscreen first, which pops the takeover and leaves the frame below it in front without the video ever leaving fullscreen. Otherwise, or when that exit
+ * leaves the chain still broken, the request step acts on the page as it stands at the step's start. With no exit before it, a frame's chain is walked once
+ * more and the correction answers restored when it holds the video, and in a page, whose one document is the whole chain, the request's evaluate does nothing
+ * while the video is its document's fullscreen element, so a chain that healed while the correction waited for its hold is never exited and re-entered.
+ * Otherwise one evaluate in the video's document makes the request: in a frame, that document exits its own fullscreen while the video holds it, because the
+ * browser answers a request on a video that is already its document's fullscreen element by changing nothing, then the video's popover attribute is removed,
+ * since the browser refuses a fullscreen request on a showing popover, and the video's fullscreen is requested, which per the Fullscreen standard fullscreens
+ * every frame up to the top page. Each exit and each request reads its document at the call and acts only on what that document holds then, so a takeover
+ * that ended while the correction waited for its hold, or a video that lost its document's fullscreen meanwhile, is never exited.
+ *
+ * Each step then settles: the whole chain is read on the poll policy until it holds the video, for FULLSCREEN_CHAIN_SETTLE_MS in a frame, because an
+ * out-of-process ancestor reflects a change later than the frame's own call resolves, and once in a page, whose one document is the whole chain. The correction
+ * answers restored from inside the tab hold as soon as a settle reads the video, so the give-back never turns a landed fix into a failure. The exit's settle
+ * also ends once the chain names no takeover, and an exit that did not restore the chain goes on to the request; a request whose settle never reads the
+ * video fails.
+ *
+ * A tab hold that ends without a fix, a step or a read rejecting, a settle ending on the entry's answer or the request's settle finding no fix, raises the
+ * video again at important priority before it returns, once the entry has answered. A request takes the video out of the top layer so the browser will grant
+ * it, and with no fullscreen to hold it there, a video left lowered sits inside its player's box, where any ancestor's transform, containment or stacking can
+ * trap or cover it until a later correction lands; the raise puts it back where the native sequence's escalation leaves it. A fix needs no raise, because the
+ * fullscreen video already sits in the top layer, and a tab hold that was refused, or a body that finds its entry answered, made no request to undo.
+ *
+ * The entry's work runs under FULLSCREEN_QUEUE_TIMEOUT, and the answer is given once, by whichever of the work's result, its error and the bound's lapse comes
+ * first. Before the tab hold, an error, a failed chain read among them, or the bound's lapse answers not-needed and logs nothing, the way a read that answers
+ * null does, and a read that finishes after the lapse takes no tab hold. Once the work asks for the tab hold, every answer but a
+ * fix is a failure, a player that swaps its video or reloads its frame in answer to the request among them, so a lapse while the selection executor still
+ * holds the request back fails too. An answer given from outside the tab hold's body - the bound's lapse, or an answer before the hold - aborts the signal the
+ * hold carries, so a hold the executor grants after it takes nothing at its turn, a body that runs all the same, its select having begun before the abort,
+ * finds its entry answered and only takes the selection and gives it back, and a step whose settle the abort ends, or whose read returns after the answer,
+ * asks nothing more of the page, the body going straight to the raise. An answer the body gives leaves that signal alone, so the queue entry waits through the
+ * body and the give-back. The stream's end answers not-needed wherever it lands, and once the entry has answered the work logs nothing more.
+ * @param page - The page whose tab the hold selects.
+ * @param context - The frame or page containing the video element.
+ * @param selectorType - The video selector type for finding the element.
+ * @param mayHold - Whether the correction may still take the tab hold, asked right before it.
+ * @param deps - The clock and the tab-selection primitive; defaults to defaultFullscreenDeps.
+ * @returns How the correction answered. It never rejects, so no later queue entry inherits a rejection.
+ */
+export async function restoreVideoFullscreen(page: Page, context: Frame | Page, selectorType: VideoSelectorType, mayHold: () => boolean,
+  deps: FullscreenDeps = defaultFullscreenDeps): Promise<FullscreenRestore> {
+
+  const { promise, resolve } = Promise.withResolvers<FullscreenRestore>();
+  const options: EvaluateOptions = { clock: deps.clock };
+  const lapse = new Error("The fullscreen correction did not finish within " + String(FULLSCREEN_QUEUE_TIMEOUT) + "ms.");
+
+  // Whether the video sits in a frame, whose chain runs through documents above it, rather than in the page, whose one document is the whole chain.
+  const inFrame = "parentFrame" in context;
+
+  // The signal the tab hold carries, aborted by an answer given from outside the hold's body.
+  const holdSignal = new AbortController();
+
+  let progress: CorrectionProgress = { phase: "reading" };
+
+  // Whether the entry has answered, read afresh at each check, because the bound's lapse can answer the entry while the work waits on any of its steps.
+  const answered = (): boolean => progress.phase === "answered";
+
+  // Gives the entry's one answer. Whichever answer comes first is the entry's, so a later one does nothing.
+  const answer = (restore: FullscreenRestore): void => {
+
+    if(answered()) {
+
+      return;
+    }
+
+    progress = { phase: "answered" };
+    resolve(restore);
+  };
+
+  /* Gives an answer from outside the tab hold's body - before the hold, or at the bound's lapse - and aborts the hold's signal with it, so a hold the selection
+   * executor grants after this answer takes nothing. An answer the body gives leaves the signal alone, so the queue entry waits through the body and the
+   * give-back, as it does for every hold.
+   */
+  const answerOutsideHold = (restore: FullscreenRestore): void => {
+
+    answer(restore);
+    holdSignal.abort();
+  };
+
+  // Answers a failure, the work's own or the bound's lapse, through the giver its caller names, the one for answers from outside the tab hold's body unless the
+  // body gives it: a failure before the tab hold, or the stream's end anywhere, is no correction to count.
+  const fail = (error: unknown, give: (restore: FullscreenRestore) => void = answerOutsideHold): void => {
+
+    if(progress.phase === "answered") {
+
+      return;
+    }
+
+    if((progress.phase === "reading") || (error instanceof EvaluateAbortError)) {
+
+      give({ result: "not-needed" });
+
+      return;
+    }
+
+    LOG.debug("browser:video", "Restoring the fullscreen to the video failed: %s.", formatError(error));
+
+    give({ cause: progress.cause, result: "failed" });
+  };
+
+  // Whether a reading finds the whole chain holding the video, the one reading a step answers restored on.
+  const holdsVideo = (chain: Nullable<FullscreenChain>): boolean => chain?.owner === "video";
+
+  /* Reads the whole chain on the poll policy until a reading meets the step's predicate, for FULLSCREEN_CHAIN_SETTLE_MS in a frame and once in a page, a reading
+   * of null polling on. The poll carries the hold's signal, which aborts only once the entry has answered from outside the body, so an aborted settle reads
+   * nothing after that answer.
+   */
+  const settle = async (until: (chain: Nullable<FullscreenChain>) => boolean): Promise<PollOutcome<Nullable<FullscreenChain>>> => pollUntil({
+
+    cadenceMs: FULLSCREEN_CHAIN_POLL_MS,
+    ceilingMs: inFrame ? FULLSCREEN_CHAIN_SETTLE_MS : 0,
+    clock: deps.clock,
+    read: async (): Promise<Nullable<FullscreenChain>> => walkFullscreenChain(context, selectorType, options),
+    signal: holdSignal.signal,
+    until
+  });
+
+  /* Runs the tab hold's steps and answers whether a reading found the whole chain holding the video: the ancestor's exit and its settle when the chain read
+   * named a takeover, and otherwise one walk in a frame, so a chain that healed while the correction waited for its hold is left as it stands; then the request
+   * and its settle, unless an earlier reading found the video or the entry has answered. A step or a read that rejects rejects this too.
+   */
+  const restoreChain = async (takeover: Nullable<FullscreenTakeover>): Promise<boolean> => {
+
+    if(takeover) {
+
+      await exitFullscreenTakeover(takeover, options);
+
+      // The exit's settle also ends once the chain names no takeover, because the request is then what can restore it.
+      const exited = await settle((chain): boolean => holdsVideo(chain) || ((chain !== null) && (chain.takeover === null)));
+
+      // Once the entry has answered, the body asks nothing more of the page. The settle's status alone cannot show it, because the poll checks its predicate
+      // before the signal, so a read in flight at the answer can still land satisfied.
+      if((exited.status === "aborted") || answered()) {
+
+        return false;
+      }
+
+      if(holdsVideo(exited.value)) {
+
+        return true;
+      }
+    } else if(inFrame) {
+
+      const current = await walkFullscreenChain(context, selectorType, options);
+
+      // The bound can lapse while the walk is in flight, and the body then asks nothing more of the page.
+      if(answered()) {
+
+        return false;
+      }
+
+      if(holdsVideo(current)) {
+
+        return true;
+      }
+    }
+
+    await evaluateWithAbort(context, async (type: string, reenter: boolean): Promise<void> => {
+
+      const video = window.__prismcastSelectVideo?.(type) ?? null;
+
+      if(!video) {
+
+        return;
+      }
+
+      // A page's one document is its whole chain, so a video holding that document's fullscreen needs no request. In a frame, a request on a video that
+      // already holds its document's fullscreen changes nothing in the browser, so that document exits first and the request re-enters the whole chain.
+      if(document.fullscreenElement === video) {
+
+        if(!reenter) {
+
+          return;
+        }
+
+        await document.exitFullscreen();
+      }
+
+      video.removeAttribute("popover");
+
+      await video.requestFullscreen();
+    }, [ selectorType, inFrame ], options);
+
+    return (await settle(holdsVideo)).status === "satisfied";
+  };
+
+  const work = async (): Promise<void> => {
+
+    try {
+
+      const chain = await walkFullscreenChain(context, selectorType, options);
+
+      if((chain === null) || (chain.owner === "video")) {
+
+        answerOutsideHold({ result: "not-needed" });
+
+        return;
+      }
+
+      // The bound can lapse while the read runs, and the queue has then moved on without this entry.
+      if(answered()) {
+
+        return;
+      }
+
+      if(!mayHold()) {
+
+        answerOutsideHold({ result: "declined" });
+
+        return;
+      }
+
+      const cause = chain.owner;
+
+      progress = { cause, phase: "holding" };
+
+      await deps.withTabSelected(page, async (): Promise<void> => {
+
+        // A body the executor runs after the entry answered, its select having begun before the answer aborted the hold's signal, asks for nothing and raises
+        // nothing, so the hold only takes the selection and gives it back.
+        if(answered()) {
+
+          return;
+        }
+
+        try {
+
+          if(await restoreChain(chain.takeover)) {
+
+            answer({ cause, result: "restored" });
+
+            return;
+          }
+
+          if(!answered()) {
+
+            LOG.debug("browser:video", "The video's fullscreen request resolved, and the fullscreen chain still does not hold the video.");
+          }
+
+          answer({ cause, result: "failed" });
+        } catch(error) {
+
+          // A rejection answers through the entry's failure path before the raise below runs, so the failure's debug line names the step's or the read's own error.
+          fail(error, answer);
+        }
+
+        try {
+
+          await applyVideoStyles(context, selectorType, true);
+        } catch {
+
+          // The entry has already answered, so a raise the page refuses has nothing left to report to, and the next correction or styling pass meets the same page.
+        }
+      }, { ceilingMs: FULLSCREEN_SELECTION_CEILING_MS, signal: holdSignal.signal });
+    } catch(error) {
+
+      // A login on screen refused the tab hold before it took anything, so the correction declines, counting, logging and raising nothing.
+      if(error instanceof LoginOnScreenError) {
+
+        answerOutsideHold({ result: "declined" });
+
+        return;
+      }
+
+      fail(error);
+    }
+  };
+
+  fullscreenQueue = fullscreenQueue.then(async (): Promise<void> => {
+
+    try {
+
+      await waitWithTimeout(work(), FULLSCREEN_QUEUE_TIMEOUT, { clock: deps.clock, reason: lapse });
+    } catch(error) {
+
+      fail(error);
+    }
+  });
+
+  return promise;
+}
+
+/* The handler each page's fullscreen watch reports to, enrolled by the stream's monitor. Keying on the page makes an entry live exactly as long as its page, and
+ * the binding reads it at each change, so a monitor that moves to a replacement page moves its enrollment with it.
+ */
+const fullscreenWatches = new WeakMap<Page, () => void>();
+
+/**
+ * Installs the fullscreen watch on a capture page whose profile requests the video's fullscreen: a binding the page reports each fullscreen change through, and
+ * a listener in every frame that calls it. The listener carries no top-document guard, because Chrome fires no fullscreenchange in an ancestor document whose
+ * fullscreen element is already the frame: a takeover inside an embedded player's frame is heard only in that frame, while the top page's own takeover and an
+ * exit are heard in the documents they change. It listens in the capture phase, so it hears a change before a site's own listener can stop it. The listener is
+ * registered through evaluateOnNewDocument and the binding is exposed on the page, so each survives the page's navigations, as the activation heal's do.
+ * @param page - The capture page to install the watch on.
+ */
+export async function installFullscreenWatch(page: Page): Promise<void> {
+
+  await page.exposeFunction("__prismcastFullscreenChange", (): void => {
+
+    fullscreenWatches.get(page)?.();
+  });
+
+  await page.evaluateOnNewDocument((): void => {
+
+    document.addEventListener("fullscreenchange", (): void => {
+
+      void window.__prismcastFullscreenChange?.();
+    }, { capture: true });
+  });
+}
+
+/**
+ * Enrolls the handler a page's fullscreen watch reports each change to, in place of any handler enrolled for that page before.
+ * @param page - The page whose watch reports to the handler.
+ * @param handler - What each fullscreen change on the page runs.
+ * @returns A remover that deletes the enrollment only while it still holds this handler, so a remover run after a later enrollment leaves that one in place.
+ */
+export function watchFullscreenChanges(page: Page, handler: () => void): () => void {
+
+  fullscreenWatches.set(page, handler);
+
+  return (): void => {
+
+    if(fullscreenWatches.get(page) === handler) {
+
+      fullscreenWatches.delete(page);
+    }
+  };
 }
 
 /**
@@ -1422,9 +2137,12 @@ interface EnsurePlaybackOptions {
   /** The escalation level (1-2). Level 1 is basic play/unmute recovery. Level 2 adds video source reload. Defaults to 1. */
   readonly recoveryLevel?: number;
 
-  /** When true, skips native Fullscreen API actions (click-for-activation, API verification, API retries) during the fullscreen step. CSS styling and keyboard
-   * shortcuts still run. Used by the monitor during recovery where user activation is unavailable and click-for-activation can toggle playback state. The
-   * monitor's own lightweight fullscreen maintenance loop handles ongoing CSS reapplication independently. Defaults to false. */
+  /** When true, skips native Fullscreen API actions (click-for-activation, API verification, API retries) during the fullscreen step. CSS styling still runs,
+   * and so do the fullscreen button and the keyboard shortcut, each followed by the page's wait for the fullscreen it starts, the shortcut only while nothing in
+   * the tab is fullscreen. Used by the monitor during recovery, which holds no tab selection for a request to run in and where click-for-activation can toggle
+   * playback state. The monitor's own healthy ticks handle the ongoing styling re-apply and restore a native fullscreen a site takes or drops, independently of
+   * this step. Defaults to false.
+   */
   readonly skipNativeFullscreen?: boolean;
 }
 
@@ -1438,7 +2156,7 @@ interface EnsurePlaybackOptions {
  * - Set muted=false and volume=1
  * - Call play() if video is paused
  * - Ensure fullscreen with CSS styling, keyboard shortcuts, and dimension verification. When skipNativeFullscreen is set, Fullscreen API-specific actions are
- *   skipped because user activation is unavailable and click-for-activation can interfere with playback recovery.
+ *   skipped because recovery holds no tab selection for a request to run in, and click-for-activation can interfere with playback recovery.
  * - Lock volume properties if profile requires it
  *
  * LEVEL 2 - Reload video source:
@@ -1491,8 +2209,8 @@ export async function ensurePlayback(
     // Basic recovery errors are non-fatal - we continue with other actions.
   }
 
-  // Ensure fullscreen with verification and retry. This applies CSS styling, triggers native fullscreen, verifies the video fills the viewport, and retries with
-  // escalating techniques if needed.
+  // Ensure fullscreen with verification and retry. This triggers native fullscreen, applies the CSS styling that raises the video above the page, verifies the video
+  // fills the viewport, and retries, escalating to important priority if needed.
   /* The default path hands the ladder the shared collaborator const and allocates nothing; a call that carries its own clock composes one deps object over
    * that const for this call alone, so the module default stays the object every other tune reads.
    */
@@ -2184,7 +2902,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
   LOG.debug("timing:tune", "Video ready. (+%sms)", elapsed());
 
-  // Ensure playback is started, unmuted, and fullscreen. This applies CSS styling, triggers native fullscreen, and enforces volume settings.
+  // Ensure playback is started, unmuted, and fullscreen. This triggers native fullscreen, applies the CSS styling that raises the video above the page, and
+  // enforces volume settings.
   await ensurePlayback(page, context, profile, { clock: deps.clock });
 
   LOG.debug("timing:tune", "Playback ensured. (+%sms)", elapsed());

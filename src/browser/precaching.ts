@@ -1072,8 +1072,8 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
   // to report.
   const overlayController = new AbortController();
 
-  // An abort that lands before the page exists reaches no listener, so the session reads the signal itself at each step before the first load and bails - the
-  // finally closes whatever page exists - letting the caller map this to its own abort.
+  // An abort that lands before the page exists reaches no close-on-abort listener, so the session reads the signal itself at each step before the first load and
+  // bails - the finally closes whatever page exists - letting the caller map this to its own abort.
   const bailIfAborted = (): void => {
 
     if(signal?.aborted) {
@@ -1086,15 +1086,16 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
 
     const browser = await deps.getCurrentBrowser("page");
 
-    // An abort during the acquisition, a browser launch among them, gives the hold back here rather than after opening a page only to close it.
+    // An abort during the acquisition, a browser launch among them, gives the hold back here, before the open is queued on the tab-selection executor.
     bailIfAborted();
 
     /* The page is a background tab of the shared browser window, opened through the tab-selection executor and presented by the creator for the page's whole life.
      * A provider's site renders only while Chrome presents its document, and a background page is never captured, so the executor hands the user's selection back
-     * inside the open's own turn - the tab is never the window's selected tab - and the presentation comes from focus emulation rather than from the window being
-     * shown. The tab closes with the page.
+     * inside the open's own turn, or never takes it while a login is on screen - the tab is never the window's selected tab - and the presentation comes from focus
+     * emulation rather than from the window being shown. The tab closes with the page. The open carries the caller's signal, so an abort while the open still waits
+     * for its turn leaves this session with no page, and one after the turn began hands over a page the abort check and the finally below close.
      */
-    page = await deps.createDiscoveryPage(browser);
+    page = await deps.createDiscoveryPage(browser, { signal });
 
     signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -2143,8 +2144,7 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
       }
 
       /* Stand aside while a login session is on screen. A walk opens its tab in the shared window, which during a login session is the window the user is
-       * logging in through, and the open takes that window's selection for a moment before handing it back - a moment that lands under the user's clicks. The
-       * service is handed to the deferred re-attempt at once, the machinery that exists for every service a pass still owes a read.
+       * logging in through. The service is handed to the deferred re-attempt at once, the machinery that exists for every service a pass still owes a read.
        */
       if(isLoginModeActive()) {
 

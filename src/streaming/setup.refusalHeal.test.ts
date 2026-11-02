@@ -111,6 +111,7 @@ const deps: CreatePageWithCaptureDeps = {
     return browsers[browserCalls - 1] ?? REFUSING_BROWSER;
   },
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what these rows measure. */ },
+  installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what these rows measure. */ },
   openSharedWindowTab: async (browser: Browser): Promise<Page> => {
 
     openedOn.push(browser);

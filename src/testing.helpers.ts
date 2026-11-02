@@ -7,7 +7,9 @@
  *                             CaptureBrowserDouble, makeCaptureBrowserDouble (a browser launched with the capture extension, as doubles a row drives)
  *   - cdp.helpers.ts          FakeCdpSession, FakeConnection, makeFakeCdpPage, CapturedCdpCommand, CdpSessionListenerOp (puppeteer CDP stubs)
  *   - configLeaves.helpers.ts listConfigLeafPaths (the configuration's leaf paths, for the reactivity drift tests)
- *   - document.helpers.ts     withDocument (a happy-dom document and window installed as the process globals for a body's duration), seedVideoSelector
+ *   - document.helpers.ts     withDocument (a happy-dom document and window installed as the process globals for a body's duration, through the settling of
+ *                             the promise an async body returns), seedVideoSelector, installTopLayerShim, TopLayerCall, TopLayerShim (a stand-in for the top
+ *                             layer and fullscreen state happy-dom does not render), assertTopLayerShowing (what that top layer shows, read by identity)
  *   - exec.helpers.ts         FakeExecFileResult, FakeExecFile, bufferOrStringToString, makeExecFileError, execFileFromMap, execFileAlwaysSucceeds
  *   - fetch.helpers.ts        pendingBodyFetch (a Response whose headers land at once and whose body ends only on the request signal's abort)
  *   - fn.helpers.ts           noop, flushMicrotasks
@@ -27,17 +29,18 @@ export type { CapturedCdpCommand, CdpSessionListenerOp } from "./testing/cdp.hel
 export type { CapturedLogLine, TestLogger } from "./testing/loggers.helpers.ts";
 export type { FakeExecFile, FakeExecFileResult } from "./testing/exec.helpers.ts";
 export type { FakePage, FakePageOptions, PendingPageCall } from "./testing/page.helpers.ts";
+export type { TopLayerCall, TopLayerShim } from "./testing/document.helpers.ts";
 export { FakeCdpSession, FakeConnection } from "./testing/cdp.helpers.ts";
 export { PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeCaptureBrowserDouble, makeTargetWait } from "./testing/browser.helpers.ts";
 export { TMPDIR_PREFIX, withTempDir } from "./testing/fs.helpers.ts";
 export { assertNoUnhandledRejections, expectAt } from "./testing/process.helpers.ts";
 export { assertSameShape, declareKeysOf } from "./testing/parity.helpers.ts";
+export { assertTopLayerShowing, installTopLayerShim, seedVideoSelector, withDocument } from "./testing/document.helpers.ts";
 export { bufferOrStringToString, execFileAlwaysSucceeds, execFileFromMap, makeExecFileError } from "./testing/exec.helpers.ts";
 export { capturingLog, silentLog } from "./testing/loggers.helpers.ts";
 export { firstOf, nthOf } from "./testing/narrowing.helpers.ts";
 export { flushMicrotasks, noop } from "./testing/fn.helpers.ts";
 export { makeDocumentResponse, makeFakePage } from "./testing/page.helpers.ts";
-export { seedVideoSelector, withDocument } from "./testing/document.helpers.ts";
 export { listConfigLeafPaths } from "./testing/configLeaves.helpers.ts";
 export { makeBox } from "./testing/mp4.helpers.ts";
 export { makeFakeCdpPage } from "./testing/cdp.helpers.ts";

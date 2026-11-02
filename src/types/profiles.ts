@@ -199,8 +199,9 @@ export interface SiteProfile {
   // to description if not provided.
   summary?: string;
 
-  // Keyboard key to press for fullscreen mode. Most video players use "f" for fullscreen. When set, the stream handler sends this keypress to the video element
-  // after playback begins. Set to null to disable keyboard fullscreen and rely on CSS-based fullscreen styling instead.
+  // Keyboard key to press for fullscreen mode. Most video players use "f" for fullscreen. When set, the stream handler types this key through the page's keyboard
+  // after playback begins, and only while nothing in the tab is fullscreen, since common players toggle fullscreen on their key. Set to null to disable keyboard
+  // fullscreen and rely on CSS-based fullscreen styling instead.
   fullscreenKey?: Nullable<string>;
 
   // CSS selector for a fullscreen button element to click. When set, this button is clicked before the keypress and the API call. This is useful for sites that
@@ -231,8 +232,9 @@ export interface SiteProfile {
   // video element detection, playback initialization, and health monitoring. Used for weather displays, information dashboards, and similar non-player pages.
   staticCapture?: boolean;
 
-  // Whether to use the JavaScript Fullscreen API instead of keyboard shortcuts. When true, we call video.requestFullscreen() or use the webkit-prefixed variant.
-  // This is more reliable than keyboard shortcuts on some sites but may trigger browser permission prompts or be blocked by site CSP policies.
+  // Whether to request the video's fullscreen through the JavaScript Fullscreen API, calling video.requestFullscreen() in the tune's native sequence after any
+  // fullscreen button and key the profile carries. When true, the playback monitor also restores that fullscreen when it is lost. This is more reliable than keyboard
+  // shortcuts on some sites but may trigger browser permission prompts or be blocked by site CSP policies.
   useRequestFullscreen?: boolean;
 
   // Whether to wait for network idle during page navigation. When true, page.goto() waits for the network to be idle (no requests for 500ms) before returning.

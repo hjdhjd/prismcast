@@ -1,12 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * monitor.test.ts: Unit tests for the playback health monitor. monitorPlaybackHealth takes its browser-boundary collaborators through MonitorDeps (the clock, the
- * capture-impairment mark and the window sync) and its hand-offs to the stream's owner through its callbacks object (the circuit break,
- * the delivered-size recorder and the tab replacement), so the coverage here is everything those injection points make drivable without a live Chrome: how the
- * monitor schedules and bounds its health reads, what it does with a read that fails or a recovery that finishes after the stream is already gone, the status it
- * emits, the resolution ladder's decisions and the counts it keeps for the stream's end line, the first-minute observation and every recovery that disqualifies
- * it, and the tab-replacement and breaker decisions on a browser that is or is not marked as unable to start captures. The assertions run the real module
- * against a Page double and a virtual clock, so what they exercise is the shipped code path, not a re-implementation of it.
+ * capture-impairment mark, the window sync, and the fullscreen correction's login read, chain read, correction and enrollment) and its hand-offs to the stream's
+ * owner through its callbacks object (the circuit break, the delivered-size recorder and the tab replacement), so the coverage here is everything those injection
+ * points make drivable without a live Chrome: how the monitor schedules and bounds its health reads, what it does with a read that fails or a recovery that
+ * finishes after the stream is already gone, the status it emits, the resolution ladder's decisions and the counts it keeps for the stream's end line, the
+ * first-minute observation and every recovery that disqualifies it, the tab-replacement and breaker decisions on a browser that is or is not marked as unable to
+ * start captures, the fullscreen correction's triggers, skips and episode with the lines each transition logs, and the fullscreen reinforcement's warnings.
+ * The assertions run the real module against a Page double and a virtual clock, so what they exercise is the shipped code path, not a re-implementation of it.
  *
  * Two mechanics make that possible and are baked into every assertion below. The clock advances in steps no larger than one monitor interval, because a single large
  * step fires the interval once and silently skips the nested timer firings a real run would see. And microtasks are flushed between a settlement and the next
@@ -16,12 +17,16 @@
  * The clock each row drives is the one its deps carry. The monitor arms its tick through that clock and reads every grace window, every mark, and every recovery
  * instant from it, so one advance moves the whole timeline a row is asserting on and no platform timer is involved at all.
  *
- * Segment-health escalation and the native fallback are driven through the same injection points in monitor.twoPhase.test.ts. Only the browser-bound interiors
- * of the recovery actions - what tab replacement, source reload and fullscreen reinforcement do to a live page and its capture pipeline - need a real browser,
- * and stay with the e2e tier. The pure decision helpers the monitor rests on - checkCircuitBreaker, getIssueCategory, formatIssueType,
+ * Segment-health escalation and the native fallback are driven through the same injection points in monitor.twoPhase.test.ts. The fullscreen correction's
+ * chain read and its request belong to browser/video.ts and are driven against a synthetic document in browser/video.correction.test.ts. Only the browser-bound
+ * interiors of the recovery actions - what tab replacement, source reload and fullscreen reinforcement do to a live page and its capture pipeline - need a real
+ * browser, and stay with the e2e tier. The pure decision helpers the monitor rests on - checkCircuitBreaker, getIssueCategory, formatIssueType,
  * recordRecoveryAttempt/Success, getRecoveryMethod - live in recovery.ts and are covered by recovery.test.ts.
  */
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
+import type { Frame, Page } from "puppeteer-core";
+import type { FullscreenOwner, FullscreenRestore } from "../browser/video.ts";
+import { LOG, formatError, getStreamId } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
@@ -34,7 +39,6 @@ import type { CaptureImpairment } from "../browser/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
-import { LOG } from "../utils/index.ts";
 import type { MonitorDeps } from "./monitor.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
@@ -156,6 +160,18 @@ async function advanceSettled({ clock, totalMs }: { clock: TestClock; totalMs: n
 // substituting it is what lets an assertion drive the ladder's availability decision with no browser anywhere in the picture.
 const IMPAIRED: CaptureImpairment = { reason: "Could not start video source", since: 0 };
 
+/* The fullscreen correction's collaborators, at rest: no login session on screen, a chain that holds, a correction with nothing to do, and an enrollment whose
+ * remover does nothing. A row that does not drive a profile requesting the video's fullscreen never reaches them; the correction's own rows replace them with a
+ * rig that records and scripts each one.
+ */
+const FULLSCREEN_AT_REST: Pick<MonitorDeps, "isLoginOnScreen" | "readFullscreenOwner" | "restoreVideoFullscreen" | "watchFullscreenChanges"> = {
+
+  isLoginOnScreen: (): boolean => false,
+  readFullscreenOwner: async (): Promise<"video"> => "video",
+  restoreVideoFullscreen: async (): Promise<{ result: "not-needed" }> => ({ result: "not-needed" }),
+  watchFullscreenChanges: (): (() => void) => (): void => undefined
+};
+
 /**
  * Builds the dependency set a marked browser reports through, over the row's own clock.
  * @param clock - The clock the monitor's tick and every instant it reads run on.
@@ -165,6 +181,7 @@ function makeImpairedDeps(clock: TestClock): MonitorDeps {
 
   return {
 
+    ...FULLSCREEN_AT_REST,
     clock,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => IMPAIRED,
     syncWindowVisibility: async (): Promise<void> => undefined
@@ -180,6 +197,7 @@ function makeHealthyDeps(clock: TestClock): MonitorDeps {
 
   return {
 
+    ...FULLSCREEN_AT_REST,
     clock,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => null,
     syncWindowVisibility: async (): Promise<void> => undefined
@@ -193,11 +211,13 @@ function makeHealthyDeps(clock: TestClock): MonitorDeps {
  * @param numericStreamId - The numeric stream id the status and registry lookups use.
  * @param clock - The clock this row drives. The monitor arms its tick on it and reads every instant from it, so the row's advances are the whole timeline.
  * @param options - The collaborators an assertion substitutes: the callbacks the monitor hands off to (a circuit-break stub, a delivered-size recorder, a
- *                  tab-replacement handler), the browser-boundary deps, the site profile, and the stream's settings. Each is optional and defaults to a no-op
- *                  break, no recorder, no handler, the unmarked-browser reads over the row's clock, the minimal profile, and the default settings.
+ *                  tab-replacement handler), the browser-boundary deps, the site profile, the stream's settings, and the video's context. Each is optional and
+ *                  defaults to a no-op break, no recorder, no handler, the unmarked-browser reads over the row's clock, the minimal profile, the default settings,
+ *                  and the page itself as the context.
  * @returns The monitor handle.
  */
 function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: string, numericStreamId: number, clock: TestClock, options: {
+  context?: Frame | Page;
   deps?: MonitorDeps;
   onCircuitBreak?: () => void;
   onDeliveredSize?: (event: DeliveredSizeEvent) => void;
@@ -206,7 +226,7 @@ function startMonitor(page: ReturnType<typeof makeFakePage>["page"], streamId: s
   settings?: StreamSettings;
 } = {}): MonitorHandle {
 
-  return monitorPlaybackHealth(page, page, options.profile ?? makeProfile(), "https://monitor.test/watch", streamId, {
+  return monitorPlaybackHealth(page, options.context ?? page, options.profile ?? makeProfile(), "https://monitor.test/watch", streamId, {
 
     channelName: "Monitor Test",
     numericStreamId,
@@ -2015,6 +2035,1512 @@ describe("monitorPlaybackHealth: a recovery begun inside the first minute disqua
 
     assert.equal(replacements, 1, "precondition: the tab was replaced once");
     assert.equal(events.length, 0, "nothing was learned");
+
+    handle.dispose();
+  });
+});
+
+// The fullscreen correction and the reinforcement's warnings.
+
+// The correction's lines, each as the logger renders it.
+const LINE_A = "The site took over the fullscreen, so PrismCast gave it back to the video.";
+const LINE_B = "The video dropped out of fullscreen, so PrismCast made it fullscreen again.";
+const LINE_C = "The site took over the fullscreen, and PrismCast could not give it back to the video. It will keep trying.";
+const LINE_D = "The video dropped out of fullscreen, and PrismCast could not make it fullscreen again. It will keep trying.";
+const LINE_R = "The site keeps taking the fullscreen back, so PrismCast will retry more slowly.";
+
+/**
+ * The plural suffix a counted line carries.
+ * @param count - The count the line states.
+ * @returns The suffix.
+ */
+function plural(count: number): string {
+
+  return (count === 1) ? "" : "s";
+}
+
+/**
+ * Renders the correction's counted lines, and the reinforcement's, the way the logger renders them.
+ */
+const lineE = (attempts: number): string => format("PrismCast still could not keep the fullscreen on the video after %d attempts.", attempts);
+const lineF = (attempts: number): string => format("PrismCast gave the fullscreen back to the video after %d attempts.", attempts);
+const lineG = (attempts: number): string => format("The video has the fullscreen again after %d attempt%s.", attempts, plural(attempts));
+const lineN = (attempts: number): string => format("The video held the fullscreen for a minute, so the episode closed after %d attempt%s.", attempts, plural(attempts));
+const lineH = (count: number): string => format("Video still does not fill viewport after %d styling attempts.", count);
+const lineJ = (count: number): string => format("Video fullscreen restored after %d styling attempt%s.", count, plural(count));
+
+// The openings that tell the correction's lines and the reinforcement's apart from every other line a row's monitor writes.
+const CORRECTION_LINE_OPENINGS = [ LINE_A, LINE_B, LINE_C, LINE_D, LINE_R, "PrismCast still could not keep", "PrismCast gave the fullscreen back",
+  "The video has the fullscreen again", "The video held the fullscreen for a minute", "The fullscreen correction could not run" ];
+const REINFORCEMENT_LINE_OPENINGS = [ "Video no longer fills viewport", "Basic fullscreen styling did not hold", "Video still does not fill viewport",
+  "Video fullscreen restored" ];
+
+/**
+ * Captures the info, warn and error lines, and the debug lines under browser:video, for the life of a row, each rendered the way the logger renders it, in
+ * emission order.
+ * @param t - The test context whose mock registry restores the methods at row end.
+ * @returns The array the rendered lines accumulate into.
+ */
+function captureCorrectionLines(t: TestContext): string[] {
+
+  const lines: string[] = [];
+  const record = (message: string, ...args: unknown[]): void => { lines.push(format(message, ...args)); };
+
+  t.mock.method(LOG, "info", record);
+  t.mock.method(LOG, "warn", record);
+  t.mock.method(LOG, "error", record);
+  t.mock.method(LOG, "debug", (category: string, message: string, ...args: unknown[]): void => {
+
+    if(category === "browser:video") {
+
+      lines.push(format(message, ...args));
+    }
+  });
+
+  return lines;
+}
+
+/**
+ * The lines among the captured ones that open with any of the given openings, in order.
+ * @param lines - The captured lines.
+ * @param openings - The openings to keep.
+ * @returns The kept lines.
+ */
+function linesOpening(lines: string[], openings: readonly string[]): string[] {
+
+  return lines.filter((line) => openings.some((opening) => line.startsWith(opening)));
+}
+
+// One correction the monitor asked for: when, for which page and context, in which stream's context, with the check it handed over, and its answer's resolvers.
+interface CorrectionCall {
+
+  readonly at: number;
+  readonly context: unknown;
+  readonly mayHold: () => boolean;
+  readonly page: unknown;
+  readonly settle: PromiseWithResolvers<FullscreenRestore>;
+  readonly streamId: string | undefined;
+}
+
+// One enrollment the monitor made in a page's fullscreen watch, and whether its remover has run.
+interface Enrollment {
+
+  readonly handler: () => void;
+  readonly page: unknown;
+  removed: boolean;
+}
+
+/**
+ * The fullscreen correction's collaborators as a row drives them, recording every call the monitor makes and answering it as the row scripts.
+ */
+interface FullscreenRig {
+
+  // What each correction answers as the monitor asks for it, by its index: an answer, an error the correction rejects with, or null to leave it for the row to
+  // settle through its call's resolvers.
+  answer: (index: number) => FullscreenRestore | Error | null;
+
+  readonly corrections: CorrectionCall[];
+  readonly deps: MonitorDeps;
+  readonly enrollments: Enrollment[];
+
+  // Whether a login session is on screen.
+  login: boolean;
+
+  // What each chain read answers, by its index, or a promise the row settles.
+  owner: (index: number) => Nullable<FullscreenOwner> | Promise<Nullable<FullscreenOwner>>;
+
+  // Every chain read a steady tick took, with the context and the options it was handed.
+  readonly reads: { readonly context: unknown; readonly options: unknown }[];
+}
+
+/**
+ * Builds the rig over the row's clock: at rest, every correction answers not-needed and every chain read answers that the video holds the fullscreen.
+ * @param clock - The clock the monitor runs on, which each correction call is stamped from.
+ * @returns The rig.
+ */
+function makeFullscreenRig(clock: TestClock): FullscreenRig {
+
+  const corrections: CorrectionCall[] = [];
+  const enrollments: Enrollment[] = [];
+  const reads: FullscreenRig["reads"] = [];
+
+  const rig: FullscreenRig = {
+
+    answer: (): FullscreenRestore => ({ result: "not-needed" }),
+    corrections,
+    deps: {
+
+      ...makeHealthyDeps(clock),
+      isLoginOnScreen: (): boolean => rig.login,
+      readFullscreenOwner: async (context: unknown, _selectorType: unknown, options: unknown): Promise<Nullable<FullscreenOwner>> => {
+
+        reads.push({ context, options });
+
+        return rig.owner(reads.length - 1);
+      },
+      restoreVideoFullscreen: async (page: unknown, context: unknown, _selectorType: unknown, mayHold: () => boolean): Promise<FullscreenRestore> => {
+
+        const settle = Promise.withResolvers<FullscreenRestore>();
+
+        corrections.push({ at: clock.now(), context, mayHold, page, settle, streamId: getStreamId() });
+
+        const answer = rig.answer(corrections.length - 1);
+
+        if(answer instanceof Error) {
+
+          settle.reject(answer);
+        } else if(answer) {
+
+          settle.resolve(answer);
+        }
+
+        return settle.promise;
+      },
+      watchFullscreenChanges: (page: unknown, handler: () => void): (() => void) => {
+
+        const enrollment: Enrollment = { handler, page, removed: false };
+
+        enrollments.push(enrollment);
+
+        return (): void => {
+
+          enrollment.removed = true;
+        };
+      }
+    },
+    enrollments,
+    login: false,
+    owner: (): FullscreenOwner => "video",
+    reads
+  };
+
+  return rig;
+}
+
+/**
+ * Reports a fullscreen change the way the page's binding does, through the monitor's live enrollment.
+ * @param rig - The row's rig.
+ */
+function reportFullscreenChange(rig: FullscreenRig): void {
+
+  const live = rig.enrollments.filter(({ removed }) => !removed);
+
+  assert.equal(live.length, 1, "the monitor holds one live enrollment");
+
+  live[0]?.handler();
+}
+
+/**
+ * A steady reading: progressing, ready, neither paused, errored nor ended, with a zero intrinsic size so the resolution check returns before it measures.
+ * @param currentTime - The playback position to report.
+ * @returns The state object a getVideoState read resolves with.
+ */
+function steadyState(currentTime: number): Record<string, unknown> {
+
+  return { ...readableState(currentTime), readyState: 3 };
+}
+
+/**
+ * Builds a Page double for the correction's rows that answers every call itself. A state read answers the row's reading, steady unless the row says otherwise,
+ * with the playhead advancing on every read. The styling branch's fill check answers as the row says, true unless the row drives the reinforcement, and every
+ * other evaluate - the styling itself, a recovery's own reads - answers at once.
+ * @param clock - The clock the double stamps its calls with.
+ * @param options - The row's script.
+ * @param options.fills - What the fill check of the given index answers. Defaults to true.
+ * @param options.reading - What the state read of the given index answers. Defaults to a steady reading.
+ * @returns The double, beside counts of its state reads and its fill checks.
+ */
+function makeSteadyPage(clock: TestClock, options: { fills?: (index: number) => boolean; reading?: (index: number) => Record<string, unknown> } = {}):
+{ fake: ReturnType<typeof makeFakePage>; stateReads: () => number; verifies: () => number } {
+
+  let stateReads = 0;
+  let verifies = 0;
+
+  const fake = makeFakePage({
+
+    clock,
+    onEvaluate: (call): void => {
+
+      const source = String(call.args[0]);
+
+      if(source.includes("currentTime")) {
+
+        const index = stateReads++;
+
+        call.resolve(options.reading?.(index) ?? steadyState(index + 1));
+
+        return;
+      }
+
+      if(source.includes("innerWidth")) {
+
+        const index = verifies++;
+
+        call.resolve(options.fills?.(index) ?? true);
+
+        return;
+      }
+
+      call.resolve(undefined);
+    }
+  });
+
+  return { fake, stateReads: (): number => stateReads, verifies: (): number => verifies };
+}
+
+/**
+ * Runs the given count of the monitor's ticks, each one interval apart, letting every tick body come to rest before the next firing.
+ * @param clock - The clock the row's monitor runs on.
+ * @param count - How many ticks to run.
+ * @param intervalMs - The stream's monitor interval. Defaults to the default settings'.
+ */
+async function runTicks(clock: TestClock, count: number, intervalMs = MONITOR_INTERVAL): Promise<void> {
+
+  for(let tick = 0; tick < count; tick++) {
+
+    clock.advance(intervalMs);
+
+    // Sequential by definition: each tick must come to rest before the next firing.
+    // eslint-disable-next-line no-await-in-loop
+    await settle();
+  }
+}
+
+/**
+ * The interval firings the monitor asked for its corrections at, read off each call's clock stamp. A firing is a tick unless it skipped, as a replacement's own
+ * firing and the firings during a recovery do, so a row with a replacement reads its ticks one firing later than they count.
+ * @param rig - The row's rig.
+ * @param intervalMs - The stream's monitor interval. Defaults to the default settings'.
+ * @returns The firing each correction was asked for at, zero for the one at the monitor's start.
+ */
+function correctionTicks(rig: FullscreenRig, intervalMs = MONITOR_INTERVAL): number[] {
+
+  return rig.corrections.map(({ at }) => Math.round(at / intervalMs));
+}
+
+/**
+ * A capture stream a row can replace: its recording ends when the row says, so the next tick outside the recovery grace answers the dead recording with a tab
+ * replacement onto the fresh page the row handed over, and its segmenter's index advances on every read, so the staleness trigger stays quiet.
+ */
+interface ReplaceableStream {
+
+  // Ends the recording. The replacement's swap starts a fresh one.
+  readonly end: () => void;
+
+  // A gate the next replacement waits on until the row opens it, or null for a replacement that swaps at once.
+  hold: Nullable<PromiseWithResolvers<undefined>>;
+
+  // The replacement handler to hand the monitor.
+  readonly onTabReplacement: () => Promise<Nullable<TabReplacementResult>>;
+
+  // How many replacements the monitor asked for.
+  readonly replacements: () => number;
+}
+
+/**
+ * Registers a capture stream a row can replace.
+ * @param numericStreamId - The id the monitor and registry agree on.
+ * @param fresh - The fresh page and context each replacement swaps onto.
+ * @returns The stream's controls.
+ */
+function registerReplaceableStream(numericStreamId: number, fresh: TabReplacementResult): ReplaceableStream {
+
+  let ended = false;
+  let replacements = 0;
+  let segmentIndex = 0;
+
+  const segmenter = { getSegmentIndex: (): number => ++segmentIndex } as unknown as FMP4SegmenterResult;
+  const session = {
+
+    attachSegmenter: (): void => undefined,
+    dispose: (): void => undefined,
+    disposed: false,
+    encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
+
+    get ended(): boolean {
+
+      return ended;
+    },
+
+    segmenter,
+    [Symbol.dispose]: (): void => undefined
+  } as unknown as CaptureSession;
+
+  registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession: session } }));
+
+  const stream: ReplaceableStream = {
+
+    end: (): void => {
+
+      ended = true;
+    },
+    hold: null,
+    onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+      replacements++;
+
+      await stream.hold?.promise;
+
+      ended = false;
+
+      return fresh;
+    },
+    replacements: (): number => replacements
+  };
+
+  return stream;
+}
+
+/**
+ * Starts a monitor on a profile whose sequence requests the video's fullscreen, unless the row says otherwise, over the row's rig, and lets the correction the
+ * monitor runs at its start come to rest.
+ * @param options - The row's monitor.
+ * @param options.clock - The clock the monitor runs on.
+ * @param options.context - The video's context. Defaults to the page.
+ * @param options.id - The numeric stream id.
+ * @param options.onTabReplacement - The replacement handler, for a row that replaces the tab.
+ * @param options.page - The page double.
+ * @param options.profile - The profile's overrides. Defaults to a profile that requests the video's fullscreen.
+ * @param options.rig - The row's rig, or none for a row whose deps stay at rest.
+ * @param options.settings - The stream's settings. Defaults to the default settings.
+ * @returns The monitor handle.
+ */
+async function startCorrectionMonitor(options: { clock: TestClock; context?: Frame | Page; id: number; onTabReplacement?: () => Promise<Nullable<TabReplacementResult>>;
+  page: ReturnType<typeof makeFakePage>["page"]; profile?: Partial<ResolvedSiteProfile>; rig?: FullscreenRig; settings?: StreamSettings; }): Promise<MonitorHandle> {
+
+  const handle = startMonitor(options.page, "fullscreen-" + String(options.id), options.id, options.clock, {
+
+    context: options.context,
+    deps: options.rig?.deps ?? makeHealthyDeps(options.clock),
+    onTabReplacement: options.onTabReplacement,
+    profile: makeProfile(options.profile ?? { useRequestFullscreen: true }),
+    settings: options.settings
+  });
+
+  await settle();
+
+  return handle;
+}
+
+describe("monitorPlaybackHealth: the fullscreen correction's triggers", () => {
+
+  test("enrolls nothing, reads no chain and corrects nothing on a profile whose sequence does not request the video's fullscreen", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake, verifies } = makeSteadyPage(clock);
+
+    rig.owner = (): FullscreenOwner => "other";
+
+    const handle = await startCorrectionMonitor({ clock, id: 9501, page: fake.page, profile: {}, rig });
+
+    await runTicks(clock, 3);
+
+    assert.equal(verifies(), 3, "precondition: every tick was steady and ran its styling check");
+    assert.deepEqual([ rig.enrollments.length, rig.reads.length, rig.corrections.length ], [ 0, 0, 0 ], "no enrollment, no chain read and no correction");
+
+    handle.dispose();
+  });
+
+  test("runs one correction when the monitor starts, on the monitored page and context, in the stream's context", async () => {
+
+    // The correction at the start answers a loss that landed during the tune, before the monitor could hear it.
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const frame = makeSteadyPage(clock);
+    const context = frame.fake.page as unknown as Frame;
+    const handle = await startCorrectionMonitor({ clock, context, id: 9502, page: fake.page, rig });
+
+    const [start] = rig.corrections;
+
+    assert.equal(rig.corrections.length, 1, "one correction at the start");
+    assert.ok(start, "the start's correction was recorded");
+    assert.equal(start.page, fake.page, "on the monitored page");
+    assert.equal(start.context, context, "in the video's context");
+    assert.equal(start.streamId, "fullscreen-9502", "and inside the stream's context");
+    assert.deepEqual(rig.enrollments.map(({ page, removed }) => ({ page, removed })), [{ page: fake.page, removed: false }], "the page's changes are enrolled");
+
+    handle.dispose();
+  });
+
+  test("runs a correction a page's change asks for inside the stream's context, though the change arrives outside it", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const handle = await startCorrectionMonitor({ clock, id: 9503, page: fake.page, rig });
+
+    reportFullscreenChange(rig);
+
+    assert.equal(rig.corrections.length, 2, "precondition: the change ran a correction");
+    assert.equal(rig.corrections[1]?.streamId, "fullscreen-9503", "the binding's change runs its correction inside the stream's context");
+
+    handle.dispose();
+  });
+
+  test("reads the chain on a steady tick in the video's context, on the confirmation probe's bound", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const frame = makeSteadyPage(clock);
+    const context = frame.fake.page as unknown as Frame;
+    const handle = await startCorrectionMonitor({ clock, context, id: 9504, page: fake.page, rig });
+
+    await runTicks(clock, 1);
+
+    const [read] = rig.reads;
+
+    assert.equal(rig.reads.length, 1, "one chain read on the steady tick");
+    assert.ok(read, "the tick's read was recorded");
+    assert.equal(read.context, context, "aimed at the video's context rather than the page");
+    assert.deepEqual(read.options, { clock, timeoutMs: UNRESPONSIVE_PROBE_TIMEOUT }, "on the row's clock and the probe's bound");
+
+    handle.dispose();
+  });
+
+  test("skips a stopped monitor at the trigger, and its correction's check before the tab hold reads false", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (): null => null;
+
+    const handle = await startCorrectionMonitor({ clock, id: 9505, page: fake.page, rig });
+    const pending = rig.corrections[0];
+
+    assert.equal(pending?.mayHold(), true, "precondition: a running monitor's correction may take its tab hold");
+
+    handle.dispose();
+
+    assert.equal(pending.mayHold(), false, "a stopped monitor's correction may not");
+
+    pending.settle.resolve({ result: "not-needed" });
+    await settle();
+
+    // The enrollment's handler is called directly, as a binding that fired just before the removal would call it.
+    rig.enrollments[0]?.handler();
+
+    assert.equal(rig.corrections.length, 1, "and a change after the stop runs nothing");
+  });
+
+  test("skips a native stream at the trigger, and its correction's check before the tab hold reads false once the stream turns native", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    registerStream(makeRegistryEntry({ id: 9506, identity: makeNativeIdentity() }));
+
+    try {
+
+      const native = await startCorrectionMonitor({ clock, id: 9506, page: fake.page, rig });
+
+      assert.equal(rig.corrections.length, 0, "a native stream's monitor runs no correction at its start");
+
+      native.dispose();
+
+      registerStream(makeRegistryEntry({ id: 9506, identity: makePendingCaptureIdentity() }));
+      rig.answer = (): null => null;
+
+      const capture = await startCorrectionMonitor({ clock, id: 9506, page: fake.page, rig });
+      const pending = rig.corrections[0];
+
+      assert.equal(pending?.mayHold(), true, "precondition: a capture stream's correction may take its tab hold");
+
+      registerStream(makeRegistryEntry({ id: 9506, identity: makeNativeIdentity() }));
+
+      assert.equal(pending.mayHold(), false, "and may not once the stream turns native");
+
+      registerStream(makeRegistryEntry({ id: 9506, identity: makePendingCaptureIdentity() }));
+
+      assert.equal(pending.mayHold(), true, "the check follows the registry back");
+
+      pending.settle.resolve({ result: "not-needed" });
+      await settle();
+      capture.dispose();
+    } finally {
+
+      unregisterStream(9506);
+    }
+  });
+
+  test("skips a login session on screen at the trigger, and its correction's check before the tab hold reads false while one is", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.login = true;
+
+    const handle = await startCorrectionMonitor({ clock, id: 9507, page: fake.page, rig });
+
+    assert.equal(rig.corrections.length, 0, "no correction at the start while a login session is on screen");
+
+    reportFullscreenChange(rig);
+
+    assert.equal(rig.corrections.length, 0, "and none for a change while it is");
+
+    rig.login = false;
+    rig.answer = (): null => null;
+
+    reportFullscreenChange(rig);
+
+    const pending = rig.corrections[0];
+
+    assert.equal(pending?.mayHold(), true, "a change once the session ended runs a correction that may take its tab hold");
+
+    rig.login = true;
+
+    assert.equal(pending.mayHold(), false, "and may not once a login session opens");
+
+    pending.settle.resolve({ result: "not-needed" });
+    await settle();
+    handle.dispose();
+  });
+
+  test("skips a recovery in progress at the trigger, and a correction's check before the tab hold reads false during one and for the page it retires", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9508, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      rig.answer = (index: number): FullscreenRestore | null => ((index === 0) ? null : { result: "not-needed" });
+
+      const handle = await startCorrectionMonitor({ clock, id: 9508, onTabReplacement: stream.onTabReplacement, page: fake.page, rig });
+      const pending = rig.corrections[0];
+
+      assert.equal(pending?.mayHold(), true, "precondition: the correction may take its tab hold before the recovery");
+
+      stream.hold = Promise.withResolvers<undefined>();
+      stream.end();
+
+      await runTicks(clock, 1);
+
+      assert.equal(stream.replacements(), 1, "precondition: the replacement is in flight");
+      assert.equal(pending.mayHold(), false, "the correction may not take its tab hold while the recovery runs");
+
+      pending.settle.resolve({ result: "not-needed" });
+      await settle();
+      reportFullscreenChange(rig);
+
+      assert.equal(rig.corrections.length, 1, "a change during the recovery runs nothing");
+
+      stream.hold.resolve(undefined);
+      await settle();
+
+      assert.equal(pending.mayHold(), false, "and a correction for the page the replacement retired may not take its tab hold afterward as well");
+
+      reportFullscreenChange(rig);
+
+      assert.equal(rig.corrections.length, 2, "while a change once the recovery ended runs a correction");
+      assert.equal(rig.corrections[1]?.page, replacement.fake.page, "on the fresh page");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9508);
+    }
+  });
+
+  test("runs one correction at a time, a change during it earning a single re-run once it ends", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (): null => null;
+
+    const handle = await startCorrectionMonitor({ clock, id: 9509, page: fake.page, rig });
+
+    reportFullscreenChange(rig);
+    reportFullscreenChange(rig);
+    reportFullscreenChange(rig);
+
+    assert.equal(rig.corrections.length, 1, "no second correction while the first runs");
+
+    rig.corrections[0]?.settle.resolve({ result: "not-needed" });
+    await settle();
+
+    assert.equal(rig.corrections.length, 2, "the changes heard during it earn exactly one re-run");
+
+    rig.corrections[1]?.settle.resolve({ result: "not-needed" });
+    await settle();
+
+    assert.equal(rig.corrections.length, 2, "and the re-run earns none of its own");
+
+    handle.dispose();
+  });
+
+  test("judges the re-run by the episode as it then stands, a fix's own change running nothing", async (t) => {
+
+    // A correction's own success fires the page's fullscreenchange while it runs. The re-run finds the episode holding, and a holding episode corrects nothing.
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (): null => null;
+
+    const handle = await startCorrectionMonitor({ clock, id: 9510, page: fake.page, rig });
+
+    reportFullscreenChange(rig);
+    rig.corrections[0]?.settle.resolve({ cause: "other", result: "restored" });
+    await settle();
+
+    assert.equal(rig.corrections.length, 1, "the re-run met a holding episode and ran nothing");
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_A]);
+
+    handle.dispose();
+  });
+
+  test("runs a re-run on the page a replacement swapped in while the first correction ran", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9511, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      rig.answer = (index: number): FullscreenRestore | null => ((index === 0) ? null : { result: "not-needed" });
+
+      const handle = await startCorrectionMonitor({ clock, id: 9511, onTabReplacement: stream.onTabReplacement, page: fake.page, rig });
+
+      reportFullscreenChange(rig);
+      stream.end();
+
+      await runTicks(clock, 1);
+
+      assert.equal(stream.replacements(), 1, "precondition: the tab was replaced while the correction ran");
+
+      rig.corrections[0]?.settle.resolve({ result: "not-needed" });
+      await settle();
+
+      assert.equal(rig.corrections.length, 2, "the change heard during the first correction earned its re-run");
+      assert.equal(rig.corrections[1]?.page, replacement.fake.page, "on the fresh page");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9511);
+    }
+  });
+
+  test("reads no chain and runs no styling on a tick that finds a correction running", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake, verifies } = makeSteadyPage(clock);
+
+    rig.answer = (): null => null;
+
+    const handle = await startCorrectionMonitor({ clock, id: 9512, page: fake.page, rig });
+
+    await runTicks(clock, 1);
+
+    assert.deepEqual([ rig.reads.length, verifies() ], [ 0, 0 ], "no chain read and no styling check while the correction runs");
+
+    rig.corrections[0]?.settle.resolve({ result: "not-needed" });
+    await settle();
+    await runTicks(clock, 1);
+
+    assert.deepEqual([ rig.reads.length, verifies() ], [ 1, 1 ], "and the chain read and the styling check resume once it ends");
+
+    handle.dispose();
+  });
+
+  for(const finishes of [ false, true ]) {
+
+    for(const owner of [ "other", "video" ] as const) {
+
+      test("applies nothing from a chain read a correction " + (finishes ? "started and finished" : "started") + " during, the read answering " + owner,
+        async (t) => {
+
+          const lines = captureCorrectionLines(t);
+          const clock = new TestClock();
+          const rig = makeFullscreenRig(clock);
+          const { fake, verifies } = makeSteadyPage(clock);
+          const read = Promise.withResolvers<Nullable<FullscreenOwner>>();
+
+          rig.owner = (index: number): Nullable<FullscreenOwner> | Promise<Nullable<FullscreenOwner>> => ((index === 0) ? read.promise : "video");
+
+          const handle = await startCorrectionMonitor({ clock, id: 9513, page: fake.page, rig });
+
+          rig.answer = (): FullscreenRestore | null => (finishes ? { cause: "other", result: "restored" } : null);
+
+          await runTicks(clock, 1);
+          reportFullscreenChange(rig);
+          await settle();
+          read.resolve(owner);
+          await settle();
+
+          assert.equal(rig.reads.length, 1, "precondition: the tick's read was pending when the correction began");
+          assert.equal(verifies(), 0, "the tick runs no styling");
+          assert.equal(rig.corrections.length, 2, "and asks for no correction of its own");
+          assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), finishes ? [LINE_A] : [], "and logs no relapse");
+
+          rig.corrections[1]?.settle.resolve({ result: "not-needed" });
+          await settle();
+          handle.dispose();
+        });
+    }
+  }
+
+  test("answers a later change after a correction that rejected, logging the rejection at debug", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const failure = new Error("The correction double could not run.");
+
+    rig.answer = (index: number): FullscreenRestore | Error => ((index === 0) ? failure : { result: "not-needed" });
+
+    const handle = await startCorrectionMonitor({ clock, id: 9514, page: fake.page, rig });
+
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [format("The fullscreen correction could not run: %s.", formatError(failure))]);
+
+    reportFullscreenChange(rig);
+
+    assert.equal(rig.corrections.length, 2, "the dispatch returned to idle, so the next change runs");
+
+    handle.dispose();
+  });
+
+  test("keeps reading the video's state on every tick while a correction it asked for never settles", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake, stateReads } = makeSteadyPage(clock);
+
+    rig.owner = (): FullscreenOwner => "other";
+
+    const handle = await startCorrectionMonitor({ clock, id: 9515, page: fake.page, rig });
+
+    rig.answer = (): null => null;
+
+    await runTicks(clock, 1);
+
+    assert.equal(rig.corrections.length, 2, "precondition: the tick asked for a correction, which never settles");
+
+    await runTicks(clock, 3);
+
+    assert.equal(stateReads(), 4, "the ticks after it still read the video's state");
+
+    handle.dispose();
+  });
+
+  test("ignores an answer for the page a replacement retired", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9516, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      rig.answer = (index: number): FullscreenRestore | null => ((index === 0) ? null : { result: "not-needed" });
+
+      const handle = await startCorrectionMonitor({ clock, id: 9516, onTabReplacement: stream.onTabReplacement, page: fake.page, rig });
+
+      stream.end();
+
+      await runTicks(clock, 1);
+
+      rig.corrections[0]?.settle.resolve({ cause: "other", result: "restored" });
+      await settle();
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [], "the retired page's fix opens no episode and logs nothing");
+
+      reportFullscreenChange(rig);
+
+      assert.equal(rig.corrections.length, 2, "so a change on the fresh page runs a correction, which a holding episode would not");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9516);
+    }
+  });
+
+  test("moves the enrollment to the fresh page at a replacement, running nothing at the move, and removes it at the stop", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9517, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      const handle = await startCorrectionMonitor({ clock, id: 9517, onTabReplacement: stream.onTabReplacement, page: fake.page, rig });
+
+      stream.end();
+
+      await runTicks(clock, 1);
+
+      assert.deepEqual(rig.enrollments.map(({ page, removed }) => ({ page, removed })), [ { page: fake.page, removed: true },
+        { page: replacement.fake.page, removed: false } ], "the retired page's enrollment is removed and the fresh page's made");
+      assert.equal(rig.corrections.length, 1, "with no correction at the move");
+
+      handle.dispose();
+
+      assert.equal(rig.enrollments[1]?.removed, true, "and the stop removes the fresh page's enrollment");
+    } finally {
+
+      unregisterStream(9517);
+    }
+  });
+
+  test("runs no styling on a tick reading the chain taken, or dropped with a correction asked for, and re-applies it on a chain dropped during a login", async () => {
+
+    /* A broken chain a correction answers leaves the styling to that correction, and a chain another element holds leaves it off whatever happens, because a
+     * raise over that element restores nothing. A chain that dropped out while a login on screen holds every correction off is the one broken reading the
+     * re-apply covers, since nothing else keeps that video filling the viewport until the login ends.
+     */
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake, verifies } = makeSteadyPage(clock);
+
+    rig.owner = (index: number): FullscreenOwner => ((index % 2) === 0) ? "other" : "none";
+
+    const handle = await startCorrectionMonitor({ clock, id: 9518, page: fake.page, rig });
+
+    await runTicks(clock, 2);
+
+    assert.equal(rig.corrections.length, 3, "precondition: each broken tick asked for a correction");
+    assert.equal(verifies(), 0, "and none ran the styling");
+
+    rig.login = true;
+
+    await runTicks(clock, 2);
+
+    assert.equal(rig.corrections.length, 3, "precondition: no correction while a login is on screen");
+    assert.equal(rig.reads.length, 4, "though every steady tick read the chain");
+    assert.equal(verifies(), 1, "and the tick that read the chain dropped ran the styling, while the one that read it taken did not");
+
+    handle.dispose();
+  });
+
+  test("reads the chain on a steady tick inside the recovery grace, and corrects a loss it finds there", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9519, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      const handle = await startCorrectionMonitor({ clock, id: 9519, onTabReplacement: stream.onTabReplacement, page: fake.page, rig });
+
+      stream.end();
+
+      await runTicks(clock, 1);
+
+      rig.owner = (): FullscreenOwner => "other";
+
+      await runTicks(clock, 1);
+
+      assert.equal(rig.reads.length, 1, "the first tick after the replacement, inside its grace, read the chain");
+      assert.equal(rig.corrections.length, 2, "and asked for a correction on the loss it found");
+      assert.equal(replacement.verifies(), 0, "with no styling inside the grace");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9519);
+    }
+  });
+});
+
+describe("monitorPlaybackHealth: the fullscreen episode", () => {
+
+  for(const { cause, line } of [ { cause: "other", line: LINE_A }, { cause: "none", line: LINE_B } ] as const) {
+
+    test("opens an episode on a first-attempt fix of cause " + cause + " with its line, holding until the first steady tick a minute of ticks later", async (t) => {
+
+      const lines = captureCorrectionLines(t);
+      const clock = new TestClock();
+      const rig = makeFullscreenRig(clock);
+      const { fake } = makeSteadyPage(clock);
+
+      rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause, result: "restored" } : { result: "not-needed" });
+
+      const handle = await startCorrectionMonitor({ clock, id: 9531, page: fake.page, rig });
+
+      await runTicks(clock, 29);
+      reportFullscreenChange(rig);
+
+      assert.equal(rig.corrections.length, 1, "a change while the episode holds runs nothing");
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [line], "and the steady readings before the minute move nothing");
+
+      await runTicks(clock, 1);
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ line, lineN(1) ], "the minute's steady reading closes it, logging only line N");
+
+      reportFullscreenChange(rig);
+
+      assert.equal(rig.corrections.length, 2, "and a change after the close runs a correction again");
+
+      handle.dispose();
+    });
+  }
+
+  test("moves a holding episode nothing on a read that answers nothing, its minute closing only on a steady reading of the whole chain", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause: "other", result: "restored" } : { result: "not-needed" });
+    rig.owner = (index: number): Nullable<FullscreenOwner> => ((index < 30) ? null : "video");
+
+    const handle = await startCorrectionMonitor({ clock, id: 9546, page: fake.page, rig });
+
+    await runTicks(clock, 30);
+    reportFullscreenChange(rig);
+
+    assert.equal(rig.corrections.length, 1, "the episode still holds, so a change runs nothing");
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_A], "a read that answered nothing at the minute neither closed nor relapsed it");
+
+    await runTicks(clock, 1);
+
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ LINE_A, lineN(1) ], "the first steady reading of the whole chain closes it");
+
+    handle.dispose();
+  });
+
+  for(const { cause, line } of [ { cause: "other", line: LINE_C }, { cause: "none", line: LINE_D } ] as const) {
+
+    test("opens an episode on a first-attempt failure of cause " + cause + " with its line and no line of a fix", async (t) => {
+
+      const lines = captureCorrectionLines(t);
+      const clock = new TestClock();
+      const rig = makeFullscreenRig(clock);
+      const { fake } = makeSteadyPage(clock);
+
+      rig.answer = (): FullscreenRestore => ({ cause, result: "failed" });
+
+      const handle = await startCorrectionMonitor({ clock, id: 9532, page: fake.page, rig });
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [line], "the failure's line, and neither line A nor line B");
+
+      handle.dispose();
+    });
+  }
+
+  test("closes an episode a later attempt fixed with line F and then line N, a minute of ticks after the fix", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause: "other", result: "failed" } : { cause: "other", result: "restored" });
+    rig.owner = (index: number): FullscreenOwner => ((index === 0) ? "other" : "video");
+
+    const handle = await startCorrectionMonitor({ clock, id: 9533, page: fake.page, rig });
+
+    await runTicks(clock, 30);
+
+    assert.deepEqual(correctionTicks(rig), [ 0, 1 ], "precondition: the retry ran on the first tick and fixed the chain");
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_C], "the fix itself logs nothing");
+
+    await runTicks(clock, 1);
+
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ LINE_C, lineF(2), lineN(2) ], "the close logs line F, then line N");
+
+    handle.dispose();
+  });
+
+  test("holds a chain that came back without a correction for the same minute, closing with line G and then line N", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause: "other", result: "failed" } : { result: "not-needed" });
+
+    const handle = await startCorrectionMonitor({ clock, id: 9534, page: fake.page, rig });
+
+    await runTicks(clock, 30);
+    reportFullscreenChange(rig);
+
+    assert.equal(rig.corrections.length, 1, "the chain that came back holds, so a change runs nothing");
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_C], "and nothing closes before the minute");
+
+    await runTicks(clock, 1);
+
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ LINE_C, lineG(1), lineN(1) ], "the close logs line G, then line N");
+
+    handle.dispose();
+  });
+
+  test("sets a fix the site undoes inside its minute back on the failure pace, logging line R once and line E at the cap", async (t) => {
+
+    // Every fix is undone at the next tick, so every hold relapses: the corrections land at the failure pace, five in the first minute and then one about every
+    // thirty-one ticks.
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (): FullscreenRestore => ({ cause: "other", result: "restored" });
+    rig.owner = (): FullscreenOwner => "other";
+
+    const handle = await startCorrectionMonitor({ clock, id: 9535, page: fake.page, rig });
+
+    await runTicks(clock, 98);
+
+    assert.deepEqual(correctionTicks(rig), [ 0, 2, 5, 10, 19, 36, 67, 98 ], "each relapse is a setback on the back-off");
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ LINE_A, LINE_R, lineE(6) ], "line R at the first relapse alone, and line E at the cap");
+
+    handle.dispose();
+  });
+
+  test("backs a failing correction off, doubling to a minute of ticks, warning at the cap and again only after fifteen minutes", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (): FullscreenRestore => ({ cause: "other", result: "failed" });
+    rig.owner = (): FullscreenOwner => "other";
+
+    const handle = await startCorrectionMonitor({ clock, id: 9536, page: fake.page, rig });
+
+    await runTicks(clock, 482);
+
+    assert.deepEqual(correctionTicks(rig).slice(0, 8), [ 0, 1, 3, 7, 15, 31, 61, 91 ], "the back-off doubles to its cap and holds there");
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ LINE_C, lineE(6), lineE(21) ],
+      "line E at the first capped setback, and again only once fifteen minutes have passed on the clock");
+
+    handle.dispose();
+  });
+
+  test("corrects a loss read inside the recovery grace while a fix holds at once, with no setback and no line R", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9537, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause: "other", result: "restored" } : { cause: "other", result: "failed" });
+
+      const handle = await startCorrectionMonitor({ clock, id: 9537, onTabReplacement: stream.onTabReplacement, page: fake.page, rig });
+
+      await runTicks(clock, 3);
+      stream.end();
+      await runTicks(clock, 1);
+
+      rig.owner = (): FullscreenOwner => "other";
+
+      await runTicks(clock, 2);
+
+      // The replacement's own firing counts no tick, so the fourth and fifth ticks land on the fifth and sixth firings.
+      assert.deepEqual(correctionTicks(rig), [ 0, 5, 6 ], "the loss inside the grace is corrected at once, and that failure is the episode's first setback");
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_A], "with no line R");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9537);
+    }
+  });
+
+  test("carries a hold across a replacement, closing it at its own minute of ticks, the recovery's stopped ticks lengthening it", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9538, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause: "other", result: "restored" } : { result: "not-needed" });
+
+      const handle = await startCorrectionMonitor({ clock, id: 9538, onTabReplacement: stream.onTabReplacement, page: fake.page, rig });
+
+      await runTicks(clock, 10);
+
+      stream.hold = Promise.withResolvers<undefined>();
+      stream.end();
+
+      await runTicks(clock, 6);
+      stream.hold.resolve(undefined);
+      await settle();
+      await runTicks(clock, 19);
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_A], "the hold is still open a minute of wall time after the fix");
+
+      await runTicks(clock, 1);
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ LINE_A, lineN(1) ], "and closes at its own minute of ticks, on the fresh page");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9538);
+    }
+  });
+
+  test("keeps a hold open when the clock outruns its minute while no tick runs", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9539, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause: "other", result: "restored" } : { result: "not-needed" });
+
+      const handle = await startCorrectionMonitor({ clock, id: 9539, onTabReplacement: stream.onTabReplacement, page: fake.page, rig });
+
+      // The retired page's playhead runs ahead of the fresh page's first reading, so that reading counts as progressing and its tick is steady.
+      await runTicks(clock, 3);
+
+      stream.hold = Promise.withResolvers<undefined>();
+      stream.end();
+
+      await runTicks(clock, 36);
+      stream.hold.resolve(undefined);
+      await settle();
+
+      const readsBefore = rig.reads.length;
+
+      await runTicks(clock, 1);
+
+      assert.equal(rig.reads.length, readsBefore + 1, "precondition: the tick after the replacement was steady and read the whole chain");
+
+      reportFullscreenChange(rig);
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_A], "a steady reading after more than a minute on the clock closes nothing");
+      assert.equal(rig.corrections.length, 1, "and the episode still holds, so a change runs nothing");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9539);
+    }
+  });
+
+  for(const owner of [ "video", "other" ] as const) {
+
+    test("waits out a minute that passed on ticks that were not steady, the next steady reading of " + owner + " deciding the hold", async (t) => {
+
+      const lines = captureCorrectionLines(t);
+      const clock = new TestClock();
+      const rig = makeFullscreenRig(clock);
+
+      // The state reads of ticks thirty to thirty-two answer a video still buffering, so those ticks are not steady and read no chain.
+      const { fake } = makeSteadyPage(clock, { reading: (index: number): Record<string, unknown> => (((index >= 29) && (index <= 31)) ?
+        readableState(index + 1) : steadyState(index + 1)) });
+
+      rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause: "other", result: "restored" } : { result: "not-needed" });
+      rig.owner = (index: number): FullscreenOwner => ((index < 29) ? "video" : owner);
+
+      const handle = await startCorrectionMonitor({ clock, id: 9540, page: fake.page, rig });
+
+      await runTicks(clock, 32);
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_A], "the minute passed on ticks that were not steady, and the hold is still open");
+
+      await runTicks(clock, 1);
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ LINE_A, (owner === "video") ? lineN(1) : LINE_R ],
+        (owner === "video") ? "the next steady reading of the whole chain closes it" : "a loss read first is a relapse");
+
+      handle.dispose();
+    });
+  }
+
+  test("closes a hold during a login session, the steady ticks reading on while one is on screen", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause: "other", result: "restored" } : { result: "not-needed" });
+
+    const handle = await startCorrectionMonitor({ clock, id: 9541, page: fake.page, rig });
+
+    await runTicks(clock, 5);
+
+    rig.login = true;
+
+    await runTicks(clock, 25);
+
+    assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ LINE_A, lineN(1) ], "the hold closed at its minute");
+
+    handle.dispose();
+  });
+
+  test("holds the same minute at another monitor interval, in that interval's own count of ticks", async (t) => {
+
+    /* At one tick a second the minute is sixty ticks. Seven seconds does not divide a minute, so there the minute is nine ticks, the first count to reach sixty
+     * seconds, and a count rounded down would close the hold a tick early, at fifty-six seconds.
+     */
+    const lines = captureCorrectionLines(t);
+
+    const holdsItsMinute = async (id: number, intervalMs: number, ticks: number): Promise<void> => {
+
+      const clock = new TestClock();
+      const rig = makeFullscreenRig(clock);
+      const { fake } = makeSteadyPage(clock);
+
+      lines.length = 0;
+      rig.answer = (index: number): FullscreenRestore => ((index === 0) ? { cause: "other", result: "restored" } : { result: "not-needed" });
+
+      const handle = await startCorrectionMonitor({ clock, id, page: fake.page, rig, settings: makeStreamSettings({ monitorInterval: intervalMs }) });
+
+      await runTicks(clock, ticks - 1, intervalMs);
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_A], "at " + String(intervalMs) + " ms the hold lasts " + String(ticks) + " ticks");
+
+      await runTicks(clock, 1, intervalMs);
+
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [ LINE_A, lineN(1) ], "and closes at its last tick, at " + String(intervalMs) + " ms");
+
+      handle.dispose();
+    };
+
+    await holdsItsMinute(9542, 1000, 60);
+    await holdsItsMinute(9547, 7000, 9);
+  });
+
+  test("holds a change in a trying episode back until its retry is due", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (index: number): FullscreenRestore => ((index <= 1) ? { cause: "other", result: "failed" } : { result: "not-needed" });
+    rig.owner = (): null => null;
+
+    const handle = await startCorrectionMonitor({ clock, id: 9543, page: fake.page, rig });
+    const counts: number[] = [];
+
+    reportFullscreenChange(rig);
+    counts.push(rig.corrections.length);
+
+    await runTicks(clock, 1);
+    reportFullscreenChange(rig);
+    await settle();
+    counts.push(rig.corrections.length);
+
+    reportFullscreenChange(rig);
+    counts.push(rig.corrections.length);
+
+    await runTicks(clock, 1);
+    reportFullscreenChange(rig);
+    counts.push(rig.corrections.length);
+
+    await runTicks(clock, 1);
+    reportFullscreenChange(rig);
+    counts.push(rig.corrections.length);
+
+    assert.deepEqual(counts, [ 1, 2, 2, 2, 3 ], "a change runs only once the back-off has passed: one tick after the first failure, two after the second");
+
+    handle.dispose();
+  });
+
+  test("counts no setback for a correction that declined, leaving the retry due", async () => {
+
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+
+    rig.answer = (index: number): FullscreenRestore => {
+
+      switch(index) {
+
+        case 0: {
+
+          return { cause: "other", result: "failed" };
+        }
+
+        case 1: {
+
+          return { result: "declined" };
+        }
+
+        default: {
+
+          return { result: "not-needed" };
+        }
+      }
+    };
+    rig.owner = (): null => null;
+
+    const handle = await startCorrectionMonitor({ clock, id: 9544, page: fake.page, rig });
+
+    await runTicks(clock, 1);
+    reportFullscreenChange(rig);
+    await settle();
+    reportFullscreenChange(rig);
+
+    assert.equal(rig.corrections.length, 3, "the declined correction left the retry due, so the next change runs at once");
+
+    handle.dispose();
+  });
+
+  test("makes a trying episode's retry due at a replacement, the episode carrying across it", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const rig = makeFullscreenRig(clock);
+    const { fake } = makeSteadyPage(clock);
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9545, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      rig.answer = (): FullscreenRestore => ({ cause: "other", result: "failed" });
+      rig.owner = (): FullscreenOwner => "other";
+
+      const handle = await startCorrectionMonitor({ clock, id: 9545, onTabReplacement: stream.onTabReplacement, page: fake.page, rig });
+
+      await runTicks(clock, 3);
+
+      assert.deepEqual(correctionTicks(rig), [ 0, 1, 3 ], "precondition: the next retry waits until the seventh tick");
+
+      stream.end();
+
+      await runTicks(clock, 2);
+
+      assert.deepEqual(correctionTicks(rig), [ 0, 1, 3, 5 ], "the replacement made the retry due, so the fresh page's first steady tick corrects");
+      assert.deepEqual(linesOpening(lines, CORRECTION_LINE_OPENINGS), [LINE_C], "within the episode the replacement carried");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9545);
+    }
+  });
+});
+
+describe("monitorPlaybackHealth: the reinforcement's warnings", () => {
+
+  test("warns at the stuck onset and again only after fifteen minutes, keeping its re-apply and escalation lines", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const { fake } = makeSteadyPage(clock, { fills: (): boolean => false });
+    const handle = await startCorrectionMonitor({ clock, id: 9551, page: fake.page, profile: {} });
+
+    await runTicks(clock, 29);
+
+    assert.equal(linesOpening(lines, ["Video still does not fill viewport"]).length, 0, "no warning before the onset");
+
+    await runTicks(clock, 1);
+
+    assert.deepEqual(linesOpening(lines, REINFORCEMENT_LINE_OPENINGS), [ "Video no longer fills viewport. Re-applying fullscreen styling.",
+      "Basic fullscreen styling did not hold. Escalating to !important priority.", lineH(30) ], "the re-apply and escalation lines, then line H at the onset");
+
+    await runTicks(clock, 449);
+
+    assert.equal(linesOpening(lines, ["Video still does not fill viewport"]).length, 1, "no second warning inside fifteen minutes");
+
+    await runTicks(clock, 1);
+
+    assert.deepEqual(linesOpening(lines, ["Video still does not fill viewport"]), [ lineH(30), lineH(480) ], "and the repeat once they have passed");
+
+    handle.dispose();
+  });
+
+  test("warns only on its repeat for a problem that lasts across a recovery's counter reset", async (t) => {
+
+    /* At a thirty-second interval the stuck onset, a minute of ticks, is reached within a few attempts, so the fresh page's attempts climb back to it inside
+     * the minute after the replacement, before the sustained-healthy reset, which runs the same counter reset, could zero them again.
+     */
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const intervalMs = 30000;
+    const { fake } = makeSteadyPage(clock, { fills: (): boolean => false });
+    const replacement = makeSteadyPage(clock, { fills: (): boolean => false });
+    const stream = registerReplaceableStream(9552, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      const handle = await startCorrectionMonitor({ clock, id: 9552, onTabReplacement: stream.onTabReplacement, page: fake.page, profile: {},
+        settings: makeStreamSettings({ monitorInterval: intervalMs }) });
+
+      await runTicks(clock, 2, intervalMs);
+
+      assert.deepEqual(linesOpening(lines, ["Video still does not fill viewport"]), [lineH(2)], "precondition: the onset warned");
+
+      stream.end();
+
+      await runTicks(clock, 3, intervalMs);
+
+      assert.equal(linesOpening(lines, ["Basic fullscreen styling did not hold"]).length, 2,
+        "precondition: the reset zeroed the attempts, and the fresh page's attempts reached the onset again");
+      assert.deepEqual(linesOpening(lines, ["Video still does not fill viewport"]), [lineH(2)], "and the stamp the reset left held the warning back");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9552);
+    }
+  });
+
+  test("clears its stamp on a fill read, so a later problem warns at its own onset and not before, and states the attempts its restore took", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const { fake } = makeSteadyPage(clock, { fills: (index: number): boolean => (index === 30) });
+    const handle = await startCorrectionMonitor({ clock, id: 9553, page: fake.page, profile: {} });
+
+    await runTicks(clock, 31);
+
+    assert.deepEqual(linesOpening(lines, [ "Video still does not fill viewport", "Video fullscreen restored" ]), [ lineH(30), lineJ(30) ],
+      "the onset warned, and the restore states its count");
+
+    await runTicks(clock, 29);
+
+    assert.equal(linesOpening(lines, ["Video still does not fill viewport"]).length, 1, "the later problem does not warn before its own onset");
+
+    await runTicks(clock, 1);
+
+    assert.deepEqual(linesOpening(lines, ["Video still does not fill viewport"]), [ lineH(30), lineH(30) ], "and warns at it");
+
+    handle.dispose();
+  });
+
+  test("states a single attempt's restore in the singular", async (t) => {
+
+    const lines = captureCorrectionLines(t);
+    const clock = new TestClock();
+    const { fake } = makeSteadyPage(clock, { fills: (index: number): boolean => (index !== 0) });
+    const handle = await startCorrectionMonitor({ clock, id: 9554, page: fake.page, profile: {} });
+
+    await runTicks(clock, 2);
+
+    assert.deepEqual(linesOpening(lines, ["Video fullscreen restored"]), [lineJ(1)]);
 
     handle.dispose();
   });

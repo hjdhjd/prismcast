@@ -8,12 +8,12 @@
  * Each helper is exercised against a stub context whose evaluate() returns a configurable value or throws, so the helper's argument-passing and result-handling
  * contracts are locked without spinning up Chrome.
  */
+import type { Element, Window } from "happy-dom";
 import type { Frame, Page } from "puppeteer-core";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, getVideoState, injectVideoSelector, lockVolumeProperties,
   reloadVideoSource, startVideoPlayback, suppressPageAudio, validateVideoElement, verifyFullscreen } from "./video.ts";
+import { assertTopLayerShowing, installTopLayerShim, seedVideoSelector, withDocument } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
-import { seedVideoSelector, withDocument } from "../testing.helpers.ts";
-import type { Window } from "happy-dom";
 import assert from "node:assert/strict";
 import { makeProfile } from "../config/profiles.helpers.ts";
 
@@ -54,14 +54,16 @@ function makeContextStub(impl: (fn: unknown, ...args: unknown[]) => unknown): { 
   return { context: stub as unknown as Frame | Page, stub };
 }
 
-/* The stacking fixture the applyVideoStyles DOM rows run against. A site header ranked high at the root sits outside the video's chain, and the chain itself mixes
- * the positioning cases the ancestor walk has to handle: a positioned container carrying a modest z-index, an absolutely positioned wrapper, and two static
- * elements. The positions are declared inline because happy-dom reports an unspecified position as the empty string rather than "static", and the walk's static
- * test is what the fixture exists to exercise.
+/* The player fixture the applyVideoStyles DOM rows run against. The video sits under the ancestors that trap or cover a fixed video on real players - a
+ * transformed, positioned container that becomes its containing block, and a plain parent - beside a sibling overlay, with a site header outside its chain.
+ * Every element but the video carries an authored inline style, so a row can read that the styling wrote nothing on any of them.
  */
-const STACKING_FIXTURE = "<header id=\"h\" style=\"position:relative;z-index:99998\"></header>" +
-  "<main id=\"m\" style=\"position:static\"><div id=\"c\" style=\"position:relative;z-index:100\">" +
-  "<div id=\"w\" style=\"position:absolute\"><div id=\"p\" style=\"position:static\"><video id=\"v\"></video></div></div></div></main>";
+const PLAYER_FIXTURE = "<header id=\"h\" style=\"position:relative;z-index:99998\"></header>" +
+  "<main id=\"m\" style=\"position:static\"><div id=\"c\" style=\"position:relative;transform:translateX(10px);z-index:100\">" +
+  "<div id=\"p\" style=\"position:static\"><video id=\"v\"></video><div id=\"s\" style=\"position:absolute;z-index:2\"></div></div></div></main>";
+
+// The fixture elements beside the video: the header, the ancestors from the outermost in, and the sibling overlay.
+const ELEMENTS_BESIDE_THE_VIDEO = [ "h", "m", "c", "p", "s" ];
 
 /* The box properties the styling neutralizes beyond the margin and transform pair the rows below read by name: the maxes a stylesheet clamps the box with on
  * either axis, and the independent transform properties that move the box exactly as a transform does. The rows read them through getPropertyValue and
@@ -69,13 +71,13 @@ const STACKING_FIXTURE = "<header id=\"h\" style=\"position:relative;z-index:999
  */
 const NEUTRALIZED_BOX_PROPERTIES = [ "max-height", "max-width", "rotate", "scale", "translate" ];
 
-/* Reads a fixture element's inline style declaration by id. A missing id is a broken fixture rather than a failed expectation, so it throws with the id named
- * instead of surfacing further down as a property read on null.
+/* Reads a fixture element by id. A missing id is a broken fixture rather than a failed expectation, so it throws with the id named instead of surfacing further
+ * down as a property read on null.
  * @param window - The window backing the fixture document.
  * @param id - The fixture element's id.
- * @returns The element's inline style declaration.
+ * @returns The element.
  */
-function styleOf(window: Window, id: string): CSSStyleDeclaration {
+function elementOf(window: Window, id: string): Element {
 
   const element = window.document.getElementById(id);
 
@@ -84,7 +86,26 @@ function styleOf(window: Window, id: string): CSSStyleDeclaration {
     throw new Error("The fixture has no element with id " + id + ".");
   }
 
-  return (element as unknown as HTMLElement).style;
+  return element;
+}
+
+/* Reads a fixture element's inline style declaration by id.
+ * @param window - The window backing the fixture document.
+ * @param id - The fixture element's id.
+ * @returns The element's inline style declaration.
+ */
+function styleOf(window: Window, id: string): CSSStyleDeclaration {
+
+  return (elementOf(window, id) as unknown as HTMLElement).style;
+}
+
+/* Reads the authored style attribute of every fixture element beside the video, so a row can compare them across a styling pass.
+ * @param window - The window backing the fixture document.
+ * @returns Each element's style attribute, in the order ELEMENTS_BESIDE_THE_VIDEO lists them.
+ */
+function stylesBesideTheVideo(window: Window): (string | null)[] {
+
+  return ELEMENTS_BESIDE_THE_VIDEO.map((id) => elementOf(window, id).getAttribute("style"));
 }
 
 /* The two in-page callbacks the DOM rows execute: the styling pass, which takes the selector type and the priority flag, and the verification, which takes the
@@ -366,7 +387,7 @@ describe("applyVideoStyles", () => {
     assert.deepEqual(stub.calls[0]?.args, [ "selectFirstVideo", false ], "default important is false");
   });
 
-  test("forwards important=true when the caller requests aggressive styling", async () => {
+  test("forwards important=true when the caller requests important priority", async () => {
 
     const { context, stub } = makeContextStub(() => undefined);
 
@@ -375,47 +396,17 @@ describe("applyVideoStyles", () => {
     assert.deepEqual(stub.calls[0]?.args, [ "selectReadyVideo", true ], "important flag forwarded");
   });
 
-  test("lifts every ancestor up to the body into the video's layer, positioning the static ones", async () => {
-
-    /* The defect this asserts: a z-index ranks an element only inside its nearest stacking context, so the video's own high z-index is capped by whatever its
-     * positioned container ranks at, and a site header above that container paints over the capture. Lifting each ancestor to the video's layer within its own
-     * context is what makes the styling's promise hold. The header is outside the chain and must be left exactly as authored.
-     */
-    const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
-
-    withDocument(STACKING_FIXTURE, (window) => {
-
-      seedVideoSelector(window, window.document.getElementById("v"));
-
-      callback("selectFirstVideo", false);
-
-      assert.equal(styleOf(window, "c").position, "relative", "an already-positioned container keeps its position");
-      assert.equal(styleOf(window, "c").zIndex, "999000", "the container is lifted out of its modest rank");
-      assert.equal(styleOf(window, "p").position, "relative", "a static parent is positioned so a z-index applies to it");
-      assert.equal(styleOf(window, "p").zIndex, "999000", "the static parent is lifted");
-      assert.equal(styleOf(window, "w").position, "absolute", "an absolutely positioned wrapper keeps its position");
-      assert.equal(styleOf(window, "w").zIndex, "999000", "the wrapper is lifted");
-      assert.equal(styleOf(window, "m").position, "relative", "the walk reaches every ancestor, not just the parent");
-      assert.equal(styleOf(window, "m").zIndex, "999000", "the outermost ancestor below the body is lifted");
-      assert.equal(styleOf(window, "h").zIndex, "99998", "an element outside the video's chain is untouched");
-      assert.equal(styleOf(window, "h").position, "relative", "the element outside the chain keeps its position too");
-      assert.equal(window.document.body.style.zIndex, "", "the walk stops at the body, where the root context decides the order");
-      assert.equal(styleOf(window, "v").zIndex, "999000", "the video carries the same layer as its ancestors");
-    });
-  });
-
-  test("clears every property that moves or clamps the video's own box, and leaves its ancestors' transforms alone", async () => {
+  test("clears every property that moves or clamps the video's own box", async () => {
 
     /* The field failures this catches: a player centers its video with its own translate, which slides the anchored full-viewport box off-center and leaves the
      * capture compositing a corner of the frame, and a stylesheet max holds the box to a fraction of the viewport without ever contesting the width and height
-     * the styling sets. Positioning alone answers neither, so the styling neutralizes the video's geometry and motion outright. The ancestors are the boundary -
-     * the standard tier deliberately does not reach into their transforms, which is the aggressive tier's business.
+     * the styling sets. Positioning alone answers neither, so the styling neutralizes the video's geometry and motion outright.
      */
     const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
 
-    withDocument(STACKING_FIXTURE, (window) => {
+    withDocument(PLAYER_FIXTURE, (window) => {
 
-      seedVideoSelector(window, window.document.getElementById("v"));
+      seedVideoSelector(window, elementOf(window, "v"));
 
       callback("selectFirstVideo", false);
 
@@ -427,48 +418,41 @@ describe("applyVideoStyles", () => {
 
         assert.equal(styleOf(window, "v").getPropertyValue(property), "none", property + " is cleared on the video");
       }
-
-      assert.equal(styleOf(window, "c").transform, "", "the container's transform is left where the page put it");
-      assert.equal(styleOf(window, "p").transform, "", "and so is the static parent's");
     });
   });
 
-  test("leaves an ancestor that already ranks at or above the layer alone", async () => {
+  test("clears the border and padding the browser's popover style frames a raised video with", async () => {
 
-    /* The aggressive fullscreen path ranks ancestors at 999998, above this layer. A standard styling pass runs after it on every reinforcement tick, and lowering
-     * those ancestors would undo the stronger path's work. The static parent in the same fixture shows the walk still lifts everything else.
-     */
+    // The browser styles every popover with a solid border and a padding that sit outside the box the styling sizes to the viewport, so a raised video left with
+    // them overhangs the viewport on every edge and frames the picture in the capture.
     const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
 
-    const fixture = "<div id=\"c\" style=\"position:relative;z-index:999998\"><div id=\"p\" style=\"position:static\"><video id=\"v\"></video></div></div>";
+    withDocument(PLAYER_FIXTURE, (window) => {
 
-    withDocument(fixture, (window) => {
-
-      seedVideoSelector(window, window.document.getElementById("v"));
+      seedVideoSelector(window, elementOf(window, "v"));
 
       callback("selectFirstVideo", false);
 
-      assert.equal(styleOf(window, "c").zIndex, "999998", "the higher tier survives a later standard pass");
-      assert.equal(styleOf(window, "p").zIndex, "999000", "the unranked parent is still lifted");
+      assert.equal(styleOf(window, "v").getPropertyValue("border-style"), "none", "the popover's border is cleared");
+      assert.equal(styleOf(window, "v").getPropertyValue("padding"), "0px", "and so is its padding");
     });
   });
 
-  test("applies the lifted properties with important priority when the caller requests it", async () => {
+  test("applies the video's properties with important priority when the caller requests it", async () => {
 
-    // The flag governs the ancestors exactly as it governs the video: a site that fights style changes wins on the ancestors otherwise, and the video's own
-    // important-flagged z-index would then be capped by an ancestor the site re-ranked.
+    // The flag governs every property the styling writes, because a site that fights style changes re-applies its own after a basic pass, and a cleared property
+    // left at basic priority is what a site's own stylesheet rule would otherwise outrank.
     const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", true));
 
-    withDocument(STACKING_FIXTURE, (window) => {
+    withDocument(PLAYER_FIXTURE, (window) => {
 
-      seedVideoSelector(window, window.document.getElementById("v"));
+      seedVideoSelector(window, elementOf(window, "v"));
 
       callback("selectFirstVideo", true);
 
-      assert.equal(styleOf(window, "c").getPropertyPriority("z-index"), "important", "the lifted z-index carries the priority");
-      assert.equal(styleOf(window, "p").getPropertyPriority("position"), "important", "the positioning carries the priority");
-      assert.equal(styleOf(window, "v").getPropertyPriority("transform"), "important", "and so does the cleared transform, which is what a site's own stylesheet " +
-        "rule would otherwise outrank");
+      assert.equal(styleOf(window, "v").getPropertyPriority("position"), "important", "the positioning carries the priority");
+      assert.equal(styleOf(window, "v").getPropertyPriority("transform"), "important", "and so does the cleared transform");
+      assert.equal(styleOf(window, "v").getPropertyPriority("border-style"), "important", "and the cleared border");
 
       for(const property of NEUTRALIZED_BOX_PROPERTIES) {
 
@@ -477,20 +461,19 @@ describe("applyVideoStyles", () => {
     });
   });
 
-  test("applies the lifted properties without priority when the caller does not request it", async () => {
+  test("applies the video's properties without priority when the caller does not request it", async () => {
 
-    // The other half of the flag's contract. Hardcoding the priority would override site styling on every ordinary establishment pass, which is the escalation the
-    // aggressive path exists to make deliberate.
+    // The other half of the flag's contract. Hardcoding the priority would override site styling on every ordinary establishment pass, which is the escalation
+    // the fullscreen sequence and the monitor's reinforcement reserve for a site that fights the ordinary pass.
     const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
 
-    withDocument(STACKING_FIXTURE, (window) => {
+    withDocument(PLAYER_FIXTURE, (window) => {
 
-      seedVideoSelector(window, window.document.getElementById("v"));
+      seedVideoSelector(window, elementOf(window, "v"));
 
       callback("selectFirstVideo", false);
 
-      assert.equal(styleOf(window, "c").getPropertyPriority("z-index"), "", "the lifted z-index carries no priority");
-      assert.equal(styleOf(window, "p").getPropertyPriority("position"), "", "the positioning carries no priority");
+      assert.equal(styleOf(window, "v").getPropertyPriority("position"), "", "the positioning carries no priority");
       assert.equal(styleOf(window, "v").getPropertyPriority("transform"), "", "and the cleared transform carries none either");
 
       for(const property of NEUTRALIZED_BOX_PROPERTIES) {
@@ -500,19 +483,159 @@ describe("applyVideoStyles", () => {
     });
   });
 
+  test("raises a video that does not show into the top layer once, and again after the page takes it out", async () => {
+
+    /* The defect this asserts: a fixed video is laid out against the viewport only while no ancestor establishes a containing block, and the fixture's container
+     * carries a transform that does. The top layer lays the video out against the viewport and paints it above every stacking context, whatever its ancestors
+     * are. A page that re-renders or re-inserts its video takes it out of the top layer while the element keeps its attribute, and the next pass, which the
+     * monitor's reinforcement makes once the fill check fails, raises it again.
+     */
+    const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
+
+    withDocument(PLAYER_FIXTURE, (window) => {
+
+      const video = elementOf(window, "v");
+
+      seedVideoSelector(window, video);
+
+      const topLayer = installTopLayerShim(window, [video]);
+
+      callback("selectFirstVideo", false);
+      callback("selectFirstVideo", false);
+
+      const shows = topLayer.calls.filter((call) => call.method === "showPopover");
+
+      assert.equal(video.getAttribute("popover"), "manual", "the video is raised as a manual popover, which no click or Escape on the page dismisses");
+      assertTopLayerShowing(topLayer, [video], "and shows in the top layer");
+      assert.equal(shows.length, 1, "a pass over a video that already shows, with nothing fullscreen, shows nothing again");
+      assert.equal(shows[0]?.hadPopoverAttribute, true, "the attribute is set before the show, which the browser requires");
+
+      topLayer.showing.length = 0;
+
+      callback("selectFirstVideo", false);
+
+      assertTopLayerShowing(topLayer, [video], "a video taken out of the top layer is raised again by the next pass");
+    });
+  });
+
+  test("shows the video again above an element that is fullscreen", async () => {
+
+    /* Native fullscreen adds its element to the top layer after a video already showing there, and a later entry paints above an earlier one, so a fullscreen
+     * player container would cover the raised video. Hiding the video and showing it again moves it to the top.
+     */
+    const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
+
+    withDocument(PLAYER_FIXTURE, (window) => {
+
+      const video = elementOf(window, "v");
+
+      seedVideoSelector(window, video);
+
+      const topLayer = installTopLayerShim(window, [video]);
+
+      callback("selectFirstVideo", false);
+
+      topLayer.calls.length = 0;
+      topLayer.fullscreenElement = elementOf(window, "c");
+
+      callback("selectFirstVideo", false);
+
+      assert.deepEqual(topLayer.calls.map((call) => call.method), [ "hidePopover", "showPopover" ], "the video is hidden and shown again");
+      assertTopLayerShowing(topLayer, [video], "and shows at the end");
+      assert.equal(video.getAttribute("popover"), "manual", "still carrying the attribute, since it shows");
+    });
+  });
+
+  test("sheds the popover attribute and shows nothing when the video is itself the fullscreen element", async () => {
+
+    /* A fullscreen video already sits in the top layer, and the browser refuses to show a popover whose element is fullscreen. An attribute left on it would
+     * also render the video as display: none, because the browser hides an element that carries the attribute without showing.
+     */
+    const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
+
+    withDocument(PLAYER_FIXTURE, (window) => {
+
+      const video = elementOf(window, "v");
+
+      seedVideoSelector(window, video);
+
+      const topLayer = installTopLayerShim(window, [video]);
+
+      video.setAttribute("popover", "manual");
+      topLayer.fullscreenElement = video;
+
+      callback("selectFirstVideo", false);
+
+      assert.equal(video.hasAttribute("popover"), false, "the attribute is removed");
+      assert.ok(topLayer.calls.length === 0, "and no show or hide is attempted");
+      assert.equal(styleOf(window, "v").transform, "none", "while the styling still applies");
+    });
+  });
+
+  test("a refused show leaves the styling applied and no popover attribute", async () => {
+
+    /* The attribute is set before the show, so a show the browser refuses would otherwise leave a hidden element carrying it, which renders as nothing at all -
+     * worse than a video the styling alone sizes. The verification that follows the pass judges what the styling achieved.
+     */
+    const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
+
+    withDocument(PLAYER_FIXTURE, (window) => {
+
+      const video = elementOf(window, "v");
+
+      seedVideoSelector(window, video);
+
+      const topLayer = installTopLayerShim(window, [video]);
+
+      topLayer.throwOnShow = true;
+
+      assert.doesNotThrow(() => callback("selectFirstVideo", false), "the refusal is caught in the page");
+      assert.equal(video.hasAttribute("popover"), false, "and the attribute goes with it");
+      assertTopLayerShowing(topLayer, [], "nothing shows");
+      assert.equal(styleOf(window, "v").position, "fixed", "and the styling stays applied");
+      assert.equal(styleOf(window, "v").transform, "none", "every property of it");
+    });
+  });
+
+  test("writes nothing on any ancestor or sibling of the video, at basic or important priority", async () => {
+
+    // The top layer is what frees the video from its ancestors, so no pass reaches past the video itself: the page's own layout around the player stays exactly
+    // as the site authored it, transforms, positions, and stacking included.
+    const basic = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
+    const important = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", true));
+
+    withDocument(PLAYER_FIXTURE, (window) => {
+
+      const video = elementOf(window, "v");
+
+      seedVideoSelector(window, video);
+      installTopLayerShim(window, [video]);
+
+      const authored = stylesBesideTheVideo(window);
+
+      basic("selectFirstVideo", false);
+      important("selectFirstVideo", true);
+
+      assert.deepEqual(stylesBesideTheVideo(window), authored, "every element beside the video keeps its authored style");
+      assert.equal(window.document.body.getAttribute("style"), null, "and the body is untouched");
+    });
+  });
+
   test("styles nothing when the selector finds no video", async () => {
 
     // The early return covers the window between navigation and the player mounting its video. Without it the callback would dereference null and throw inside the
     // page, turning a routine timing gap into an evaluate failure the monitor has to classify.
     const callback = await captureCallback<StyleCallback>((context) => applyVideoStyles(context, "selectFirstVideo", false));
 
-    withDocument(STACKING_FIXTURE, (window) => {
+    withDocument(PLAYER_FIXTURE, (window) => {
 
       seedVideoSelector(window, null);
 
+      const authored = stylesBesideTheVideo(window);
+
       assert.doesNotThrow(() => callback("selectFirstVideo", false), "the callback returns cleanly with no video");
-      assert.equal(styleOf(window, "c").zIndex, "100", "the container keeps its authored rank");
-      assert.equal(styleOf(window, "p").position, "static", "the static parent keeps its authored position");
+      assert.deepEqual(stylesBesideTheVideo(window), authored, "every element keeps its authored style");
+      assert.equal(elementOf(window, "v").hasAttribute("popover"), false, "and nothing is raised");
     });
   });
 });

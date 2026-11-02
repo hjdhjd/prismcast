@@ -20,7 +20,7 @@ import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, s
 import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
 import { getServiceDisplayName, resolveChannelAuthDomain } from "../config/services.ts";
-import { initializePlayback, injectVideoSelector, muteExistingVideos, navigateToPage } from "../browser/video.ts";
+import { initializePlayback, injectVideoSelector, installFullscreenWatch, muteExistingVideos, navigateToPage } from "../browser/video.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
@@ -575,21 +575,20 @@ function disposePage(page: Page): void {
   }
 }
 
-/* CreatePageWithCaptureDeps is the cross-module collaborator set createPageWithCapture composes on at the browser boundary: the shared-browser accessor, the
- * capture acquisition, and the overlay-handling poll the static-capture branch fires. It is injected as a default parameter, mirroring VideoTuneDeps in
- * browser/video.ts and PrecachingDeps in browser/precaching.ts, so a test can substitute stubs at the same collaborator-injection boundary - no loader mock -
- * while production uses the real
- * defaultCreatePageWithCaptureDeps built from the functions this module already imports. syncWindowVisibility belongs here for a reason of its own: the page open
- * and the navigation restore the shared window and the sync that closes the establishment settles it again, and injecting the sync is what lets a test observe
- * that ordering without a real window.
- * emulateCaptureSurface is injected for the same reason: the emulated surface has to be declared on the page before capture acquires it, and the ordering assertion
- * has to observe it landing there. So are the surface re-affirmation steps - the activation heal installed before acquisition and the re-issue that closes the
- * establishment - which reach the page through the same boundary rather than being called on it directly, so a test's hand-built page double stays as small as the
- * pipeline it drives. So is the page creation itself, which is a queued turn on the tab-selection executor rather than a bare browser call, so a test observes
- * that the capture page is asked for through that primitive rather than opened wherever Chrome would put it. The managed-page registration
- * (registerManagedPage, unregisterManagedPage) stays a direct import because it mutates an in-process page set and needs no substitution; the remaining direct
- * calls are reached through the page double itself or are not exercised on the paths the tests drive. This is the collaborator-injection form of the library's
- * Clock port.
+/* CreatePageWithCaptureDeps is the cross-module collaborator set createPageWithCapture composes on at the browser boundary: the shared-browser accessor, the capture
+ * acquisition, and the overlay-handling poll the static-capture branch fires. It is injected as a default parameter, mirroring VideoTuneDeps in browser/video.ts and
+ * PrecachingDeps in browser/precaching.ts, so a test can substitute stubs at the same collaborator-injection boundary - no loader mock - while production uses the real
+ * defaultCreatePageWithCaptureDeps built from the functions this module already imports. syncWindowVisibility belongs here for a reason of its own: the page open and the
+ * navigation restore the shared window and the sync that closes the establishment settles it again, and injecting the sync is what lets a test observe that ordering
+ * without a real window. emulateCaptureSurface is injected for the same reason: the emulated surface has to be declared on the page before capture acquires it, and the
+ * ordering assertion has to observe it landing there. So are the surface re-affirmation steps - the activation heal installed before acquisition and the re-issue that
+ * closes the establishment - which reach the page through the same boundary rather than being called on it directly, so a test's hand-built page double stays as small as
+ * the pipeline it drives. So is the fullscreen watch, installed beside the activation heal on a page whose profile requests the video's fullscreen, which is how the
+ * stream's monitor hears a site take that fullscreen or the fullscreen drop out. So is the page creation itself, which is a queued turn on the tab-selection executor
+ * rather than a bare browser call, so a test observes that the capture page is asked for through that primitive rather than opened wherever Chrome would put it. The
+ * managed-page registration (registerManagedPage, unregisterManagedPage) stays a direct import because it mutates an in-process page set and needs no substitution; the
+ * remaining direct calls are reached through the page double itself or are not exercised on the paths the tests drive. This is the collaborator-injection form of the
+ * library's Clock port.
  */
 export interface CreatePageWithCaptureDeps {
 
@@ -602,6 +601,7 @@ export interface CreatePageWithCaptureDeps {
   readonly emulateCaptureSurface: typeof emulateCaptureSurface;
   readonly getCurrentBrowser: typeof getCurrentBrowser;
   readonly installActivationHeal: typeof installActivationHeal;
+  readonly installFullscreenWatch: typeof installFullscreenWatch;
   readonly openSharedWindowTab: typeof openSharedWindowTab;
   readonly reaffirmCaptureSurface: typeof reaffirmCaptureSurface;
   readonly startOverlayHandling: typeof startOverlayHandling;
@@ -609,7 +609,8 @@ export interface CreatePageWithCaptureDeps {
 }
 
 const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCaptureStream, awaitCaptureVerdict: noteClassifiedCaptureFailure,
-  emulateCaptureSurface, getCurrentBrowser, installActivationHeal, openSharedWindowTab, reaffirmCaptureSurface, startOverlayHandling, syncWindowVisibility };
+  emulateCaptureSurface, getCurrentBrowser, installActivationHeal, installFullscreenWatch, openSharedWindowTab, reaffirmCaptureSurface, startOverlayHandling,
+  syncWindowVisibility };
 
 /**
  * Answers the first-tune reload option an establishment hands its tune, without the bound establishChannelPlayback states. A tab replacement takes none, because
@@ -671,10 +672,12 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   /* Create browser page. The establishment goes on to start a capture, so a browser that can no longer start one refuses here, before a page exists. The page is
    * opened as a tab of the shared window rather than wherever Chrome would place it, because the shared window is the one window of this process and the one the
    * visibility policy manages: a capture tab Chrome placed in any other window would keep that window alive and leave the policy managing a window the capture is
-   * not in. The tab is selected for the moment it arrives and the selection goes straight back, so a user working in another tab is never moved out of it.
+   * not in. The tab is selected for the moment it arrives and the selection goes straight back, or it arrives unselected while a login is on screen, so a user
+   * working in another tab is never moved out of it. The open carries the stream's signal, so a stream terminated while its open still waits for its turn opens
+   * no tab.
    */
   const browser = await deps.getCurrentBrowser("capture");
-  const page = await deps.openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY });
+  const page = await deps.openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY, signal: options.signal });
 
   // Register the page as held in flight: the registry does not record it against the stream until setup finishes, so the mark is what keeps stale page cleanup
   // from closing it mid-tune.
@@ -695,6 +698,12 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   // Install the tab-activation heal alongside it, before capture is acquired, so the page is enrolled and carries its listener from its first document onward:
   // whichever way this tab becomes the selected one, the capture's composition moves back to the emulated surface about a second later.
   await deps.installActivationHeal(page);
+
+  // Install the fullscreen watch beside it on a profile whose sequence requests the video's fullscreen, because only those pages have a fullscreen to restore.
+  if(profile.useRequestFullscreen) {
+
+    await deps.installFullscreenWatch(page);
+  }
 
   // The capture-pipeline composite, assigned once the capture stream exists and registered on the DisposableStack the moment it is built.
   let captureSession: CaptureSession;
@@ -1007,8 +1016,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   }
 
   /* Both establishment branches join here, which is why the re-affirmation sits at this point: a tune of a fullscreen-activating profile selects this tab for its
-   * fullscreen sequence and hands the selection back, the one selection the establishment makes once the page is open. Re-issuing the page's own declared metrics
-   * is what leaves the capture composing the emulated surface rather than the window's fitted view of it, whatever the establishment did with the selection.
+   * fullscreen sequence and hands the selection back, or, while a login is on screen, styles the video without taking the selection at all. Re-issuing the page's
+   * own declared metrics is what leaves the capture composing the emulated surface rather than the window's fitted view of it, whatever the establishment did
+   * with the selection.
    */
   await deps.reaffirmCaptureSurface(page);
 

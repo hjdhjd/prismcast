@@ -18,8 +18,10 @@
  * consumes this primitive without knowing the extension exists.
  *
  * A window has exactly one selected tab, so this module is also the one place that decides who holds it. Every selection runs through one executor, the shape
- * windowSync.ts gives the window's presentation: holds run one after another, each takes the selection, runs its caller's work, and hands the previous tab back
- * before the next hold begins, so two holders can never alternate the selection under each other. A hold whose ceiling lapses hands nothing back: the selection
+ * windowSync.ts gives the window's presentation: holds run one after another, each that goes ahead takes the selection, runs its caller's work, and hands the
+ * previous tab back before the next hold begins, so two holders can never alternate the selection under each other. A hold whose caller has stopped waiting
+ * takes nothing at its turn, and while a login is on screen, by login.ts's isLoginOnScreen read at every turn, no hold takes the selection at all and an open
+ * lands its tab without selecting it, so the user keeps the tab they are logging in through. A hold whose ceiling lapses hands nothing back: the selection
  * stays on its tab until the next holder's own select takes the window. Every hold carries a ceiling, because the work a hold wraps is not this module's: an
  * extension evaluate has no timeout of its own, and one wedged body would otherwise block every later open and fullscreen request for the life of the process, a
  * condition no browser relaunch could clear. The ceiling bounds the hold's own calls to the extension as well as its caller's work.
@@ -39,6 +41,7 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { TargetType } from "puppeteer-core";
 import { getCaptureExtension } from "../capture/index.ts";
+import { isLoginOnScreen } from "./login.ts";
 
 /* The capture extension's worker can reach the chrome.* APIs, and this Node program cannot. Declaring the tabs namespace at module scope rather than in the
  * project's global declarations keeps it spellable in exactly the one file whose evaluate callbacks execute inside that worker, which is the same reason the
@@ -48,6 +51,7 @@ declare const chrome: {
 
   tabs: {
 
+    create(properties: { active: boolean; url: string; windowId: number }): Promise<ExtensionTab>;
     get(tabId: number): Promise<ExtensionTab>;
     query(query: { active?: boolean; windowId?: number }): Promise<ExtensionTab[]>;
     update(tabId: number, properties: { active: boolean }): Promise<ExtensionTab>;
@@ -64,6 +68,20 @@ export const TAB_NOT_FOUND_MESSAGE = "The capture extension could not find the p
 // The failure when Chrome did not honor the selection. A fullscreen request cannot proceed against a tab that is not its window's selected one, so a hold whose
 // selection did not take fails before its body runs, and the message names the capture extension for the same classifier the not-found message is written for.
 export const TAB_NOT_SELECTED_MESSAGE = "The capture extension did not select the page's tab.";
+
+/**
+ * The refusal of a tab hold whose turn comes while a login is on screen. The login holds the shared window for the user, so the hold takes nothing and its caller
+ * answers without the selection: a tune styles its video without the native fullscreen, and a correction declines until the login ends.
+ */
+export class LoginOnScreenError extends Error {
+
+  constructor() {
+
+    super("A login is on screen, so PrismCast did not switch tabs.");
+
+    this.name = "LoginOnScreenError";
+  }
+}
 
 // How long an open waits for the tab it asked for to show up as a target. Chrome has already been told to open it, so this bounds an event arriving rather than
 // any work: an open with no target by now is one that produced none.
@@ -97,15 +115,18 @@ interface ExtensionTab {
 }
 
 /**
- * The capture module's lookup this module talks to, injected so a test can drive a whole hold without a browser.
+ * The capture module's lookup this module talks to, and login's read of whether a login is on screen, injected so a test can drive a whole hold without a
+ * browser or a login.
  */
 export interface TabSelectionDeps {
 
   readonly getCaptureExtension: typeof getCaptureExtension;
+  readonly isLoginOnScreen: typeof isLoginOnScreen;
 }
 
 /**
- * The collaborators an open runs through: the window topology, and the capture module's lookup this module already talks to.
+ * The collaborators an open runs through: the window topology, the capture module's lookup this module already talks to, and login's read of whether a login is
+ * on screen.
  *
  * A sibling of TabSelectionDeps rather than an extension of it, because TabSelectionDeps has to stay satisfiable by its own default for every consumer that takes
  * it that way. The topology functions answer questions about CDP's window table, which this module structurally cannot ask - it speaks to the capture
@@ -119,12 +140,16 @@ export interface SharedWindowTabDeps {
   // The capture module's lookup for the browser's capture extension. Defaults to the real one.
   readonly getCaptureExtension?: typeof getCaptureExtension;
 
+  // Login's read of whether a login is on screen, which decides how each pass opens its tab. Defaults to the real one.
+  readonly isLoginOnScreen?: typeof isLoginOnScreen;
+
   // Picks the page the open is evaluated on, or null when the browser has none that qualifies.
   readonly resolveCarrier: (browser: Browser) => Promise<Nullable<Page>>;
 }
 
 /**
- * Per-call context for an open: how long the whole turn may take, the clock that ceiling runs on, and the collaborators it runs through.
+ * Per-call context for an open: how long the whole turn may take, the clock that ceiling runs on, the collaborators it runs through, and the signal its caller
+ * stops waiting by.
  */
 export interface OpenSharedWindowTabContext {
 
@@ -134,12 +159,17 @@ export interface OpenSharedWindowTabContext {
   // The time port the ceiling runs on. Defaults to the system clock; tests inject a virtual clock.
   readonly clock?: Clock;
 
-  // The topology collaborators and the capture module's lookup.
+  // The topology collaborators, the capture module's lookup, and the login read.
   readonly deps: SharedWindowTabDeps;
+
+  // The caller's signal. An abort before the turn begins settles the caller with its reason and leaves the turn to create no tab; once the turn has begun it
+  // runs to its end. Defaults to none, so the open runs whatever its caller does.
+  readonly signal?: AbortSignal;
 }
 
 /**
- * Per-call context for a hold: how long the selection may be held, the clock that bound runs on, and the collaborators it talks through.
+ * Per-call context for a hold: how long the selection may be held, the clock that bound runs on, the collaborators it talks through, and the signal its caller
+ * stops waiting by.
  */
 export interface WithTabSelectedContext {
 
@@ -151,10 +181,14 @@ export interface WithTabSelectedContext {
 
   // The capture module's lookup. Defaults to the real one.
   readonly deps?: TabSelectionDeps;
+
+  // The caller's signal. An abort settles the caller with its reason at once, and the hold, read at its turn, takes nothing unless its select has begun; a body
+  // already running is the caller's and runs to its end. Defaults to none, so the hold runs whatever its caller does.
+  readonly signal?: AbortSignal;
 }
 
 // The production collaborators.
-export const defaultTabSelectionDeps: TabSelectionDeps = { getCaptureExtension };
+export const defaultTabSelectionDeps: TabSelectionDeps = { getCaptureExtension, isLoginOnScreen };
 
 /* The tab id each page was identified as, cached for the page's life. A tab id survives navigation, so one identification per page is enough - while the window
  * that tab sits in can change under us at any time (a user can drag a tab into another window), which is why the window is read fresh at every hold and never
@@ -396,9 +430,11 @@ async function returnSelection(extension: CaptureExtension, selectedId: number, 
  * its result, which is what lets a body that outlives its ceiling keep running without holding the queue.
  * @param page - The page whose tab the body needs selected.
  * @param body - The work to run while the tab is selected.
- * @param context - The ceiling, clock, and collaborators. Defaults to the navigation timeout's bound on the system clock with the production collaborators.
+ * @param context - The ceiling, clock, collaborators, and signal. Defaults to the navigation timeout's bound on the system clock with the production collaborators
+ *   and no signal.
  * @returns Whatever the body resolves with, even when the hold's ceiling lapsed first.
- * @throws The body's own rejection, a selection failure of this module's own, or the hold's lapse when its ceiling passes before the body is running.
+ * @throws The body's own rejection, a selection failure of this module's own, LoginOnScreenError when the hold's turn comes while a login is on screen, the
+ *   hold's lapse when its ceiling passes before the body is running, or the signal's reason when the caller's signal aborts before the hold settles.
  */
 export async function withTabSelected<T>(page: Page, body: () => Promise<T>, context: WithTabSelectedContext = {}): Promise<T> {
 
@@ -413,20 +449,24 @@ export async function withTabSelected<T>(page: Page, body: () => Promise<T>, con
 
   selectionQueue = released.promise;
 
-  return run;
+  /* A caller whose signal aborts is settled at the abort, while its hold keeps its place in the chain: the next hold chains on this one's release, so this one
+   * still runs at its turn, reads the abort there and takes nothing. The wait observes the hold's own promise on every path, so a hold that rejects after its
+   * caller moved on raises no unhandled rejection.
+   */
+  return context.signal ? waitWithSignal(run, context.signal) : run;
 }
 
 /**
  * Takes the selection, runs the body under it, and gives the previous tab back unless the hold's ceiling has passed.
  * @param page - The page whose tab is selected.
  * @param body - The work to run while it is selected.
- * @param context - The ceiling, clock, and collaborators.
+ * @param context - The ceiling, clock, collaborators, and signal.
  * @param released - The signal the executor chains the next hold on, settled as soon as the give-back has run or been skipped.
  * @returns Whatever the body resolves with.
  */
 async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelectedContext, released: PromiseWithResolvers<void>): Promise<T> {
 
-  const { ceilingMs = CONFIG.streaming.navigationTimeout, clock = systemClock, deps = defaultTabSelectionDeps } = context;
+  const { ceilingMs = CONFIG.streaming.navigationTimeout, clock = systemClock, deps = defaultTabSelectionDeps, signal } = context;
 
   /* The hold's one ceiling, started at its entry and handed to every call it makes: the identification, the reads, the select, the body's wait and the give-back.
    * A wedged extension evaluate anywhere in the hold ends at the ceiling rather than holding the chain, and a slow selection spends the body's budget rather than
@@ -436,6 +476,15 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
   const ceiling = timeoutSignal(ceilingMs, { clock, reason: lapse });
 
   try {
+
+    // A caller that stopped waiting before this turn began takes nothing, and neither does any hold while a login is on screen, a hold queued before the login
+    // began included. The checks sit inside the try so the release below still runs, and they land before anything is identified.
+    signal?.throwIfAborted();
+
+    if(deps.isLoginOnScreen()) {
+
+      throw new LoginOnScreenError();
+    }
 
     const { extension } = deps.getCaptureExtension(page.browser());
     const id = await identifyTab(page, extension, ceiling.signal);
@@ -450,6 +499,15 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
 
     const [previous] = await extension.evaluate(ceiling.signal, (target: number) => chrome.tabs.query({ active: true, windowId: target }), tab.windowId);
     const previousId = previous?.id;
+
+    // The reads above take round trips to the extension, so the abort and the login are read again right before the select. The checks sit outside the try that
+    // gives the selection back, because a hold that stops here took nothing and has nothing to give back.
+    signal?.throwIfAborted();
+
+    if(deps.isLoginOnScreen()) {
+
+      throw new LoginOnScreenError();
+    }
 
     // Selects this page's tab and confirms Chrome honored it. A selection Chrome did not take is a failure to report rather than one to run a fullscreen request
     // against.
@@ -514,13 +572,18 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
 // Opening.
 
 /**
- * Opens a page as a tab of the shared browser window, and hands the selection straight back to the tab that had it.
+ * Opens a page as a tab of the shared browser window, leaving the window's selection with the tab that had it.
  *
  * The open belongs here because the open IS a selection change. Chrome picks the window for a plain background page itself and skips a minimized one, so a page
  * created that way while the shared window rests minimized takes root wherever Chrome's own rule sends it rather than in the window the visibility policy
  * manages. The one anchor Chrome honors in every window state is the opener relationship: a window.open evaluated on a page of the shared window opens its tab in
  * that window, minimized or not, and restores the window on the way in (measured 2026-08-31, both window states). That anchor selects the tab it opens, and only
  * the executor that owns the selection can hand it straight back to the tab the user had.
+ *
+ * While a login is on screen even that momentary switch would land under the user's clicks, so a pass opens its tab through the extension instead:
+ * chrome.tabs.create, asked for an unselected tab in the carrier's window, lands the tab there and never selects it (measured 2026-10-23 with the window on
+ * screen, where a login holds it). The open is never refused for a login, because its page has to exist all the same, and a refusal would also fail the
+ * mid-life capture probe's open and mark a healthy browser impaired.
  *
  * Running it as a turn on this module's executor closes the races an open is exposed to. Overlapping opens on one carrier silently lose all but the first,
  * because a page carries a single transient activation; and the give-back reads which tab is selected before it hands the selection back, a reading a hold or
@@ -530,39 +593,71 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
  * it - it arrives as an injected answer of true or false. Every id this module reads or writes itself, the tab that was selected and the tab that gets it back,
  * is the capture extension's.
  *
- * Three side effects belong to somebody else. The tab arrives selected, which is why the selection goes back inside this same turn. The open restores a minimized
- * window, which the window-visibility policy settles afterwards. And the give-back's activation report re-affirms whichever tab regains the selection, so when
- * that is another stream's capture page its composition wobbles for about a second until the re-affirm ladder lands, the same self-healing wobble a fullscreen
- * hold's give-back causes.
+ * The open's side effects belong to somebody else. A tab the anchor opens arrives selected, which is why the selection goes back inside this same turn, while
+ * one opened during a login arrives unselected and the give-back finds nothing to hand back. The anchored open restores a minimized window, which the
+ * window-visibility policy settles afterwards. And the give-back's activation report re-affirms whichever tab regains the selection, so when that is another
+ * stream's capture page its composition wobbles for about a second until the re-affirm ladder lands, the same self-healing wobble a fullscreen hold's give-back
+ * causes.
  * @param browser - The browser to open the tab in.
- * @param context - The turn's ceiling, the clock it runs on, and the collaborators it runs through.
- * @returns The opened page, or a page created the plain way when the anchor could not be had.
+ * @param context - The turn's ceiling, the clock it runs on, the collaborators it runs through, and the signal its caller stops waiting by.
+ * @returns The opened page, or a page created the plain way when the open could not place its tab in the shared window.
+ * @throws The signal's reason when the caller's signal aborts before the turn begins, the turn then creating no tab; otherwise only what the plain creation, or
+ *   the browser's page listing on the way to it, rejects with.
  */
 export async function openSharedWindowTab(browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> {
 
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
   const released = Promise.withResolvers<void>();
 
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+  const begun = Promise.withResolvers<void>();
+
   // The open queues onto the same chain a hold does, and the chain advances on the release signal for the same reason: the next holder begins when this turn has
-  // genuinely finished with the selection.
-  const run = selectionQueue.then(async () => openTurn(browser, context, released));
+  // genuinely finished with the selection. The turn marks its own start, which is the one moment an abort's meaning changes.
+  const run = selectionQueue.then(async () => {
+
+    begun.resolve();
+
+    return openTurn(browser, context, released);
+  });
 
   selectionQueue = released.promise;
+
+  if(!context.signal) {
+
+    return run;
+  }
+
+  /* A caller that aborts while the open still waits for its turn is settled at once with the signal's reason, and the turn, reading the same abort at its start,
+   * creates nothing. One that aborts after the turn began waits for the turn's page, because the turn may already have asked Chrome for the tab and only its
+   * own end knows what it holds; the caller's own cleanup closes the page it receives.
+   */
+  try {
+
+    await waitWithSignal(begun.promise, context.signal);
+  } catch(error) {
+
+    // The turn this caller stopped waiting for rejects with the same reason at its start, which this caller has already been handed.
+    void run.catch(() => undefined);
+
+    throw error;
+  }
 
   return run;
 }
 
 /**
- * Opens the tab under the selection, gives the selection back, and settles - degrading to a plain background page whenever the anchor cannot be had.
+ * Opens the tab, through the carrier's anchor or, while a login is on screen, unselected through the extension, gives back any selection the open took, and
+ * settles - degrading to a plain background page whenever the tab cannot be placed in the shared window.
  * @param browser - The browser to open the tab in.
- * @param context - The turn's ceiling, clock, and collaborators.
+ * @param context - The turn's ceiling, clock, collaborators, and signal.
  * @param released - The signal the executor chains the next turn on, settled once this turn has genuinely finished.
  * @returns The page, opened as a tab of the shared window or created plainly.
  */
 async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, released: PromiseWithResolvers<void>): Promise<Page> {
 
-  const { ceilingMs = OPEN_TURN_CEILING_MS, clock = systemClock, deps } = context;
-  const { confirmPlacement, getCaptureExtension: lookup = getCaptureExtension, resolveCarrier } = deps;
+  const { ceilingMs = OPEN_TURN_CEILING_MS, clock = systemClock, deps, signal } = context;
+  const { confirmPlacement, getCaptureExtension: lookup = getCaptureExtension, isLoginOnScreen: loginOnScreen = isLoginOnScreen, resolveCarrier } = deps;
 
   /* The fragment the opened tab wears, and the whole of what tells it from any other tab. Chrome reports a fragment on the target verbatim, so the target that
    * turns up wearing this one is this pass's and nobody else's. Each pass takes a fresh pair, which is what stops a later pass from claiming the tab an earlier
@@ -644,6 +739,10 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
 
   try {
 
+    // A caller that stopped waiting before this turn began gets no tab, the plain way included: its reason is thrown here and passes the fallback below by, while
+    // the finally still releases the turn. Once past this check the turn runs to its end and hands its page over.
+    signal?.throwIfAborted();
+
     const { extension } = lookup(browser);
 
     /* Why the anchor was given up, when it was given up before both passes were spent. A reason set inside the loop is a degradation with nothing left to try, so
@@ -693,14 +792,27 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
         // The pass is waiting from the moment Chrome is asked until it has a tab of its own, and a tab somebody is waiting for is one the reaper leaves alone.
         waitingOpens.add(nonce);
 
-        // A blocked open answers with a null window rather than throwing, so the return value is read rather than assumed. Chrome runs with popup blocking off,
-        // which leaves a null answer as evidence about the carrier's own state.
-        // eslint-disable-next-line no-await-in-loop -- The open is the pass.
-        if(!(await bounded(evaluateWithAbort(carrier, (target: string): boolean => window.open(target, "_blank") !== null, [nonceUrl])))) {
+        /* The login is read once per pass, right before its open, so a login claimed while the pass's reads were in flight is one this open still leaves the
+         * selection to. With a login on screen the marked tab is created unselected in the carrier's window, through the extension and under the turn's ceiling,
+         * and everything after the open runs as for any pass: the target wait, the claim, the placement check, and a give-back that finds the login's tab still
+         * selected.
+         */
+        if(loginOnScreen()) {
 
-          declined = "the page the open was evaluated on refused it";
+          // eslint-disable-next-line no-await-in-loop -- The open is the pass.
+          await extension.evaluate(ceiling.signal, (properties: { active: boolean; url: string; windowId: number }) => chrome.tabs.create(properties),
+            { active: false, url: nonceUrl, windowId: carrierTab.windowId });
+        } else {
 
-          break;
+          // A blocked open answers with a null window rather than throwing, so the return value is read rather than assumed. Chrome runs with popup blocking off,
+          // which leaves a null answer as evidence about the carrier's own state.
+          // eslint-disable-next-line no-await-in-loop -- The open is the pass.
+          if(!(await bounded(evaluateWithAbort(carrier, (target: string): boolean => window.open(target, "_blank") !== null, [nonceUrl])))) {
+
+            declined = "the page the open was evaluated on refused it";
+
+            break;
+          }
         }
       } catch(error) {
 
@@ -748,9 +860,9 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
         continue;
       }
 
-      /* The tab arrived selected, and nothing that follows the open would hand the selection back to the tab that had it, so it goes back inside this same turn.
-       * Identifying the tab first is what makes the give-back's three readings exact, and it fills the cache the capture start reads this page's tab id from
-       * moments later.
+      /* A tab the anchor opened arrived selected, and nothing that follows the open would hand the selection back to the tab that had it, so it goes back inside
+       * this same turn, while a tab created during a login reads unselected here and the give-back leaves the selection where it is. Identifying the tab first is
+       * what makes the give-back's readings exact, and it fills the cache the capture start reads this page's tab id from moments later.
        */
       // eslint-disable-next-line no-await-in-loop -- The give-back closes the pass that took the selection.
       await returnSelection(extension, await identifyTab(page, extension, ceiling.signal), previousId, ceiling.signal);
@@ -768,6 +880,11 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
 
     return await fallback(declined ?? "the tab did not open in PrismCast's own browser window", declined === null);
   } catch(error) {
+
+    if(signal?.aborted && (error === signal.reason)) {
+
+      throw error;
+    }
 
     await abandonOpen();
 

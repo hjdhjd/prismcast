@@ -1285,7 +1285,7 @@ describe("createDiscoveryPage", () => {
      */
     const { browser, calls, directCreations, open, opened } = makeCreatorWorld();
 
-    const page = await createDiscoveryPage(browser, open);
+    const page = await createDiscoveryPage(browser, {}, open);
 
     assert.equal(calls.length, 1, "the opener is asked exactly once");
 
@@ -1300,6 +1300,20 @@ describe("createDiscoveryPage", () => {
     assert.equal(page, firstOf(opened, "opened page").page, "the opened page is what comes back");
   });
 
+  test("hands the caller's signal to the opener beside the topology", async () => {
+
+    // The signal is the open's own cancellation: the executor settles a caller that aborts while its open still waits for its turn, and opens no tab for it.
+    const { browser, calls, open } = makeCreatorWorld();
+    const { signal } = new AbortController();
+
+    await createDiscoveryPage(browser, { signal }, open);
+
+    const call = firstOf(calls, "opener call");
+
+    assert.deepEqual(call.context, { deps: SHARED_WINDOW_TOPOLOGY, signal }, "the open carries the topology and the caller's signal");
+    assert.equal(call.context.signal, signal, "and the signal is the caller's own");
+  });
+
   test("presents the page it opens as visible and focused", async () => {
 
     /* A background tab of the minimized shared window is a document Chrome does not present on its own, and every wait a walk makes - a visible selector, a
@@ -1308,7 +1322,7 @@ describe("createDiscoveryPage", () => {
      */
     const { browser, open, opened } = makeCreatorWorld();
 
-    await createDiscoveryPage(browser, open);
+    await createDiscoveryPage(browser, {}, open);
 
     const discovery = firstOf(opened, "opened page");
 
@@ -1324,7 +1338,7 @@ describe("createDiscoveryPage", () => {
     const focusEmulationError = new Error("Focus emulation refused.");
     const { browser, open, opened } = makeCreatorWorld({ focusEmulationError });
 
-    await assert.rejects(createDiscoveryPage(browser, open), (error: unknown) => error === focusEmulationError,
+    await assert.rejects(createDiscoveryPage(browser, {}, open), (error: unknown) => error === focusEmulationError,
       "the creation fails with the refusal itself rather than a wrapping of it");
 
     const discovery = firstOf(opened, "opened page");

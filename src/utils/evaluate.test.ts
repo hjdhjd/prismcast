@@ -1,11 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * evaluate.test.ts: Unit tests for the Puppeteer evaluate wrapper in evaluate.ts. The wrapper takes a Page or Frame whose only relevant API is .evaluate(); we
- * stub that with a fake object so no real browser is needed. AbortController registration, timeout fallback, and the stream-context abort path each get explicit
- * coverage.
+ * evaluate.test.ts: Unit tests for the Puppeteer evaluate wrapper in evaluate.ts and the bound it waits under. The wrapper takes a Page or Frame whose only
+ * relevant API is .evaluate(); we stub that with a fake object so no real browser is needed, and the bound takes any call's start, which a row hands it directly.
+ * AbortController registration, timeout fallback, and the stream-context abort path each get explicit coverage.
  */
 import { EvaluateAbortError, EvaluateTimeoutError, evaluateWithAbort, getAbortController, getAbortSignal, registerAbortController,
-  unregisterAbortController } from "./evaluate.ts";
+  unregisterAbortController, withEvaluateBound } from "./evaluate.ts";
 import { afterEach, describe, test } from "node:test";
 import type { Page } from "puppeteer-core";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -237,9 +237,9 @@ describe("evaluateWithAbort with stream context", () => {
 
   test("rejects with EvaluateAbortError when abort fires synchronously during the inner evaluate (race-window guard)", async () => {
 
-    // The wrapper pre-checks signal.aborted before starting the evaluate, then composes that signal with its timeout and waits on the result. If the stream
-    // aborts in the narrow window between the pre-check and the wait, the composed signal is already aborted when the wait begins, and waiting on an
-    // already-aborted signal rejects with its reason immediately. We exercise that window by having the fake's evaluate abort synchronously.
+    // The wrapper pre-checks signal.aborted, composes that signal with its timeout, then starts the evaluate and waits on the result. If the stream aborts in
+    // the narrow window between the start and the wait, the composed signal follows the stream's abort and is already aborted when the wait begins, and
+    // waiting on an already-aborted signal rejects with its reason immediately. We exercise that window by having the fake's evaluate abort synchronously.
     const controller = new AbortController();
 
     registerAbortController("ctx-stream", controller);
@@ -248,8 +248,9 @@ describe("evaluateWithAbort with stream context", () => {
 
       const page = makeFakePage(() => {
 
-        // Fire abort during the synchronous evaluate callback - this lands AFTER the wrapper's pre-check, which saw a non-aborted signal, but BEFORE the signal
-        // composition. The composed signal is therefore born aborted, and the wait rejects with the stream's reason rather than waiting out the timeout.
+        // Fire abort during the synchronous evaluate callback - this lands AFTER the wrapper's pre-check, which saw a non-aborted signal, and after the signal
+        // composition, but BEFORE the wait. The composed signal follows the abort, so the wait begins on an aborted signal and rejects with the stream's reason
+        // rather than waiting out the timeout.
         controller.abort();
 
         return new Promise(() => { /* hangs */ });
@@ -327,6 +328,77 @@ describe("evaluateWithAbort with stream context", () => {
 
       assert.equal(getEventListeners(controller.signal, "abort").length, 0, "no abort listener on the stream signal after the bound lapses");
     });
+  });
+});
+
+describe("withEvaluateBound", () => {
+
+  afterEach(() => {
+
+    unregisterAbortController("bound-stream");
+  });
+
+  test("never starts the call for a stream that has already ended", async () => {
+
+    // A stream already gone issues no CDP call at all, so the abort check comes before the start, and the start is never invoked.
+    const controller = new AbortController();
+
+    let starts = 0;
+
+    controller.abort();
+    registerAbortController("bound-stream", controller);
+
+    await runWithStreamContext({ streamId: "bound-stream" }, async () => {
+
+      await assert.rejects(withEvaluateBound(async (): Promise<string> => {
+
+        starts++;
+
+        return "started";
+      }), (err: Error) => err instanceof EvaluateAbortError, "the bound answers the ended stream's abort");
+    });
+
+    assert.equal(starts, 0, "and the call was never started");
+  });
+
+  test("translates a stream's abort during the call into EvaluateAbortError, as evaluateWithAbort answers it", async () => {
+
+    const controller = new AbortController();
+
+    registerAbortController("bound-stream", controller);
+
+    await runWithStreamContext({ streamId: "bound-stream" }, async () => {
+
+      const pending = withEvaluateBound(async (): Promise<string> => new Promise(() => { /* hangs */ }), { timeoutMs: 5000 });
+
+      controller.abort();
+
+      await assert.rejects(pending, (err: Error) => err instanceof EvaluateAbortError);
+    });
+  });
+
+  test("rejects with EvaluateTimeoutError at its bound on the injected clock, and cancels the bound once it settles", async () => {
+
+    const clock = new TestClock();
+    const pending = withEvaluateBound(async (): Promise<string> => new Promise(() => { /* hangs */ }), { clock, timeoutMs: 60000 });
+
+    assert.equal(clock.pending, 1, "the bound is armed on the injected clock");
+
+    clock.advance(60000);
+
+    await assert.rejects(pending, (err: Error) => err instanceof EvaluateTimeoutError);
+
+    assert.equal(clock.pending, 0, "and the bound was cancelled once the wait settled");
+  });
+
+  test("passes the call's own rejection through verbatim and cancels its bound", async () => {
+
+    const clock = new TestClock();
+    const failure = new Error("The lookup failed.");
+
+    await assert.rejects(withEvaluateBound(async (): Promise<never> => { throw failure; }, { clock, timeoutMs: 1000 }), (err: unknown) => err === failure);
+
+    assert.equal(clock.pending, 0, "the bound is cancelled on the rejection path too");
   });
 });
 

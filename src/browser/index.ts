@@ -434,7 +434,7 @@ export const SHARED_WINDOW_TOPOLOGY: SharedWindowTabDeps = { confirmPlacement: c
 // one-time initialization below.
 export { clearLoginState, isLoginModeActive };
 export type { LoginStatus } from "./login.ts";
-export { endLoginMode, getLoginPage, getLoginStatus, setLoginModeEndObserver, startLoginMode } from "./login.ts";
+export { endLoginMode, getLoginPage, getLoginStatus, isLoginOnScreen, setLoginModeEndObserver, startLoginMode } from "./login.ts";
 
 // Re-export the supervisor's acquire() rejection classes through the browser surface so the stream-setup layer can map them to a 503 back-off without reaching into
 // the supervisor module directly. Each signals a transient "retry me" condition: BrowserUnavailableError while the relaunch governor is cooling or once shutdown
@@ -1391,6 +1391,15 @@ export async function reaffirmCaptureSurface(page: Page): Promise<void> {
 }
 
 /**
+ * Options for createDiscoveryPage().
+ */
+export interface DiscoveryPageOptions {
+
+  // The caller's signal, carried by the open: an abort while the open still waits for its turn settles the creation with its reason, and no tab is opened.
+  readonly signal?: AbortSignal;
+}
+
+/**
  * Opens a page for a channel guide discovery walk as a background tab of the shared browser window, and presents it for the page's whole life.
  *
  * A document renders only while Chrome presents it: the active tab of a window the desktop is showing, or a page Chrome counts as captured. The shared window
@@ -1403,16 +1412,19 @@ export async function reaffirmCaptureSurface(page: Page): Promise<void> {
  * delivered 2 to 3 (measured 2026-10-10 on production).
  *
  * The tab-selection executor opens the tab, anchored to the shared window whatever that window's state, and hands the user's selection back inside the same
- * turn, which is what keeps the discovery tab from ever being the window's selected tab. The open restores a minimized window on the way in, and the walk's own
- * window-visibility pass right after the open is what returns it. The caller declares the layout surface on the page and owns its registration, and closing the
- * page closes the tab.
+ * turn, or opens it unselected while a login is on screen, which is what keeps the discovery tab from ever being the window's selected tab. The open restores a
+ * minimized window on the way in, and the walk's own window-visibility pass right after the open is what returns it. The caller declares the layout surface on
+ * the page and owns its registration, and closing the page closes the tab. The caller's signal travels with the open, so a caller that stops waiting while the
+ * open still waits for its turn gets no page.
  * @param browser - The browser to open the tab in.
+ * @param options - The signal the open carries. Defaults to none.
  * @param open - The tab opener. Defaults to the tab-selection executor's own; a test injects a recording one.
  * @returns The page, as a background tab of the shared window, or a page created the plain way when the executor could not anchor the tab.
+ * @throws The signal's reason when the caller's signal aborts before the open's turn begins, a refused focus emulation, or what the open itself rejects with.
  */
-export async function createDiscoveryPage(browser: Browser, open: typeof openSharedWindowTab = openSharedWindowTab): Promise<Page> {
+export async function createDiscoveryPage(browser: Browser, options: DiscoveryPageOptions = {}, open: typeof openSharedWindowTab = openSharedWindowTab): Promise<Page> {
 
-  const page = await open(browser, { deps: SHARED_WINDOW_TOPOLOGY });
+  const page = await open(browser, { ...options, deps: SHARED_WINDOW_TOPOLOGY });
 
   /* The page is presented from before its first load, so every wait a walk makes - a visible selector, a condition polled from inside the page - runs as it
    * would in a window the desktop is showing. Chrome counts a focus-emulated page as captured, which is what presents its document, and Puppeteer keeps the

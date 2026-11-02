@@ -118,6 +118,18 @@ function countMessages(messages: string[], prefix: string): number {
   return messages.filter((message) => message.startsWith(prefix)).length;
 }
 
+/* The fullscreen correction's collaborators, at rest: no login session on screen, a chain that holds, a correction with nothing to do, and an enrollment whose
+ * remover does nothing. No row here drives a profile that requests the video's fullscreen, so the monitor never reaches them; each deps object below carries
+ * them because MonitorDeps declares them.
+ */
+const FULLSCREEN_AT_REST: Pick<MonitorDeps, "isLoginOnScreen" | "readFullscreenOwner" | "restoreVideoFullscreen" | "watchFullscreenChanges"> = {
+
+  isLoginOnScreen: (): boolean => false,
+  readFullscreenOwner: async (): Promise<"video"> => "video",
+  restoreVideoFullscreen: async (): Promise<{ result: "not-needed" }> => ({ result: "not-needed" }),
+  watchFullscreenChanges: (): (() => void) => (): void => undefined
+};
+
 /* The deps every row starts from: an unmarked browser, so tab replacement is on the table. The clock is the row's own, because the monitor arms its tick and
  * reads every instant through it.
  * @param clock - The clock the row drives.
@@ -127,6 +139,7 @@ function makeUnmarkedDeps(clock: TestClock): MonitorDeps {
 
   return {
 
+    ...FULLSCREEN_AT_REST,
     clock,
     getCaptureImpairment: (): null => null,
     syncWindowVisibility: async (): Promise<void> => { syncs++; }
@@ -146,6 +159,7 @@ function makeMarkedDeps(clock: TestClock): MonitorDeps {
 
   return {
 
+    ...FULLSCREEN_AT_REST,
     clock,
     getCaptureImpairment: (): Nullable<CaptureImpairment> => MARK,
     syncWindowVisibility: async (): Promise<void> => { syncs++; }
@@ -365,6 +379,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     // The deps every row starts from, with the impairment read made live so the mark the replacement lands is visible to every later read.
     const markableDeps: MonitorDeps = {
 
+      ...FULLSCREEN_AT_REST,
       clock,
       getCaptureImpairment: (): Nullable<CaptureImpairment> => impairment,
       syncWindowVisibility: async (): Promise<void> => { syncs++; }
@@ -434,6 +449,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     // The deps every row starts from, with the impairment read made live so the mark the replacement lands, and the clear the row makes, reach every later read.
     const markableDeps: MonitorDeps = {
 
+      ...FULLSCREEN_AT_REST,
       clock,
       getCaptureImpairment: (): Nullable<CaptureImpairment> => impairment,
       syncWindowVisibility: async (): Promise<void> => { syncs++; }

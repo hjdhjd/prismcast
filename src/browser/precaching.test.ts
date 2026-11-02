@@ -13,8 +13,9 @@
  * names a guide on a registered provider's domain and sets a stub preparer on that provider's strategy entry for the row's duration, the entry the registry
  * already holds, since the provider declares no preparer of its own and the registry has no registration call. The withProviderPage rows read the shared page
  * helper beneath that walk: its record of the providers it holds pages for, taken before the browser acquisition and given back on every exit, the notice a
- * release or a background read gives, the waits on that notice, and the load and overlay options a caller other than the walk sets. The precacheService rows
- * run a walk over a provider built on a real cache and the shared draft walk, and read the lineup it holds while the walk runs and after.
+ * release or a background read gives, the waits on that notice, the signal it hands the page creator, and the load and overlay options a caller other than the
+ * walk sets. The precacheService rows run a walk over a provider built on a real cache and the shared draft walk, and read the lineup it holds while the walk
+ * runs and after.
  *
  * The rows that fire the scheduler's timers inside a stream's context read the context each fire runs in rather than what the cycle walks. A launch is usually
  * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them - the cycle, the
@@ -29,6 +30,7 @@ import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { getEnabledServices, setEnabledServices } from "../config/services.ts";
+import type { DiscoveryPageOptions } from "./index.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { PrecachingDeps } from "./precaching.ts";
 import type { ProviderChannelCache } from "./tuning/cache.ts";
@@ -38,6 +40,7 @@ import { getEventListeners } from "node:events";
 import { huluProvider } from "./tuning/hulu.ts";
 import { nthOf } from "../testing.helpers.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
+import { waitWithSignal } from "homebridge-plugin-utils";
 import { walkIntoDraft } from "./tuning/shared.ts";
 
 // The reference instant every clock in this file counts from, so a row's expected timestamps read as offsets rather than absolute epochs.
@@ -685,17 +688,17 @@ describe("withProviderPage", () => {
 
   /**
    * Builds the page helper's dependency set over a page factory, every other member an inert stand-in unless the row hands its own.
-   * @param nextPage - Answers the page each session opens.
+   * @param nextPage - Answers the page each session opens, handed the options the session gave the page creator.
    * @param overrides - The members a row drives itself.
    * @returns The dependencies.
    */
-  function makeHelperDeps(nextPage: () => Page, overrides: Partial<PrecachingDeps> = {}): PrecachingDeps {
+  function makeHelperDeps(nextPage: (options?: DiscoveryPageOptions) => Page | Promise<Page>, overrides: Partial<PrecachingDeps> = {}): PrecachingDeps {
 
     return {
 
       ...defaultPrecachingDeps,
       clock: new TestClock(),
-      createDiscoveryPage: async (): Promise<Page> => nextPage(),
+      createDiscoveryPage: async (_browser: Browser, options?: DiscoveryPageOptions): Promise<Page> => nextPage(options),
       emulateLayoutSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
       getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
       isGracefulShutdown: (): boolean => false,
@@ -1048,6 +1051,66 @@ describe("withProviderPage", () => {
     await assert.rejects(awaitProviderPageNotice("held-pre-aborted", { clock: new TestClock(), signal: controller.signal, timeoutMs: 1000 }),
       (error: unknown): boolean => error === reason, "the wait rejects with the signal's own reason");
     assert.equal(hasProviderPageWaiters("held-pre-aborted"), false, "leaving no waiter in the provider's set");
+  });
+
+  test("hands the session's signal to the page creator, and an abort while the open waits for its turn leaves the session with no page", async () => {
+
+    // The creator stands for the executor's answer to an open aborted before its turn: it settles at the abort with the signal's reason and hands over no page.
+    const controller = new AbortController();
+    const reason = new Error("The session was aborted.");
+    const handed: (AbortSignal | undefined)[] = [];
+
+    let worked = false;
+
+    const deps = makeHelperDeps(async (options?: DiscoveryPageOptions): Promise<Page> => {
+
+      handed.push(options?.signal);
+
+      if(!options?.signal) {
+
+        throw new Error("The page creator was handed no signal.");
+      }
+
+      return waitWithSignal(Promise.withResolvers<Page>().promise, options.signal);
+    });
+
+    const session = withProviderPage({ provider: heldProvider("held-abort-before"), signal: controller.signal, url: "https://www.held-abort-before.test/home",
+      waitUntil: null, work: async (): Promise<void> => { worked = true; } }, deps);
+
+    await settle();
+
+    assert.equal(isProviderPageHeld("held-abort-before"), true, "precondition: the provider is held while the open waits for its turn");
+
+    controller.abort(reason);
+
+    await assert.rejects(session, (error: unknown) => error === reason, "the session fails with the signal's reason");
+    assert.deepEqual(handed, [controller.signal], "the creator was handed the session's own signal");
+    assert.equal(worked, false, "the work never ran");
+    assert.deepEqual(events, [], "no page was muted, loaded or closed");
+    assert.equal(isProviderPageHeld("held-abort-before"), false, "and the provider's hold was given back");
+  });
+
+  test("closes the page an open hands over after the session's abort through its abort check and its finally, and runs no work", async () => {
+
+    // An open whose turn began before the abort runs to its end and hands over its page, which the session's abort check refuses before the first load and
+    // whose finally closes it.
+    const controller = new AbortController();
+
+    let worked = false;
+
+    const deps = makeHelperDeps((): Page => {
+
+      controller.abort(new Error("The session was aborted."));
+
+      return makeHeldPage("held-abort-after");
+    });
+
+    await assert.rejects(withProviderPage({ provider: heldProvider("held-abort-after"), signal: controller.signal, url: "https://www.held-abort-after.test/home",
+      waitUntil: null, work: async (): Promise<void> => { worked = true; } }, deps), /aborted before its first load/, "the session fails at its abort check");
+
+    assert.equal(worked, false, "the work never ran");
+    assert.deepEqual(events, ["close:held"], "and the page was closed once, by the session's finally, with nothing muted or loaded");
+    assert.equal(isProviderPageHeld("held-abort-after"), false, "and the provider released");
   });
 });
 

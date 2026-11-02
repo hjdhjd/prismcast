@@ -1,16 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * setup.staticCapture.test.ts: Unit tests asserting contracts of createPageWithCapture: that it launches a bounded staticCapture overlay poll for static-capture
- * profiles and only for those; that it brings the browser window on screen, emulates the capture surface, and installs the activation heal before it acquires
- * capture, re-affirming that surface once the capture is acquired; and that the capture it acquires runs at the stream's settings, its bitrates and bitrate
- * mode, its frame rate on both bounds, its keyframe interval and its shed bound, whatever the running configuration holds.
- * createPageWithCapture composes on the browser boundary through its CreatePageWithCaptureDeps collaborators, so the test drives it with a stub browser (no Chrome
- * launch), a recording acquisition answering with a PassThrough capture stream (no capture extension), a recording overlay poll, a recording window sync, a
- * recording surface emulation, and recording surface re-affirmation steps, while the real pipeline runs everything else. The stub page is shaped so the static
- * branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op here), createCaptureSession merely wraps the injected PassThrough, and
- * skipManifestInterception avoids the CDP interceptor, leaving the static branch (page.goto then the staticCapture poll) as the only pipeline the call
- * exercises. The remaining browser calls (registerManagedPage, unregisterManagedPage) run real: they mutate an in-process page set, so they are inert against
- * the stub.
+ * setup.staticCapture.test.ts: Unit tests asserting contracts of createPageWithCapture: that it launches a bounded staticCapture overlay poll for static-capture profiles
+ * and only for those; that it brings the browser window on screen, emulates the capture surface, and installs the activation heal before it acquires capture, with the
+ * fullscreen watch after the heal on a profile that requests the video's fullscreen, re-affirming that surface once the capture is acquired; that its open carries the
+ * stream's signal, so a stream ended while the open waits for its turn adopts no page and a replacement whose stream ends mid-turn has the page closed by its own unwind;
+ * and that the capture it acquires runs at the stream's settings, its bitrates and bitrate mode, its frame rate on both bounds, its keyframe interval and its shed bound,
+ * whatever the running configuration holds. createPageWithCapture composes on the browser boundary through its CreatePageWithCaptureDeps collaborators, so the test
+ * drives it with a stub browser (no Chrome launch), a recording acquisition answering with a PassThrough capture stream (no capture extension), a recording overlay poll,
+ * a recording window sync, a recording surface emulation, and recording surface re-affirmation steps, while the real pipeline runs everything else. The stub page is
+ * shaped so the static branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op here), createCaptureSession merely wraps the injected PassThrough,
+ * and skipManifestInterception avoids the CDP interceptor, leaving the static branch (page.goto then the staticCapture poll) as the only pipeline the call exercises. The
+ * remaining browser calls (registerManagedPage, unregisterManagedPage) run real: they mutate an in-process page set, so they are inert against the stub.
  */
 import type { Browser, CDPSession, Page } from "puppeteer-core";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/tabCapture.ts";
@@ -27,6 +27,8 @@ import { createPageWithCapture } from "./setup.ts";
 import { getCaptureCodecString } from "./codec.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import { settle } from "homebridge-plugin-utils/testing";
+import { waitWithSignal } from "homebridge-plugin-utils";
 
 // The overlay-handling options recorded by the injected startOverlayHandling, in call order, so the test can assert the phase and the absence of an abort signal for
 // the static poll.
@@ -57,6 +59,9 @@ const STREAM_SIGNAL = new AbortController().signal;
 let healPages: Page[] = [];
 let reaffirmPages: Page[] = [];
 
+// The page each fullscreen-watch install received, in call order, so a row can check the watch landed on the establishment's own page.
+let watchPages: Page[] = [];
+
 // The context each routed open was asked for, so a row can read that the capture page is opened through the tab-selection executor with the window-topology
 // answers that executor cannot resolve for itself, rather than created wherever Chrome would place it.
 let openContexts: OpenSharedWindowTabContext[] = [];
@@ -86,14 +91,13 @@ function makeStubPage(): Page {
   } as unknown as Page;
 }
 
-/* The injected browser-boundary collaborators: getCurrentBrowser hands back a stub browser whose newPage throws, so a regression that creates the page directly
- * on the browser fails loudly (no Chrome), openSharedWindowTab records the context it was asked for and returns the recording stub page, acquireCaptureStream
- * records the options it was asked for and yields a real PassThrough so the real createCaptureSession has a stream to own (no extension protocol),
- * startOverlayHandling records each poll's phase and abort signal in place of a live poll, syncWindowVisibility records the window passes in place of CDP
- * traffic, emulateCaptureSurface records the density step and the surface it was handed and answers with that surface, and
- * installActivationHeal and reaffirmCaptureSurface record the activation heal and the surface re-affirmation rather than performing them. createPageWithCapture
- * defaults every one of these to the real functions; substituting them here is what keeps the call off a live browser, and recording the acquisition alongside the
- * rest is what makes their order observable.
+/* The injected browser-boundary collaborators: getCurrentBrowser hands back a stub browser whose newPage throws, so a regression that creates the page directly on the
+ * browser fails loudly (no Chrome), openSharedWindowTab records the context it was asked for and returns the recording stub page, acquireCaptureStream records the
+ * options it was asked for and yields a real PassThrough so the real createCaptureSession has a stream to own (no extension protocol), startOverlayHandling records each
+ * poll's phase and abort signal in place of a live poll, syncWindowVisibility records the window passes in place of CDP traffic, emulateCaptureSurface records the
+ * density step and the surface it was handed and answers with that surface, and installActivationHeal, installFullscreenWatch and reaffirmCaptureSurface record the
+ * activation heal, the fullscreen watch and the surface re-affirmation rather than performing them. createPageWithCapture defaults every one of these to the real
+ * functions; substituting them here is what keeps the call off a live browser, and recording the acquisition alongside the rest is what makes their order observable.
  */
 const deps: CreatePageWithCaptureDeps = {
 
@@ -130,6 +134,11 @@ const deps: CreatePageWithCaptureDeps = {
     depsCalls.push("installActivationHeal");
     healPages.push(page);
   },
+  installFullscreenWatch: async (page: Page): Promise<void> => {
+
+    depsCalls.push("installFullscreenWatch");
+    watchPages.push(page);
+  },
   openSharedWindowTab: async (_browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
 
     depsCalls.push("openSharedWindowTab");
@@ -162,6 +171,7 @@ beforeEach(() => {
   reaffirmPages = [];
   surfacePages = [];
   syncPages = [];
+  watchPages = [];
 });
 
 describe("createPageWithCapture - static-capture overlay poll", () => {
@@ -245,6 +255,116 @@ describe("createPageWithCapture - window visibility ordering", () => {
     assert.equal(openContexts.length, 1, "exactly one open, routed through the tab-selection executor rather than created on the browser");
     assert.equal(typeof openContexts[0]?.deps.resolveCarrier, "function", "the call site supplies the carrier resolver the executor cannot reach for itself");
     assert.equal(typeof openContexts[0]?.deps.confirmPlacement, "function", "and the placement confirmation beside it");
+  });
+
+  test("installs the fullscreen watch right after the activation heal, on that page, for a profile that requests the video's fullscreen", async () => {
+
+    /* Only a page whose sequence requests the video's fullscreen has a fullscreen for the monitor to restore, so only such a page carries the watch, and it
+     * carries it from its first document onward, installed beside the activation heal and before capture is acquired. The row above, on a profile without the
+     * flag, reads the same order with no watch in it.
+     */
+    const profile = makeProfile({ staticCapture: true, useRequestFullscreen: true });
+
+    const result = await createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
+      skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, deps);
+
+    // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
+    result.captureSession.dispose();
+
+    assert.deepEqual(depsCalls, [ "openSharedWindowTab", "emulateCaptureSurface", "installActivationHeal", "installFullscreenWatch", "acquireCaptureStream",
+      "reaffirmCaptureSurface", "syncWindowVisibility" ], "the fullscreen watch follows the activation heal, ahead of capture acquisition");
+    assert.deepEqual(watchPages, [result.page], "and it is installed once, on the page the establishment captured and handed back");
+  });
+});
+
+describe("createPageWithCapture - the open's cancellation", () => {
+
+  test("hands its open the stream's own signal, on a first tune and on a tab replacement alike", async () => {
+
+    // The open is the one step that waits on the tab-selection executor's turn, so it carries the stream's signal whichever establishment it serves.
+    for(const tabReplacement of [ false, true ]) {
+
+      const { signal } = new AbortController();
+
+      openContexts = [];
+
+      // eslint-disable-next-line no-await-in-loop -- Each establishment is its own and has to settle before the next one opens.
+      const result = await createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }),
+        settings: makeStreamSettings(), signal, skipManifestInterception: true, surface: SURFACE, tabReplacement, url: "https://static.example/page" }, deps);
+
+      // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
+      result.captureSession.dispose();
+
+      assert.equal(openContexts[0]?.signal, signal, "the open carries the stream's signal on " + (tabReplacement ? "a tab replacement" : "a first tune"));
+    }
+  });
+
+  test("fails with the stream's reason, having adopted no page, when the stream ends while its open waits for its turn", async () => {
+
+    // The open stands for the executor's answer to a caller that aborts before its turn: it settles at the abort with the signal's reason and hands over no
+    // page, so nothing after the open in the establishment runs.
+    const controller = new AbortController();
+    const reason = new Error("The stream was terminated.");
+    const waitingDeps: CreatePageWithCaptureDeps = {
+
+      ...deps,
+      openSharedWindowTab: async (_browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+
+        depsCalls.push("openSharedWindowTab");
+        openContexts.push(context);
+
+        if(!context.signal) {
+
+          throw new Error("The open was handed no signal.");
+        }
+
+        return waitWithSignal(Promise.withResolvers<Page>().promise, context.signal);
+      }
+    };
+
+    const establishing = createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }),
+      settings: makeStreamSettings(), signal: controller.signal, skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, waitingDeps);
+
+    await settle();
+    controller.abort(reason);
+
+    await assert.rejects(establishing, (error: unknown) => error === reason, "the establishment fails with the stream's own reason");
+    assert.deepEqual(depsCalls, ["openSharedWindowTab"], "and nothing after the open ran: no page was emulated, healed or captured");
+  });
+
+  test("closes the page an open hands over after the stream ended mid-turn, through the replacement's own unwind", async () => {
+
+    /* An open whose turn began before the abort runs to its end and hands its page over, so the establishment adopts that page, and a replacement's tune, which
+     * ends on its stream's termination, unwinds the establishment and closes the page with it.
+     */
+    const controller = new AbortController();
+    const reason = new Error("The stream was terminated.");
+    const page = makeStubPage();
+
+    let closes = 0;
+
+    Object.assign(page, { close: async (): Promise<void> => { closes++; } });
+
+    const lateDeps: CreatePageWithCaptureDeps = {
+
+      ...deps,
+      openSharedWindowTab: async (_browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+
+        openContexts.push(context);
+
+        // The stream ends while the turn runs, so the turn still hands over the page it opened.
+        controller.abort(reason);
+
+        return page;
+      }
+    };
+
+    await assert.rejects(createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }),
+      settings: makeStreamSettings(), signal: controller.signal, skipManifestInterception: true, surface: SURFACE, tabReplacement: true,
+      url: "https://static.example/page" }, lateDeps), (error: unknown) => error === reason, "the replacement's tune ends with the stream's reason");
+
+    assert.equal(openContexts[0]?.signal, controller.signal, "precondition: the open carried the stream's signal");
+    assert.equal(closes, 1, "and the establishment's unwind closed the page the open handed over, once");
   });
 });
 
