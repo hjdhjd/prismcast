@@ -2,8 +2,8 @@
  *
  * hulu.ts: Hulu Live TV channel selection. Fetch interception for direct tuning, with guide grid fallback (binary search, position-based inference, row caching).
  */
-import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide, waitOnTunePage,
-  walkIntoDraft } from "./shared.ts";
+import { BROADCAST_NETWORKS, installChannelNameNormalizer, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, untilRead, untilSelector,
+  waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import { LOG, delay, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
@@ -55,7 +55,7 @@ const huluCache = createProviderChannelCache<HuluChannelEntry>((entry) => {
 // programs with name-keyed entries. Also used to propagate fresh programs to existing cache entries when a new listing response arrives.
 const huluListingStaging = new Map<string, HuluListingProgram[]>();
 
-// Tracks pages with details API response listeners to avoid duplicate registration. Mirrors the pagesWithListeners pattern in sling.ts.
+// Tracks pages with details API response listeners to avoid duplicate registration.
 const huluPagesWithListeners = new WeakSet<Page>();
 
 // The Hulu live page URL. The evaluateOnNewDocument fetch interceptor swaps channel_id and content_eab_id in the playlist API request, making the app play the
@@ -77,8 +77,11 @@ const HULU_LIVE_PATH = "/live";
 // selector, which the tune reads, and the discovery walk opens the list through it.
 const HULU_CHANNELS_TAB_SELECTOR = "#CHANNELS";
 
-// The guide's channel rows, which the rows wait waits for and the tab's panel is read for.
+// The guide's channel rows.
 const GUIDE_ROW_SELECTOR = "[data-testid=\"live-guide-row\"]";
+
+// The prefix of each channel container's test id, which the rest of the test id names the channel by.
+const GUIDE_CHANNEL_PREFIX = "live-guide-channel-kyber-";
 
 // Any element of the guide, each carrying a test id that opens "live-guide": what the wait after the guide's dismissal reads the center of the viewport against.
 const HULU_GUIDE_SELECTOR = "[data-testid^=\"live-guide\"]";
@@ -89,9 +92,10 @@ const HULU_GUIDE_SELECTOR = "[data-testid^=\"live-guide\"]";
 // never stretches it.
 const GUIDE_DISMISS_BOUND_MS = 300;
 
-// The bound on a guide scroll's wait for the rows its read needs, in milliseconds. The wait answers the moment every one of those rows renders, so the bound is
-// paid in full only by a scroll whose rows never all render, and the page enforces it on its own timer, so a slow round trip to the browser never stretches it.
-const GUIDE_SCROLL_BOUND_MS = 200;
+// The bound on a guide step's wait, a scroll's for the rows its read needs and a cell read's for the on-now cell its click needs, in milliseconds. The wait
+// answers the moment what it waits for renders, so the bound is paid in full only by a step whose rows or cell never render, and the page enforces it on its own
+// timer, so a slow round trip to the browser never stretches it.
+const GUIDE_STEP_BOUND_MS = 200;
 
 // How many rows each step of a linear scan of the guide moves: about the rows the virtualizer renders at once, so the windows the steps read cover the whole
 // list. Each step's scroll waits for every row of its step, so a step never reads the window the scroll before it left.
@@ -170,7 +174,7 @@ function clearHuluCache(): void {
  * Resolves the actual cache key for a normalized channel name, with a fuzzy fallback that strips all non-alphanumeric characters to handle formatting mismatches
  * between channelSelector values and Hulu's API naming (e.g., "C-SPAN3" vs "C-SPAN 3", "HBO2" vs "HBO 2"). Used by findHuluChannelEntry (lookup) and
  * invalidateHuluDirectUrl (deletion) to ensure both paths handle the same set of name variants.
- * @param normalizedName - The normalized (lowercased, whitespace-collapsed) channel name to resolve.
+ * @param normalizedName - The normalized channel name to resolve.
  * @returns The actual cache key, or null if no match found.
  */
 function resolveHuluCacheKey(normalizedName: string): Nullable<string> {
@@ -198,7 +202,7 @@ function resolveHuluCacheKey(normalizedName: string): Nullable<string> {
 /**
  * Looks up a channel in the unified cache by normalized name, with fuzzy fallback via resolveHuluCacheKey. Only used for lookups keyed by channelSelector -
  * internal cache operations that use API-derived names should use huluCache.map.get() directly.
- * @param normalizedName - The normalized (lowercased, whitespace-collapsed) channel name to look up.
+ * @param normalizedName - The normalized channel name to look up.
  * @returns The matching cache entry, or null if no match found.
  */
 function findHuluChannelEntry(normalizedName: string): Nullable<HuluChannelEntry> {
@@ -271,7 +275,7 @@ export function findCurrentEabFromPrograms(programs: HuluListingProgram[], now: 
   return null;
 }
 
-// Rendered channel entry from the guide grid. Captures the lowercased trimmed name from data-testid (for matching) and the original-cased display name from
+// Rendered channel entry from the guide grid. Captures the normalized name from data-testid (for matching) and the original-cased display name from
 // sr-only text (for discovery output). The DOM position index reflects the guide's network-name sort order.
 interface RenderedChannel {
 
@@ -290,22 +294,23 @@ interface RenderedChannel {
  */
 async function readRenderedChannels(page: Page, target: Map<string, HuluChannelEntry>): Promise<Nullable<RenderedChannel[]>> {
 
-  const channels = await evaluateWithAbort(page, (): Nullable<{ displayName: string; name: string; rowNumber: number }[]> => {
+  const channels = await evaluateWithAbort(page, (prefix: string): Nullable<{ displayName: string; name: string; rowNumber: number }[]> => {
 
-    const containers = document.querySelectorAll("[data-testid^=\"live-guide-channel-kyber-\"]");
+    const containers = document.querySelectorAll("[data-testid^=\"" + prefix + "\"]");
+    const normalize = window.__prismcastNormalizeChannelName;
 
-    if(containers.length === 0) {
+    // A page without the shared normalizer can read no name, so it reads as a guide with no channels.
+    if((containers.length === 0) || !normalize) {
 
       return null;
     }
 
-    const prefix = "live-guide-channel-kyber-";
     const results: { displayName: string; name: string; rowNumber: number }[] = [];
 
     for(const el of Array.from(containers)) {
 
       const testid = el.getAttribute("data-testid") ?? "";
-      const name = testid.slice(prefix.length).trim().replace(/\s+/g, " ").toLowerCase();
+      const name = normalize(testid.slice(prefix.length));
 
       // Extract the original-cased display name and row number from sr-only text. Format: "{Name} Details, row {N} of {Total}. ..." The data-testid attribute
       // is lowercased by Hulu's app, so the sr-only text is the only source of original casing (e.g., "CNN" vs "cnn", "A&E" vs "a&e").
@@ -343,7 +348,7 @@ async function readRenderedChannels(page: Page, target: Map<string, HuluChannelE
     }
 
     return results;
-  });
+  }, [GUIDE_CHANNEL_PREFIX]);
 
   if(!channels) {
 
@@ -394,9 +399,9 @@ interface HuluGridMeta {
  */
 async function readGridMeta(page: Page): Promise<Nullable<HuluGridMeta>> {
 
-  return await evaluateWithAbort(page, (): Nullable<{ gridDocTop: number; rowHeight: number; totalRows: number }> => {
+  return await evaluateWithAbort(page, (rowSelector: string): Nullable<{ gridDocTop: number; rowHeight: number; totalRows: number }> => {
 
-    const row = document.querySelector("[data-testid=\"live-guide-row\"]");
+    const row = document.querySelector(rowSelector);
 
     if(!row) {
 
@@ -437,37 +442,69 @@ async function readGridMeta(page: Page): Promise<Nullable<HuluGridMeta>> {
     const gridDocTop = viewport.getBoundingClientRect().top + document.documentElement.scrollTop;
 
     return { gridDocTop, rowHeight, totalRows: Math.round(spacerHeight / rowHeight) };
-  });
+  }, [GUIDE_ROW_SELECTOR]);
+}
+
+// A step on the guide, as the page function guideCellStep takes it, each with the bound on its wait in milliseconds: a scroll, the document offset to scroll
+// to and the first and last rows the read after it needs, or the read of the on-now cell of the channel a click is aimed at, by its normalized name.
+type GuideStep = { readonly boundMs: number; readonly firstRow: number; readonly kind: "scroll"; readonly lastRow: number; readonly top: number } |
+  { readonly boundMs: number; readonly kind: "cell"; readonly target: string };
+
+// A channel's on-now cell as the click reads it: the center of the cell and whether React has hydrated it, which the click's failure diagnostics report.
+interface OnNowCell extends ClickTarget {
+
+  readonly hydrated: boolean;
 }
 
 /**
- * Scrolls the Hulu live guide to the specified row index and waits in the page for the virtualizer to render every row the caller's read needs, from the
- * scrolled-to row through the last row it names. The scroll target is calculated from the grid's document-level offset and the dynamically measured row
- * height. Shared by guideGridStrategy (binary search) and discoverHuluChannels (linear scan).
+ * Runs one step on the guide in the page, a scroll and the wait for the rows the read after it needs, or the wait for a channel's on-now cell and its read,
+ * through one page function written inline at its evaluate because the clock-port lint rule exempts only such a page function's timers. What already stands
+ * answers at once; otherwise an observer over the document answers on the change that renders the last of it, watching attributes and text as well as
+ * children because a virtualizer can recycle a row by rewriting it, and the step's bound answers for what never renders. The observer and the timer are
+ * released before the wait answers, so nothing the wait armed outlives it.
  *
- * Each row is read from its channel button's screen-reader text as readRenderedChannels reads it, "row N of" counting from 1, so the wait answers on the rows
- * the read that follows takes. A read needs every row of its range rather than the scrolled-to row alone, because a scan's step lands inside the window the
- * scroll before it left, where that row already stands while the rest of the step has yet to render. Rows already rendered answer at once; otherwise an
- * observer over the document answers on the change that renders the last of them, watching attributes and text as well as children because a virtualizer can
- * recycle a row by rewriting it, and GUIDE_SCROLL_BOUND_MS answers for rows that never all render. The observer and the timer are released before the wait
- * answers, so nothing the wait armed outlives it.
+ * A scroll sets the document's offset and waits for every row of its range to render, each read from its channel button's screen-reader text as
+ * readRenderedChannels reads it, "row N of" counting from 1, and answers null.
+ *
+ * A cell read waits for the on-now cell of the channel it names to have a box, because the virtualizer can render a row's channel before its programs, and the
+ * click reads the cell: the channel's container matched on its test id's name, normalized through the shared normalizer as readRenderedChannels normalizes it,
+ * the container's row, and that row's .LiveGuideProgram--first. It then scrolls the cell into view and answers its center and whether React has hydrated it,
+ * or null when the cell never gets a box, or when the page has no shared normalizer to match a name with.
  * @param page - The Puppeteer page object.
- * @param gridDocTop - The grid viewport's document-level top offset (from readGridMeta).
- * @param rowHeight - The measured row height in pixels (from readGridMeta).
- * @param rowIndex - The zero-based row index to scroll to.
- * @param lastRow - The zero-based index of the last row the caller's read needs, the scrolled-to row itself for a read that needs only that one.
+ * @param step - The scroll to make and wait on, or the cell to wait for and read.
+ * @returns The on-now cell for a cell read, and null for a scroll or a cell that cannot be clicked.
  */
-async function scrollToGuideRow(page: Page, gridDocTop: number, rowHeight: number, rowIndex: number, lastRow: number): Promise<void> {
+async function guideCellStep(page: Page, step: GuideStep): Promise<Nullable<OnNowCell>> {
 
-  await evaluateWithAbort(page, async (scrollTo: number, firstRow: number, finalRow: number, boundMs: number): Promise<void> => {
+  return evaluateWithAbort(page, async (taken: GuideStep, prefix: string, rowSelector: string): Promise<Nullable<OnNowCell>> => {
 
-    const rendered = (): boolean => {
+    const normalize = window.__prismcastNormalizeChannelName;
+    const containers = (): Element[] => Array.from(document.querySelectorAll("[data-testid^=\"" + prefix + "\"]"));
+
+    const hasBox = (el: Element): boolean => {
+
+      const rect = el.getBoundingClientRect();
+
+      return (rect.width > 0) && (rect.height > 0);
+    };
+
+    // The on-now cell of the named channel, once it has a box.
+    const clickable = (target: string): Nullable<Element> => {
+
+      const found = normalize ? containers().find((el) => (normalize((el.getAttribute("data-testid") ?? "").slice(prefix.length)) === target)) : undefined;
+      const cell = found?.closest(rowSelector)?.querySelector(".LiveGuideProgram--first") ?? null;
+
+      return (cell && hasBox(cell)) ? cell : null;
+    };
+
+    // Every row of a scroll's range rendered.
+    const rendered = (firstRow: number, lastRow: number): boolean => {
 
       const rows = new Set<number>();
 
-      for(const container of Array.from(document.querySelectorAll("[data-testid^=\"live-guide-channel-kyber-\"]"))) {
+      for(const el of containers()) {
 
-        const text = container.querySelector("[data-testid=\"live-guide-channel-button\"]")?.querySelector(".sr-only, [class*=\"sr-only\"]")?.textContent ?? "";
+        const text = el.querySelector("[data-testid=\"live-guide-channel-button\"]")?.querySelector(".sr-only, [class*=\"sr-only\"]")?.textContent ?? "";
         const rowMatch = /row (\d+) of/.exec(text);
 
         if(rowMatch?.[1]) {
@@ -476,7 +513,7 @@ async function scrollToGuideRow(page: Page, gridDocTop: number, rowHeight: numbe
         }
       }
 
-      for(let row = firstRow; row <= finalRow; row++) {
+      for(let row = firstRow; row <= lastRow; row++) {
 
         if(!rows.has(row)) {
 
@@ -487,90 +524,92 @@ async function scrollToGuideRow(page: Page, gridDocTop: number, rowHeight: numbe
       return true;
     };
 
-    document.documentElement.scrollTop = scrollTo;
+    const ready = (): boolean => (taken.kind === "scroll") ? rendered(taken.firstRow, taken.lastRow) : (clickable(taken.target) !== null);
 
-    if(rendered()) {
+    if(taken.kind === "scroll") {
 
-      return;
+      document.documentElement.scrollTop = taken.top;
     }
 
-    const { promise, resolve } = Promise.withResolvers<undefined>();
+    if(!ready()) {
 
-    const settle = (): void => {
+      const { promise, resolve } = Promise.withResolvers<null>();
 
-      observer.disconnect();
-      clearTimeout(timer);
-      resolve(undefined);
-    };
+      const settle = (): void => {
 
-    const observer = new MutationObserver(() => {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(null);
+      };
 
-      if(rendered()) {
+      const observer = new MutationObserver(() => {
 
-        settle();
-      }
-    });
+        if(ready()) {
 
-    const timer = setTimeout(settle, boundMs);
+          settle();
+        }
+      });
 
-    observer.observe(document.body, { attributes: true, characterData: true, childList: true, subtree: true });
+      const timer = setTimeout(settle, taken.boundMs);
 
-    await promise;
-  }, [ gridDocTop + (rowIndex * rowHeight), rowIndex, lastRow, GUIDE_SCROLL_BOUND_MS ]);
+      observer.observe(document.body, { attributes: true, characterData: true, childList: true, subtree: true });
+
+      await promise;
+    }
+
+    if(taken.kind === "scroll") {
+
+      return null;
+    }
+
+    const cell = clickable(taken.target);
+
+    if(!cell) {
+
+      return null;
+    }
+
+    cell.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+
+    const rect = cell.getBoundingClientRect();
+    const hydrated = Object.keys(cell).some((key) => key.startsWith("__reactFiber") || key.startsWith("__reactProps"));
+
+    return hasBox(cell) ? { hydrated, x: rect.x + (rect.width / 2), y: rect.y + (rect.height / 2) } : null;
+  }, [ step, GUIDE_CHANNEL_PREFIX, GUIDE_ROW_SELECTOR ]);
 }
 
 /**
- * Locates the on-now program cell for the channel at the given data-testid name (lowercased, trimmed), scrolls it into view, and returns its center coordinates
- * for a subsequent page.mouse.click(). We return coordinates rather than clicking inside the evaluate because page.mouse.click() generates the full pointer event
- * chain (pointerdown -> mousedown -> pointerup -> mouseup -> click) that React's event delegation requires, whereas a bare DOM .click() dispatches only a synthetic
- * click event that may not be processed reliably in a Puppeteer automation context.
+ * Scrolls the Hulu live guide to the specified row index and waits in the page for every row the caller's read needs, from the scrolled-to row through the
+ * last row it names (guideCellStep). The scroll target is calculated from the grid's document-level offset and the dynamically measured row height. Shared by
+ * guideGridStrategy (binary search) and discoverHuluChannels (linear scan).
+ *
+ * A read needs every row of its range rather than the scrolled-to row alone, because a scan's step lands inside the window the scroll before it left, where
+ * that row already stands while the rest of the step has yet to render.
  * @param page - The Puppeteer page object.
- * @param targetName - The lowercased, trimmed channel name to match against data-testid.
- * @returns Center coordinates of the on-now cell, or null if not found.
+ * @param gridDocTop - The grid viewport's document-level top offset (from readGridMeta).
+ * @param rowHeight - The measured row height in pixels (from readGridMeta).
+ * @param rowIndex - The zero-based row index to scroll to.
+ * @param lastRow - The zero-based index of the last row the caller's read needs, the scrolled-to row itself for a read that needs only that one.
  */
-async function locateOnNowCell(page: Page, targetName: string): Promise<Nullable<ClickTarget>> {
+async function scrollToGuideRow(page: Page, gridDocTop: number, rowHeight: number, rowIndex: number, lastRow: number): Promise<void> {
 
-  return evaluateWithAbort(page, (target: string): Nullable<{ x: number; y: number }> => {
+  await guideCellStep(page, { boundMs: GUIDE_STEP_BOUND_MS, firstRow: rowIndex, kind: "scroll", lastRow, top: gridDocTop + (rowIndex * rowHeight) });
+}
 
-    const prefix = "live-guide-channel-kyber-";
-    const containers = document.querySelectorAll("[data-testid^=\"" + prefix + "\"]");
+/**
+ * Locates the on-now program cell for the channel at the given data-testid name (normalized), waiting for it up to the step's bound, scrolls it into view, and
+ * returns its center coordinates for a subsequent page.mouse.click(). The wait is keyed on the name the click is aimed at, so a row found under another name
+ * than the one requested, an alias or an inferred local affiliate, is waited for as the requested name's row is. We return coordinates rather than clicking
+ * inside the evaluate because page.mouse.click() generates the full pointer event chain (pointerdown -> mousedown -> pointerup -> mouseup -> click) that
+ * React's event delegation requires, whereas a bare DOM .click() dispatches only a synthetic click event that may not be processed reliably in a Puppeteer
+ * automation context.
+ * @param page - The Puppeteer page object.
+ * @param targetName - The normalized channel name to match against data-testid.
+ * @returns The on-now cell's center and hydration, or null if it never appears.
+ */
+async function locateOnNowCell(page: Page, targetName: string): Promise<Nullable<OnNowCell>> {
 
-    for(const el of Array.from(containers)) {
-
-      const testid = el.getAttribute("data-testid") ?? "";
-      const name = testid.slice(prefix.length).trim().replace(/\s+/g, " ").toLowerCase();
-
-      if(name === target) {
-
-        const row = el.closest("[data-testid=\"live-guide-row\"]");
-
-        if(!row) {
-
-          return null;
-        }
-
-        const onNow = row.querySelector(".LiveGuideProgram--first");
-
-        if(!onNow) {
-
-          return null;
-        }
-
-        onNow.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
-
-        const rect = onNow.getBoundingClientRect();
-
-        if((rect.width > 0) && (rect.height > 0)) {
-
-          return { x: rect.x + (rect.width / 2), y: rect.y + (rect.height / 2) };
-        }
-
-        return null;
-      }
-    }
-
-    return null;
-  }, [targetName]);
+  return guideCellStep(page, { boundMs: GUIDE_STEP_BOUND_MS, kind: "cell", target: targetName });
 }
 
 // US broadcast call sign pattern. Local affiliate stations have 3-4 uppercase letter call signs starting with W (east of the Mississippi) or K (west). This
@@ -590,7 +629,7 @@ const CALL_SIGN_PATTERN = /^[WK][A-Z]{2,3}$/i;
  * 2. Find where the target would insert alphabetically among the non-call-sign neighbors
  * 3. The channel at the DOM position between those two neighbors is the local affiliate
  * @param rendered - The rendered channels in DOM order.
- * @param targetName - The lowercased target channel name.
+ * @param targetName - The normalized target channel name.
  * @returns The name of the inferred local affiliate channel, or null if inference fails.
  */
 function inferLocalAffiliate(rendered: RenderedChannel[], targetName: string): Nullable<string> {
@@ -727,7 +766,7 @@ async function waitForPlayButton(page: Page, playSelector?: string, timeout?: nu
  * silently swallowed - playback doesn't start. Both failures are detected by waitForPlayButton and trigger a retry of the full on-now cell and play button
  * sequence after a brief delay.
  * @param page - The Puppeteer page object.
- * @param clickTarget - The lowercased, trimmed channel name to locate in the guide grid.
+ * @param clickTarget - The normalized channel name to locate in the guide grid.
  * @param playSelector - The CSS selector for the play button, or undefined if no play button is needed.
  * @param channelName - The original channel name for logging.
  * @returns Result object with success status and optional failure reason.
@@ -791,12 +830,7 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
 
     try {
 
-      const diagnostics = await evaluateWithAbort(page, (x: number, y: number, target: string): {
-        elementStack: string[];
-        hydrated: boolean;
-        onNowFound: boolean;
-        pageAge: number;
-      } => {
+      const atClick = await evaluateWithAbort(page, (x: number, y: number): { elementStack: string[]; pageAge: number } => {
 
         // What elements are at the click coordinates, from topmost to bottommost? If something other than the on-now cell is intercepting clicks, it will
         // appear first in this list.
@@ -812,43 +846,15 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
           return tag + id + cls + testIdStr;
         });
 
-        // Check whether the on-now cell has React internal properties, which indicates React has hydrated the element and attached event handlers. React
-        // attaches __reactFiber$ and __reactProps$ properties to hydrated elements. If these are absent, the element is rendered but not interactive.
-        let hydrated = false;
-        let onNowFound = false;
-        const prefix = "live-guide-channel-kyber-";
-        const containers = document.querySelectorAll("[data-testid^=\"" + prefix + "\"]");
+        return { elementStack, pageAge: Math.round(performance.now()) };
+      }, [ lastClickCoords.x, lastClickCoords.y ]);
 
-        for(const el of Array.from(containers)) {
-
-          const testid = el.getAttribute("data-testid") ?? "";
-          const name = testid.slice(prefix.length).trim().replace(/\s+/g, " ").toLowerCase();
-
-          if(name === target) {
-
-            const row = el.closest("[data-testid=\"live-guide-row\"]");
-
-            if(row) {
-
-              const onNow = row.querySelector(".LiveGuideProgram--first");
-
-              if(onNow) {
-
-                onNowFound = true;
-                hydrated = Object.keys(onNow).some((k) => k.startsWith("__reactFiber") || k.startsWith("__reactProps"));
-              }
-            }
-
-            break;
-          }
-        }
-
-        return { elementStack, hydrated, onNowFound, pageAge: Math.round(performance.now()) };
-      }, [ lastClickCoords.x, lastClickCoords.y, clickTarget ]);
+      // The on-now cell as the click's own read finds it, read after the stack because the read scrolls the cell into view. A hydrated cell carries React's
+      // __reactFiber$ and __reactProps$ properties, without which it is rendered but not interactive.
+      const onNow = await locateOnNowCell(page, clickTarget);
 
       LOG.warn("Guide click diagnostics for %s: pageAge=%sms, onNowCell=%s, reactHydrated=%s, elementsAtClick=[%s].",
-        channelName, diagnostics.pageAge, diagnostics.onNowFound ? "present" : "missing",
-        diagnostics.hydrated ? "yes" : "no", diagnostics.elementStack.join(" > "));
+        channelName, atClick.pageAge, onNow ? "present" : "missing", onNow?.hydrated ? "yes" : "no", atClick.elementStack.join(" > "));
     } catch(error) {
 
       LOG.warn("Could not collect guide click diagnostics for %s: %s.", channelName, formatError(error));
@@ -1368,7 +1374,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     return { success: true };
   }
 
-  // Normalize the channel name to lowercase for case-insensitive matching against data-testid suffixes.
+  // Normalize the channel name for matching against data-testid suffixes.
   const normalizedName = normalizeChannelName(channelName);
 
   /* Every row the tune finds, through the cached-row shortcut or the search, ends here, so a found row meets the fast path and the playlist release alike. Fast
@@ -2078,7 +2084,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
               if(info && (typeof info["name"] === "string") && (typeof info["id"] === "string")) {
 
-                const name = info["name"].trim().toLowerCase().replace(/\s+/g, " ");
+                const name = window.__prismcastNormalizeChannelName?.(info["name"]);
 
                 if(name === targetName) {
 
@@ -2592,6 +2598,7 @@ export const huluProvider: ProviderModule = {
 
     // The route enters through the hub whatever URL it is handed, so the navigator passes the caller's budget alone.
     navigate: async (page: Page, _url: string, budget: DocumentLoadBudget): Promise<void> => enterHuluGuide(page, budget),
+    prepare: installChannelNameNormalizer,
     resolveDirectUrl: resolveHuluDirectUrl
   },
   strategyName: "guideGrid"

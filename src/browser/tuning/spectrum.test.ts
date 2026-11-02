@@ -158,6 +158,16 @@ describe("watch address construction", () => {
     assert.ok(isPageWaitError(cause) && (cause.kind === "ceiling"), "and the answer carries the load's give-up as its cause");
   });
 
+  test("resolves a selector typed with a straight apostrophe to a guide name written with a curly one", async () => {
+
+    // The guide files the channel under its normalized stripped name, and the lookup normalizes the selector the same way.
+    const guide = makeGuidePage([{ callsign: "KIMSHD", channelNumber: "40", displayName: "Kim\u2019s Corner HD", tmsid: "10050" }]);
+
+    await spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("Kim's Corner"));
+
+    assert.deepEqual(loadedUrlsOf(guide), ["https://watch.spectrum.net/livetv?tmsid=10050"], "the tune loads the channel the curly name files");
+  });
+
   test("all three consumers produce the identical address for one channel", async () => {
 
     /* The single-source-of-truth assertion. The strategy's navigation, the cached-URL resolver, and the durable-lineup export each reach for the same construction site;

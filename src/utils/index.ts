@@ -3,6 +3,7 @@
  * index.ts: Utility module exports for PrismCast.
  */
 export * from "./bootSession.ts";
+export * from "./channelName.ts";
 export * from "./chromeFetch.ts";
 export * from "./cliOutput.ts";
 export * from "./debugFilter.ts";

@@ -2,7 +2,7 @@
  *
  * fios.ts: Verizon Fios TV guide channel selection, with the page preparation the site needs before its bundle runs and the renewal its short-lived sign-in needs.
  */
-import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, untilRead, untilSelector, waitOnGuide,
+import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide,
   walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, pollUntil } from "../../utils/index.ts";
@@ -157,7 +157,7 @@ function fiosDiscovered(entry: FiosChannelEntry): DiscoveredChannel {
   return entry.discovered;
 }
 
-// Unified channel cache for Fios TV. Maps lowercased selectors, and every member row's lowercased sign and number, to the channel's combined discovery and tuning
+// Unified channel cache for Fios TV. Maps normalized selectors, and every member row's lowercased sign and number, to the channel's combined discovery and tuning
 // data, every entitled channel included, whether or not the site plays it here. Populated from every tune's lineup read and from discovery. Cleared on browser
 // disconnect through the strategy's clearCache.
 const fiosCache = createProviderChannelCache<FiosChannelEntry>(fiosDiscovered);
@@ -481,7 +481,7 @@ function playableStations(read: FiosLineupRead): Set<string> {
  * entry whose selector is a broadcast network and a station's call letters is a local affiliate: it carries the network as its affiliate and as its name, and
  * keeps the sign as its selector, so the browse modal matches it to the network's own catalog entry.
  *
- * Keys: every entry is filed under its lowercased selector, written for every entry ahead of any member key, and then under each member row's lowercased sign and
+ * Keys: every entry is filed under its normalized selector, written for every entry ahead of any member key, and then under each member row's lowercased sign and
  * number, a member key already filed staying with the first entry in lineup order. Writing the selectors first is also what keeps the map's entry order the
  * groups' lineup order, which the affiliate match in findFiosEntry reads.
  * @param read - The lineup read.
@@ -555,17 +555,17 @@ function populateFiosCache(read: FiosLineupRead, target: ProviderChannelCacheTar
     return { channelRow, members: [ group.rows, ...group.partners ].flat(), name: stripHdMarker((partner ?? channelRow).sign) };
   });
 
-  // Groups ending with the same name each take their full guide name instead, names compared without case, since selectors resolve without it.
+  // Groups ending with the same name each take their full guide name instead, names compared as normalized, since selectors resolve that way.
   const nameCounts = new Map<string, number>();
 
   for(const group of folded) {
 
-    nameCounts.set(group.name.toLowerCase(), (nameCounts.get(group.name.toLowerCase()) ?? 0) + 1);
+    nameCounts.set(normalizeChannelName(group.name), (nameCounts.get(normalizeChannelName(group.name)) ?? 0) + 1);
   }
 
   const entries = folded.map((group) => {
 
-    const selector = ((nameCounts.get(group.name.toLowerCase()) ?? 0) > 1) ? stripHdMarker(group.channelRow.name) : group.name;
+    const selector = ((nameCounts.get(normalizeChannelName(group.name)) ?? 0) > 1) ? stripHdMarker(group.channelRow.name) : group.name;
     const words = selector.split(" ");
     const network = ((words.length === 2) && BROADCAST_NETWORKS.has((words[0] ?? "").toLowerCase()) && CALL_LETTERS.test(words[1] ?? "")) ?
       (words[0] ?? "").toUpperCase() : undefined;
@@ -583,7 +583,7 @@ function populateFiosCache(read: FiosLineupRead, target: ProviderChannelCacheTar
 
   for(const { entry } of entries) {
 
-    target.map.set(entry.discovered.channelSelector.toLowerCase(), entry);
+    target.map.set(normalizeChannelName(entry.discovered.channelSelector), entry);
   }
 
   for(const { entry, members } of entries) {
@@ -602,7 +602,7 @@ function populateFiosCache(read: FiosLineupRead, target: ProviderChannelCacheTar
 }
 
 /**
- * Resolves a channel selector against the cache, in order: the lowercased selector; the selector without its HD marker; digits alone against channel numbers by
+ * Resolves a channel selector against the cache, in order: the normalized selector; the selector without its HD marker; digits alone against channel numbers by
  * numeric value; and, for a selector matching no key, the local affiliate whose network the selector names, the first in lineup order winning. The affiliate
  * match comes last so an exact sign always wins over a network name.
  * @param channelSelector - The channel selector.
@@ -610,8 +610,8 @@ function populateFiosCache(read: FiosLineupRead, target: ProviderChannelCacheTar
  */
 function findFiosEntry(channelSelector: string): FiosChannelEntry | undefined {
 
-  const lower = channelSelector.toLowerCase();
-  const direct = fiosCache.map.get(lower) ?? fiosCache.map.get(stripHdMarker(channelSelector).toLowerCase());
+  const normalized = normalizeChannelName(channelSelector);
+  const direct = fiosCache.map.get(normalized) ?? fiosCache.map.get(normalizeChannelName(stripHdMarker(channelSelector)));
 
   if(direct) {
 
@@ -629,7 +629,7 @@ function findFiosEntry(channelSelector: string): FiosChannelEntry | undefined {
     }
   }
 
-  return dedupeCacheEntries(fiosCache.map.values()).find((entry) => entry.discovered.affiliate?.toLowerCase() === lower);
+  return dedupeCacheEntries(fiosCache.map.values()).find((entry) => entry.discovered.affiliate?.toLowerCase() === normalized);
 }
 
 /**

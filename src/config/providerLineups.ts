@@ -3,7 +3,7 @@
  * providerLineups.ts: Persisted provider channel lineups for PrismCast.
  */
 import type { DiscoveredChannel, Nullable } from "../types/index.ts";
-import { LOG, formatError } from "../utils/index.ts";
+import { LOG, formatError, normalizeChannelName } from "../utils/index.ts";
 import type { Migration } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
 import { getProviderLineupsFilePath } from "./paths.ts";
@@ -175,8 +175,22 @@ export function getPersistedLineup(slug: string): Nullable<PersistedLineupChanne
 }
 
 /**
+ * Finds the persisted row a channel selector names. A selector matches through normalizeChannelName, the form every provider's live cache files its name keys in,
+ * so a hint written under one spelling is found by a tune using another.
+ * @param channels - The provider's persisted rows.
+ * @param channelSelector - The channel selector to match.
+ * @returns The matching row, or undefined when none matches.
+ */
+function findPersistedChannel(channels: PersistedLineupChannel[], channelSelector: string): PersistedLineupChannel | undefined {
+
+  const target = normalizeChannelName(channelSelector);
+
+  return channels.find((channel) => normalizeChannelName(channel.channelSelector) === target);
+}
+
+/**
  * Returns the persisted direct watch URL for a channel, or null when the provider has no persisted lineup, the channel is not in it, or the provider does not
- * export watch URLs at all. Selector matching is case-insensitive, matching the lowercased-key convention every provider's live cache uses.
+ * export watch URLs at all. The selector matches as findPersistedChannel states.
  * @param slug - The provider slug to look up.
  * @param channelSelector - The channel selector to match.
  * @returns The persisted watch URL, or null.
@@ -190,15 +204,13 @@ export function getPersistedWatchUrl(slug: string, channelSelector: string): Nul
     return null;
   }
 
-  const target = channelSelector.toLowerCase();
-
-  return channels.find((channel) => channel.channelSelector.toLowerCase() === target)?.watchUrl ?? null;
+  return findPersistedChannel(channels, channelSelector)?.watchUrl ?? null;
 }
 
 /**
  * Drops the persisted watch URL for a channel that failed to produce a working stream, keeping the identity row so the lineup still describes what the provider
  * carries. Synchronous in memory with a fire-and-forget write behind it: this runs on a tune-failure path, where the next step is a retry that must not wait on a
- * disk write, and the write itself never rejects.
+ * disk write, and the write itself never rejects. The selector matches as findPersistedChannel states.
  * @param slug - The provider slug the channel belongs to.
  * @param channelSelector - The channel selector whose watch URL is no longer trusted.
  */
@@ -211,8 +223,7 @@ export function evictPersistedWatchUrl(slug: string, channelSelector: string): v
     return;
   }
 
-  const target = channelSelector.toLowerCase();
-  const entry = channels.find((channel) => channel.channelSelector.toLowerCase() === target);
+  const entry = findPersistedChannel(channels, channelSelector);
 
   if(!entry?.watchUrl) {
 

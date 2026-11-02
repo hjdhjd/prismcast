@@ -5,14 +5,13 @@
 import type { AuthWallIndicators, ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, Nullable,
   ProviderModule } from "../../types/index.ts";
 import type { CDPSession, HTTPResponse, Page } from "puppeteer-core";
-import { DISCOVERY_WALK_TIMEOUT, installOncePerPage, logAvailableChannels, walkIntoDraft } from "./shared.ts";
-import { LOG, delay, evaluateWithAbort, formatError, getAbortSignal, getStreamId, pollUntil, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
-import { CONFIG } from "../../config/index.ts";
+import { LOG, delay, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
+import { installOncePerPage, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
 import type { PageWaitSlice } from "../pageWait.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
 import { createProviderChannelCache } from "./cache.ts";
+import { loadDocument } from "../navigation.ts";
 import { logAutoDismiss } from "../consent.ts";
-import { waitForPage } from "../pageWait.ts";
 
 /* Comcast's Polymer SPA (`TV-APP`) manages channel playback via an internal `channelMap` object. The `channelMap.channels` property is populated from the channelmap
  * API during page load and contains the complete channel lineup. Calling `_watchChannelEventHandler(null, { channel })` on the `TV-APP` element switches channels
@@ -107,10 +106,60 @@ interface ChannelEntry {
   // Discovery output for the channels API.
   discovered: DiscoveredChannel;
 
-  // True for Pacific timezone variant entries (callSign ends with a Pacific suffix like "hdp", "hp", or "ph"). Used by cacheChannelEntry to determine priority
-  // for shared cache keys - non-Pacific entries override Pacific entries on stripped and branchOf keys, ensuring that display-name-based lookups (e.g., "A&E")
-  // resolve to the primary East feed rather than the Pacific variant.
+  // True for Pacific timezone variant entries (callSign ends with a Pacific suffix like "hdp", "hp", or "ph"). Read by shouldClaimSharedKey past a key's kind:
+  // a non-Pacific entry takes a key a Pacific entry holds, on the call-sign, stripped and branchOf keys alike, ensuring that display-name-based lookups (e.g.,
+  // "A&E") resolve to the primary East feed rather than the Pacific variant.
   pacific: boolean;
+}
+
+// How one channelmap response claimed a cache key: the pass that wrote it and whether the key came from the channel's own call sign (the call sign or its
+// stripped form) or from its branch name. A later claim on the key in the same response is decided by these.
+interface KeyClaim {
+
+  readonly kind: "branch" | "callSign";
+  readonly pass: number;
+}
+
+// What filing one entry takes: the entry and the names its keys derive from, the map it is filed in, and the response's record of its claims with the pass
+// the entry is filed in.
+interface ChannelEntryFiling {
+
+  // The broadcast network abbreviation (e.g., "NBC") for a local affiliate, absent for a non-broadcast channel.
+  readonly affiliate?: string;
+
+  // The branchOf/company/callSign value from the API.
+  readonly branchOf: string;
+
+  // The raw callSign string, already validated non-null by the caller.
+  readonly callSign: string;
+
+  // The response's record of how it claimed each key, which each claim reads and extends.
+  readonly claims: Map<string, KeyClaim>;
+
+  // The unified cache entry to store.
+  readonly entry: ChannelEntry;
+
+  // The pass the entry is filed in.
+  readonly pass: number;
+
+  // The map the entry is filed in: the live cache's on a tune, the walk's draft's on a discovery walk.
+  readonly target: Map<string, ChannelEntry>;
+}
+
+// What deciding a claim on a cache key reads: the key's holder and how this response claimed it, against the entry claiming it and its claim.
+interface SharedKeyClaim {
+
+  // How this response claimed the key, or undefined when it has not.
+  readonly existingClaim: KeyClaim | undefined;
+
+  // The entry currently holding the key, or undefined if the key is unclaimed.
+  readonly existingEntry: ChannelEntry | undefined;
+
+  // The pass and the kind of the new claim.
+  readonly newClaim: KeyClaim;
+
+  // The entry attempting to claim the key.
+  readonly newEntry: ChannelEntry;
 }
 
 /* Raw channel structure from the channelmap API response. Only the fields we consume are typed here. The API returns many more fields per channel - we omit them
@@ -239,17 +288,13 @@ function isPacificCallSign(callSign: string): boolean {
 }
 
 /**
- * A page wait's readiness for a Node-side cache the page's responses fill: reads the cache on the cold-cache cadence until it holds an entry, and ends with the
- * slice it is handed, rejecting with the slice's reason so the page wait reads the slice's end.
+ * Builds a guide wait's readiness for a Node-side cache the page's responses fill: it reads the cache on the cold-cache cadence until it holds an entry.
  * @param cache - The map the page's responses fill.
- * @param signal - The slice's signal.
+ * @returns The readiness.
  */
-async function readUntilFilled(cache: ReadonlyMap<string, unknown>, signal: AbortSignal): Promise<void> {
+function untilFilled(cache: ReadonlyMap<string, unknown>): (slice: PageWaitSlice) => Promise<boolean> {
 
-  await pollUntil({ cadenceMs: CACHE_POLL_INTERVAL, ceilingMs: Number.POSITIVE_INFINITY, read: async (): Promise<boolean> => cache.size > 0, signal,
-    until: (filled: boolean): boolean => filled });
-
-  signal.throwIfAborted();
+  return untilRead({ cadenceMs: CACHE_POLL_INTERVAL, read: async (): Promise<boolean> => cache.size > 0, until: (filled: boolean): boolean => filled });
 }
 
 /**
@@ -262,10 +307,10 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
   // Per-provider mutable state. Each provider instance gets its own channel cache and channelmap response cache, isolated via closure scope.
 
-  // Unified channel cache. Maps lowercased lookup keys to combined discovery and tuning data. Multiple keys may reference the same entry (callSign, stripped
-  // callSign, branchOf name). A tune's channelmap interception fills it directly, and a discovery walk reads into a draft that replaces it whole once the walk's
-  // read succeeds. Cleared on browser disconnect via clearCache(). Only a complete channelmap API response marks the lineup complete, so a partially-populated cache
-  // is never served as the whole lineup.
+  // Unified channel cache. Maps lookup keys, lowercased call signs and normalized names, to combined discovery and tuning data. Multiple keys may reference the
+  // same entry (callSign, stripped callSign, branchOf name). A tune's channelmap interception fills it directly, and a discovery walk reads into a draft that
+  // replaces it whole once the walk's read succeeds. Cleared on browser disconnect via clearCache(). Only a complete channelmap API response marks the lineup
+  // complete, so a partially-populated cache is never served as the whole lineup.
   const channelCache = createProviderChannelCache<ChannelEntry>((entry) => entry.discovered);
 
   // The replay cells: the channelmap API response the replay serves on warm tunes. Each successful channelmap response overwrites them, so they hold the latest
@@ -280,18 +325,24 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   const pagesWithListeners = new WeakSet<Page>();
 
   /**
-   * Determines whether a non-Pacific entry should override an existing Pacific entry on a shared cache key. Shared keys (stripped callSign, branchOf) should
-   * resolve to the primary East feed, not the Pacific variant. When a non-Pacific entry encounters a shared key held by a Pacific entry, the non-Pacific entry
-   * takes priority. This mirrors the broadcast affiliate pattern where local entries override national entries.
-   * @param existingEntry - The entry currently holding the cache key, or undefined if the key is unclaimed.
-   * @param newEntry - The entry attempting to claim the cache key.
-   * @returns True if the new entry should claim the key (key is unclaimed, or existing entry is Pacific and new entry is not).
+   * Determines whether an entry claims a cache key another entry may already hold. A key's kind decides only within one pass: there a key from a channel's own
+   * call sign outranks one from a sibling's branch name, so a sibling network named after a channel (ESPN2 under "ESPN") never takes that channel's own key in
+   * the same tier. Everywhere else - across passes, between claims of one kind, and on a key this response holds no claim on (one an earlier response filed,
+   * or a local affiliate's network key) - a non-Pacific entry takes a key a Pacific entry holds, so a display-name lookup resolves to the East feed, and
+   * otherwise the first write stands. An earlier pass's claim therefore yields only to an East feed taking a Pacific feed's key, whatever the kind of each claim.
+   * @param claim - The key's holder and this response's claim on it, and the entry claiming it with its claim. See SharedKeyClaim.
+   * @returns True if the new entry should claim the key.
    */
-  function shouldClaimSharedKey(existingEntry: ChannelEntry | undefined, newEntry: ChannelEntry): boolean {
+  function shouldClaimSharedKey({ existingClaim, existingEntry, newClaim, newEntry }: SharedKeyClaim): boolean {
 
     if(!existingEntry) {
 
       return true;
+    }
+
+    if((existingClaim?.pass === newClaim.pass) && (existingClaim.kind !== newClaim.kind)) {
+
+      return newClaim.kind === "callSign";
     }
 
     return existingEntry.pacific && !newEntry.pacific;
@@ -299,55 +350,60 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
   /**
    * Caches a single channel entry with multi-key lookups. Creates a cache key for each of the following when applicable: lowercased callSign, stripped
-   * callSign with common suffixes removed, lowercased branchOf/company/callSign, and broadcast network abbreviation for local affiliates.
+   * callSign with common suffixes removed, normalized branchOf/company/callSign, and broadcast network abbreviation for local affiliates.
    *
-   * Priority rules for shared keys (stripped, branchOf): non-Pacific entries override Pacific entries, otherwise first-write-wins. This ensures that
-   * display-name-based lookups (e.g., channelSelector "A&E") resolve to the primary East feed regardless of processing order. Primary callSign keys always use
-   * first-write-wins since each callSign is unique. Broadcast network keys use unconditional write so local affiliates override national feeds.
-   * @param target - The map the entry is filed in: the live cache's on a tune, the walk's draft's on a discovery walk.
-   * @param callSign - The raw callSign string (already validated non-null by caller).
-   * @param branchOf - The branchOf/company/callSign value from the API.
-   * @param entry - The unified cache entry to store.
-   * @param affiliate - The broadcast network abbreviation (e.g., "NBC") or undefined for non-broadcast channels.
+   * The call-sign keys (the call sign and its stripped form) and the branch key each claim through shouldClaimSharedKey, which states the order, and each claim
+   * is recorded with its pass and kind so a later claim on the key reads it. Broadcast network keys use unconditional write so local affiliates override
+   * national feeds, and they clear any claim recorded on the key, since the key is the affiliate's rather than a call sign's or a branch's.
+   * @param filing - The entry, the names its keys derive from, the map it is filed in, and the response's claims with the entry's pass. See ChannelEntryFiling.
    * @returns True if the entry was cached (at least one key written), false if all keys were already occupied.
    */
-  function cacheChannelEntry(target: Map<string, ChannelEntry>, callSign: string, branchOf: string, entry: ChannelEntry, affiliate: string | undefined): boolean {
+  function cacheChannelEntry({ affiliate, branchOf, callSign, claims, entry, pass, target }: ChannelEntryFiling): boolean {
 
     const callSignLower = callSign.toLowerCase();
     let keysWritten = 0;
 
-    // Primary key: lowercased callSign (e.g., "cnnhd"). Always first-write-wins since each callSign is unique.
-    if(!target.has(callSignLower)) {
+    const claimKey = (key: string, kind: KeyClaim["kind"]): void => {
 
-      target.set(callSignLower, entry);
-      keysWritten++;
-    }
+      const claim: KeyClaim = { kind, pass };
 
-    // Secondary key: stripped callSign with common suffixes removed (e.g., "cnn" from "cnnhd" or "cnnhdp"). Non-Pacific overrides Pacific.
+      if(shouldClaimSharedKey({ existingClaim: claims.get(key), existingEntry: target.get(key), newClaim: claim, newEntry: entry })) {
+
+        target.set(key, entry);
+        claims.set(key, claim);
+        keysWritten++;
+      }
+    };
+
+    // Primary key: lowercased callSign (e.g., "cnnhd").
+    claimKey(callSignLower, "callSign");
+
+    // Secondary key: stripped callSign with common suffixes removed (e.g., "cnn" from "cnnhd" or "cnnhdp").
     const strippedKey = stripCallSignSuffix(callSign);
 
-    if((strippedKey !== callSignLower) && shouldClaimSharedKey(target.get(strippedKey), entry)) {
+    if(strippedKey !== callSignLower) {
 
-      target.set(strippedKey, entry);
-      keysWritten++;
+      claimKey(strippedKey, "callSign");
     }
 
-    // Tertiary key: lowercased branchOf/company/callSign (e.g., "cnn", "animal planet"). Non-Pacific overrides Pacific.
+    // Tertiary key: normalized branchOf/company/callSign (e.g., "cnn", "animal planet").
     if(branchOf) {
 
-      const branchKey = branchOf.toLowerCase();
+      const branchKey = normalizeChannelName(branchOf);
 
-      if((branchKey !== callSignLower) && (branchKey !== strippedKey) && shouldClaimSharedKey(target.get(branchKey), entry)) {
+      if((branchKey !== callSignLower) && (branchKey !== strippedKey)) {
 
-        target.set(branchKey, entry);
-        keysWritten++;
+        claimKey(branchKey, "branch");
       }
     }
 
     // Broadcast network key (e.g., "nbc", "abc"). Unconditional write ensures local affiliates override any previously-cached national entry for the same network.
     if(affiliate) {
 
-      target.set(affiliate.toLowerCase(), entry);
+      const networkKey = affiliate.toLowerCase();
+
+      target.set(networkKey, entry);
+      claims.delete(networkKey);
       keysWritten++;
     }
 
@@ -357,8 +413,10 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   /**
    * Processes a channelmap API response and populates the unified channel cache using tiered entitlement filtering, from highest to lowest priority: non-TVE
    * HD entitled first (cable HD - optimal for a home-network server), then TVE entitled (fallback for channels without a cable HD entry), then non-TVE SD
-   * entitled (safety net for SD-only channels). All passes share a single seenCallSigns set for exact callSign deduplication. Cross-tier dedup is handled naturally by
-   * cacheChannelEntry's first-write-wins guards - lower-tier entries cannot overwrite cache keys already occupied by higher-tier entries.
+   * entitled (safety net for SD-only channels). All passes share a single seenCallSigns set for exact callSign deduplication, and one record of how each key was
+   * claimed. A key's kind decides only within a pass, where a channel's own call sign outranks a sibling's branch name; across passes the East-feed preference
+   * and the first write decide, so a lower-tier entry takes a key a higher tier claimed only as an East feed taking a Pacific feed's key (shouldClaimSharedKey
+   * states the order).
    *
    * Local affiliates are detected via callSignVoiceOverHint matching against BROADCAST_HINTS and preferred over national feeds (e.g., local KOMOD over national
    * WXXDD1 for ABC). Local identification uses a pre-scan of non-TVE entries - stations present in the non-TVE lineup are local to the subscriber's market.
@@ -366,7 +424,8 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    *
    * Pacific timezone variants (callSigns ending with a Pacific suffix like "hdp", "hp", or "ph") are detected via isPacificCallSign and labeled with " (Pacific)"
    * in the display name, matching the convention from generatePacificDefinitions() in the predefined channel system. Non-Pacific entries take priority over Pacific
-   * entries for shared cache keys (stripped callSign, branchOf) via shouldClaimSharedKey, ensuring that display-name-based lookups resolve to the East feed.
+   * entries for every key an entry claims - its call sign, its stripped call sign and its branch name alike - via shouldClaimSharedKey, ensuring that
+   * display-name-based lookups resolve to the East feed.
    * @param data - The parsed channelmap API response.
    * @param target - The cache the response fills and marks complete: the live cache on a tune, the walk's draft on a discovery walk.
    */
@@ -400,10 +459,12 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
     // Track callSigns we have already processed to enforce first-write-wins deduplication across all passes.
     const seenCallSigns = new Set<string>();
+    const claims = new Map<string, KeyClaim>();
     let count = 0;
 
-    // Three-pass tiered filtering. Each pass processes channels matching specific criteria. All passes share seenCallSigns for exact callSign dedup and use the
-    // same entry creation and caching logic. Cross-tier dedup is handled by cacheChannelEntry's first-write-wins guards on stripped callSign and branchOf keys.
+    // Tiered filtering, one pass per tier in priority order. Each pass processes channels matching specific criteria. All passes share seenCallSigns for exact
+    // callSign dedup and use the same entry creation and caching logic. Each claim records its pass's index, because a key's kind decides only between claims of
+    // one pass; across passes the East-feed preference and the first write decide.
     const passes: { filter: (ch: ApiChannel) => boolean }[] = [
 
       // Pass 1: Non-TVE HD entitled. Cable HD channels - the primary version for a home-network server. Includes channels like PBS (KCTSD) and CW (KSTWD) that
@@ -417,11 +478,11 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
       { filter: (ch): boolean => !ch.isTve && !ch.isHD && (ch.entitled === true) }
     ];
 
-    for(const pass of passes) {
+    for(const [ pass, { filter } ] of passes.entries()) {
 
       for(const channel of channels) {
 
-        if(!channel.callSign || !pass.filter(channel)) {
+        if(!channel.callSign || !filter(channel)) {
 
           continue;
         }
@@ -479,12 +540,14 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
             const oldCallSign = existingEntry.callSign.toLowerCase();
 
             target.map.delete(oldCallSign);
+            claims.delete(oldCallSign);
 
             const oldStripped = stripCallSignSuffix(existingEntry.callSign);
 
             if(oldStripped !== oldCallSign) {
 
               target.map.delete(oldStripped);
+              claims.delete(oldStripped);
             }
 
             count--;
@@ -518,7 +581,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
           pacific
         };
 
-        if(cacheChannelEntry(target.map, channel.callSign, branchOf, entry, affiliate)) {
+        if(cacheChannelEntry({ affiliate, branchOf, callSign: channel.callSign, claims, entry, pass, target: target.map })) {
 
           count++;
         }
@@ -597,9 +660,9 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   /**
    * Looks up a channel in the unified cache using layered matching, from most to least exact:
    *
-   * 1. Exact match: cache key equals the lowercased input (matches callSigns, stripped callSigns, and branchOf names).
+   * 1. Exact match: cache key equals the normalized input (matches callSigns, stripped callSigns, and branchOf names).
    * 2. Suffix-tolerant: input + "hd" or input + "d" matches a cache key (e.g., "cnn" -> "cnnhd", "espn" -> "espnd").
-   * 3. Display name iteration: iterate all cache entries, check if discovered.name (lowercased) equals input. Catches verbose display names not covered by cache keys.
+   * 3. Display name iteration: iterate all cache entries, check if discovered.name (normalized) equals input. Catches verbose display names not covered by cache keys.
    *
    * When a non-exact match succeeds, the result is cached under the input key for O(1) lookup on subsequent calls.
    * @param channelName - The channelSelector value (e.g., "CNN", "CNNHD", "Animal Planet").
@@ -607,7 +670,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    */
   function findChannel(channelName: string): Nullable<ChannelEntry> {
 
-    const lower = channelName.toLowerCase();
+    const lower = normalizeChannelName(channelName);
 
     // Tier 1: Exact match on any cache key (callSigns, stripped names, branchOf names).
     const exact = channelCache.map.get(lower);
@@ -649,7 +712,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
       seen.add(entry);
 
-      if(entry.discovered.name.toLowerCase() === lower) {
+      if(normalizeChannelName(entry.discovered.name) === lower) {
 
         channelCache.map.set(lower, entry);
 
@@ -809,33 +872,14 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   async function directStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
 
     const channelName = profile.channelSelector;
-    const timeout = CONFIG.streaming.videoTimeout;
 
-    /* The chain's waits run through the shared page wait, which holds each while the guide makes progress and gives it up once the guide shows none for the video
-     * timeout. Each wait holds one video timeout at most, its ceiling as well as its stall window, so a busy page that never renders the guide answers that the
-     * guide did not render within one video timeout, the cost the coordinator's guide retry counts a failed selection at. Each wait also ends with the stream,
-     * through the signal the tune's stream holds when the tune runs under one. A give-up, and every other failure a wait meets, takes the answer of the step it
-     * ended.
+    /* Wait for the TV-APP Polymer element to be present in the DOM. The chain's waits run through the shared guide wait, so on a tune each holds one video
+     * timeout at most, its ceiling as well as its stall window, measured from its own start, and ends with the tune's stream. A give-up, and every other failure
+     * a wait meets, takes the answer of the step it ended.
      */
-    const streamIdStr = getStreamId();
-    const streamSignal = (streamIdStr === undefined) ? undefined : getAbortSignal(streamIdStr);
-    const waitOnGuide = async <T>(describe: string, ready: (slice: PageWaitSlice) => Promise<T>): Promise<T> => waitForPage({
-
-      ceilingMs: timeout,
-      describe,
-      page,
-      ready,
-      signal: streamSignal,
-      stallMs: timeout
-    });
-
-    // Wait for the TV-APP Polymer element to be present in the DOM.
     try {
 
-      await waitOnGuide("the " + config.label + " guide's TV-APP element", async ({ signal }): Promise<void> => {
-
-        await page.waitForSelector("tv-app", { signal, timeout: 0 });
-      });
+      await waitOnGuide({ describe: "the " + config.label + " guide's TV-APP element", page, ready: untilSelector(page, "tv-app") });
     } catch {
 
       return { guideUnavailable: true, reason: config.label + " guide page did not load within timeout.", success: false };
@@ -844,7 +888,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     // Wait for the SPA's channelMap.channels to populate. The channelmap API fires during page load and the SPA stores the response in this property.
     try {
 
-      await waitOnGuide("the " + config.label + " guide's channel map", async ({ signal }): Promise<void> => {
+      await waitOnGuide({ describe: "the " + config.label + " guide's channel map", page, ready: async ({ signal }): Promise<void> => {
 
         await page.waitForFunction((): boolean => {
 
@@ -859,7 +903,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
           return (channels !== null) && (channels !== undefined) && (typeof channels === "object") && (Object.keys(channels).length > 0);
         }, { signal, timeout: 0 });
-      });
+      } });
     } catch {
 
       // If we served a cached response and the SPA couldn't process it, the cached data is likely stale or corrupt. Clear it so the next tune falls through to
@@ -876,7 +920,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
      */
     try {
 
-      await waitOnGuide("the " + config.label + " channel lineup", async ({ signal }): Promise<void> => readUntilFilled(channelCache.map, signal));
+      await waitOnGuide({ describe: "the " + config.label + " channel lineup", page, ready: untilFilled(channelCache.map) });
     } catch {
 
       // The empty-cache check below reports the lineup.
@@ -979,7 +1023,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
         try {
 
-          await page.goto(config.guideUrl, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "networkidle2" });
+          await loadDocument(page, config.guideUrl, { readiness: "networkIdle" });
         } catch(error) {
 
           // The walk's caller closes the page to end the walk (a refresh, the walk's deadline or a stop), so a load the close cut short is recorded at debug
@@ -997,17 +1041,16 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
           return (draft.map.size > 0) ? draft.discovered() : [];
         }
 
-        /* Wait for the draft to fill through the shared page wait: it holds while the guide makes progress - its document still loading once the network went
-         * idle, or its frames still requesting - and gives up once the guide shows none for the video timeout. Its ceiling is the walk's own budget, so a guide
-         * that never stalls is ended by the walk's deadline, which closes the page first, through the page's close. The wait's outcome is deliberately unread
-         * beyond the warning, because the draft is the truth: the empty-draft path below reports the lineup whichever way the wait ended.
+        /* Wait for the draft to fill through the shared guide wait: on a background read it holds while the guide makes progress - its document still loading
+         * once its load returned, or its frames still requesting - and gives up once the guide shows none for the video timeout. Its ceiling is the walk's own
+         * budget, so a guide that never stalls is ended by the walk's deadline, which closes the page first, through the page's close. The wait's outcome is
+         * deliberately unread beyond the warning, because the draft is the truth: the empty-draft path below reports the lineup whichever way the wait ended.
          */
         let failure: unknown = null;
 
         try {
 
-          await waitForPage({ ceilingMs: DISCOVERY_WALK_TIMEOUT, describe: "the " + config.label + " channel lineup", page,
-            ready: async ({ signal }): Promise<void> => readUntilFilled(draft.map, signal), stallMs: CONFIG.streaming.videoTimeout });
+          await waitOnGuide({ describe: "the " + config.label + " channel lineup", page, ready: untilFilled(draft.map) });
         } catch(error) {
 
           failure = error;

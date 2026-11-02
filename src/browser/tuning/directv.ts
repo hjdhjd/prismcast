@@ -2,8 +2,8 @@
  *
  * directv.ts: DirecTV Stream channel selection via webpack injection for direct tuning, with logo click fallback.
  */
-import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide,
-  walkIntoDraft } from "./shared.ts";
+import { BROADCAST_NETWORKS, installChannelNameNormalizer, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, untilRead,
+  untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Page } from "puppeteer-core";
 import { LOG, delay, evaluateWithAbort, formatError, startTimer, withEvaluateBound } from "../../utils/index.ts";
@@ -558,8 +558,17 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
         return;
       }
 
-      // Normalize the target name for case-insensitive matching. Duplicated inline because evaluateOnNewDocument cannot reference Node.js functions.
-      const normalize = (name: string): string => name.trim().replace(/\s+/g, " ").toLowerCase();
+      // Names are compared through the shared normalizer, which the strategy's page preparation installs; the poll reads it after every new-document script ran.
+      const normalize = window.__prismcastNormalizeChannelName;
+
+      if(!normalize) {
+
+        // eslint-disable-next-line no-console
+        console.log("[DIRECTV-TUNE-FAIL] The channel name normalizer is not installed on this page.");
+
+        return;
+      }
+
       const normalizedTarget = normalize(targetName);
 
       // Find the target channel in the lineup by matching normalized channel name. Falls back to prefix-with-hyphen matching for local affiliates (e.g., "PBS"
@@ -783,7 +792,7 @@ async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile)
     }
 
     // Invalidate the cache entry so the next tune rediscovers the channel with fresh IDs from the Redux store rather than retrying with the same stale data.
-    directvCache.map.delete(normalizeChannelName(channelName));
+    directvCache.invalidate(channelName);
 
     if(tuned === false) {
 
@@ -844,20 +853,22 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
   // hit-testing. The find-and-scroll step tags the element with a data attribute so the subsequent click step can retrieve it without duplicating the search.
   const found = await evaluateWithAbort(page, (name: string): boolean => {
 
-    // Try exact match first, then case-insensitive fallback, then prefix match for local affiliates.
+    const normalize = window.__prismcastNormalizeChannelName;
+
+    // Try exact match first, then a match of normalized names, then prefix match for local affiliates. A page without the shared normalizer tries the exact match alone.
     let logo = document.querySelector("[aria-label=\"view " + name + "\"]");
 
-    if(!logo) {
+    if(!logo && normalize) {
 
-      const lowerName = name.toLowerCase();
+      const lowerName = normalize(name);
 
       const logos = Array.from(document.querySelectorAll("[aria-label^=\"view \"]")).map((el) => ({
 
         el: el as HTMLElement,
-        label: (el.getAttribute("aria-label") ?? "").slice("view ".length).toLowerCase()
+        label: normalize((el.getAttribute("aria-label") ?? "").slice("view ".length))
       }));
 
-      // Tier 2: case-insensitive exact match.
+      // Tier 2: exact match of normalized names.
       for(const { el, label } of logos) {
 
         if(label === lowerName) {
@@ -1086,6 +1097,7 @@ export const directvProvider: ProviderModule = {
 
     clearCache: clearDirectvCache,
     execute: directvGridStrategy,
+    prepare: installChannelNameNormalizer,
     resolveDirectUrl: resolveDirectvDirectUrl
   },
   strategyName: "directvGrid"

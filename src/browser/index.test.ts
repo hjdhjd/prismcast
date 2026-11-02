@@ -1453,18 +1453,22 @@ describe("prepareLoginPage", () => {
   test("prepares a login tab with the preparer of the strategy its URL resolves to, and leaves a tab on a site whose strategy declares none alone", async () => {
 
     /* Login reaches the preparers only through this composition, so the row drives it as login does: a fresh tab and the URL it is about to load. The Fios
-     * strategy declares a preparer that registers its store finder and its document preparation as new-document scripts, and Hulu's strategy declares none.
+     * strategy declares a preparer that registers its store finder and its document preparation as new-document scripts, Hulu's registers the shared channel
+     * name normalizer, and HBO Max's strategy declares none.
      */
     const answering = (): FakePage => makeFakePage({ onEvaluateOnNewDocument: (registration) => { registration.resolve({ identifier: "script" }); } });
     const fios = answering();
     const hulu = answering();
+    const hbo = answering();
 
     await prepareLoginPage(fios.page, "https://tv.verizon.com/watch/home/");
     await prepareLoginPage(hulu.page, "https://www.hulu.com/live");
+    await prepareLoginPage(hbo.page, "https://play.hbomax.com/");
 
     assert.equal(fios.newDocumentScripts.length, 2, "the Fios tab carries its strategy's new-document scripts before it loads");
     assert.equal(fios.newDocumentScripts[1]?.args[1], "tv.verizon.com", "the second being the document preparation, handed the site's host");
-    assert.equal(hulu.newDocumentScripts.length, 0, "and a tab on a site whose strategy declares no preparer registers nothing");
+    assert.equal(hulu.newDocumentScripts.length, 1, "the Hulu tab carries the shared normalizer its strategy's preparer registers");
+    assert.equal(hbo.newDocumentScripts.length, 0, "and a tab on a site whose strategy declares no preparer registers nothing");
   });
 });
 

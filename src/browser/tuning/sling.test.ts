@@ -19,16 +19,17 @@
  * the mocked clock until the provider answers.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "./shared.ts";
+import type { HTTPRequest, Page } from "puppeteer-core";
 import { TimeLimitError, formatProseDuration, initDebugFilter, registerAbortController, runWithStreamContext, subscribeToLogs,
   unregisterAbortController } from "../../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
-import { isDocumentReadinessRead, loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
+import { isDocumentReadinessRead, loadedUrlsOf, makeFakePage, makePageRequest, mockPagePauses, nthOf, settleOnMockTimers, stubRect,
+  withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
-import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { FakePage } from "../../testing.helpers.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
-import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../profilePicker.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -56,12 +57,35 @@ function lineup(start: number, count = COMPLETE_LINEUP_SIZE): string[] {
 const FIRST_LINEUP = lineup(1);
 const SECOND_LINEUP = lineup(2);
 
+// The grid guide API page every grid request and response double here names.
+const GRID_API_URL = "https://cdn.sling.test/pres/grid_guide_a_z?page=1";
+
+/**
+ * Builds a grid guide API request as Puppeteer hands it to a request, request failure or request finished listener. Its response() answers what the row gives
+ * it, as Puppeteer's answers the request's response once one has arrived, and null for a request with none.
+ * @param response - Answers the request's response, read each time it is asked. Answers null by default.
+ * @returns The request double.
+ */
+function gridRequest(response: () => unknown = (): null => null): HTTPRequest {
+
+  return Object.assign(makePageRequest({ url: GRID_API_URL }), { response });
+}
+
+// What a grid response double can be told: what its body's parse waits on before it answers, nothing by default, and the request it answers, a fresh one by
+// default.
+interface GridResponseOptions {
+
+  readonly parsed?: Promise<unknown>;
+  readonly request?: HTTPRequest;
+}
+
 /**
  * Builds a grid guide API response as Puppeteer hands it to a response listener. Every channel is a live, paid channel.
  * @param names - The channel names the response lists.
+ * @param options - What the body's parse waits on and the request the response answers. See GridResponseOptions.
  * @returns The response double.
  */
-function gridResponse(names: readonly string[]): unknown {
+function gridResponse(names: readonly string[], { parsed, request = gridRequest() }: GridResponseOptions = {}): unknown {
 
   const ribbons = names.map((name) => ({
 
@@ -72,9 +96,15 @@ function gridResponse(names: readonly string[]): unknown {
 
   return {
 
-    json: async (): Promise<unknown> => ({ ribbons }),
+    json: async (): Promise<unknown> => {
+
+      await parsed;
+
+      return { ribbons };
+    },
+    request: (): HTTPRequest => request,
     status: (): number => 200,
-    url: (): string => "https://cdn.sling.test/pres/grid_guide_a_z?page=1"
+    url: (): string => GRID_API_URL
   };
 }
 
@@ -711,6 +741,18 @@ describe("Sling channel lookup", () => {
   // The playback info request a resolution makes for a channel, under the base the grid responses' playback URLs give, its path carrying the channel's GUID.
   const playbackInfoUrl = (guid: string): string => "https://cdn.sling.test/cms/api/channels/" + guid + "/schedule/now/playback_info.qvt";
 
+  test("registers a page's guide listeners once, however many times a tune resolves on it", async () => {
+
+    // A recovery re-tune resolves a direct URL on the page again, and a second set of listeners would file every guide response twice.
+    const fake = makeSlingPage();
+
+    await slingProvider.strategy.resolveDirectUrl?.("Zulu", fake.page);
+    await slingProvider.strategy.resolveDirectUrl?.("Zulu", fake.page);
+
+    assert.deepEqual(fake.listeners.map((registration) => registration.event), [ "request", "requestfailed", "requestfinished", "response" ],
+      "one listener for each event the record and the cache read");
+  });
+
   test("a prefix match gives way to a later capture of the exact name, which the next lookup resolves", async (t) => {
 
     /* The lookup falls back from a name to its local affiliate, "abc" finding "abc (wxxd)", and files that entry under the bare name. The tune's page resolves
@@ -869,17 +911,33 @@ describe("Sling's guide rows wait", () => {
  * tune's grid response listener among them, which a row fills the live cache through.
  */
 
-// What a guide double can be told: the grid it measures, or null for a page with no scroll host to measure; the channels every scroll renders, each with the
-// row its row container names, a target among them located at ON_NOW_POINT; whether the on-now click's route lands within the document, which answers every
-// navigation wait armed before the click as Puppeteer answers a same-document navigation, or never lands; and what a row does as each click lands, handed
-// the count of clicks so far.
+// What a guide double can be told: the grid it measures, or null for a page with no scroll host to measure; the channels every read renders, each with the
+// row its row container names, a target among them located at ON_NOW_POINT, or, when the window's target has no on-now cell, named as the match with no click
+// point; whether the on-now click's route lands within the document, which answers every navigation wait armed before the click as Puppeteer answers a
+// same-document navigation, or never lands; and what a row does as each click and each scrolled read lands, handed the count of them so far.
 interface SlingGuidePageOptions {
 
   readonly grid?: Nullable<{ readonly rowHeight: number; readonly rowOffset: number; readonly totalRows: number }>;
   readonly onClick?: (count: number) => void;
+  readonly onNow?: boolean;
+  readonly onRead?: (count: number) => void;
   readonly route?: "lands" | "never";
   readonly window?: readonly { readonly name: string; readonly rowIndex: number }[];
 }
+
+// The scroll a read was handed: the offset it sets on the guide's scroll host, the row it waits for, and its wait's bound.
+interface GuideScroll {
+
+  readonly boundMs: number;
+  readonly row: number;
+  readonly top: number;
+}
+
+// What the rendered-channel read answers: the channels it read, the target's click point and the name that matched it, or null for a guide with no channels.
+type GuideReadAnswer = Nullable<{ channels: { name: string; rowIndex: number }[]; clickTarget: Nullable<{ x: number; y: number }>; matchedName: Nullable<string> }>;
+
+// The rendered-channel read's page function, as a row runs it against a synthetic guide.
+type GuideRead = (target: Nullable<string>, scroll: Nullable<GuideScroll>) => Promise<GuideReadAnswer>;
 
 // The guide double and the handles a row drives and reads it with.
 interface SlingGuidePage {
@@ -887,17 +945,20 @@ interface SlingGuidePage {
   // Every point the mouse clicked, in order.
   readonly clicks: { x: number; y: number }[];
 
-  // Calls every listener registered for the event, as Puppeteer delivers a page event.
+  // Calls every listener registered for the event, as Puppeteer delivers a page event: a request, its response or its failure among them.
   readonly emit: (event: string, ...args: unknown[]) => void;
+
+  // The URL every load navigated the page to, in order.
+  readonly loads: string[];
 
   // The options every navigation wait was armed with, in order.
   readonly navigationWaits: { signal?: AbortSignal; timeout?: number; waitUntil?: string }[];
 
-  // The page function every scroll handed the page, in order, which a row runs against a synthetic guide.
+  // The page function every scrolled read handed the page, in order, which a row runs against a synthetic guide.
   readonly scrollFunctions: unknown[];
 
-  // The arguments every scroll's wait was handed, in order: the scroll offset, the row it waits for and its bound.
-  readonly scrolls: (readonly unknown[])[];
+  // The scroll every scrolled read was handed, in order.
+  readonly scrolls: GuideScroll[];
 
   // The Page-shaped stub to hand the provider.
   readonly stub: Page;
@@ -915,10 +976,11 @@ function makeSlingGuidePage(options: SlingGuidePageOptions = {}): SlingGuidePage
 
   const clicks: { x: number; y: number }[] = [];
   const listeners: { event: string; listener: (...args: unknown[]) => void }[] = [];
+  const loads: string[] = [];
   const navigationWaits: { signal?: AbortSignal; timeout?: number; waitUntil?: string }[] = [];
   const pendingRoutes: (() => void)[] = [];
   const scrollFunctions: unknown[] = [];
-  const scrolls: (readonly unknown[])[] = [];
+  const scrolls: GuideScroll[] = [];
 
   const evaluate = async (pageFunction: unknown, ...args: unknown[]): Promise<unknown> => {
 
@@ -938,21 +1000,23 @@ function makeSlingGuidePage(options: SlingGuidePageOptions = {}): SlingGuidePage
       return options.grid ?? null;
     }
 
-    // A scroll and its wait for the row it scrolled to, recognized by the observer it waits on. The double's rows are rendered already, so it answers at once.
-    if(source.includes("MutationObserver")) {
-
-      scrollFunctions.push(pageFunction);
-      scrolls.push(args);
-
-      return undefined;
-    }
-
-    // The rendered-channel read, recognized by the on-now cell it locates for the target, which it answers wherever the window renders the target.
+    // The rendered-channel read, recognized by the on-now cell it locates for the target, which it answers wherever the window renders the target: at the
+    // cell's point, or naming the match alone for a target with no on-now cell. A read handed a scroll is recorded, and the double's rows are rendered
+    // already, so it answers at once.
     if(source.includes("grid-program-cell-container")) {
 
-      const located = (options.window ?? []).some((channel) => channel.name === args[0]);
+      const [ target, scroll ] = args as [ Nullable<string>, Nullable<GuideScroll> ];
 
-      return { channels: options.window ?? [], clickTarget: located ? ON_NOW_POINT : null, matchedName: located ? args[0] : null };
+      if(scroll) {
+
+        scrollFunctions.push(pageFunction);
+        scrolls.push(scroll);
+        options.onRead?.(scrolls.length);
+      }
+
+      const located = (options.window ?? []).some((channel) => channel.name === target);
+
+      return { channels: options.window ?? [], clickTarget: (located && (options.onNow ?? true)) ? ON_NOW_POINT : null, matchedName: located ? target : null };
     }
 
     throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
@@ -961,6 +1025,16 @@ function makeSlingGuidePage(options: SlingGuidePageOptions = {}): SlingGuidePage
   const stub = {
 
     evaluate,
+
+    // A load answers the moment it is issued, as one reaching the readiness it waits for does, so the player load that follows a tune's lookup lands.
+    goto: async (url: string): Promise<null> => {
+
+      loads.push(url);
+
+      await Promise.resolve();
+
+      return null;
+    },
     isClosed: (): boolean => false,
     mouse: {
 
@@ -1042,6 +1116,7 @@ function makeSlingGuidePage(options: SlingGuidePageOptions = {}): SlingGuidePage
         registration.listener(...args);
       }
     },
+    loads,
     navigationWaits,
     scrollFunctions,
     scrolls,
@@ -1063,12 +1138,103 @@ async function guideDelivers(guide: SlingGuidePage, names: readonly string[]): P
   await immediate();
 }
 
-// What a search scroll's phase reads: whether the scroll answered before its bound and by it, and the offset it left the guide at.
+// What a scrolled read's phase reads: whether the read answered before the phase's change, after the change but before its bound, and by its bound, and the
+// offset it left the guide at.
 interface ScrollReading {
 
   readonly atBound: boolean;
   readonly beforeBound: boolean;
+  readonly beforeChange: boolean;
   readonly scrollTop: number;
+}
+
+// A search's scrolled read, captured from a tune: the scroll it was handed, and a run of it against a synthetic guide's markup that makes the phase's change
+// once the read has started and answers what the read answered and when.
+interface ScrolledRead {
+
+  readonly over: (markup: string, change: () => void, target?: string) => Promise<{ answer: GuideReadAnswer; reading: ScrollReading }>;
+  readonly scroll: GuideScroll;
+}
+
+/**
+ * Builds a synthetic guide whose one row container names the given row and holds the given channel, with no on-now cell.
+ * @param renderedRow - The row the container names.
+ * @param channel - The channel's normalized name.
+ * @returns The guide's markup.
+ */
+function syntheticGuide(renderedRow: number, channel = "alpha"): string {
+
+  return "<div class=\"guide-cell\"><div class=\"guide-row-container gridGuideRow-" + String(renderedRow) + "\"><div data-testid=\"channel-" + channel +
+    "\"></div></div></div>";
+}
+
+/**
+ * Captures the read a tune's first search probe hands the page, so a row runs it against synthetic guides. The tune runs on a guide double whose window sorts
+ * before its target, Zulu, so its search scrolls, and the row's page pauses go on the runner's mock timers, which the read's bound then runs on. A run installs
+ * the synthetic guide's observer as a global for the body, as a page's window carries it.
+ * @param t - The row's test context.
+ * @returns The read's scroll and its run.
+ */
+async function captureScrolledRead(t: TestContext): Promise<ScrolledRead> {
+
+  mockPagePauses(t);
+
+  const guide = makeSlingGuidePage({ grid: { rowHeight: 120, rowOffset: 30, totalRows: 20 }, window: [ { name: "alpha", rowIndex: 9 },
+    { name: "bravo", rowIndex: 10 } ] });
+
+  await guideDelivers(guide, ["Alpha"]);
+  await settleOnMockTimers(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")), { maxSteps: 5000, stepMs: 1, timers: t.mock.timers });
+
+  const read = (guide.scrollFunctions[0] ?? assert.fail("the search scrolled")) as GuideRead;
+  const scroll = guide.scrolls[0] ?? assert.fail("the search scrolled");
+
+  const over: ScrolledRead["over"] = async (markup, change, target = "zulu") => withDocument(markup, async (window) => {
+
+    const globals = globalThis as { MutationObserver?: unknown };
+
+    // The page's observer, and the shared normalizer the strategy's page preparation installs in every document of a Sling page.
+    globals.MutationObserver = window.MutationObserver;
+    Object.assign(window, { __prismcastNormalizeChannelName: normalizeChannelName });
+
+    try {
+
+      let answered = false;
+      const reading = read(target, scroll).then((answer) => {
+
+        answered = true;
+
+        return answer;
+      });
+
+      await immediate();
+      await immediate();
+
+      const beforeChange = answered;
+
+      change();
+      await immediate();
+      await immediate();
+
+      const beforeBound = answered;
+
+      t.mock.timers.tick(scroll.boundMs);
+      await immediate();
+
+      const atBound = answered;
+
+      // A bound that held past its window is released here, so the phase reads its answer rather than holding the row open.
+      t.mock.timers.tick(scroll.boundMs * 10);
+
+      const answer = await reading;
+
+      return { answer, reading: { atBound, beforeBound, beforeChange, scrollTop: document.querySelector(".guide-cell")?.scrollTop ?? -1 } };
+    } finally {
+
+      delete globals.MutationObserver;
+    }
+  });
+
+  return { over, scroll };
 }
 
 describe("Sling's guide cache wait", () => {
@@ -1138,6 +1304,175 @@ describe("Sling's guide cache wait", () => {
     assert.match(fallbackLine()?.message ?? "", /channel cache: 3,/, "after every page arrived");
   });
 
+  test("polls on past a cache no larger while a grid request is in flight, and tunes the channel its response files through the fast path", async (t) => {
+
+    // The guide asked for a page before the wait began, and its response, carrying the target, lands at 400 milliseconds: the read at 300 finds the cache no
+    // larger but the request still open, and the read at 600 finds the target.
+    t.mock.method(globalThis, "fetch", async (): Promise<Response> => Response.json({ "playback_info": { asset: { guid: "asset-zulu" } } }));
+
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage({ grid: { rowHeight: 120, rowOffset: 30, totalRows: 20 }, window: [ { name: "alpha", rowIndex: 9 },
+      { name: "bravo", rowIndex: 10 } ] });
+    const request = gridRequest();
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    guide.emit("request", request);
+    setTimeout(() => { guide.emit("response", gridResponse(["Zulu"], { request })); }, 400);
+
+    const startedAt = Date.now();
+    const result = await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+    const fastPath = lines.find((line) => /^Sling API fast path for Zulu \(\d+ms\): https:\/\/watch\.sling\.com\/1\/asset\/asset-zulu\/watch\.$/.test(line.message));
+
+    assert.equal((fastPath?.at ?? 0) - startedAt, 600, "the read at 600 milliseconds found the channel its response filed and took the fast path");
+    assert.equal(fallbackLine(), null, "with no fall back to the guide");
+    assert.deepEqual(guide.scrolls, [], "and no guide scroll");
+    assert.deepEqual(result, { success: true }, "the tune succeeded");
+    assert.deepEqual(guide.loads, ["https://watch.sling.com/1/asset/asset-zulu/watch"], "on its load of the channel's player");
+  });
+
+  test("counts the cache stopped only once every grid request has settled, by its response or its failure", async (t) => {
+
+    // The wait begins with grid requests open: one answered at 200 milliseconds with a page that grows the cache, and one that fails at 250. The read at 300
+    // finds the cache larger, and the read at 600 finds it no larger with nothing in flight.
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage();
+    const answered = gridRequest();
+    const failing = gridRequest();
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    guide.emit("request", answered);
+    guide.emit("request", failing);
+    setTimeout(() => { guide.emit("response", gridResponse(["Bravo"], { request: answered })); }, 200);
+    setTimeout(() => { guide.emit("requestfailed", failing); }, 250);
+
+    const startedAt = Date.now();
+
+    await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+    assert.equal((fallbackLine()?.at ?? 0) - startedAt, 600, "the read at 600 milliseconds found the cache settled with nothing in flight");
+    assert.match(fallbackLine()?.message ?? "", /channel cache: 2,/, "after the answered page arrived");
+  });
+
+  test("holds the stop for a grid request still open after another ends by its response and then by its failure", async (t) => {
+
+    /* Puppeteer releases a response's body as it reports its request's failure, so the first request open as the wait begins has its response and then its
+     * failure at 100 milliseconds, and the parse of its body, released with the failure, rejects at 120. The other request stays open until its page lands at
+     * 700, so the read at 600 finds the cache no larger with a request still in flight, and the read at 1200 is the first to find it settled with nothing in
+     * flight.
+     */
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage();
+    const parsed = Promise.withResolvers<undefined>();
+    const ended = gridRequest(() => response);
+    const response = gridResponse(["Bravo"], { parsed: parsed.promise, request: ended });
+    const open = gridRequest();
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    guide.emit("request", ended);
+    guide.emit("request", open);
+    setTimeout(() => {
+
+      guide.emit("response", response);
+      guide.emit("requestfailed", ended);
+    }, 100);
+    setTimeout(() => { parsed.reject(new Error("The body is unavailable.")); }, 120);
+    setTimeout(() => { guide.emit("response", gridResponse(["Charlie"], { request: open })); }, 700);
+
+    const startedAt = Date.now();
+
+    await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+    assert.equal((fallbackLine()?.at ?? 0) - startedAt, 1200, "the read at 1200 milliseconds found the cache settled with nothing in flight");
+    assert.match(fallbackLine()?.message ?? "", /channel cache: 2,/, "after the open request's page arrived, the ended request's page never filed");
+  });
+
+  test("holds the stop for a grid request still open when a response answers a request sent before the tune's listener", async (t) => {
+
+    // A request the guide sent before the tune's listener was registered never joined the record, so its response at 100 milliseconds files its page and
+    // removes nothing. The request sent after stays open until its page lands at 700, so the read at 1200 is the first to find the cache settled with nothing
+    // in flight.
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage();
+    const early = gridRequest();
+    const open = gridRequest();
+
+    guide.emit("request", early);
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    guide.emit("request", open);
+    setTimeout(() => { guide.emit("response", gridResponse(["Bravo"], { request: early })); }, 100);
+    setTimeout(() => { guide.emit("response", gridResponse(["Charlie"], { request: open })); }, 700);
+
+    const startedAt = Date.now();
+
+    await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+    assert.equal((fallbackLine()?.at ?? 0) - startedAt, 1200, "the read at 1200 milliseconds found the cache settled with nothing in flight");
+    assert.match(fallbackLine()?.message ?? "", /channel cache: 3,/, "after every page arrived");
+  });
+
+  test("counts the cache stopped at its cadence once a grid request finishes with no response", async (t) => {
+
+    // Puppeteer can finish a request it never received a response for, and that finish is the request's one end. The request open as the wait begins finishes
+    // so at 100 milliseconds, so the read at 300 finds the cache no larger with nothing in flight.
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage();
+    const request = gridRequest();
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    guide.emit("request", request);
+    setTimeout(() => { guide.emit("requestfinished", request); }, 100);
+
+    const startedAt = Date.now();
+
+    await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+    assert.equal((fallbackLine()?.at ?? 0) - startedAt, 300, "the read at 300 milliseconds found the cache settled with nothing in flight");
+  });
+
+  for(const end of [ "requestfinished", "requestfailed" ] as const) {
+
+    test("holds the stop for a grid request ended by " + end + " after its response until its page is filed, and tunes the channel it files", async (t) => {
+
+      /* Puppeteer reports a request finished once its body has loaded, and failed when its body fails after its response arrived, releasing the body either
+       * way, which can come before the listener has parsed and filed that body. The request open as the wait begins has its response and its end at 100
+       * milliseconds, and its page, carrying the target, is filed at 700, so the reads at 300 and 600 find the cache no larger with the request still in
+       * flight, and the read at 900 finds the target.
+       */
+      t.mock.method(globalThis, "fetch", async (): Promise<Response> => Response.json({ "playback_info": { asset: { guid: "asset-zulu" } } }));
+
+      const settle = mockPagePauses(t);
+      const guide = makeSlingGuidePage();
+      const parsed = Promise.withResolvers<undefined>();
+      const request = gridRequest(() => response);
+      const response = gridResponse(["Zulu"], { parsed: parsed.promise, request });
+
+      await guideDelivers(guide, ["Alpha"]);
+
+      guide.emit("request", request);
+      setTimeout(() => {
+
+        guide.emit("response", response);
+        guide.emit(end, request);
+      }, 100);
+      setTimeout(() => { parsed.resolve(undefined); }, 700);
+
+      const startedAt = Date.now();
+
+      await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+      const fastPath = lines.find((line) => /^Sling API fast path for Zulu \(\d+ms\): https:\/\/watch\.sling\.com\/1\/asset\/asset-zulu\/watch\.$/.test(line.message));
+
+      assert.equal((fastPath?.at ?? 0) - startedAt, 900, "the read at 900 milliseconds found the channel the page filed and took the fast path");
+      assert.equal(fallbackLine(), null, "with no fall back to the guide");
+    });
+  }
+
   test("ends at its first read once the cache runs past the target without holding it, saying so", async (t) => {
 
     const settle = mockPagePauses(t);
@@ -1155,10 +1490,10 @@ describe("Sling's guide cache wait", () => {
 
   test("hands each search scroll the row it scrolls to and its bound, and reads the rows with no pause of its own", async (t) => {
 
-    /* The scroll waits in the page for the row it scrolled to, so the strategy pays no settle of its own between a scroll and its read: the search's probes, each
-     * a scroll handed its offset, its row and the 200 millisecond bound, take less time on the clock than one such settle past the cache wait's one cadence. The
-     * clock steps a millisecond at a time, so the strategy's own continuations add only a step or so each. The rows every probe reads sort before the target,
-     * so the search walks to the guide's end and reports the channel missing.
+    /* Each probe's read scrolls and waits in the page for the row it scrolled to, so the strategy pays no settle of its own between a scroll and its read: the
+     * search's probes, each a read handed a scroll with its offset, its row and the 200 millisecond bound, take less time on the clock than one such settle past
+     * the cache wait's one cadence. The clock steps a millisecond at a time, so the strategy's own continuations add only a step or so each. The rows every
+     * probe reads sort before the target, so the search walks to the guide's end and reports the channel missing.
      */
     mockPagePauses(t);
 
@@ -1172,34 +1507,22 @@ describe("Sling's guide cache wait", () => {
     const elapsed = Date.now() - startedAt;
 
     assert.deepEqual(result, { reason: "Could not find channel Zulu in Sling TV guide grid.", success: false }, "the search ran to the guide's end");
-    assert.deepEqual(guide.scrolls[0], [ 30 + (9 * 120), 9, 200 ], "the first probe's scroll was handed its offset, the midpoint row and the bound");
-    assert.deepEqual(guide.scrolls.map((args) => args[1]), [ 9, 14, 17, 18, 19 ], "each probe's scroll waited for the row it scrolled to");
-    assert.ok(guide.scrolls.every((args) => (args[0] === (30 + (Number(args[1]) * 120))) && (args[2] === 200)), "at that row's offset and the same bound");
+    assert.deepEqual(guide.scrolls[0], { boundMs: 200, row: 9, top: 30 + (9 * 120) }, "the first probe's read was handed its offset, the midpoint row and the bound");
+    assert.deepEqual(guide.scrolls.map((scroll) => scroll.row), [ 9, 14, 17, 18, 19 ], "each probe's read waited for the row it scrolled to");
+    assert.ok(guide.scrolls.every((scroll) => (scroll.top === (30 + (scroll.row * 120))) && (scroll.boundMs === 200)), "at that row's offset and the same bound");
     assert.ok((elapsed >= 300) && (elapsed < 500), "with less than one settle spent past the cache wait's one cadence, " + String(elapsed) + "ms");
   });
 
   test("runs each search scroll in the page, setting the offset and answering for its row at once, on the change that renders it, or at its bound", async (t) => {
 
-    /* The scroll waits in the page, so the row takes the page function the search handed the page and runs it against a synthetic guide whose window carries
-     * the observer the wait watches the guide with, installed as a global for the body as a page's window carries it. The guide renders the scrolled-to row's
-     * channel from the start, on a container the virtualizer recycles by rewriting its row class, or never, and the bound runs on the runner's mock timers.
+    /* The read waits in the page, so the row takes the page function the search handed the page and runs it against a synthetic guide. The guide renders the
+     * scrolled-to row's channel from the start, on a container the virtualizer recycles by rewriting its row class, or never, and the target's channel nowhere,
+     * so the row alone decides the wait. Each phase reads whether the read answered before its change as well as after it.
      */
-    mockPagePauses(t);
+    const { over, scroll } = await captureScrolledRead(t);
+    const { row, top } = scroll;
 
-    const guide = makeSlingGuidePage({ grid: { rowHeight: 120, rowOffset: 30, totalRows: 20 }, window: [ { name: "alpha", rowIndex: 9 },
-      { name: "bravo", rowIndex: 10 } ] });
-
-    await guideDelivers(guide, ["Alpha"]);
-    await settleOnMockTimers(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")), { maxSteps: 5000, stepMs: 1, timers: t.mock.timers });
-
-    const scroll = (guide.scrollFunctions[0] ?? assert.fail("the search scrolled")) as (scrollTo: number, row: number, boundMs: number) => Promise<void>;
-    const [ offset, row, boundMs ] = (guide.scrolls[0] ?? []) as [number, number, number];
-
-    // A guide whose one row container names the given row and holds a channel.
-    const guideAt = (renderedRow: number): string => "<div class=\"guide-cell\"><div class=\"guide-row-container gridGuideRow-" + String(renderedRow) +
-      "\"><div data-testid=\"channel-alpha\"></div></div></div>";
-
-    // The change each phase makes to the guide once the scroll starts: none, or the virtualizer recycling the guide's one container to the scrolled-to row by
+    // The change each phase makes to the guide once the read starts: none, or the virtualizer recycling the guide's one container to the scrolled-to row by
     // rewriting its row class.
     const unchanged = (): void => { /* The guide stays as it is. */ };
     const recycle = (): void => {
@@ -1207,44 +1530,51 @@ describe("Sling's guide cache wait", () => {
       document.querySelector(".guide-row-container")?.setAttribute("class", "guide-row-container gridGuideRow-" + String(row));
     };
 
-    // Runs the scroll over a guide rendering the given row, makes the phase's change, and reads whether the scroll answered before its bound and by it, and the
-    // offset the guide was left at.
-    const scrollOver = async (renderedRow: number, change: () => void): Promise<ScrollReading> => withDocument(guideAt(renderedRow), async (window) => {
+    assert.deepEqual((await over(syntheticGuide(row), unchanged)).reading, { atBound: true, beforeBound: true, beforeChange: true, scrollTop: top },
+      "a row rendered already answers at once, at its offset");
+    assert.deepEqual((await over(syntheticGuide(row - 6), recycle)).reading, { atBound: true, beforeBound: true, beforeChange: false, scrollTop: top },
+      "a container recycled to the row answers then");
+    assert.deepEqual((await over(syntheticGuide(row - 6), unchanged)).reading, { atBound: true, beforeBound: false, beforeChange: false, scrollTop: top },
+      "a row that never renders answers at the bound");
+  });
 
-      const globals = globalThis as { MutationObserver?: unknown };
+  test("waits on the target's own row for its on-now cell, and reads its click point once the cell appears", async (t) => {
 
-      globals.MutationObserver = window.MutationObserver;
+    // The target's channel stands at the scrolled-to row before its on-now cell does, and the read answers only once the cell is appended. happy-dom lays
+    // nothing out, so the cell's rect is stubbed for the read to measure.
+    const { over, scroll } = await captureScrolledRead(t);
+    const appendCell = (): void => {
 
-      try {
+      const cell = document.createElement("div");
 
-        let answered = false;
-        const scrolled = scroll(offset, row, boundMs).then(() => { answered = true; });
+      cell.className = "grid-program-cell-container active";
+      stubRect(cell, { height: 100, width: 200, x: 100, y: 300 });
+      document.querySelector(".guide-row-container")?.append(cell);
+    };
 
-        change();
-        await immediate();
-        await immediate();
+    const { answer, reading } = await over(syntheticGuide(scroll.row, "zulu"), appendCell);
 
-        const beforeBound = answered;
+    assert.deepEqual(reading, { atBound: true, beforeBound: true, beforeChange: false, scrollTop: scroll.top }, "the read answered once the cell appeared, not before");
+    assert.deepEqual(answer?.clickTarget, { x: 200, y: 350 }, "at the cell's centre");
+    assert.equal(answer.matchedName, "zulu", "naming the match");
+  });
 
-        t.mock.timers.tick(boundMs);
-        await immediate();
+  test("matches a channel the guide writes with a curly apostrophe to a target typed with a straight one", async (t) => {
 
-        const atBound = answered;
+    const { over, scroll } = await captureScrolledRead(t);
+    const { answer } = await over(syntheticGuide(scroll.row, "Zulu\u2019s Place"), () => { /* The row stands already. */ }, "zulu's place");
 
-        // A bound that held past its window is released here, so the phase reads its answer rather than holding the row open.
-        t.mock.timers.tick(boundMs * 10);
-        await scrolled;
+    assert.equal(answer?.matchedName, "zulu's place", "the read names the curly-apostrophe row as the straight-apostrophe target");
+  });
 
-        return { atBound, beforeBound, scrollTop: document.querySelector(".guide-cell")?.scrollTop ?? -1 };
-      } finally {
+  test("answers a target's own row whose on-now cell never appears at the bound, naming the match with no click point", async (t) => {
 
-        delete globals.MutationObserver;
-      }
-    });
+    const { over, scroll } = await captureScrolledRead(t);
+    const { answer, reading } = await over(syntheticGuide(scroll.row, "zulu"), () => { /* The cell never appears. */ });
 
-    assert.deepEqual(await scrollOver(row, unchanged), { atBound: true, beforeBound: true, scrollTop: offset }, "a row rendered already answers at once, at its offset");
-    assert.deepEqual(await scrollOver(row - 6, recycle), { atBound: true, beforeBound: true, scrollTop: offset }, "a container recycled to the row answers then");
-    assert.deepEqual(await scrollOver(row - 6, unchanged), { atBound: true, beforeBound: false, scrollTop: offset }, "a row that never renders answers at the bound");
+    assert.deepEqual(reading, { atBound: true, beforeBound: false, beforeChange: false, scrollTop: scroll.top }, "the read answered at its bound, not before");
+    assert.equal(answer?.matchedName, "zulu", "naming the match");
+    assert.equal(answer.clickTarget, null, "with no click point");
   });
 
   test("leaves on the stream's reason when the tune's stream ends during the wait", async (t) => {
@@ -1271,6 +1601,49 @@ describe("Sling's guide cache wait", () => {
       slingProfile("Zulu")))), (error: unknown) => error === stream.signal.reason, "the tune left on the stream's reason");
     assert.equal(fallbackLine(), null, "without falling back to the guide");
   });
+
+  test("tunes a channel its search missed through the fast path, when the search's scrolls filed it", async (t) => {
+
+    // The first scrolled read brings in the grid page holding the target, which the tune's listener files, while the window the search reads never renders the
+    // target, so the search ends not found and the cache answers the lookup that follows.
+    t.mock.method(globalThis, "fetch", async (): Promise<Response> => Response.json({ "playback_info": { asset: { guid: "asset-zulu" } } }));
+
+    const settle = mockPagePauses(t);
+    const guide: SlingGuidePage = makeSlingGuidePage({ grid: { rowHeight: 120, rowOffset: 30, totalRows: 20 }, onRead: (count) => {
+
+      if(count === 1) {
+
+        guide.emit("response", gridResponse(["Zulu"]));
+      }
+    }, window: [ { name: "alpha", rowIndex: 9 }, { name: "bravo", rowIndex: 10 } ] });
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    const result = await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+    assert.ok(lines.some((line) => line.message === "Sling API fast path for Zulu after the guide search missed it: https://watch.sling.com/1/asset/asset-zulu/watch."),
+      "the lookup after the missed search found the channel its scrolls filed");
+    assert.deepEqual(result, { success: true }, "the tune succeeded");
+    assert.deepEqual(guide.loads, ["https://watch.sling.com/1/asset/asset-zulu/watch"], "on its load of the channel's player");
+  });
+
+  test("looks a channel the cache held at the fast path up once, answering not found when that lookup fails and the search misses it", async (t) => {
+
+    // The guide's load files the target before the wait begins, so the fast path looks it up, and the playback endpoint fails that lookup. The window the search
+    // reads never renders the target, so the search ends not found, and the cache holds nothing the search filed, so the endpoint is not asked again.
+    const lookup = t.mock.method(globalThis, "fetch", async (): Promise<Response> => new Response(null, { status: 503 }));
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage({ grid: { rowHeight: 120, rowOffset: 30, totalRows: 20 }, window: [ { name: "alpha", rowIndex: 9 },
+      { name: "bravo", rowIndex: 10 } ] });
+
+    await guideDelivers(guide, [ "Alpha", "Zulu" ]);
+
+    const result = await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+    assert.deepEqual(result, { reason: "Could not find channel Zulu in Sling TV guide grid.", success: false }, "the search ended not found");
+    assert.equal(lookup.mock.callCount(), 1, "after the fast path's one lookup");
+    assert.deepEqual(guide.loads, [], "with no player load");
+  });
 });
 
 describe("Sling's guide click", () => {
@@ -1295,6 +1668,35 @@ describe("Sling's guide click", () => {
     assert.equal(wait.waitUntil, "domcontentloaded", "which a full load would answer at its DOMContentLoaded");
     assert.equal(wait.timeout, 0, "with its own timer off");
     assert.ok(wait.signal instanceof AbortSignal, "so the page wait around it ends it through its signal");
+  });
+
+  test("a matched channel with no on-now cell ends the search not found on the probe that read it, with no click", async (t) => {
+
+    // The first probe's window holds the target with nothing to click, so the target sorts inside that window, and Sling sets no policy for such a miss.
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage({ ...TARGET_GUIDE, onNow: false });
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    const result = await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+    assert.deepEqual(result, { reason: "Could not find channel Zulu in Sling TV guide grid.", success: false }, "the search ended not found");
+    assert.equal(guide.scrolls.length, 1, "on its one scrolled read");
+    assert.deepEqual(guide.clicks, [], "with no click");
+  });
+
+  test("a second tune of a channel the guide has shown reads it scrolled to the row the first tune filed, through the row shortcut", async (t) => {
+
+    // The first tune's search finds the target at its first probe, the midpoint row 9, in a window that renders the target at row 15, and files that row. The
+    // second tune reads row 15 through the row shortcut, a row the search's first probe never scrolls to, so a second tune that searched would read row 9 again.
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage({ grid: { rowHeight: 120, rowOffset: 30, totalRows: 20 }, window: [{ name: "zulu", rowIndex: 15 }] });
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    assert.deepEqual(await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu"))), { success: true }, "the first tune opened the player");
+    assert.deepEqual(await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu"))), { success: true }, "and so did the second");
+    assert.deepEqual(guide.scrolls.map((scroll) => scroll.row), [ 9, 15 ], "the search's read scrolled to its first midpoint, and the shortcut's to the filed row");
   });
 
   test("a click whose route never lands gives up at each attempt's window, naming the player page once", async (t) => {

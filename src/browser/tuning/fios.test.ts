@@ -985,6 +985,16 @@ describe("Fios TV playable listing", () => {
     assert.equal(await resolvedRow("CNN", read), "0600", "while a tune of CNN still resolves to the HD row it clicks");
   });
 
+  test("resolves a selector typed with a straight apostrophe to a full guide name written with a curly one", async () => {
+
+    // Stations sharing one sign each take their full guide name as their selector, which is filed normalized.
+    const rows = [ lineupRow("0700", "KIMS", "90700", { hd: true, name: "Kim\u2019s East HD" }),
+      lineupRow("0701", "KIMS", "90701", { hd: true, name: "Kim\u2019s West HD" }) ];
+
+    assert.equal(await resolvedRow("Kim's West", { entitled: [ { cr: null, id: "90700" }, { cr: null, id: "90701" } ], inHome: false, rows }), "0701",
+      "the row whose curly full name the selector names");
+  });
+
   test("resolves every channel the listing leaves out, so its tune reaches the site's own refusal, and a tune's read lists the channels the site plays", async (t) => {
 
     t.mock.method(LOG, "warn", () => { /* The not-found diagnostic is not under test here. */ });

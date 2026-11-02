@@ -6,7 +6,7 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel,
 import { LOG, delay, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
-import { logAvailableChannels, untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
+import { logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
 import type { Page } from "puppeteer-core";
@@ -36,7 +36,7 @@ interface HboChannelEntry {
   watchUrl: string;
 }
 
-// Unified channel cache for HBO Max. Maps lowercased channel names (e.g., "hbo", "hbo hits") to their combined discovery and tuning data. Populated during the
+// Unified channel cache for HBO Max. Maps normalized channel names (e.g., "hbo", "hbo hits") to their combined discovery and tuning data. Populated during the
 // first tune (when the strategy reads all channels from the channel rail) or the first discovery call. Both tuning (via resolveHboDirectUrl) and discovery (via
 // getCachedChannels / discoverHboChannels) read from this single cache. The strategy's cache clear empties it when the browser restarts, since watch URLs
 // cached in one browser session may be stale in the next.
@@ -49,7 +49,7 @@ const hboCache = createProviderChannelCache<HboChannelEntry>((entry) => entry.di
  */
 function resolveHboDirectUrl(channelSelector: string): Nullable<string> {
 
-  const entry = hboCache.map.get(channelSelector.toLowerCase());
+  const entry = hboCache.map.get(normalizeChannelName(channelSelector));
 
   if(entry) {
 
@@ -98,7 +98,7 @@ function populateHboChannelCache(rawChannels: { name: string; watchPath: string 
 
     const watchUrl = HBO_MAX_BASE_URL + ch.watchPath;
 
-    target.map.set(ch.name.toLowerCase(), { discovered: { channelSelector: ch.name, name: ch.name }, watchUrl });
+    target.map.set(normalizeChannelName(ch.name), { discovered: { channelSelector: ch.name, name: ch.name }, watchUrl });
 
     LOG.debug("tuning:hbo", "Read HBO Max watch URL for %s: %s.", ch.name, watchUrl);
   }

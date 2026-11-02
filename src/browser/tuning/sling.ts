@@ -3,10 +3,10 @@
  * sling.ts: Sling TV guide grid channel selection strategy with binary search and row caching.
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
-import type { HTTPResponse, Page } from "puppeteer-core";
+import type { HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, chromeFetch, delay, evaluateWithAbort, formatError, getStreamSignal, pollUntil, startTimer, timeoutSignal, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
-import { logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
+import { installChannelNameNormalizer, logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
 import type { ProviderChannelCacheDraft } from "./cache.ts";
@@ -53,8 +53,10 @@ const slingCache = createProviderChannelCache<SlingChannelEntry>((entry) => {
 // appends "/{channel_guid}/schedule/now/playback_info.qvt".
 let slingPlaybackInfoBase: Nullable<string> = null;
 
-// Tracks which pages have response interception listeners registered to avoid duplicate registrations.
-const pagesWithListeners = new WeakSet<Page>();
+// The record of the grid guide API requests each page with a tune's listener has sent and not yet seen end. A request that has a response leaves it as that
+// response settles (filed, unparsed or not 200), and one without leaves on its failure or its finish. The cache wait reads it, so a guide still loading a
+// page it asked for never reads as a guide done filling, and a page holds a record exactly while it carries the listeners.
+const gridRequestsInFlight = new WeakMap<Page, Set<HTTPRequest>>();
 
 // Base URL for constructing direct player URLs. This is the user-facing Sling domain, not a CDN edge - stable.
 const SLING_PLAYER_BASE = "https://watch.sling.com/1/asset";
@@ -66,19 +68,23 @@ const SLING_PLAYBACK_LOOKUP_TIMEOUT_MS = 5000;
 // at it, so all three read the one constant.
 const SLING_GUIDE_URL = "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z";
 
+// The path segment a grid guide API request's URL carries, by which the response listener and the in-flight count recognize those requests.
+const GRID_API_PATH = "pres/grid_guide_a_z";
+
 // Polling interval for the cache wait, and so the span the cache must grow within for the wait to go on. The grid API delivers the pages the guide's viewport
 // asks for rather than the whole alphabet (measured 2026-10-31), so a guide's load files its opening viewport's pages in one burst and nothing more until a
-// scroll asks for others, and a read that finds the cache no larger than the read one interval before has seen that burst end.
+// scroll asks for others, and a read that finds the cache no larger than the read one interval before, with no grid request in flight, marks that burst's end.
 const FRONTIER_POLL_INTERVAL = 300;
 
 // The ceiling on the cache wait, the bound on a guide whose pages are still arriving. The grid API delivers only the pages the guide's viewport asks for
-// (measured 2026-10-31), so a target outside the opening viewport never arrives during a cold guide's load, and the wait ends once the cache stops growing,
-// well before this ceiling.
+// (measured 2026-10-31), so a target outside the opening viewport never arrives during a cold guide's load, and the wait ends once the cache stops growing
+// with no grid request in flight, well before this ceiling. A grid request that never settles holds the wait to it.
 const FRONTIER_MAX_WAIT = 5000;
 
-// The bound on a guide scroll's wait for the row it scrolled to, in milliseconds. The virtualizer renders a scrolled-to region 4 to 83 ms after the scroll
-// (measured 2026-10-31), and the wait answers the moment the row renders, so the bound is paid in full only by a scroll whose row never renders. The page
-// enforces it on its own timer, so a slow round trip to the browser never stretches it.
+// The bound on a scrolled read's wait for what it reads, in milliseconds: the row it scrolled to, and the target's on-now cell wherever the target's row
+// stands. The virtualizer renders a scrolled-to region 4 to 83 ms after the scroll (measured 2026-10-31), and the wait answers the moment the page holds what
+// the read needs, so the bound runs out only for a read that never finds it. The page enforces it on its own timer, so a slow round trip to the browser never
+// stretches it.
 const SCROLL_ROW_BOUND_MS = 200;
 
 // Minimum expected channel count for a complete Sling guide enumeration. Sling's grid includes hundreds of channels across all subscription tiers (paid channels
@@ -121,86 +127,149 @@ interface SlingReadResult {
   matchedName: Nullable<string>;
 }
 
+// The scroll a read makes before it reads: the offset it sets on the guide's .guide-cell scroll host, the row it waits for, and its wait's bound in milliseconds.
+interface SlingScroll {
+
+  readonly boundMs: number;
+  readonly row: number;
+  readonly top: number;
+}
+
 /**
  * Reads all rendered channel entries from the Sling TV guide grid in a single browser evaluate call. Extracts names from data-testid="channel-{NAME}" attributes
  * and row indices from the parent .guide-row-container CSS class containing gridGuideRow-{N}. When the target channel is found, also locates the on-now program
  * cell, scrolls it into view, and returns its center coordinates - eliminating a second evaluate round-trip. Populates the slingRowCache as a side effect. For
  * local affiliates, which Sling labels in the "network (callsign)" format (e.g., "ABC (WXXD)"), also matches any channel whose name starts with the target
  * followed by " (".
+ *
+ * A read handed a scroll sets the .guide-cell host's offset first and waits in the page until the guide holds what the read needs: a channel element whose row
+ * container names the scrolled-to row and, wherever a channel matching the target stands, a match's on-now cell. The virtualizer renders a region as one
+ * update, so the scrolled-to row standing means its window stands with it, and a read before it would find the prior scroll's rows; the target's own row can
+ * stand before its on-now cell does, and a read then would name the match with nothing to click. The wait and the read share one set of helpers in the one page
+ * function, so the wait holds for exactly what the read looks for, and joining them saves the scroll its own round trip. A guide already holding it answers
+ * at once; otherwise an observer over the guide answers on the change that completes it, watching attributes as well as children because a virtualizer can
+ * recycle a row container by rewriting its class and a program cell reads as on-now by a class of its own, and the bound answers a read that never finds it,
+ * which then reads the guide as it stands. The observer and the timer are released before the wait answers, so nothing the wait armed outlives it.
  * @param page - The Puppeteer page object.
- * @param targetName - The normalized (lowercased, trimmed) channel name to match, or null to skip click target resolution.
+ * @param targetName - The normalized channel name to match, or null to skip click target resolution.
+ * @param scroll - The scroll to make and wait on before the read, or null to read the guide as it stands.
  * @returns Object with all rendered channels, optional click coordinates for the target's on-now cell, and the actual matched name (which may differ from
  *   targetName for local affiliates).
  */
-async function readSlingChannelsAndLocate(page: Page, targetName: Nullable<string>): Promise<SlingReadResult> {
+async function readSlingChannelsAndLocate(page: Page, targetName: Nullable<string>, scroll: Nullable<SlingScroll> = null): Promise<SlingReadResult> {
 
-  const raw = await evaluateWithAbort(page, (target: Nullable<string>): Nullable<{
+  const raw = await evaluateWithAbort(page, async (target: Nullable<string>, scrollTo: Nullable<SlingScroll>): Promise<Nullable<{
     channels: { name: string; rowIndex: number }[];
     clickTarget: Nullable<{ x: number; y: number }>;
     matchedName: Nullable<string>;
-  }> => {
+  }>> => {
 
-    const containers = document.querySelectorAll("[data-testid^=\"channel-\"]");
+    // What the wait and the read share: the channel elements, an element's normalized name, the row its row container's gridGuideRow-{N} class names (or -1
+    // for none), whether a name is the target's, and the on-now cell of the element's row. Sling local affiliates use the format "network (callsign)", so a
+    // name starting with the target followed by " (" matches as well, which handles market-specific call signs without hardcoding them.
+    const normalize = window.__prismcastNormalizeChannelName;
+
+    // A page without the shared normalizer can match no name, so it reads as a guide with no channels.
+    if(!normalize) {
+
+      return null;
+    }
+
+    const channelElements = (): Element[] => Array.from(document.querySelectorAll("[data-testid^=\"channel-\"]"));
+    const nameOf = (el: Element): string => normalize((el.getAttribute("data-testid") ?? "").slice("channel-".length));
+    const rowOf = (el: Element): number => {
+
+      const classMatch = /gridGuideRow-(\d+)/.exec(el.closest(".guide-row-container")?.className ?? "")?.[1];
+
+      return (classMatch === undefined) ? -1 : parseInt(classMatch, 10);
+    };
+    const isTarget = (name: string): boolean => !!target && ((name === target) || name.startsWith(target + " ("));
+    const onNowOf = (el: Element): Nullable<Element> => el.closest(".guide-row-container")?.querySelector(".grid-program-cell-container.active") ?? null;
+
+    // The read can trust the guide once the scrolled-to row stands and no channel matches the target or a match has its on-now cell.
+    const ready = (row: number): boolean => {
+
+      const elements = channelElements();
+      const matches = elements.filter((el) => isTarget(nameOf(el)));
+
+      return elements.some((el) => rowOf(el) === row) && ((matches.length === 0) || matches.some((el) => onNowOf(el) !== null));
+    };
+
+    const guideCell = scrollTo ? document.querySelector(".guide-cell") : null;
+
+    if(scrollTo && guideCell) {
+
+      const { boundMs, row, top } = scrollTo;
+
+      guideCell.scrollTop = top;
+
+      if(!ready(row)) {
+
+        const { promise, resolve } = Promise.withResolvers<undefined>();
+
+        const settle = (): void => {
+
+          observer.disconnect();
+          clearTimeout(timer);
+          resolve(undefined);
+        };
+
+        const observer = new MutationObserver(() => {
+
+          if(ready(row)) {
+
+            settle();
+          }
+        });
+
+        const timer = setTimeout(settle, boundMs);
+
+        observer.observe(guideCell, { attributeFilter: ["class"], attributes: true, childList: true, subtree: true });
+
+        await promise;
+      }
+    }
+
+    const containers = channelElements();
 
     if(containers.length === 0) {
 
       return null;
     }
 
-    const prefix = "channel-";
     const channels: { name: string; rowIndex: number }[] = [];
     let clickTarget: Nullable<{ x: number; y: number }> = null;
     let matchedName: Nullable<string> = null;
 
-    for(const el of Array.from(containers)) {
+    for(const el of containers) {
 
-      const testid = el.getAttribute("data-testid") ?? "";
-      const name = testid.slice(prefix.length).trim().replace(/\s+/g, " ").toLowerCase();
+      const name = nameOf(el);
 
-      // Extract row index from the parent .guide-row-container CSS class. The class name follows the pattern "gridGuideRow-{N}".
-      let rowIndex = -1;
-      const rowContainer = el.closest(".guide-row-container");
-
-      if(rowContainer) {
-
-        const classMatch = /gridGuideRow-(\d+)/.exec(rowContainer.className)?.[1];
-
-        if(classMatch) {
-
-          rowIndex = parseInt(classMatch, 10);
-        }
-      }
-
-      channels.push({ name, rowIndex });
+      channels.push({ name, rowIndex: rowOf(el) });
 
       // When the target is found, locate the on-now program cell in the same pass. This avoids a second querySelectorAll + normalize loop in a separate evaluate.
-      // Sling local affiliates use the format "network (callsign)" so we also check for a prefix match where the channel name starts with the target followed by
-      // " (". This handles market-specific call signs without hardcoding them.
-      if(target && !clickTarget && ((name === target) || name.startsWith(target + " ("))) {
+      if(!clickTarget && isTarget(name)) {
 
         matchedName = name;
 
-        if(rowContainer) {
+        const onNow = onNowOf(el);
 
-          const onNow = rowContainer.querySelector(".grid-program-cell-container.active");
+        if(onNow) {
 
-          if(onNow) {
+          onNow.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
 
-            onNow.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+          const rect = onNow.getBoundingClientRect();
 
-            const rect = onNow.getBoundingClientRect();
+          if((rect.width > 0) && (rect.height > 0)) {
 
-            if((rect.width > 0) && (rect.height > 0)) {
-
-              clickTarget = { x: rect.x + (rect.width / 2), y: rect.y + (rect.height / 2) };
-            }
+            clickTarget = { x: rect.x + (rect.width / 2), y: rect.y + (rect.height / 2) };
           }
         }
       }
     }
 
     return { channels, clickTarget, matchedName };
-  }, [targetName]);
+  }, [ targetName, scroll ]);
 
   if(!raw) {
 
@@ -347,7 +416,7 @@ async function clickWithRetry(
 /**
  * Looks up a channel GUID from the unified cache by normalized name. Falls back to local affiliate prefix matching where the cache key starts with the target
  * name followed by " (" (e.g., "abc" matches "abc (wxxd)"). On a prefix match, caches the full entry under the primary name for O(1) on subsequent lookups.
- * @param normalizedName - The normalized (lowercased, trimmed) channel name.
+ * @param normalizedName - The normalized channel name.
  * @returns The channel GUID or null if not cached.
  */
 function findChannelGuid(normalizedName: string): Nullable<string> {
@@ -440,7 +509,7 @@ async function fetchSlingAssetId(channelGuid: string): Promise<Nullable<string>>
  * Resolves a direct player URL from the unified channel cache. Looks up the channel GUID by normalized name (with local affiliate prefix fallback), fetches the
  * current asset_id from the public playback info endpoint, and returns the full player URL. Returns null if the channel is not in the cache, the playback info
  * base URL is unknown, or the asset_id fetch fails. Shared by both resolveSlingDirectUrl (pre-navigation) and the slingGridStrategy fast path (post-guide-load).
- * @param normalizedName - The normalized (lowercased, trimmed) channel name.
+ * @param normalizedName - The normalized channel name.
  * @returns The direct player URL (e.g., "https://watch.sling.com/1/asset/{id}/watch") or null.
  */
 async function resolvePlayerUrl(normalizedName: string): Promise<Nullable<string>> {
@@ -536,15 +605,26 @@ function processGridApiResponse(data: SlingGridApiResponse, target: Map<string, 
  * intercept these to populate the channel cache, enabling the API fast path on subsequent tunes. Also extracts the playback info base URL from the first
  * PLAY_CONTENT tile to avoid hardcoding the CDN hostname.
  * @param target - The map the channels are filed in: the live cache's for a tune's listener, the walk's draft's for a discovery walk's.
+ * @param settle - Called once for each grid response that settles, with the request it answers: filed, unparsed or not 200. A tune's listener takes that
+ *   request out of its page's record with it, and a discovery walk's keeps no record.
  * @returns The listener.
  */
-function createGridResponseListener(target: Map<string, SlingChannelEntry>): (response: HTTPResponse) => void {
+function createGridResponseListener(
+  target: Map<string, SlingChannelEntry>, settle: (request: HTTPRequest) => void = (): void => { /* A discovery walk keeps no record of its requests. */ }
+): (response: HTTPResponse) => void {
 
   return (response: HTTPResponse): void => {
 
-    const url = response.url();
+    if(!response.url().includes(GRID_API_PATH)) {
 
-    if(!url.includes("pres/grid_guide_a_z") || (response.status() !== 200)) {
+      return;
+    }
+
+    const request = response.request();
+
+    if(response.status() !== 200) {
+
+      settle(request);
 
       return;
     }
@@ -555,25 +635,60 @@ function createGridResponseListener(target: Map<string, SlingChannelEntry>): (re
     }).catch(() => {
 
       // Response parsing failed - binary search fallback handles it.
+    }).finally(() => {
+
+      settle(request);
     });
   };
 }
 
 /**
- * Sets up a tune's response interception on the page, filing Sling's grid guide API responses in the live cache. Uses a WeakSet to prevent duplicate listener
- * registration on the same page, since a recovery re-tune resolves a direct URL on the page again.
+ * Sets up a tune's response interception on the page, filing Sling's grid guide API responses in the live cache and keeping the page's record of grid requests
+ * in flight for the cache wait. A grid request joins the record as the page sends it. One that has a response leaves as that response settles (filed,
+ * unparsed or not 200), and one without leaves on its failure or its finish. Puppeteer releases a response's body as it reports the request failed or
+ * finished, so the settle follows either end, and the record never empties ahead of a page still being filed, even when the request fails after its
+ * response arrived. The record holds each request rather than a count of events: a request that has left is gone, a second end removes nothing, a request
+ * that ends without a response leaves rather than holding every later wait on the page to its ceiling, and a response to a request sent before these
+ * listeners were registered removes nothing. A page that already holds a record already carries the listeners, so a recovery re-tune, which resolves a direct
+ * URL on the page again, registers none.
  * @param page - The Puppeteer page object.
  */
 function setupGridResponseInterception(page: Page): void {
 
-  if(pagesWithListeners.has(page)) {
+  if(gridRequestsInFlight.has(page)) {
 
     return;
   }
 
-  pagesWithListeners.add(page);
+  const requests = new Set<HTTPRequest>();
 
-  page.on("response", createGridResponseListener(slingCache.map));
+  gridRequestsInFlight.set(page, requests);
+
+  const leave = (request: HTTPRequest): void => {
+
+    requests.delete(request);
+  };
+
+  const end = (request: HTTPRequest): void => {
+
+    if(request.response() === null) {
+
+      leave(request);
+    }
+  };
+
+  page.on("request", (request: HTTPRequest): void => {
+
+    if(request.url().includes(GRID_API_PATH)) {
+
+      requests.add(request);
+    }
+  });
+
+  page.on("requestfailed", end);
+  page.on("requestfinished", end);
+
+  page.on("response", createGridResponseListener(slingCache.map, leave));
 }
 
 /**
@@ -621,15 +736,6 @@ async function resolveSlingDirectUrl(channelSelector: string, page: Page): Promi
 }
 
 /**
- * Invalidates the cached channel entry for the given channel selector. Called when a cached direct URL fails to produce a working stream.
- * @param channelSelector - The channel selector string to invalidate.
- */
-function invalidateSlingDirectUrl(channelSelector: string): void {
-
-  slingCache.map.delete(normalizeChannelName(channelSelector));
-}
-
-/**
  * Loads a Sling page through the shared document load, returning at the load event: how the discovery walk loads the guide, under the load's default ceiling,
  * and how a profile screen Sling routed to is loaded back from, under the navigation timeout, the window a tune's load-back holds.
  * @param page - The Puppeteer page object.
@@ -665,13 +771,15 @@ async function waitForSlingRows(page: Page): Promise<void> {
  *
  * The selection process:
  * 1. Wait for channel entries to appear in the DOM (confirms guide grid has loaded and API data is flowing), passing any profile screen Sling routes to first
- * 2. API fast path with frontier polling: poll the channel cache until the target channel appears, the cache stops growing between two reads, the cache
- *    frontier passes the target's position, or 5 seconds elapse - the grid API delivers the pages the guide's viewport asks for (measured 2026-10-31), so a
- *    target outside it is searched for at once - then fetch the current asset_id and navigate directly, skipping all steps below
+ * 2. API fast path with frontier polling: poll the channel cache until the target channel appears, the cache stops growing between two reads with no grid
+ *    request in flight (each request the page sent leaves the page's record of them once, however it ends), the cache frontier passes the target's position,
+ *    or the FRONTIER_MAX_WAIT ceiling elapses - the grid API delivers the pages the guide's viewport asks for (measured 2026-10-31), so a target outside it is
+ *    searched for at once - then fetch the current asset_id and navigate directly, skipping all steps below
  * 3. Read grid metadata: locate the .guide-cell scroll host, measure row height from a rendered .guide-row-container, and compute total rows from
  *    (scrollHeight - rowOffset) / that measured height
  * 4. Check the slingRowCache for a direct-scroll shortcut from a previous tune
- * 5. Binary search: scroll .guide-cell to the midpoint row, read rendered channels, compare alphabetically to adjust bounds
+ * 5. Binary search: scroll .guide-cell to the midpoint row, read rendered channels, compare alphabetically to adjust bounds. A search that misses a channel the
+ *    cache lacked at the fast path looks it up once more when the search's own scrolls filed it, and loads its player directly
  * 6. Click the on-now program cell via clickWithRetry() - retries up to 3 times on navigation timeout before giving up
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (channel name).
@@ -704,10 +812,12 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   /* API fast path with frontier-based polling, stated through the project's poll policy. The channel cache fills as the grid API's responses arrive during the
    * guide's load, and the API delivers the pages the guide's viewport asks for (measured 2026-10-31): the opening viewport's pages arrive in one burst, and
    * nothing more arrives until a scroll asks for it. So rather than checking the cache once, which would miss a page still on its way, the poll reads it until
-   * the target channel's GUID appears, the cache stops growing (a read that finds it non-empty and no larger than the read before, the burst having ended), the
-   * cache frontier (alphabetically latest entry) passes the target's position, or the ceiling elapses. A channel the cache holds tunes through the playback
-   * info lookup, and any other is searched for in the guide once the cache is done filling. The poll ends with the tune's stream, and a poll the stream ended
-   * leaves on the stream's reason, as the lookup below does, rather than sending a stopped tune on to the guide.
+   * the target channel's GUID appears, the cache stops growing (a read that finds it non-empty and no larger than the read before, with no grid request in
+   * flight, the burst having ended), the cache frontier (alphabetically latest entry) passes the target's position, or the ceiling elapses. A grid request in
+   * flight is a page the guide asked for and has not yet filed, so a stop counts only with none in flight, and a slow page holds the poll up to the ceiling. A
+   * channel the cache holds tunes through the playback info lookup, and any other is searched for in the guide once the cache is done filling. The poll ends
+   * with the tune's stream, and a poll the stream ended leaves on the stream's reason, as the lookup below does, rather than sending a stopped tune on to the
+   * guide.
    */
   const elapsed = startTimer();
 
@@ -717,7 +827,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     read: async (): Promise<{ found: boolean; frontier: Nullable<string>; stopped: boolean }> => {
 
       const size = slingCache.map.size;
-      const stopped = (previousSize !== null) && (size > 0) && (size <= previousSize);
+      const stopped = (previousSize !== null) && (size > 0) && (size <= previousSize) && ((gridRequestsInFlight.get(page)?.size ?? 0) === 0);
 
       previousSize = size;
 
@@ -739,17 +849,16 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   }
 
   // After polling, attempt the full resolve pipeline: GUID lookup -> asset_id fetch -> player URL construction. A failed lookup falls back to the guide, unless the
-  // tune's stream ended it, which leaves the tune on the stream's reason.
-  const playerUrl = await resolvePlayerUrl(normalizedName).catch((): null => {
+  // tune's stream ended it, which leaves the tune on the stream's reason. The lookup and the player load are each one closure, because a search that misses a
+  // channel it filed looks the channel up once more through them.
+  const lookUpPlayerUrl = async (): Promise<Nullable<string>> => resolvePlayerUrl(normalizedName).catch((): null => {
 
     streamSignal?.throwIfAborted();
 
     return null;
   });
 
-  if(playerUrl) {
-
-    LOG.debug("tuning:sling", "Sling API fast path for %s (%sms): %s.", channelName, elapsed(), playerUrl);
+  const loadPlayer = async (playerUrl: string): Promise<ChannelSelectorResult> => {
 
     try {
 
@@ -760,6 +869,18 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
       return { cause: error, reason: "Sling TV API fast path navigation failed: " + formatError(error) + ".", success: false };
     }
+  };
+
+  // Whether the cache held the channel as the fast path looked it up. Such a channel has had its lookup, so a search that misses it answers not found without
+  // asking the playback endpoint the same question again.
+  const cachedAtFastPath = findChannelGuid(normalizedName) !== null;
+  const playerUrl = await lookUpPlayerUrl();
+
+  if(playerUrl) {
+
+    LOG.debug("tuning:sling", "Sling API fast path for %s (%sms): %s.", channelName, elapsed(), playerUrl);
+
+    return await loadPlayer(playerUrl);
   }
 
   LOG.debug("tuning:sling", "Sling binary search fallback for %s after %sms polling (channel cache: %s, base URL: %s).",
@@ -811,62 +932,8 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   const { rowHeight, rowOffset, totalRows } = gridMeta;
 
-  /* Helper: scroll the .guide-cell container to a specific row index and wait in the page for the virtualizer to render that row. The search reads the rendered
-   * window as the rows around its midpoint, so the wait is for the scrolled-to row's own channel element, its row read from its row container's gridGuideRow
-   * class as readSlingChannelsAndLocate reads it: the virtualizer renders a region as one update, so that row standing means its window stands with it, and
-   * a read before it would find the prior scroll's rows. A row already rendered answers at once; otherwise an observer over the guide answers on the change
-   * that renders it, watching attributes as well as children because a virtualizer can recycle a row container by rewriting its class, and the bound answers
-   * for a row that never renders. The observer and the timer are released before the wait answers, so nothing the wait armed outlives it.
-   */
-  const scrollToRow = async (rowIndex: number): Promise<void> => {
-
-    await evaluateWithAbort(page, async (scrollTo: number, row: number, boundMs: number): Promise<void> => {
-
-      const guideCell = document.querySelector(".guide-cell");
-
-      if(!guideCell) {
-
-        return;
-      }
-
-      const rendered = (): boolean => Array.from(document.querySelectorAll("[data-testid^=\"channel-\"]")).some((el) => {
-
-        const classMatch = /gridGuideRow-(\d+)/.exec(el.closest(".guide-row-container")?.className ?? "")?.[1];
-
-        return (classMatch !== undefined) && (parseInt(classMatch, 10) === row);
-      });
-
-      guideCell.scrollTop = scrollTo;
-
-      if(rendered()) {
-
-        return;
-      }
-
-      const { promise, resolve } = Promise.withResolvers<undefined>();
-
-      const settle = (): void => {
-
-        observer.disconnect();
-        clearTimeout(timer);
-        resolve(undefined);
-      };
-
-      const observer = new MutationObserver(() => {
-
-        if(rendered()) {
-
-          settle();
-        }
-      });
-
-      const timer = setTimeout(settle, boundMs);
-
-      observer.observe(guideCell, { attributeFilter: ["class"], attributes: true, childList: true, subtree: true });
-
-      await promise;
-    }, [ rowOffset + (rowIndex * rowHeight), rowIndex, SCROLL_ROW_BOUND_MS ]);
-  };
+  // The scroll a read makes to a row: the row's offset in the .guide-cell scroll host, past the time header, and the bound on the read's wait.
+  const rowScroll = (row: number): SlingScroll => ({ boundMs: SCROLL_ROW_BOUND_MS, row, top: rowOffset + (row * rowHeight) });
 
   // Phase 3: Check the cache for a direct-scroll shortcut. If we've tuned to this channel before, skip binary search and scroll directly.
   const cachedRow = slingRowCache.get(normalizedName);
@@ -875,9 +942,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
     LOG.debug("tuning:sling", "Sling row cache hit for %s at row %s.", channelName, cachedRow);
 
-    await scrollToRow(cachedRow);
-
-    const { channels, clickTarget } = await readSlingChannelsAndLocate(page, normalizedName);
+    const { channels, clickTarget } = await readSlingChannelsAndLocate(page, normalizedName, rowScroll(cachedRow));
 
     if(channels && clickTarget) {
 
@@ -890,9 +955,9 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     slingRowCache.delete(normalizedName);
   }
 
-  // Phase 4: Binary search through the virtualized channel list. Each probe scrolls to the midpoint of the remaining range and reads the rendered channels,
-  // resolving the target's on-now cell coordinates in the same pass when it is among them - one browser round-trip serves both the direction decision and the
-  // click that follows.
+  // Phase 4: Binary search through the virtualized channel list. Each probe's read scrolls to the midpoint of the remaining range and reads the rendered
+  // channels, resolving the target's on-now cell coordinates in the same pass when it is among them - one browser round-trip serves the scroll, the direction
+  // decision and the click that follows.
 
   // Binary search over ~638 rows converges in roughly log2(638) ~= 10 iterations, so 12 provides a small safety margin. This bound guards against pathological
   // virtualizer behavior rather than serving as the normal exit condition; if the search legitimately exhausts it, the channel is reported as not found.
@@ -904,9 +969,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     nameOf: (ch): string => ch.name,
     probe: async (rowIndex): Promise<GridProbeResult<SlingRenderedChannel, { clickTarget: ClickTarget; matchedName: Nullable<string> }>> => {
 
-      await scrollToRow(rowIndex);
-
-      const { channels, clickTarget, matchedName } = await readSlingChannelsAndLocate(page, normalizedName);
+      const { channels, clickTarget, matchedName } = await readSlingChannelsAndLocate(page, normalizedName, rowScroll(rowIndex));
 
       // Sort by name so first/last reflect alphabetical extremes. querySelectorAll returns DOM insertion order, which may not match visual order in a virtualizer
       // that recycles elements by appending new rows rather than inserting in visual position.
@@ -915,8 +978,11 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
         channels.sort((a, b) => a.name.localeCompare(b.name));
       }
 
-      // A located target arrives with its click coordinates already resolved, so no second evaluate is needed. A name that matched without those coordinates is
-      // not a hit: the search carries on rather than reporting a target nothing can be clicked at.
+      // A located target arrives with its click coordinates already resolved, so no second evaluate is needed. A name that matched without a click point - its
+      // on-now cell still missing at the read's bound, or standing with no box - is not a hit, and the target then sorts inside the window it was read in, so
+      // with no in-range-miss policy for Sling the search ends not found on this probe. A local affiliate's name sorts after the target's, so an affiliate's match
+      // standing first in the window leaves the target sorting above the window instead, and the search goes on there until a probe reads a match it can click
+      // or the search ends not found.
       return { found: clickTarget ? { clickTarget, matchedName } : null, rows: channels };
     },
     targetName: normalizedName,
@@ -924,6 +990,18 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   });
 
   if(outcome.kind === "notFound") {
+
+    // The search's own scrolls ask the grid API for the pages they bring into view, and the tune's listener files each one as it lands, so a channel the search
+    // missed can stand in the cache once the search ends. A channel the cache lacked at the fast path and holds then is one the search filed, and one more
+    // lookup tunes it through the fast path's player load.
+    const missedUrl = (!cachedAtFastPath && (findChannelGuid(normalizedName) !== null)) ? await lookUpPlayerUrl() : null;
+
+    if(missedUrl) {
+
+      LOG.debug("tuning:sling", "Sling API fast path for %s after the guide search missed it: %s.", channelName, missedUrl);
+
+      return await loadPlayer(missedUrl);
+    }
 
     // Log available channels from the row cache to help users identify the correct channelSelector value. The cache contains channels seen during binary search
     // iterations and any prior tune attempts in this session - a partial but often actionable subset of Sling's ~638 channel catalog.
@@ -1130,7 +1208,8 @@ export const slingProvider: ProviderModule = {
 
     clearCache: clearSlingCache,
     execute: slingGridStrategy,
-    invalidateDirectUrl: invalidateSlingDirectUrl,
+    invalidateDirectUrl: slingCache.invalidate,
+    prepare: installChannelNameNormalizer,
     resolveDirectUrl: resolveSlingDirectUrl
   },
   strategyName: "slingGrid",

@@ -126,7 +126,7 @@ describe("persistProviderLineup", () => {
 
   test("matches the channel selector case-insensitively", async () => {
 
-    // Every provider's live cache keys on a lowercased selector, and the channel records users edit carry whatever case the provider's guide displayed. The
+    // Every provider's live cache keys on a normalized selector, and the channel records users edit carry whatever case the provider's guide displayed. The
     // persisted lookup has to agree with both or a hint written under one spelling is invisible to the tune that needs it.
     await withTempDir(async (dir) => {
 
@@ -137,6 +137,26 @@ describe("persistProviderLineup", () => {
 
       assert.equal(getPersistedWatchUrl("hbomax", "hbo hits"), "https://play.hbomax.test/channel/watch/hits", "a lowercased selector finds the entry");
       assert.equal(getPersistedWatchUrl("hbomax", "HBO HITS"), "https://play.hbomax.test/channel/watch/hits", "an uppercased selector finds the same entry");
+    });
+  });
+
+  test("matches a selector and a persisted row across apostrophes and spacing, either side curly", async () => {
+
+    // A degraded boot's tune has only this hint, so a hint filed under a guide's curly apostrophe has to be found by a selector typed with a straight one, and the
+    // reverse, or the tune falls to a guide that session may not render.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      await loadProviderLineups();
+      await persistProviderLineup("hbomax", [
+
+        { channelSelector: "Kim\u2019s Convenience", name: "Kim\u2019s Convenience", watchUrl: "https://play.hbomax.test/channel/watch/curly" },
+        { channelSelector: "Bob's Burgers", name: "Bob's Burgers", watchUrl: "https://play.hbomax.test/channel/watch/straight" }
+      ]);
+
+      assert.equal(getPersistedWatchUrl("hbomax", "Kim's  Convenience"), "https://play.hbomax.test/channel/watch/curly", "a straight selector finds a curly row");
+      assert.equal(getPersistedWatchUrl("hbomax", "Bob\u2019s Burgers"), "https://play.hbomax.test/channel/watch/straight", "a curly selector finds a straight row");
     });
   });
 
@@ -230,6 +250,27 @@ describe("loadProviderLineups", () => {
 });
 
 describe("evictPersistedWatchUrl", () => {
+
+  test("evicts the row a selector names across apostrophes and spacing, as the lookup finds it", async () => {
+
+    // A discredited URL has to go under the same match the tune found it by, or the next tune is handed the hint that just failed.
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      await loadProviderLineups();
+      await persistProviderLineup("hbomax", [
+
+        { channelSelector: "Kim\u2019s Convenience", name: "Kim\u2019s Convenience", watchUrl: "https://play.hbomax.test/channel/watch/curly" }
+      ]);
+
+      evictPersistedWatchUrl("hbomax", "Kim's  Convenience");
+
+      assert.equal(getPersistedWatchUrl("hbomax", "Kim\u2019s Convenience"), null, "the row the straight selector names loses its URL");
+
+      await settleProviderLineupWrites();
+    });
+  });
 
   test("drops the discredited URL, keeps its channel, and leaves its siblings alone", async () => {
 

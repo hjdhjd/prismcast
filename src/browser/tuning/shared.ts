@@ -4,7 +4,7 @@
  */
 import type { CDPSession, ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page, WaitForSelectorOptions } from "puppeteer-core";
 import type { ChannelSelectionProfile, DiscoveredChannel } from "../../types/index.ts";
-import { LOG, formatError, getStreamId, getStreamSignal, pollUntil } from "../../utils/index.ts";
+import { LOG, formatError, getStreamId, getStreamSignal, normalizeChannelName, pollUntil, withEvaluateBound } from "../../utils/index.ts";
 import type { ProviderChannelCache, ProviderChannelCacheDraft } from "./cache.ts";
 import { CHANNELS } from "../../channels/index.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -457,16 +457,20 @@ export async function walkIntoDraft<Entry>({ cache, listeners, page, walk }: Dra
   return channels;
 }
 
-/**
- * Normalizes a channel name for case-insensitive, whitespace-tolerant comparison. Trims leading and trailing whitespace, collapses internal whitespace sequences
- * (including non-breaking spaces, tabs, and other Unicode whitespace matched by \s) into a single regular space, and lowercases. This handles data-testid values
- * with trailing spaces, double spaces, or non-breaking space characters that would otherwise cause exact match failures.
- * @param name - The raw channel name to normalize.
- * @returns The normalized channel name.
- */
-export function normalizeChannelName(name: string): string {
+// The tuning strategies and the channel-selection coordinator read the channel name normalizer through this module, beside the page install below.
+export { normalizeChannelName } from "../../utils/index.ts";
 
-  return name.trim().replace(/\s+/g, " ").toLowerCase();
+/**
+ * Installs normalizeChannelName in the page as window.__prismcastNormalizeChannelName, from a new-document script, so a page function or another new-document
+ * script that matches a channel by name normalizes it as the Node side does. The page copy is the function's own source, serialized through
+ * Function.prototype.toString(), so the two cannot drift apart. A provider whose page code matches names declares this as its strategy's page preparation,
+ * which runs before every document load of its pages, and installs it once per page.
+ * @param page - The Puppeteer page to install the normalizer on.
+ */
+export async function installChannelNameNormalizer(page: Page): Promise<void> {
+
+  await installOncePerPage(page, "channel-name-normalizer", async () => withEvaluateBound(() => page.evaluateOnNewDocument("window.__prismcastNormalizeChannelName = " +
+    normalizeChannelName.toString() + ";")));
 }
 
 /**
@@ -521,10 +525,10 @@ export function logAvailableChannels(options: {
 
   if(presetSuffix) {
 
-    // Collect all channelSelector values from preset channels with this suffix, lowercased for case-insensitive comparison.
+    // Collect all channelSelector values from preset channels with this suffix, normalized as the strategies normalize a name.
     const knownSelectors: string[] = Object.entries(CHANNELS)
       .filter(([key]) => key.endsWith(presetSuffix))
-      .map(([ , ch ]) => (ch.channelSelector ?? "").toLowerCase())
+      .map(([ , ch ]) => normalizeChannelName(ch.channelSelector ?? ""))
       .filter((s) => s.length > 0);
 
     // Include additional known names (e.g., CHANNEL_ALTERNATES values for YTTV) so those are also filtered out.
@@ -532,7 +536,7 @@ export function logAvailableChannels(options: {
 
       for(const name of additionalKnownNames) {
 
-        knownSelectors.push(name.toLowerCase());
+        knownSelectors.push(normalizeChannelName(name));
       }
     }
 
@@ -540,7 +544,7 @@ export function logAvailableChannels(options: {
     // or prefix+digit match. This mirrors the strategy's own matching tiers so users see only channels that genuinely need manual configuration.
     filteredChannels = availableChannels.filter((name) => {
 
-      const lower = name.toLowerCase();
+      const lower = normalizeChannelName(name);
       const stripped = lower.replace(/ \(.*\)$/, "");
 
       return !knownSelectors.some((sel) => {

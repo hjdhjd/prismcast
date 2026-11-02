@@ -19,6 +19,7 @@
  * which steps the mocked clock until the provider answers.
  */
 import type { ChannelSelectionProfile, DocumentLoadBudget, Nullable } from "../../types/index.ts";
+import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "./shared.ts";
 import type { FakePage, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
 import { TimeLimitError, initDebugFilter, registerAbortController, retryOperation, runWithStreamContext, subscribeToLogs,
   unregisterAbortController } from "../../utils/index.ts";
@@ -27,7 +28,6 @@ import { findCurrentEabFromPrograms, huluProvider } from "./hulu.ts";
 import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, mockPagePauses, settleOnMockTimers,
   withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
-import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { HuluListingProgram } from "./hulu.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../../types/index.ts";
 import type { Page } from "puppeteer-core";
@@ -63,6 +63,12 @@ interface GuidePage {
   // globals stood in.
   readonly frameWaitCalls: readonly { readonly args: readonly unknown[]; readonly pageFunction: unknown }[];
 
+  // Every grid metadata read, with the page function it handed the page and its arguments, which a row runs against a synthetic document.
+  readonly gridMetaCalls: readonly { readonly args: readonly unknown[]; readonly pageFunction: unknown }[];
+
+  // The bound on each read of an on-now cell, in the same order as locates.
+  readonly locateBounds: number[];
+
   // Every channel name the strategy asked to locate an on-now cell for, in order. The last one is the row it actually clicked.
   readonly locates: string[];
 
@@ -82,8 +88,8 @@ interface GuidePage {
   // How many times the strategy asked the in-page interceptor whether it had already resolved the tune itself.
   readonly resolveChecks: () => number;
 
-  // Every scroll with the page function it handed the page and its arguments: the offset, the scrolled-to row, the last row the read after it needs and the
-  // wait's bound. A row runs the function against a synthetic document.
+  // Every scroll with the page function it handed the page and its arguments: the channel the tune looks for, or null for none, and the scroll, its offset,
+  // the scrolled-to row, the last row the read after it needs and the wait's bound. A row runs the function against a synthetic document.
   readonly scrollCalls: readonly { readonly args: readonly unknown[]; readonly pageFunction: unknown }[];
 
   // The mocked clock's reading at each scroll and at each read of the rendered rows, in the order the strategy made them.
@@ -123,6 +129,7 @@ interface GuidePage {
 interface GuidePageOptions {
 
   readonly panelEmpty?: boolean;
+  readonly playNeverShows?: boolean;
   readonly profileScreen?: "clears" | "stays";
   readonly rejectFirstWaits?: readonly string[];
   readonly resolveReadFailures?: number;
@@ -191,6 +198,8 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
   const clicks: { x: number; y: number }[] = [];
   const dismissCalls: { args: readonly unknown[]; pageFunction: unknown }[] = [];
   const frameWaitCalls: { args: readonly unknown[]; pageFunction: unknown }[] = [];
+  const gridMetaCalls: { args: readonly unknown[]; pageFunction: unknown }[] = [];
+  const locateBounds: number[] = [];
   const locates: string[] = [];
   const panelReadCalls: { args: readonly unknown[]; pageFunction: unknown }[] = [];
   const presses: { at: number; key: string }[] = [];
@@ -264,17 +273,31 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
     // The grid metadata read. A 100px row height makes every scroll offset the row index times a round number.
     if(source.includes("spacerHeight")) {
 
+      gridMetaCalls.push({ args, pageFunction });
+
       return { gridDocTop: 0, rowHeight: 100, totalRows: TOTAL_ROWS };
     }
 
-    // The scroll that brings a row range into the render window, which answers at once, the rows it waits for rendered.
+    // The guide's one step, routed by its kind. A scroll brings a row range into the render window and answers at once, the rows it waits for rendered; a
+    // cell read is the on-now cell lookup, keyed by the name the strategy decided to click.
     if(source.includes("documentElement.scrollTop")) {
+
+      const step = args[0] as GuideStep;
+
+      if(step.kind === "cell") {
+
+        locates.push(step.target);
+        locateBounds.push(step.boundMs);
+        sequence.push("locate " + step.target);
+
+        return { ...ON_NOW_CENTER, hydrated: true };
+      }
 
       scrollCalls.push({ args, pageFunction });
       scrollReads.push({ at: Date.now(), kind: "scroll" });
-      scrolls.push(args[0] as number);
+      scrolls.push(step.top);
 
-      return undefined;
+      return null;
     }
 
     // The rendered-row read. Its screen-reader lookup is what distinguishes it from the other reads over the same containers.
@@ -356,15 +379,6 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
       return { elementStack: [], hydrated: true, onNowFound: true, pageAge: 0 };
     }
 
-    // The on-now cell lookup, keyed by the name the strategy decided to click.
-    if(source.includes("LiveGuideProgram--first")) {
-
-      locates.push(String(args[0]));
-      sequence.push("locate " + String(args[0]));
-
-      return ON_NOW_CENTER;
-    }
-
     // The play button's point, read once the button shows, recognized by the play selector it is handed, the button rendering at once.
     if(source.includes("getBoundingClientRect") && (args[0] === PLAY_SELECTOR)) {
 
@@ -429,7 +443,7 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
 
       await Promise.resolve();
 
-      if(rejectOnce.delete(selector)) {
+      if(rejectOnce.delete(selector) || ((options.playNeverShows === true) && (selector === PLAY_SELECTOR))) {
 
         throw new Error("Waiting failed for " + selector + ".");
       }
@@ -463,6 +477,8 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
     clicks,
     dismissCalls,
     frameWaitCalls,
+    gridMetaCalls,
+    locateBounds,
     locates,
     panelReadCalls,
     panelReads: (): number => panelReadCalls.length,
@@ -511,7 +527,9 @@ function runInDocument(html: string, run: (window: Window) => Promise<unknown>):
 
   const done = withDocument(html, async (window): Promise<void> => {
 
+    // The page's observer, and the shared normalizer the strategy's page preparation installs in every document of a Hulu page.
     slots.MutationObserver = window.MutationObserver;
+    Object.assign(window, { __prismcastNormalizeChannelName: normalizeChannelName });
 
     try {
 
@@ -637,6 +655,19 @@ describe("warm guide cache shortcut", () => {
     assert.equal(warm.success, true, "the warm tune succeeds");
     assert.equal(guide.scrolls.length - coldScrolls, 1, "the shortcut scrolls once to the remembered row");
     assert.equal(guide.locates.at(-1), "zulu", "the row clicked is the one that was asked for");
+    assert.equal(guide.locateBounds.at(-1), 200, "and its read waits to the step's bound");
+  });
+
+  test("warns of a click that never opens the play button with the on-now cell as the click's own read finds it", async (t) => {
+
+    // Every click attempt misses, so the tune reads the page's state for the warning: the point's stack in one read, and the cell through the read the click made.
+    const settle = mockPagePauses(t);
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { playNeverShows: true });
+    const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu", PLAY_SELECTOR)));
+
+    assert.equal(result.success, false, "the tune ends on the play button that never showed");
+    assert.deepEqual(guide.locates, [ "zulu", "zulu", "zulu", "zulu" ], "each click attempt reads the cell, and the diagnostics read it once more");
+    assert.ok(captured.some((message) => message.includes("onNowCell=present") && message.includes("reactHydrated=yes")), "the warning reports what that read found");
   });
 
   test("releases the held playlist before the remembered row's click", async (t) => {
@@ -1102,20 +1133,41 @@ describe("guide channel list", () => {
   });
 });
 
+// A step as a guide step's page function takes it: a scroll, its offset and the first and last rows the read after it needs, or a read of the named channel's
+// on-now cell, each with its wait's bound.
+type GuideStep = { boundMs: number; firstRow: number; kind: "scroll"; lastRow: number; top: number } | { boundMs: number; kind: "cell"; target: string };
+
+// What every guide step's page function is handed after the step: the prefix of a channel container's test id and the guide row's selector.
+const STEP_ARGS = [ "live-guide-channel-kyber-", GUIDE_ROW_SELECTOR ] as const;
+
+// The page function a guide step hands the page, typed as the page runs it: the step, the container prefix and the guide row's selector.
+type GuideCellStep = (step: GuideStep, prefix: string, rowSelector: string) => Promise<Nullable<{ hydrated: boolean; x: number; y: number }>>;
+
 /**
- * Builds the guide rows a scroll's wait reads, each a channel container whose button carries the screen-reader text the guide renders, "row N of" counting
- * from 1.
+ * Builds the channel container of one guide row a scroll's wait reads, named "channel N" for its zero-based row, whose button carries the screen-reader text the
+ * guide renders, "row N of" counting from 1.
+ * @param row - The zero-based row.
+ * @returns The container's markup.
+ */
+function guideChannelMarkup(row: number): string {
+
+  return "<div data-testid=\"live-guide-channel-kyber-channel " + String(row) + "\"><button data-testid=\"live-guide-channel-button\">" +
+    "<span class=\"sr-only\">Channel " + String(row) + " Details, row " + String(row + 1) + " of " + String(TOTAL_ROWS) + ".</span></button></div>";
+}
+
+/**
+ * Builds the guide rows a scroll's wait reads, each a channel container as guideChannelMarkup builds it.
  * @param rows - The zero-based rows to render.
  * @returns The rows' markup.
  */
 function guideRowsMarkup(rows: readonly number[]): string {
 
-  return rows.map((row) => "<div data-testid=\"live-guide-channel-kyber-channel " + String(row) + "\"><button data-testid=\"live-guide-channel-button\">" +
-    "<span class=\"sr-only\">Channel " + String(row) + " Details, row " + String(row + 1) + " of " + String(TOTAL_ROWS) + ".</span></button></div>").join("");
+  return rows.map((row) => guideChannelMarkup(row)).join("");
 }
 
-/* The scroll describe drives each scroll of the guide: the rows its wait is handed, which the read after it needs, and the wait itself, which runs in the page
- * and answers once those rows render, so no pause of the tune's own stands between a scroll and its read.
+/* The scroll describe drives each step on the guide: the rows a scroll's wait is handed, which the read after it needs, and the wait itself, which runs in the
+ * page and answers once those rows render, so no pause of the tune's own stands between a scroll and its read, and the click's read of a channel's on-now cell,
+ * which waits in the page for that cell.
  */
 describe("guide scrolls", () => {
 
@@ -1127,11 +1179,13 @@ describe("guide scrolls", () => {
 
     await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
 
-    assert.deepEqual(guide.scrollCalls.map((call) => call.args), [[ 900, 9, 9, 200 ]], "the search's one probe, at the middle row");
+    assert.deepEqual(guide.scrollCalls.map((call) => call.args), [[ { boundMs: 200, firstRow: 9, kind: "scroll", lastRow: 9, top: 900 }, ...STEP_ARGS ]],
+      "the search's one probe, at the middle row, waiting on rows alone");
 
     await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
 
-    assert.deepEqual(guide.scrollCalls.at(-1)?.args, [ 600, 6, 6, 200 ], "and the shortcut's scroll, at the remembered row");
+    assert.deepEqual(guide.scrollCalls.at(-1)?.args, [ { boundMs: 200, firstRow: 6, kind: "scroll", lastRow: 6, top: 600 }, ...STEP_ARGS ],
+      "and the shortcut's scroll, at the remembered row");
 
     for(const [ index, entry ] of guide.scrollReads.entries()) {
 
@@ -1154,7 +1208,8 @@ describe("guide scrolls", () => {
     const result = await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zzz")));
 
     assert.equal(result.success, false, "a channel the guide does not hold is not found");
-    assert.deepEqual(guide.scrollCalls.slice(-2).map((call) => call.args), [ [ 0, 0, 9, 200 ], [ 1000, 10, 19, 200 ] ], "the scan's two steps");
+    assert.deepEqual(guide.scrollCalls.slice(-2).map((call) => call.args), [ [ { boundMs: 200, firstRow: 0, kind: "scroll", lastRow: 9, top: 0 }, ...STEP_ARGS ],
+      [ { boundMs: 200, firstRow: 10, kind: "scroll", lastRow: 19, top: 1000 }, ...STEP_ARGS ] ], "the scan's two steps");
   });
 
   test("hands a walk's scan step the last row of its step, held to the guide's last row", async (t) => {
@@ -1168,7 +1223,8 @@ describe("guide scrolls", () => {
     const scrolls = walkPage.evaluations.map((call) => call.args).filter((args) => String(args[0]).includes("documentElement.scrollTop") &&
       !String(args[0]).includes("spacerHeight")).map((args) => args.slice(1));
 
-    assert.deepEqual(scrolls, [[ 0, 0, FIRST_GUIDE.length - 1, 200 ]], "one step over a guide shorter than a step, ending on its last row");
+    assert.deepEqual(scrolls, [[ { boundMs: 200, firstRow: 0, kind: "scroll", lastRow: FIRST_GUIDE.length - 1, top: 0 }, ...STEP_ARGS ]],
+      "one step over a guide shorter than a step, ending on its last row");
   });
 
   test("waits in the page for the rows its read needs: at once when they stand, on the change that renders the last, or at its bound", async (t) => {
@@ -1182,8 +1238,8 @@ describe("guide scrolls", () => {
     await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
 
     const { pageFunction } = guide.scrollCalls[0] ?? assert.fail("the tune scrolled the guide");
-    const scrollStep = async (): Promise<unknown> => (pageFunction as (scrollTo: number, firstRow: number, lastRow: number, boundMs: number) => Promise<void>)(0, 0,
-      9, 200);
+    const scrollStep = async (): Promise<unknown> => (pageFunction as GuideCellStep)({ boundMs: 200, firstRow: 0, kind: "scroll", lastRow: 9, top: 0 },
+      ...STEP_ARGS);
     const stepRows = Array.from({ length: 10 }, (_, row) => row);
     const rendered = runInDocument(guideRowsMarkup(stepRows), scrollStep);
 
@@ -1222,6 +1278,145 @@ describe("guide scrolls", () => {
     assert.equal(appended.answered(), true, "a step whose last row renders before the bound answers on it, with no time passing");
 
     await appended.done;
+  });
+
+  test("waits in the page for the on-now cell of the channel the click reads: at once when it stands, on its arrival, or at the bound with none", async (t) => {
+
+    /* The click's read waits for the on-now cell of the channel it is aimed at, because the guide can render a row's channel before its programs, and the
+     * wait is keyed on the name the click reads, whatever name the tune asked for. The row runs the page function the tune handed the page against a synthetic
+     * document holding guide rows, channel 3's container standing in a guide row of its own, and the bound on the runner's mock timers: a cell that stands, the
+     * channel's row before its cell, a cell with no box, and rows without the channel. The synthetic document lays nothing out, so a cell with a box is one
+     * whose rectangle the row stands in.
+     */
+    const settle = mockPagePauses(t);
+    const guide = makeGuidePage(AFFILIATE_LINEUP);
+
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+
+    const { pageFunction } = guide.scrollCalls[0] ?? assert.fail("the tune scrolled the guide");
+    const cellRead = async (target: string): Promise<unknown> => (pageFunction as GuideCellStep)({ boundMs: 200, kind: "cell", target }, ...STEP_ARGS);
+    const stepRows = Array.from({ length: 10 }, (_, row) => row);
+    const withTargetRow = (cell: string): string => guideRowsMarkup(stepRows.filter((row) => (row !== 3))) + "<div data-testid=\"live-guide-row\" id=\"target\">" +
+      guideChannelMarkup(3) + cell + "</div>";
+    const standBox = (cell: unknown): void => {
+
+      Object.defineProperty(cell as object, "getBoundingClientRect", { value: (): { height: number; width: number; x: number; y: number } => ({ height: 40,
+        width: 120, x: 0, y: 0 }) });
+    };
+
+    const standing = runInDocument(withTargetRow("<div class=\"LiveGuideProgram--first\"></div>"), async (window) => {
+
+      standBox(window.document.querySelector(".LiveGuideProgram--first"));
+
+      assert.deepEqual(await cellRead("channel 3"), { hydrated: false, x: 60, y: 20 }, "a cell that stands answers its center at once");
+    });
+
+    await flushMicrotasks();
+
+    assert.equal(standing.answered(), true, "with no time passing");
+
+    await standing.done;
+
+    const arrivalPage: { window?: Window } = {};
+    const arriving = runInDocument(withTargetRow(""), async (window) => {
+
+      arrivalPage.window = window;
+
+      return cellRead("channel 3");
+    });
+
+    await flushMicrotasks();
+    t.mock.timers.tick(199);
+    await flushMicrotasks();
+
+    assert.equal(arriving.answered(), false, "the channel's row with no on-now cell is still waited for just short of the bound");
+
+    const arrivalWindow = arrivalPage.window ?? assert.fail("the arrival's document stands");
+    const cell = arrivalWindow.document.createElement("div");
+
+    cell.className = "LiveGuideProgram--first";
+    standBox(cell);
+    arrivalWindow.document.getElementById("target")?.append(cell);
+
+    await flushMicrotasks();
+
+    assert.equal(arriving.answered(), true, "and answers on the arrival of its cell, with no more time passing");
+
+    await arriving.done;
+
+    // A cell that never gets a box, or a channel the rows never hold, is waited for to the bound and answers no cell to click.
+    const neverClickable = async (markup: string, what: string): Promise<void> => {
+
+      const answers: unknown[] = [];
+      const never = runInDocument(markup, async () => { answers.push(await cellRead("channel 3")); });
+
+      await flushMicrotasks();
+      t.mock.timers.tick(199);
+      await flushMicrotasks();
+
+      assert.equal(never.answered(), false, what + " is still waited for just short of the bound");
+
+      t.mock.timers.tick(1);
+      await flushMicrotasks();
+
+      assert.equal(never.answered(), true, "and " + what + " answers at the bound");
+      assert.deepEqual(answers, [null], "with no cell to click");
+
+      await never.done;
+    };
+
+    await neverClickable(withTargetRow("<div class=\"LiveGuideProgram--first\"></div>"), "an on-now cell with no box");
+    await neverClickable(guideRowsMarkup(stepRows.filter((row) => (row !== 3))), "rows without the channel");
+  });
+
+  test("reads the grid's metadata from the first row the selector it hands the page finds", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = makeGuidePage(AFFILIATE_LINEUP);
+
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+
+    const { args, pageFunction } = guide.gridMetaCalls[0] ?? assert.fail("the tune read the grid's metadata");
+
+    assert.deepEqual(args, [GUIDE_ROW_SELECTOR], "the read is handed the guide row's selector");
+    assert.deepEqual(withDocument("<div><div><div data-testid=\"live-guide-row\"></div></div></div>", (window) => {
+
+      const row = window.document.querySelector(GUIDE_ROW_SELECTOR) as unknown as HTMLElement;
+
+      Object.defineProperty(row, "getBoundingClientRect", { value: (): { height: number } => ({ height: 100 }) });
+      Object.defineProperty(row.parentElement, "offsetHeight", { value: 2000 });
+      Object.defineProperty(row.parentElement?.parentElement, "getBoundingClientRect", { value: (): { top: number } => ({ top: 0 }) });
+
+      return (pageFunction as (rowSelector: string) => unknown)(String(args[0]));
+    }), { gridDocTop: 0, rowHeight: 100, totalRows: 20 }, "and measures that row, its spacer and its viewport");
+  });
+
+  test("the click's read matches a channel the guide writes with a curly apostrophe to the name typed with a straight one", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = makeGuidePage(AFFILIATE_LINEUP);
+
+    await settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")));
+
+    const { pageFunction } = guide.scrollCalls[0] ?? assert.fail("the tune scrolled the guide");
+    const markup = "<div data-testid=\"live-guide-row\"><div data-testid=\"live-guide-channel-kyber-Kim\u2019s Corner\"></div>" +
+      "<div class=\"LiveGuideProgram--first\"></div></div>";
+    const read = runInDocument(markup, async (window) => {
+
+      const cell = window.document.querySelector(".LiveGuideProgram--first") as object;
+
+      Object.defineProperty(cell, "getBoundingClientRect", { value: (): { height: number; width: number; x: number; y: number } => ({ height: 40, width: 120,
+        x: 0, y: 0 }) });
+
+      assert.deepEqual(await (pageFunction as GuideCellStep)({ boundMs: 200, kind: "cell", target: "kim's corner" }, ...STEP_ARGS), { hydrated: false, x: 60, y: 20 },
+        "the curly-apostrophe row's cell answers the straight-apostrophe name");
+    });
+
+    // A read that matched nothing ends at its bound, so a failure here reads as the wrong answer rather than a wait.
+    await flushMicrotasks();
+    t.mock.timers.tick(200);
+    await flushMicrotasks();
+    await read.done;
   });
 });
 

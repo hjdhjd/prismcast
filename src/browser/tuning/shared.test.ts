@@ -11,8 +11,8 @@
  * double recorded and run it inside a synthetic document the row builds, with React's mount keys set on the row's own elements and the fiber tree written as
  * plain objects, so the mount search, the walk, its answers and its node ceiling are asserted with no browser behind them.
  *
- * normalizeChannelName, resolveMatchSelector, and logAvailableChannels are pure functions the tuning strategies and the channel-selection coordinator rely on for
- * name matching, selector resolution, and the "channels you must configure manually" diagnostic; they are asserted directly below.
+ * resolveMatchSelector and logAvailableChannels are pure functions the tuning strategies and the channel-selection coordinator rely on for selector resolution and
+ * the "channels you must configure manually" diagnostic; they are asserted directly below.
  *
  * createEmptyDiscoveryGuard and attemptGuideRecovery are the shared guide-recovery chassis that the virtualized-guide providers (Spectrum, YouTube TV) drive: the
  * guard counts a provider's consecutive zero-channel guide loads and reports when that streak warrants recovery, and the recovery routine clears the provider's
@@ -24,9 +24,9 @@
  * the general page double on a mocked or virtual clock: each window, the stream's and the caller's endings and the page's close, and what a wait leaves behind.
  */
 import type { Browser, CDPSession, Frame, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import { DISCOVERY_WALK_TIMEOUT, attemptGuideRecovery, createEmptyDiscoveryGuard, installOncePerPage, installOrReplaceOnNewDocument, installReduxStoreFinder,
-  logAvailableChannels, normalizeChannelName, resolveMatchSelector, untilRead, untilSelector, waitOnGuide, waitOnTunePage } from "./shared.ts";
-import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, makePageRequest, nthOf, withDocument } from "../../testing.helpers.ts";
+import { DISCOVERY_WALK_TIMEOUT, attemptGuideRecovery, createEmptyDiscoveryGuard, installChannelNameNormalizer, installOncePerPage, installOrReplaceOnNewDocument,
+  installReduxStoreFinder, logAvailableChannels, normalizeChannelName, resolveMatchSelector, untilRead, untilSelector, waitOnGuide, waitOnTunePage } from "./shared.ts";
+import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, makePageRequest, nthOf, registeredScript, withDocument } from "../../testing.helpers.ts";
 import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -43,6 +43,7 @@ import { getEventListeners } from "node:events";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isPageWaitError } from "../pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
+import { runInNewContext } from "node:vm";
 import { subscribeToLogs } from "../../utils/logEmitter.ts";
 
 /* makePage returns a minimal object that stands in for a Puppeteer Page. installOncePerPage only uses the reference as a WeakMap key and never reads any property,
@@ -285,11 +286,7 @@ describe("installReduxStoreFinder", () => {
    */
   async function withFinder(html: string, body: (find: Finder) => void): Promise<void> {
 
-    const fake = makeInstallPage();
-
-    await installReduxStoreFinder(fake.page);
-
-    const script = fake.newDocumentScripts[0]?.args[0] as () => void;
+    const script = await registeredScript(installReduxStoreFinder);
 
     withDocument(html, (window) => {
 
@@ -445,34 +442,28 @@ describe("installReduxStoreFinder", () => {
   });
 });
 
-describe("normalizeChannelName", () => {
+describe("installChannelNameNormalizer", () => {
 
-  test("lowercases and trims surrounding whitespace", () => {
+  test("registers the normalizer's own source as the page's global once per page, which answers as the Node function does", async () => {
 
-    assert.equal(normalizeChannelName("  ESPN  "), "espn");
-  });
+    /* The page copy is the function's source, so the row runs the registered script in a fresh context holding only a window, the page's scope, and compares
+     * its answers with the Node function's own over names that exercise every step of it.
+     */
+    const fake = makeFakePage({ onEvaluateOnNewDocument: (call): void => { call.resolve({ identifier: "normalizer" }); } });
 
-  test("collapses internal whitespace runs - spaces, tabs, and non-breaking spaces - into a single space", () => {
+    await installChannelNameNormalizer(fake.page);
+    await installChannelNameNormalizer(fake.page);
 
-    // Guide data-testid values arrive with double spaces, tabs, or U+00A0 non-breaking spaces that would defeat an exact-string match. The normalizer folds every
-    // \s-matched run (which includes \t and U+00A0) to one ASCII space so a padded or non-breaking-spaced name matches its plain-spaced canonical form.
-    assert.equal(normalizeChannelName("Cartoon   Network"), "cartoon network");
-    assert.equal(normalizeChannelName("Cartoon\tNetwork"), "cartoon network");
-    assert.equal(normalizeChannelName("Cartoon\u00A0Network"), "cartoon network");
-  });
+    assert.equal(fake.newDocumentScripts.length, 1, "a second install on the page registers nothing");
 
-  test("normalizing an already-normalized name returns it unchanged", () => {
+    const page = { window: {} as { __prismcastNormalizeChannelName?: (name: string) => string } };
 
-    // Callers on both sides of a match (the predefined channelSelector and the discovered name) normalize independently, so the function must be a fixed point:
-    // running it twice yields the same string it produced once, or matching would depend on how many times each side happened to be normalized.
-    const once = normalizeChannelName("  A&E  (East) ");
+    runInNewContext(String(firstOf(fake.newDocumentScripts, "the normalizer's script").args[0]), page);
 
-    assert.equal(normalizeChannelName(once), once);
-  });
+    for(const name of [ "  Kim\u2019s   Convenience ", "A&E\u00A0(East)", "Kim\u2018s", "ESPN" ]) {
 
-  test("returns an empty string for whitespace-only input", () => {
-
-    assert.equal(normalizeChannelName("   \t   "), "");
+      assert.equal(page.window.__prismcastNormalizeChannelName?.(name), normalizeChannelName(name), "the page copy answers " + JSON.stringify(name) + " alike");
+    }
   });
 });
 
@@ -570,6 +561,17 @@ describe("logAvailableChannels", () => {
     assert.ok(warning, "a warning is emitted for the remaining uncovered channel");
     assert.doesNotMatch(warning.message, /Some Alternate Name/, "the additionalKnownNames entry is excluded from the reported list");
     assert.match(warning.message, /Truly Unlisted Channel/, "the genuinely-uncovered channel is still reported");
+  });
+
+  test("treats a guide name written with a curly apostrophe as covered by a known name typed with a straight one", () => {
+
+    logAvailableChannels({ additionalKnownNames: ["Kim's Corner"], availableChannels: [ "Kim\u2019s Corner", "Truly Unlisted Channel" ], channelName: "Whatever",
+      guideUrl: "https://guide.example", presetSuffix: "-yttv", providerName: "Curly Provider" });
+
+    const warning = captured.find((line) => (line.level === "warn") && line.message.includes("Curly Provider"));
+
+    assert.ok(warning, "a warning is emitted for the remaining uncovered channel");
+    assert.doesNotMatch(warning.message, /Kim/, "the curly name a strategy would match is excluded from the reported list");
   });
 
   test("emits nothing when there are no available channels to report", () => {

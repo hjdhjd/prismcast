@@ -436,7 +436,7 @@ function annotateWithLineupState(channels: DiscoveredChannel[], serviceSlug: str
   const listing = getChannelListing();
   const bySelector = new Map<string, LineupState[]>();
 
-  // Appends a lineup state to the map under the normalized key. Normalization (lowercase, collapsed whitespace) ensures matching is resilient to casing
+  // Appends a lineup state to the map under the normalized key. Normalization ensures matching is resilient to casing, spacing and apostrophe
   // differences between predefined channelSelectors and service discovery output (e.g., "Cartoon Network (East)" vs "cartoon network (east)").
   function indexState(key: string, state: LineupState): void {
 

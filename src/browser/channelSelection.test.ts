@@ -30,6 +30,7 @@ import { ProfilePickerError } from "./profilePicker.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
+import { installChannelNameNormalizer } from "./tuning/shared.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
@@ -103,6 +104,19 @@ describe("getProviderByStrategy", () => {
   test("returns undefined for an unknown strategy name", () => {
 
     assert.equal(getProviderByStrategy("never-registered-strategy"), undefined, "unknown strategy -> undefined");
+  });
+});
+
+describe("the shared channel name normalizer's preparers", () => {
+
+  test("every provider whose page code matches a channel by name prepares its pages with the shared normalizer", () => {
+
+    // Each of these providers' page functions matches names through the global, and the suites that run those functions seed it themselves, so they stay green without
+    // the declaration that installs it. This row reads that declaration.
+    for(const slug of [ "directv", "hulu", "sling" ]) {
+
+      assert.equal(getProviderBySlug(slug)?.strategy.prepare, installChannelNameNormalizer, slug + " prepares its pages with the normalizer");
+    }
   });
 });
 
@@ -999,6 +1013,6 @@ describe("selectChannel - the pre-selection waits on the shared page wait", () =
  *
  * - clearChannelSelectionCaches positive observation (asserting that caches were actually populated and then cleared - populating requires a real tune).
  *
- * The shared utilities re-exported through this module (logAvailableChannels, normalizeChannelName, resolveMatchSelector) live in
+ * The shared utilities re-exported through this module (logAvailableChannels, normalizeChannelName, resolveMatchSelector) are exported by
  * tuning/shared.ts and are part of the e2e-only tuning surface.
  */

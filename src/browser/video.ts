@@ -2366,8 +2366,8 @@ export async function ensurePlayback(
   // after the stream ended would find nothing registered and reach the page as though the stream were live; the signal held from here still reads as aborted.
   const streamSignal = getStreamSignal();
 
-  // LEVEL 2: Reload video source. This forces the player to completely reinitialize through a fresh load. This can fix players stuck in
-  // error states or with corrupted internal state.
+  // LEVEL 2: Reload video source. This forces the player to completely reinitialize through a fresh load. This can fix players stuck in error states or with corrupted
+  // internal state.
   if(level >= 2) {
 
     try {

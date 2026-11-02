@@ -277,7 +277,7 @@ describe("createProviderChannelCache", () => {
     assert.equal(captured.get("cnn")?.discovered.name, "CNN", "a reference captured before the clear still sees writes made after it");
   });
 
-  test("invalidate drops the entry filed under the lowercased selector", () => {
+  test("invalidate drops the entry filed under the normalized selector", () => {
 
     const cache = createProviderChannelCache<ProjectedEntry>(projectedMapper);
 
@@ -287,6 +287,16 @@ describe("createProviderChannelCache", () => {
 
     assert.equal(cache.map.has("espn"), false, "the selector's key is dropped even though the caller supplied it in a different case");
     assert.equal(cache.map.has("cnn"), true, "every other key is left alone");
+  });
+
+  test("invalidate drops the entry filed under the normalized selector, apostrophes and spacing folded", () => {
+
+    const cache = createProviderChannelCache<ProjectedEntry>(projectedMapper);
+
+    cache.map.set("kim's corner", row("Kim's Corner"));
+    cache.invalidate("  Kim\u2019s   Corner ");
+
+    assert.equal(cache.map.has("kim's corner"), false, "the selector's key is dropped though the caller wrote it with a curly apostrophe and extra spaces");
   });
 
   test("discovered projects the current entries regardless of the completeness mark", () => {

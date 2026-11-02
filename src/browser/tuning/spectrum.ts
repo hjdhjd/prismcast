@@ -2,7 +2,7 @@
  *
  * spectrum.ts: Spectrum TV guide grid channel selection strategy.
  */
-import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, untilSelector, waitOnGuide,
+import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide,
   walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
@@ -25,8 +25,8 @@ interface SpectrumChannelEntry {
   tmsid: string;
 }
 
-// Unified channel cache for Spectrum TV. Maps lowercased lookup keys (callsigns like "espnhd", stripped display names like "espn", and network names like "nbc")
-// to their combined discovery and tuning data. Multiple keys may reference the same entry. Populated during the first tune (when the strategy enumerates all
+// Unified channel cache for Spectrum TV. Maps lookup keys (lowercased callsigns like "espnhd", normalized stripped display names like "espn", and network names
+// like "nbc") to their combined discovery and tuning data. Multiple keys may reference the same entry. Populated during the first tune (when the strategy enumerates all
 // streamable channels from the non-virtualized guide grid) or the first discovery call. Both tuning (via findSpectrumChannel) and discovery (via
 // getCachedChannels / discoverSpectrumChannels) read from this single cache. Cleared on browser disconnect via clearSpectrumCache().
 const spectrumCache = createProviderChannelCache<SpectrumChannelEntry>((entry) => entry.discovered);
@@ -141,7 +141,7 @@ async function discoverGuideChannels(page: Page): Promise<RawSpectrumChannel[]> 
 
 /**
  * Fills a draft of the unified channel cache from raw guide channel data. For each channel, builds a DiscoveredChannel with affiliate detection and pairs it with
- * the tmsid for watch URL construction. Creates multiple cache keys per channel: (a) lowercased callsign, (b) lowercased display name stripped of " HD"/" DT"
+ * the tmsid for watch URL construction. Creates multiple cache keys per channel: (a) lowercased callsign, (b) normalized display name stripped of " HD"/" DT"
  * suffix, and (c) lowercased network name for affiliates. Every callsign key is filed in a first pass, and no stripped-name or network key takes one. A second
  * pass then files each channel's stripped-name key and then its network key in guide order, each only where the key is still free, so when two of those keys
  * collide, the channel earlier in the guide holds it. When a channel's rowheader matches the "{Name} ({CallSign})" pattern and the name is a known broadcast
@@ -198,7 +198,7 @@ function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[], target:
     // Store under lowercased callsign (primary key).
     target.map.set(ch.callsign.toLowerCase(), spectrumEntry);
 
-    entries.push({ entry: spectrumEntry, networkKey, strippedKey: stripped.toLowerCase() });
+    entries.push({ entry: spectrumEntry, networkKey, strippedKey: normalizeChannelName(stripped) });
   }
 
   // Second pass: add each channel's stripped display name key and then its network name key, in guide order, each only where no key holds it yet. A callsign
@@ -261,9 +261,9 @@ function exportSpectrumLineup(): Nullable<PersistedLineupChannel[]> {
 /**
  * Looks up a channel in the unified cache using tiered matching logic:
  *
- * 1. Exact match: cache key equals the lowercased input (matches callsigns like "espnhd" and stripped names like "espn" and network names like "nbc").
+ * 1. Exact match: cache key equals the normalized input (matches callsigns like "espnhd" and stripped names like "espn" and network names like "nbc").
  * 2. HD/DT suffix tolerance: input + "hd" or input + "dt" matches a cache key (e.g., "espn" -> "espnhd", "wqqc" -> "wqqcdt").
- * 3. Display name iteration: iterate all cache entries, check if discovered.name (lowercased) equals input. Catches long display names like "Discovery Channel"
+ * 3. Display name iteration: iterate all cache entries, check if discovered.name (normalized) equals input. Catches long display names like "Discovery Channel"
  *    when only the callsign-derived key was cached.
  *
  * When a non-exact match succeeds, the result is cached under the input key for O(1) lookup on subsequent calls. This function is the cache-lookup core behind
@@ -274,7 +274,7 @@ function exportSpectrumLineup(): Nullable<PersistedLineupChannel[]> {
  */
 function findSpectrumChannel(channelName: string): Nullable<SpectrumChannelEntry> {
 
-  const lower = channelName.toLowerCase();
+  const lower = normalizeChannelName(channelName);
 
   // Tier 1: Exact match on any cache key (callsigns, stripped names, network names).
   const exact = spectrumCache.map.get(lower);
@@ -317,7 +317,7 @@ function findSpectrumChannel(channelName: string): Nullable<SpectrumChannelEntry
 
     seen.add(entry);
 
-    if(entry.discovered.name.toLowerCase() === lower) {
+    if(normalizeChannelName(entry.discovered.name) === lower) {
 
       spectrumCache.map.set(lower, entry);
 

@@ -83,6 +83,7 @@ function makeRoutedPage(): FakePage {
           break;
       }
     },
+    onEvaluateOnNewDocument: (call) => call.resolve({ identifier: "script" }),
     onGoto: (call) => call.resolve(makeDocumentResponse(200)),
     onMouseClick: (call) => call.resolve(undefined),
     onWaitForFrame: (call) => call.resolve(undefined),
@@ -213,7 +214,7 @@ describe("navigateToPage - the route a profile takes", () => {
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
     const profile = makeProfile({ channelSelection: { strategy: "guideGrid" }, waitForNetworkIdle: false });
-    const loading = makeFakePage();
+    const loading = makeFakePage({ onEvaluateOnNewDocument: (call) => call.resolve({ identifier: "script" }) });
     let outcome: unknown = "pending";
 
     navigateToPage(loading.page, HULU_LIVE_URL, profile, { ceilingMs: 12000 }).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });

@@ -143,6 +143,8 @@ function makeStubPage(route?: ScreenRoute, loads: "answer" | "fail" | "hold" = "
 
       return undefined;
     },
+    // The strategy's page preparation registers its new-document script before each load, which the stub accepts at once.
+    evaluateOnNewDocument: async (): Promise<unknown> => ({ identifier: "script" }),
     goto: async (url: string): Promise<unknown> => {
 
       pageEvents.push("goto");

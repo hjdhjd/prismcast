@@ -220,6 +220,8 @@ function makeTunePage(script: WaitAnswer[],
         }
       }
     },
+    // The strategy's page preparation registers its new-document script before each load, which the stub accepts at once.
+    evaluateOnNewDocument: async (): Promise<unknown> => ({ identifier: "script" }),
     goto: async (url: string): Promise<unknown> => {
 
       events.push("goto");

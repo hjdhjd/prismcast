@@ -38,7 +38,7 @@ import { yttvProvider } from "./tuning/youtubeTv.ts";
  * discoverChannels implementation. The coordinator builds its strategy dispatch lookup from provider modules at evaluation time. Generic strategies
  * (thumbnailRow, tileClick) remain bare ChannelStrategyEntry objects - they are site-specific interaction patterns, not provider-level registrations.
  *
- * Shared utilities (normalizeChannelName, resolveMatchSelector, logAvailableChannels) live in tuning/shared.ts so that tuning strategy files can
+ * Shared utilities (normalizeChannelName, resolveMatchSelector, logAvailableChannels) are exported by tuning/shared.ts so that tuning strategy files can
  * import them without creating a circular dependency with this coordinator. This module re-exports them for backward compatibility.
  */
 
@@ -401,7 +401,7 @@ export function getCachedProviderChannels(): { entries: { label: string; station
   return results;
 }
 
-// Re-export shared tuning utilities so external callers that import from channelSelection.ts continue to work. The implementations live in tuning/shared.ts to
+// Re-export shared tuning utilities so external callers that import from channelSelection.ts continue to work. Tuning modules read them from tuning/shared.ts to
 // break the circular import between the coordinator (which imports tuning modules) and tuning modules (which need these utilities).
 export { logAvailableChannels, normalizeChannelName, resolveMatchSelector } from "./tuning/shared.ts";
 

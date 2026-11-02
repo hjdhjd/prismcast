@@ -312,6 +312,19 @@ describe("HBO Max tune from a cold cache", () => {
     assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), null, "the cache clear empties the cache the cold tune filled");
   });
 
+  test("resolves a selector typed with a straight apostrophe to a rail name written with a curly one", async (t) => {
+
+    // The rail read files each channel under its normalized name, and the lookup normalizes the selector the same way.
+    const settle = mockPagePauses(t);
+    const fake = makeColdTunePage([ undefined, 1, 1, [{ name: "HBO Kim\u2019s", watchPath: WATCH_PATH }] ]);
+
+    await settle(navigateHbo(fake.page, HOME_URL));
+
+    assert.deepEqual(await settle(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO Kim's"))), { success: true }, "the tune finds the curly name");
+    assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO Kim's", fake.page), WATCH_URL, "and the next tune resolves it from the cache");
+    assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO Kim\u2018s", fake.page), WATCH_URL, "as does a selector typed with a curly apostrophe");
+  });
+
   test("a watch page that never loads gives up at the navigation timeout, its answer keeping its prefix", async (t) => {
 
     // The watch page loads on the tune path, so its ceiling is the navigation timeout. A page that never loads and shows no progress gives up there, before the

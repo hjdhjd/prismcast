@@ -9,6 +9,7 @@
  * which is why the raw map is part of the instance's surface rather than hidden behind it.
  */
 import type { DiscoveredChannel, Nullable } from "../../types/index.ts";
+import { normalizeChannelName } from "../../utils/index.ts";
 
 /**
  * Reduces a provider's cached entry values to one occurrence per entry object. Every provider's tiered matching writes alias keys - several cache keys pointing at
@@ -120,8 +121,8 @@ export interface ProviderChannelCache<Entry> {
   readonly discovered: () => DiscoveredChannel[];
 
   /**
-   * Drops the entry filed under the lowercased selector, for a cached URL that failed to produce a working stream. Providers whose write side keys entries by
-   * some other normalization wrap the map directly instead, so that a delete resolves keys exactly the way its own writes construct them.
+   * Drops the entry filed under the normalized selector, for a cached URL that failed to produce a working stream. A provider whose lookup resolves a selector to
+   * a key some other way wraps the map directly instead, so that a delete finds the key exactly as its lookup does.
    */
   readonly invalidate: (channelSelector: string) => void;
 
@@ -216,7 +217,7 @@ export function createProviderChannelCache<Entry>(toDiscovered: (entry: Entry) =
     discovered,
     invalidate: (channelSelector: string): void => {
 
-      map.delete(channelSelector.toLowerCase());
+      map.delete(normalizeChannelName(channelSelector));
     },
     map,
     markComplete: (): void => {

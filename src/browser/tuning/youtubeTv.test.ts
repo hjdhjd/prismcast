@@ -212,14 +212,13 @@ describe("readYttvLineup - the in-page lineup reader", () => {
       "only the row carrying a name and a live id is read");
   });
 
-  test("keeps the first of the rows whose names are equal ignoring case", () => {
+  test("reads every row carrying a label and an endpoint, rows whose names are equal ignoring case included", () => {
 
-    // The channel cache keys each channel by its lowercased name, so rows whose names are equal ignoring case would collide there. The reader keeps the first in
-    // guide order, so the reader and the cache agree on the watch path the name resolves to.
+    // The channel cache decides which row a name resolves to, so the reader hands it every row.
     const contents = [ guideItem({ label: "Harbor News", liveId: "harborLive" }), guideItem({ label: "HARBOR NEWS", liveId: "harborEast" }) ];
 
-    assert.deepEqual(withSections([{ contents }], readYttvLineup), [{ name: "Harbor News", watchPath: "watch/harborLive" }],
-      "the first row's name and watch path are kept");
+    assert.deepEqual(withSections([{ contents }], readYttvLineup), [ { name: "Harbor News", watchPath: "watch/harborLive" },
+      { name: "HARBOR NEWS", watchPath: "watch/harborEast" } ], "every row is read");
   });
 
   test("answers empty for a page with no guide section, a section with no data, and data whose contents is not an array", () => {
@@ -255,6 +254,19 @@ describe("youtubeGrid tune flow", () => {
     assert.deepEqual(loadedUrlsOf(guide), ["https://tv.youtube.com/watch/alpha"], "the strategy navigates to the matched channel's full watch URL");
     assert.equal(guide.evaluations.length, 1, "the entire lineup is read in a single evaluate round-trip");
     assert.equal((guide.selectorWaits[0]?.args[1] as { timeout?: number }).timeout, 0, "after a row wait the shared guide wait bounds, its own timer off");
+  });
+
+  test("tunes the first of the rows whose names normalize alike, a straight apostrophe reaching a curly one", async () => {
+
+    // The cache files each channel under its normalized name, the first row in guide order keeping it, so a later row normalizing alike never takes the name.
+    const guide = makeGuidePage([ { name: "Kim\u2019s Corner", watchPath: "watch/kimLive" }, { name: "KIM'S CORNER", watchPath: "watch/kimEast" } ]);
+
+    const result = await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Kim's Corner"));
+
+    assert.equal(result.success, true, "the selector typed with a straight apostrophe tunes the guide's curly one");
+    assert.deepEqual(loadedUrlsOf(guide), ["https://tv.youtube.com/watch/kimLive"], "and the first row's watch URL is the one tuned");
+    assert.equal(await yttvProvider.strategy.resolveDirectUrl?.("KIM\u2019S CORNER", guide.page), "https://tv.youtube.com/watch/kimLive",
+      "and a selector typed with a curly apostrophe resolves to it from the cache");
   });
 
   test("reports the empty-guide failure distinctly from a channel-name mismatch", async () => {
@@ -336,6 +348,15 @@ describe("channel discovery", () => {
 
     assert.deepEqual(namesOf(discovered), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "every guide row is discovered, sorted by name");
     assert.equal(discovered.find((channel) => channel.name === "NBC 99")?.affiliate, "NBC", "a local affiliate is tagged with the network it belongs to");
+  });
+
+  test("tags a channel the alternates table names as its network's affiliate, however the guide spaces the name", async () => {
+
+    const guide = makeGuidePage([ { name: "KQED", watchPath: "watch/kqed" }, { name: "NJ PBS", watchPath: "watch/njpbs" } ]);
+
+    const discovered = await yttvProvider.discoverChannels(guide.page);
+
+    assert.deepEqual(discovered.map((channel) => channel.affiliate), [ "PBS", "PBS" ], "each row is tagged with the table's network");
   });
 
   test("reads the guide on every call with a complete lineup cached, and the new read replaces it", async () => {

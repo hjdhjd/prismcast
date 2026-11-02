@@ -2,7 +2,8 @@
  *
  * comcastPolymer.test.ts: Unit tests for the Comcast Polymer provider factory behind Xfinity Stream and Cox Contour TV. The guide's lineup arrives in one
  * channelmap API response during the guide's load, so every row drives the provider from the general page double: the double holds the guide load open until
- * the row settles it, and the row delivers the channelmap response through the page's own response event, which is how Puppeteer hands it to the provider.
+ * the row settles it, and the row delivers the channelmap response through the page's own response event, which is how Puppeteer hands it to the provider. A
+ * walk's guide load settles the network once the document has parsed, and a walk row's guide goes quiet at once unless the row is about a busy network.
  *
  * Each row builds its own provider from the factory, so every row starts from the empty caches a fresh provider holds and no row needs a reset. The discovery
  * rows hold a lineup from a first walk and then run a second one, because what discovery has to get right is what happens to a held lineup: a walk that reads
@@ -17,10 +18,11 @@
  * its cdpSession option and pause requests on that session as the browser would. The session records every command the replay sends, which is what the replay
  * rows read: the pattern it pauses, and for each paused request whether it was fulfilled from the replay cells, with what bytes and headers, or continued.
  */
-import type { ChannelSelectionProfile, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
+import { EvaluateTimeoutError, LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { FakeCdpSession, assertNoUnhandledRejections, makeFakePage, makePageRequest, mockPagePauses, nthOf } from "../../testing.helpers.ts";
-import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
-import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
+import type { FakePage, FakePageOptions, PauseSettle } from "../../testing.helpers.ts";
 import { describe, test } from "node:test";
 import { CONFIG } from "../../config/index.ts";
 import type { ComcastPolymerProviderConfig } from "./comcastPolymer.ts";
@@ -80,7 +82,7 @@ const SECOND_LINEUP: readonly ApiChannelFixture[] = [ cableChannel("Alpha Networ
  * @param channels - The channels the response lists.
  * @returns The response double.
  */
-function channelmapResponse(channels: readonly ApiChannelFixture[]): unknown {
+function channelmapResponse(channels: readonly object[]): unknown {
 
   return {
 
@@ -121,6 +123,17 @@ function withMembers(page: Page, overrides: Record<string, unknown>): Page {
   return Object.assign(Object.create(page) as object, overrides) as unknown as Page;
 }
 
+/**
+ * Makes a page double for a walk's guide whose network goes quiet once its document has parsed, so the walk's network-idle load settles at once and the walk
+ * moves straight on to its lineup wait.
+ * @param options - The double's options, any of which stand in for the settle's answer.
+ * @returns The page double.
+ */
+function makeGuidePage(options: FakePageOptions = {}): FakePage {
+
+  return makeFakePage({ onWaitForNetworkIdle: (call) => { call.resolve(undefined); }, ...options });
+}
+
 // The debug lines a walk whose page its caller closed records in place of its warnings, one for each place the close can end the walk.
 const CLOSED_LOAD_LINE = "The %s guide load stopped because its page closed.";
 const CLOSED_READ_LINE = "The %s channel lineup read stopped because its page closed.";
@@ -154,7 +167,7 @@ async function untilPollSleeps(): Promise<void> {
  * @returns The walk's result.
  */
 async function walkWithResponse(provider: ProviderModule, channels: readonly ApiChannelFixture[], settle: PauseSettle,
-  fake: FakePage = makeFakePage()): Promise<DiscoveredChannel[]> {
+  fake: FakePage = makeGuidePage()): Promise<DiscoveredChannel[]> {
 
   const walk = provider.discoverChannels(fake.page);
 
@@ -178,7 +191,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "precondition: the first walk left its lineup cached");
 
-    const fake = makeFakePage();
+    const fake = makeGuidePage();
     const walk = provider.discoverChannels(fake.page);
 
     nthOf(fake.navigations, 0, "guide load").resolve(null);
@@ -204,7 +217,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     await walkWithResponse(provider, FIRST_LINEUP, settle);
 
-    const fake = makeFakePage({ onGoto: (call) => { call.reject(new Error("Navigation failed.")); } });
+    const fake = makeGuidePage({ onGoto: (call) => { call.reject(new Error("Navigation failed.")); } });
 
     assert.deepEqual(await settle(provider.discoverChannels(fake.page)), [], "the failed walk answers an empty list");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
@@ -224,7 +237,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "precondition: the first walk left its lineup cached");
 
-    const fake = makeFakePage();
+    const fake = makeGuidePage();
     const walk = provider.discoverChannels(fake.page);
 
     fake.emit("response", channelmapResponse(SECOND_LINEUP));
@@ -245,7 +258,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     await walkWithResponse(provider, FIRST_LINEUP, settle);
 
-    const fake = makeFakePage();
+    const fake = makeGuidePage();
     const walk = provider.discoverChannels(fake.page);
 
     nthOf(fake.navigations, 0, "guide load").resolve(null);
@@ -269,7 +282,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     await walkWithResponse(provider, FIRST_LINEUP, settle);
 
-    const fake = makeFakePage();
+    const fake = makeGuidePage();
     const walk = provider.discoverChannels(fake.page);
 
     nthOf(fake.navigations, 0, "guide load").resolve(null);
@@ -294,7 +307,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     await walkWithResponse(provider, FIRST_LINEUP, settle);
 
-    const fake = makeFakePage();
+    const fake = makeGuidePage();
     const page = withMembers(fake.page, { isClosed: (): boolean => { throw new Error("The page's session is gone."); } });
     const walk = provider.discoverChannels(page);
 
@@ -317,7 +330,7 @@ describe("Comcast Polymer channel discovery", () => {
     // The empty-walk retry reruns discovery on the page the first walk used. The first walk's listener is gone with that walk, so the retry's response has to
     // reach the retry's own draft.
     const provider = makeProvider();
-    const fake = makeFakePage({ onGoto: (call, index) => { if(index === 0) { call.reject(new Error("Navigation failed.")); } } });
+    const fake = makeGuidePage({ onGoto: (call, index) => { if(index === 0) { call.reject(new Error("Navigation failed.")); } } });
 
     assert.deepEqual(await settle(provider.discoverChannels(fake.page)), [], "the first walk on the page found nothing");
 
@@ -330,7 +343,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
-    const fake = makeFakePage({ onGoto: (call) => { call.reject(new Error("Navigation failed.")); } });
+    const fake = makeGuidePage({ onGoto: (call) => { call.reject(new Error("Navigation failed.")); } });
 
     assert.deepEqual(await makeProvider().discoverChannels(fake.page), [], "the failed walk answers an empty list");
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments.slice(0, 2)), [[ "Failed to load %s guide page: %s.", "Comcast Polymer Test" ]],
@@ -342,7 +355,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
-    const fake = makeFakePage();
+    const fake = makeGuidePage();
     const walk = makeProvider().discoverChannels(fake.page);
 
     // The caller closed the page to end the walk, and the load it was waiting on fails for that close.
@@ -364,7 +377,7 @@ describe("Comcast Polymer channel discovery", () => {
     CONFIG.streaming.videoTimeout = 0;
     t.after(() => { CONFIG.streaming.videoTimeout = videoTimeout; });
 
-    const fake = makeFakePage({ onGoto: (call) => { call.resolve(null); } });
+    const fake = makeGuidePage({ onGoto: (call) => { call.resolve(null); } });
 
     assert.deepEqual(await makeProvider().discoverChannels(fake.page), [], "the empty walk answers an empty list");
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments.slice(0, 2)), [[ "%s channel lineup did not return any channels: %s.", "Comcast Polymer Test" ]],
@@ -378,7 +391,7 @@ describe("Comcast Polymer channel discovery", () => {
 
     const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
-    const fake = makeFakePage();
+    const fake = makeGuidePage();
     const walk = makeProvider().discoverChannels(fake.page);
 
     // The caller closed the page to end the walk, and the page's close ends the lineup wait after the load with the draft empty.
@@ -415,6 +428,20 @@ describe("Comcast Polymer guide waits", () => {
   // The line the provider logs when it clears the replay cells.
   const INVALIDATED_LINE = "Channelmap API: invalidated cached response - next tune will fetch from network.";
 
+  // The stream every tune row runs under, as every tune does, so the strategy's guide waits take a tune's windows.
+  const TUNE_STREAM = "comcast-guide-wait";
+
+  /**
+   * Runs the tune's strategy under the tune's stream context.
+   * @param provider - The provider whose strategy runs.
+   * @param page - The page the strategy tunes on.
+   * @returns The strategy's answer.
+   */
+  async function executeTune(provider: ProviderModule, page: Page): Promise<ChannelSelectorResult> {
+
+    return runWithStreamContext({ streamId: TUNE_STREAM }, async () => provider.strategy.execute(page, TUNE_PROFILE));
+  }
+
   /**
    * Tracks a promise's outcome, so a row can move the clock and read whether it has settled without awaiting it.
    * @param promise - The promise.
@@ -448,7 +475,7 @@ describe("Comcast Polymer guide waits", () => {
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
     const provider = makeProvider();
-    const fake = makeFakePage({ onEvaluate: (call) => { call.resolve("interactive"); }, onGoto: (call) => { call.resolve(null); } });
+    const fake = makeGuidePage({ onEvaluate: (call) => { call.resolve("interactive"); }, onGoto: (call) => { call.resolve(null); } });
     const walk = track(provider.discoverChannels(fake.page));
 
     await tick(t, 0);
@@ -464,12 +491,42 @@ describe("Comcast Polymer guide waits", () => {
     assert.deepEqual(namesOf(walk() as DiscoveredChannel[]), [ "Alpha Network", "Bravo Network" ], "and the read answers the lineup once it lands");
   });
 
+  test("a guide whose network never goes quiet settles its load to the bound, warns once, and goes on to read its lineup", async (t) => {
+
+    // The walk's load ends at the guide's DOMContentLoaded and then settles the network. A guide whose connections never quiet lapses the settle at its bound,
+    // which warns once and lets the load return, so the walk still reaches its lineup wait and answers the lineup once it lands.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
+    const provider = makeProvider();
+    const fake = makeFakePage({ onEvaluate: (call) => { call.resolve("interactive"); }, onGoto: (call) => { call.resolve(null); } });
+    const walk = track(provider.discoverChannels(fake.page));
+
+    await tick(t, 0);
+
+    assert.deepEqual(fake.networkIdleWaits.map((call) => call.args[0]), [{ concurrency: 2, idleTime: 500, timeout: CONFIG.streaming.navigationTimeout }],
+      "the load settles the network once, bounded at the navigation timeout");
+    assert.deepEqual(fake.navigations.map((call) => call.args[1]), [{ timeout: DOCUMENT_LOAD_CEILING_MS + NAVIGATION_RELEASE_MARGIN_MS }],
+      "after its guide load under the load's default ceiling, a walk's, the goto's timer just past it");
+
+    await tick(t, CONFIG.streaming.navigationTimeout);
+
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]),
+      ["The network on the page at %s did not settle within %s, so the load continues with the page as it stands."], "the settle's lapse warns once");
+    assert.equal(walk(), "pending", "and the walk waits on for its lineup");
+
+    fake.emit("response", channelmapResponse(FIRST_LINEUP));
+    await tick(t, 400);
+
+    assert.deepEqual(namesOf(walk() as DiscoveredChannel[]), [ "Alpha Network", "Bravo Network" ], "the walk answers the lineup once it lands");
+  });
+
   test("a guide whose TV-APP element never shows answers that the guide did not render, so the coordinator reloads it", async (t) => {
 
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
     const fake = makeFakePage();
-    const outcome = track(makeProvider().strategy.execute(fake.page, TUNE_PROFILE));
+    const outcome = track(executeTune(makeProvider(), fake.page));
 
     await tick(t, CONFIG.streaming.videoTimeout - 1);
 
@@ -494,7 +551,7 @@ describe("Comcast Polymer guide waits", () => {
 
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
-    const outcome = track(provider.strategy.execute(fake.page, TUNE_PROFILE));
+    const outcome = track(executeTune(provider, fake.page));
 
     // The waits ahead of this one answer at once, so the chain reaches it before the clock moves.
     for(let turn = 0; turn < 3; turn++) {
@@ -514,7 +571,7 @@ describe("Comcast Polymer guide waits", () => {
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
     const fake = makeFakePage({ onWaitForFunction: (call) => { call.resolve(true); }, onWaitForSelector: (call) => { call.resolve({}); } });
-    const outcome = track(makeProvider().strategy.execute(fake.page, TUNE_PROFILE));
+    const outcome = track(executeTune(makeProvider(), fake.page));
 
     // The waits ahead of this one answer at once, so the chain reaches it before the clock moves.
     for(let turn = 0; turn < 3; turn++) {
@@ -533,13 +590,41 @@ describe("Comcast Polymer guide waits", () => {
       "and the empty cache answers its reason");
   });
 
+  test("a channel switch whose evaluate lapses answers its reason and carries the lapse itself as its cause", async () => {
+
+    /* The lineup is in the Node-side cache and every wait answers at once, so the tune reaches the channel switch, whose evaluate lapses at its bound. The
+     * answer states the lapse after its prefix for the log, and carries the lapse object as its cause, so the tune's failure reads it as a time limit by its
+     * type rather than from the reason's text. The page's document reads answer complete, and only the switch, the one evaluate handed an argument, lapses.
+     */
+    const lapse = new EvaluateTimeoutError(15000);
+    const provider = makeProvider();
+    const fake = makeFakePage({ cdpSession: new FakeCdpSession(null), onEvaluate: (call) => {
+
+      if(call.args.length > 1) {
+
+        call.reject(lapse);
+
+        return;
+      }
+
+      call.resolve("complete");
+    }, onWaitForFunction: (call) => { call.resolve(true); }, onWaitForSelector: (call) => { call.resolve({}); } });
+
+    await provider.strategy.resolveDirectUrl?.("Alpha Network", fake.page);
+    fake.emit("response", channelmapResponse(FIRST_LINEUP));
+    await immediate();
+
+    assert.deepEqual(await executeTune(provider, fake.page), { cause: lapse, reason: "Failed to switch Comcast Polymer Test channel: " + lapse.message,
+      success: false }, "the switch's lapse answers with its prefix, the lapse its cause");
+  });
+
   test("each of the tune's waits holds one video timeout as its ceiling, measured from its own start", async (t) => {
 
     // Every read of the document answers that it is still loading, so no wait stalls and each wait's own ceiling alone ends it.
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
     const fake = makeFakePage({ onEvaluate: (call) => { call.resolve("loading"); } });
-    const outcome = track(makeProvider().strategy.execute(fake.page, TUNE_PROFILE));
+    const outcome = track(executeTune(makeProvider(), fake.page));
 
     // Each wait answers 10 seconds in, inside its own ceiling, and the chain moves to the next wait before the clock moves on.
     await tick(t, 10000);
@@ -564,7 +649,7 @@ describe("Comcast Polymer guide waits", () => {
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
     const fake = makeFakePage({ onEvaluate: (call) => { call.resolve("complete"); } });
-    const outcome = track(makeProvider().strategy.execute(fake.page, TUNE_PROFILE));
+    const outcome = track(executeTune(makeProvider(), fake.page));
     const beacon = (): void => { fake.emit("request", makePageRequest({ url: "https://comcast-polymer.test/beacon" })); };
 
     await tick(t, 5000);
@@ -586,11 +671,11 @@ describe("Comcast Polymer guide waits", () => {
 
     const controller = new AbortController();
 
-    registerAbortController("comcast-guide-wait", controller);
-    t.after(() => { unregisterAbortController("comcast-guide-wait"); });
+    registerAbortController(TUNE_STREAM, controller);
+    t.after(() => { unregisterAbortController(TUNE_STREAM); });
 
     const fake = makeFakePage();
-    const outcome = track(runWithStreamContext({ streamId: "comcast-guide-wait" }, async () => makeProvider().strategy.execute(fake.page, TUNE_PROFILE)));
+    const outcome = track(executeTune(makeProvider(), fake.page));
 
     await immediate();
     controller.abort();
@@ -599,6 +684,103 @@ describe("Comcast Polymer guide waits", () => {
 
     assert.deepEqual(outcome(), { guideUnavailable: true, reason: "Comcast Polymer Test guide page did not load within timeout.", success: false },
       "the stream's end ended the element's wait at once, with the step's own answer");
+  });
+});
+
+describe("Comcast Polymer key precedence", () => {
+
+  /**
+   * Builds one channel as the channelmap API lists it, in the entitlement tier the row names.
+   * @param callSign - The channel's call sign.
+   * @param branch - The channel's branch name.
+   * @param tier - The tier: cable HD, cable SD, or TV Everywhere.
+   * @param number - The channel number.
+   * @param voiceOverHint - The broadcast network's spoken name, for a local affiliate.
+   * @returns The channel.
+   */
+  function apiChannel(callSign: string, branch: string, tier: "hd" | "sd" | "tve", number: number, voiceOverHint?: string): object {
+
+    return { "branchOf/company/callSign": branch, callSign, ...(voiceOverHint ? { callSignVoiceOverHint: voiceOverHint } : {}), entitled: true,
+      isHD: tier !== "sd", isTve: tier === "tve", number };
+  }
+
+  /**
+   * Fills a fresh provider's live cache from one channelmap response, as a tune's listener does, and tunes a selector, answering the call sign the channel
+   * switch was handed.
+   * @param channels - The channels the response lists, in its order.
+   * @param selector - The channel selector to tune.
+   * @returns The call sign the tune switched to.
+   */
+  async function tunedCallSign(channels: readonly object[], selector: string): Promise<unknown> {
+
+    const provider = makeProvider();
+    let tuned: unknown = null;
+    const fake = makeFakePage({ cdpSession: new FakeCdpSession(null), onEvaluate: (call) => {
+
+      // The switch is the one evaluate handed an argument, the call sign; every other read is the page wait's document read or the modal poll's.
+      if(call.args.length > 1) {
+
+        tuned = call.args[1];
+        call.resolve(true);
+
+        return;
+      }
+
+      call.resolve("complete");
+    }, onWaitForFunction: (call) => { call.resolve(true); }, onWaitForSelector: (call) => { call.resolve({}); } });
+
+    await provider.strategy.resolveDirectUrl?.(selector, fake.page);
+    fake.emit("response", channelmapResponse(channels));
+    await immediate();
+
+    const result = await provider.strategy.execute(fake.page, makeProfile({ channelSelection: { strategy: "xfinityDirect" }, channelSelector: selector }) as
+      ChannelSelectionProfile);
+
+    assert.ok(result.success, "precondition: the tune found " + selector);
+
+    return tuned;
+  }
+
+  test("resolves a selector typed with a straight apostrophe to a network name written with a curly one", async () => {
+
+    // The network's name is filed under its normalized form, and the lookup normalizes the selector the same way.
+    assert.equal(await tunedCallSign([apiChannel("KIMSHD", "Kim\u2019s Corner", "hd", 40)], "Kim's Corner"), "KIMSHD", "the curly name's channel is tuned");
+
+    // A Pacific feed's display name carries a suffix no key does, so only the display name match reads it.
+    assert.equal(await tunedCallSign([apiChannel("KIMSHDP", "Kim\u2019s Corner", "hd", 41)], "Kim's Corner (Pacific)"), "KIMSHDP", "as is the feed the name match finds");
+  });
+
+  test("within a tier, a channel's own call sign outranks a sibling network's name", async () => {
+
+    // The sibling is listed first and is named after the network, so its branch name reaches the network's key before the network's own stripped call sign.
+    const lineup = [ apiChannel("ESPN2HD", "ESPN", "hd", 32), apiChannel("ESPNHD", "ESPN", "hd", 33) ];
+
+    assert.equal(await tunedCallSign(lineup, "ESPN"), "ESPNHD", "the network's own call sign keeps its key");
+  });
+
+  test("across tiers, an HD entry keeps the key an SD entry's call sign names", async () => {
+
+    // The HD entry's branch name claims the key in the cable HD tier, and the SD entry whose call sign is that name comes in the lower SD tier.
+    const lineup = [ apiChannel("ESPND", "ESPN", "hd", 173), apiChannel("ESPN", "ESPN", "sd", 31) ];
+
+    assert.equal(await tunedCallSign(lineup, "ESPN"), "ESPND", "the higher tier's entry keeps the key");
+  });
+
+  test("past the key's kind, an East feed takes a key a Pacific feed claimed, across tiers as within one", async () => {
+
+    // The Pacific feed is the cable HD entry and the East feed comes in the TV Everywhere tier, so a display-name lookup still resolves to the East feed.
+    const lineup = [ apiChannel("AETVHDP", "A&E", "hd", 120), apiChannel("AETVHD", "A&E", "tve", 900) ];
+
+    assert.equal(await tunedCallSign(lineup, "A&E"), "AETVHD", "the display name resolves to the East feed");
+  });
+
+  test("a local affiliate's network key carries no claim a later call sign could outrank", async () => {
+
+    // A sibling's branch name claims the network's key, the local affiliate then takes it, and a later channel whose call sign is the network's name follows.
+    const lineup = [ apiChannel("NBCXHD", "NBC", "hd", 10), apiChannel("KNBCD", "KNBC", "hd", 4, "national broadcasting company"),
+      apiChannel("NBC", "NBC Extra", "hd", 50) ];
+
+    assert.equal(await tunedCallSign(lineup, "NBC"), "KNBCD", "the affiliate keeps the network's key");
   });
 });
 

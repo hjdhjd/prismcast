@@ -2,7 +2,7 @@
  *
  * youtubeTv.ts: YouTube TV EPG grid channel selection strategy.
  */
-import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, untilSelector, waitOnGuide,
+import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide,
   walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
@@ -46,7 +46,7 @@ interface YttvChannelEntry {
   watchUrl: string;
 }
 
-// Unified channel cache for YouTube TV. Maps lowercased guide names (e.g., "cnn", "espn") to their combined discovery and tuning data. Populated during
+// Unified channel cache for YouTube TV. Maps normalized guide names (e.g., "cnn", "espn") to their combined discovery and tuning data. Populated during
 // the first tune (when the strategy reads every row of the guide's lineup from its section data) or the first discovery call. Both tuning (via findWatchUrl) and
 // discovery (via getCachedChannels / discoverYttvChannels) read from this single cache. Cleared on browser disconnect via clearYttvCache().
 const yttvCache = createProviderChannelCache<YttvChannelEntry>((entry) => entry.discovered);
@@ -73,7 +73,7 @@ const CHANNEL_ALTERNATES: Record<string, string[]> = {
  * Looks up a watch URL in the unified cache using three-tier matching logic. The tiers are tried in order for each name in the candidate list (primary
  * channelSelector first, then any CHANNEL_ALTERNATES):
  *
- * 1. Exact match: cache key equals the lowercased name (e.g., "cnn" matches "cnn").
+ * 1. Exact match: cache key equals the normalized name (e.g., "cnn" matches "cnn").
  * 2. Prefix+digit: cache key starts with the name followed by a space and a digit. Catches local affiliates displayed as "{Network} {Number}" while excluding
  *    unrelated channels that share the prefix (e.g., "nbc sports").
  * 3. Parenthetical suffix: cache key starts with the name followed by " (". Catches timezone/region variants like "magnolia network (pacific)".
@@ -86,7 +86,7 @@ const CHANNEL_ALTERNATES: Record<string, string[]> = {
  */
 function findWatchUrl(channelName: string): Nullable<string> {
 
-  const lower = channelName.toLowerCase();
+  const lower = normalizeChannelName(channelName);
 
   // Build the candidate list: primary name first, then any known alternates for markets where the affiliate uses a different name.
   const alternates = CHANNEL_ALTERNATES[lower];
@@ -174,7 +174,7 @@ function exportYttvLineup(): Nullable<PersistedLineupChannel[]> {
  * from that data rather than from the drawn tiles. A row names its channel through its station icon's accessibility label and the channel's live stream through
  * its own watch endpoint. A recording in progress leaves that endpoint in place while it turns the channel's tile into a live link and its current airing into a
  * join-live dialog, and an airing's own video id names the program rather than the channel, so the reader takes the row's endpoint alone. A row missing its label or
- * its endpoint is skipped, and of names equal ignoring case the first is kept, because the channel cache keys each channel by its lowercased name.
+ * its endpoint is skipped. Which of several rows a name resolves to is the channel cache's to decide, so the reader hands over every row.
  *
  * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only the page's document global. Exported so
  * unit tests can run it against a synthetic document.
@@ -183,7 +183,6 @@ function exportYttvLineup(): Nullable<PersistedLineupChannel[]> {
 export function readYttvLineup(): YttvLineupRow[] {
 
   const rows: YttvLineupRow[] = [];
-  const seen = new Set<string>();
 
   // A label or an id counts only as a non-empty string, whatever the page's data holds in its place.
   const isText = (value: unknown): value is string => (typeof value === "string") && (value !== "");
@@ -203,12 +202,11 @@ export function readYttvLineup(): YttvLineupRow[] {
       const name = renderer?.station?.epgStationRenderer?.icon?.accessibility?.accessibilityData?.label;
       const videoId = renderer?.navigationEndpoint?.watchEndpoint?.videoId;
 
-      if(!isText(name) || !isText(videoId) || seen.has(name.toLowerCase())) {
+      if(!isText(name) || !isText(videoId)) {
 
         continue;
       }
 
-      seen.add(name.toLowerCase());
       rows.push({ name, watchPath: "watch/" + videoId });
     }
   }
@@ -240,7 +238,7 @@ const YTTV_AFFILIATE_PATTERN = /^(.+?) \d/;
  * The caller commits the draft, which replaces the lineup whole. Every caller hands over a complete read of the guide's lineup from its section data, so the cache
  * mirrors that read rather than accumulating the union of every lineup a browser session has seen: a channel the provider has dropped is absent from the next
  * read, and so from the cache once that read commits. The tiered alias keys go with the lineup they were filed in and are re-derived by the next lookup that
- * needs one.
+ * needs one. Of the rows whose names normalize alike the first in guide order keeps the key, so a later row never takes a channel's watch URL.
  * @param rawChannels - Array of channel names and watch paths from discoverGuideChannels().
  * @param target - The draft the guide read fills and marks complete.
  */
@@ -260,6 +258,7 @@ function populateYttvChannelCache(rawChannels: YttvLineupRow[], target: Provider
   for(const ch of rawChannels) {
 
     const entry: DiscoveredChannel = { channelSelector: ch.name, name: ch.name };
+    const key = normalizeChannelName(ch.name);
 
     // Detect affiliates via prefix+digit pattern, but only for known broadcast networks. This prevents false positives like "ESPN 2" or "Fox Sports 1"
     // from being tagged as affiliates.
@@ -273,7 +272,7 @@ function populateYttvChannelCache(rawChannels: YttvLineupRow[], target: Provider
 
       // Detect affiliates via CHANNEL_ALTERNATES (e.g., "KQED" -> affiliate of "PBS"). Only checked when prefix+digit didn't match, since the two mechanisms
       // target different affiliate naming patterns.
-      const altNetwork = alternateToNetwork.get(ch.name.toLowerCase());
+      const altNetwork = alternateToNetwork.get(key);
 
       if(altNetwork) {
 
@@ -282,7 +281,10 @@ function populateYttvChannelCache(rawChannels: YttvLineupRow[], target: Provider
       }
     }
 
-    target.map.set(ch.name.toLowerCase(), { discovered: entry, watchUrl: YOUTUBE_TV_BASE_URL + "/" + ch.watchPath });
+    if(!target.map.has(key)) {
+
+      target.map.set(key, { discovered: entry, watchUrl: YOUTUBE_TV_BASE_URL + "/" + ch.watchPath });
+    }
   }
 
   // The read this pass was built from covered every row the guide's sections hold, so what sits in the draft at this point is the complete lineup and warm reads

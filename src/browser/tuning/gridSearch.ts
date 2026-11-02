@@ -25,8 +25,9 @@ import type { Nullable } from "../../types/index.ts";
 export interface GridProbeResult<TRow, TFound> {
 
   /**
-   * The payload for a target the probe recognized among the rows it read, or null when it did not. Anything non-null ends the search, so a probe that resolved
-   * only part of what a hit needs - a matched name whose click coordinates did not resolve, say - reports null and lets the search carry on.
+   * The payload for a target the probe recognized among the rows it read, or null when it did not. Anything non-null ends the search. A probe that resolved
+   * only part of what a hit needs - a matched name whose click coordinates did not resolve, say - reports null and goes to the direction decision as any miss
+   * does, so a target sorting inside the rendered window meets the in-range-miss hook, and with no hook the search ends not found.
    */
   found: Nullable<TFound>;
 
