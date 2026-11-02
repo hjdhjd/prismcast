@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * sling.test.ts: Unit tests for the Sling TV provider's channel discovery and its channel lookup. The guide's lineup arrives in paginated grid API responses
- * during the guide's load, so every row drives the provider from the general page double: the double settles the guide load, the channel-row wait and the
- * scroll read at once, holds the network-idle wait open until the row settles it, and the row delivers each grid response through the page's own response
- * event, which is how Puppeteer hands it to the provider.
+ * sling.test.ts: Unit tests for the Sling TV provider's channel discovery, its channel lookup and its guide tune. The guide's lineup arrives in paginated grid
+ * API responses during the guide's load, so the discovery, lookup and profile screen rows drive the provider from the general page double: the double settles
+ * the guide load, the channel-row wait and the scroll read at once, holds the network-idle wait open until the row settles it, and the row delivers each grid
+ * response through the page's own response event, which is how Puppeteer hands it to the provider. The guide tune's rows drive the strategy from a guide
+ * double of this file's own, after hulu.test.ts's, which answers each read the strategy makes by a marker in its source.
  *
  * The discovery rows hold a lineup and then run a walk, because what discovery has to get right is what happens to a held lineup: a walk that reads the guide
  * replaces it whole, a walk that fails, is stopped, or throws leaves it in place, and a partial walk never replaces a complete lineup. A complete lineup takes
@@ -18,10 +19,11 @@
  * the mocked clock until the provider answers.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
-import { TimeLimitError, formatProseDuration, registerAbortController, runWithStreamContext, subscribeToLogs, unregisterAbortController } from "../../utils/index.ts";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { TimeLimitError, formatProseDuration, initDebugFilter, registerAbortController, runWithStreamContext, subscribeToLogs,
+  unregisterAbortController } from "../../utils/index.ts";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
-import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers } from "../../testing.helpers.ts";
+import { isDocumentReadinessRead, loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { FakePage } from "../../testing.helpers.ts";
@@ -535,12 +537,22 @@ function makeSlingScreenPage(options: { holdLoadBack?: boolean; profileLocked?: 
 }
 
 /**
+ * Builds the profile a Sling tune selects a channel with.
+ * @param channelSelector - The channel.
+ * @returns The profile.
+ */
+function slingProfile(channelSelector: string): ChannelSelectionProfile {
+
+  return makeProfile({ channelSelection: { strategy: "slingGrid" }, channelSelector }) as ChannelSelectionProfile;
+}
+
+/**
  * Builds the profile a Sling tune selects with, for a channel the rows' live cache does not hold.
  * @returns The profile.
  */
 function alphaProfile(): ChannelSelectionProfile {
 
-  return makeProfile({ channelSelection: { strategy: "slingGrid" }, channelSelector: "Alpha" }) as ChannelSelectionProfile;
+  return slingProfile("Alpha");
 }
 
 describe("Sling's profile screen", () => {
@@ -783,35 +795,43 @@ describe("Sling channel lookup", () => {
     assert.ok(nthOf(signals, 0, "lookup signal").reason instanceof TimeLimitError, "the lookup ended on its own bound's lapse");
   });
 
-  test("leaves a playback lookup the tune's stream ended on the stream's reason, in the direct resolution and in the fast path alike", async (t) => {
+  /**
+   * Runs one resolution under a stream of its own on to its playback lookup, then ends that stream as termination does, aborting its controller and then
+   * unregistering it, and reads that the lookup's request ended on the stream's reason and the resolution left on it. A stopped stream has nobody waiting on its
+   * tune, so a resolution never sends it on to the guide.
+   * @param t - The row's test context.
+   * @param resolve - The resolution, handed the page it runs on.
+   */
+  const endLookupAsTerminationDoes = async (t: TestContext, resolve: (page: Page) => Promise<unknown>): Promise<void> => {
 
-    // A stopped stream has nobody waiting on its tune, so neither resolution sends it on to the guide: each rethrows the stream's reason the moment the stream
-    // ends its lookup.
     const signals = holdLookups(t);
+    const stream = new AbortController();
+    const streamId = "sling-lookup-stream";
 
     await tuneDelivers(["Alpha"]);
 
-    for(const resolve of [ async (page: Page): Promise<unknown> => slingProvider.strategy.resolveDirectUrl?.("Alpha", page),
-      async (page: Page): Promise<unknown> => slingProvider.strategy.execute(page, alphaProfile()) ]) {
+    registerAbortController(streamId, stream);
+    t.after(() => { unregisterAbortController(streamId); });
 
-      const stream = new AbortController();
-      const streamId = "sling-lookup-stream-" + String(signals.length);
+    const outcome = runWithStreamContext({ streamId }, async () => resolve(makeSlingPage().page));
 
-      registerAbortController(streamId, stream);
-      t.after(() => { unregisterAbortController(streamId); });
+    await waitUntil(() => signals.length > 0, { description: "the resolution to start its lookup" });
+    stream.abort();
+    unregisterAbortController(streamId);
 
-      const before = signals.length;
-      const outcome = runWithStreamContext({ streamId }, async () => resolve(makeSlingPage().page));
+    assert.equal(nthOf(signals, 0, "lookup signal").reason, stream.signal.reason, "the stream's end ended the lookup's request at once");
 
-      // eslint-disable-next-line no-await-in-loop -- Each resolution runs on to its lookup before its stream ends.
-      await waitUntil(() => signals.length > before, { description: "the resolution to start its lookup" });
-      stream.abort();
+    await assert.rejects(outcome, (error: unknown) => error === stream.signal.reason, "the resolution left on the stream's reason");
+  };
 
-      assert.equal(nthOf(signals, before, "lookup signal").reason, stream.signal.reason, "the stream's end ended the lookup's request at once");
+  test("leaves a direct resolution's playback lookup the tune's stream ended on the stream's reason", async (t) => {
 
-      // eslint-disable-next-line no-await-in-loop -- Each resolution's outcome is read before the next one starts.
-      await assert.rejects(outcome, (error: unknown) => error === stream.signal.reason, "the resolution left on the stream's reason");
-    }
+    await endLookupAsTerminationDoes(t, async (page) => slingProvider.strategy.resolveDirectUrl?.("Alpha", page));
+  });
+
+  test("leaves the fast path's playback lookup the tune's stream ended on the stream's reason, with no fall to the guide", async (t) => {
+
+    await endLookupAsTerminationDoes(t, async (page) => slingProvider.strategy.execute(page, alphaProfile()));
   });
 });
 
@@ -841,4 +861,494 @@ describe("Sling's guide rows wait", () => {
     assert.deepEqual(result, { guideUnavailable: true, reason: "Sling TV guide grid did not load.", success: false }, "the unrendered guide answers as unavailable");
     assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "at the video timeout");
   });
+});
+
+/* The guide tune describes drive slingGridStrategy on a guide double after hulu.test.ts's makeGuidePage: every evaluate the strategy makes is answered by a
+ * marker its page function's source carries, and one the double does not know throws, so a read it does not serve fails naming itself rather than reading as
+ * an answer further down the strategy. The rows wait answers at once, and the page's own events reach every listener the strategy and its waits register, the
+ * tune's grid response listener among them, which a row fills the live cache through.
+ */
+
+// What a guide double can be told: the grid it measures, or null for a page with no scroll host to measure; the channels every scroll renders, each with the
+// row its row container names, a target among them located at ON_NOW_POINT; whether the on-now click's route lands within the document, which answers every
+// navigation wait armed before the click as Puppeteer answers a same-document navigation, or never lands; and what a row does as each click lands, handed
+// the count of clicks so far.
+interface SlingGuidePageOptions {
+
+  readonly grid?: Nullable<{ readonly rowHeight: number; readonly rowOffset: number; readonly totalRows: number }>;
+  readonly onClick?: (count: number) => void;
+  readonly route?: "lands" | "never";
+  readonly window?: readonly { readonly name: string; readonly rowIndex: number }[];
+}
+
+// The guide double and the handles a row drives and reads it with.
+interface SlingGuidePage {
+
+  // Every point the mouse clicked, in order.
+  readonly clicks: { x: number; y: number }[];
+
+  // Calls every listener registered for the event, as Puppeteer delivers a page event.
+  readonly emit: (event: string, ...args: unknown[]) => void;
+
+  // The options every navigation wait was armed with, in order.
+  readonly navigationWaits: { signal?: AbortSignal; timeout?: number; waitUntil?: string }[];
+
+  // The page function every scroll handed the page, in order, which a row runs against a synthetic guide.
+  readonly scrollFunctions: unknown[];
+
+  // The arguments every scroll's wait was handed, in order: the scroll offset, the row it waits for and its bound.
+  readonly scrolls: (readonly unknown[])[];
+
+  // The Page-shaped stub to hand the provider.
+  readonly stub: Page;
+}
+
+// Where a rendered target's on-now cell sits in the guide double's viewport, the point its click lands on.
+const ON_NOW_POINT = { x: 640, y: 360 };
+
+/**
+ * Builds the guide double a Sling tune runs on.
+ * @param options - The grid the double measures. See SlingGuidePageOptions.
+ * @returns The double.
+ */
+function makeSlingGuidePage(options: SlingGuidePageOptions = {}): SlingGuidePage {
+
+  const clicks: { x: number; y: number }[] = [];
+  const listeners: { event: string; listener: (...args: unknown[]) => void }[] = [];
+  const navigationWaits: { signal?: AbortSignal; timeout?: number; waitUntil?: string }[] = [];
+  const pendingRoutes: (() => void)[] = [];
+  const scrollFunctions: unknown[] = [];
+  const scrolls: (readonly unknown[])[] = [];
+
+  const evaluate = async (pageFunction: unknown, ...args: unknown[]): Promise<unknown> => {
+
+    const source = String(pageFunction);
+
+    await Promise.resolve();
+
+    // The page wait's read of the document's readiness, which every guide wait makes as it starts, finds a parsed document.
+    if(isDocumentReadinessRead(pageFunction)) {
+
+      return "complete";
+    }
+
+    // The grid metadata read, recognized by the first row's offset it measures the time header with.
+    if(source.includes("offsetTop")) {
+
+      return options.grid ?? null;
+    }
+
+    // A scroll and its wait for the row it scrolled to, recognized by the observer it waits on. The double's rows are rendered already, so it answers at once.
+    if(source.includes("MutationObserver")) {
+
+      scrollFunctions.push(pageFunction);
+      scrolls.push(args);
+
+      return undefined;
+    }
+
+    // The rendered-channel read, recognized by the on-now cell it locates for the target, which it answers wherever the window renders the target.
+    if(source.includes("grid-program-cell-container")) {
+
+      const located = (options.window ?? []).some((channel) => channel.name === args[0]);
+
+      return { channels: options.window ?? [], clickTarget: located ? ON_NOW_POINT : null, matchedName: located ? args[0] : null };
+    }
+
+    throw new Error("Unserved evaluate shape: " + source.slice(0, 160));
+  };
+
+  const stub = {
+
+    evaluate,
+    isClosed: (): boolean => false,
+    mouse: {
+
+      // The click lands the route the moment it is dispatched, for every navigation wait armed before it, so a wait armed after the click never sees the route.
+      click: async (x: number, y: number): Promise<undefined> => {
+
+        clicks.push({ x, y });
+        options.onClick?.(clicks.length);
+
+        if((options.route ?? "lands") === "lands") {
+
+          for(const land of pendingRoutes.splice(0)) {
+
+            land();
+          }
+        }
+
+        await Promise.resolve();
+
+        return undefined;
+      }
+    },
+    off: (event: string, listener: (...args: unknown[]) => void): unknown => {
+
+      const index = listeners.findIndex((registration) => (registration.event === event) && (registration.listener === listener));
+
+      if(index >= 0) {
+
+        listeners.splice(index, 1);
+      }
+
+      return stub;
+    },
+    on: (event: string, listener: (...args: unknown[]) => void): unknown => {
+
+      listeners.push({ event, listener });
+
+      return stub;
+    },
+    url: (): string => SLING_GUIDE_URL,
+
+    // A navigation wait answers null when the route lands within the document, as Puppeteer's does, and ends on its signal.
+    waitForNavigation: async (waitOptions: { signal?: AbortSignal; timeout?: number; waitUntil?: string }): Promise<null> => {
+
+      const routed = Promise.withResolvers<null>();
+      const land = (): void => { routed.resolve(null); };
+
+      navigationWaits.push(waitOptions);
+      pendingRoutes.push(land);
+      waitOptions.signal?.addEventListener("abort", () => {
+
+        const index = pendingRoutes.indexOf(land);
+
+        if(index >= 0) {
+
+          pendingRoutes.splice(index, 1);
+        }
+
+        routed.reject(waitOptions.signal?.reason);
+      }, { once: true });
+
+      return routed.promise;
+    },
+    waitForSelector: async (): Promise<unknown> => {
+
+      await Promise.resolve();
+
+      return {};
+    }
+  } as unknown as Page;
+
+  return {
+
+    clicks,
+    emit: (event: string, ...args: unknown[]): void => {
+
+      for(const registration of listeners.filter((candidate) => candidate.event === event)) {
+
+        registration.listener(...args);
+      }
+    },
+    navigationWaits,
+    scrollFunctions,
+    scrolls,
+    stub
+  };
+}
+
+/**
+ * Puts a guide double's tune listener on its page, as a cold tune's resolution does, and files a lineup through it.
+ * @param guide - The guide double.
+ * @param names - The channels the guide's load delivers.
+ */
+async function guideDelivers(guide: SlingGuidePage, names: readonly string[]): Promise<void> {
+
+  assert.equal(await slingProvider.strategy.resolveDirectUrl?.("Zulu", guide.stub), null, "a cold tune resolves no direct URL");
+
+  guide.emit("response", gridResponse(names));
+
+  await immediate();
+}
+
+// What a search scroll's phase reads: whether the scroll answered before its bound and by it, and the offset it left the guide at.
+interface ScrollReading {
+
+  readonly atBound: boolean;
+  readonly beforeBound: boolean;
+  readonly scrollTop: number;
+}
+
+describe("Sling's guide cache wait", () => {
+
+  // Every line a row logs, with the mocked clock's reading when it was logged.
+  let lines: { at: number; message: string }[] = [];
+  let unsubscribe: Nullable<() => void> = null;
+
+  before(() => {
+
+    // The fallback to the guide is announced at debug level, so the category has to be on for its time to be read.
+    initDebugFilter("tuning:sling");
+  });
+
+  after(() => {
+
+    initDebugFilter("");
+  });
+
+  beforeEach(() => {
+
+    lines = [];
+    unsubscribe = subscribeToLogs((entry) => { lines.push({ at: Date.now(), message: entry.message }); });
+  });
+
+  afterEach(() => {
+
+    unsubscribe?.();
+    unsubscribe = null;
+  });
+
+  // The line the strategy logs as it falls back to the guide, which closes the cache wait.
+  const fallbackLine = (): Nullable<{ at: number; message: string }> => lines.find((line) => line.message.includes("Sling binary search fallback")) ?? null;
+
+  test("ends one cadence in once the cache stops growing, and searches the guide", async (t) => {
+
+    // The guide's load filed its opening viewport and nothing more arrives, so the second read, one cadence after the first, finds the cache no larger and the
+    // wait hands the tune to the guide search rather than holding it to the ceiling.
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage();
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    const startedAt = Date.now();
+    const result = await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+    assert.deepEqual(result, { reason: "Could not locate Sling TV guide grid scroll container.", success: false }, "the tune went on to the guide search");
+    assert.equal((fallbackLine()?.at ?? 0) - startedAt, 300, "one cadence after the wait began");
+    assert.match(fallbackLine()?.message ?? "", /channel cache: 1,/, "over the cache the guide's load filed");
+  });
+
+  test("polls on while the cache grows, ending one cadence after it stops", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage();
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    setTimeout(() => { guide.emit("response", gridResponse(["Bravo"])); }, 200);
+    setTimeout(() => { guide.emit("response", gridResponse(["Charlie"])); }, 500);
+
+    const startedAt = Date.now();
+
+    await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+
+    assert.equal((fallbackLine()?.at ?? 0) - startedAt, 900, "the reads at 300 and 600 milliseconds found it larger, and the read at 900 found it settled");
+    assert.match(fallbackLine()?.message ?? "", /channel cache: 3,/, "after every page arrived");
+  });
+
+  test("ends at its first read once the cache runs past the target without holding it, saying so", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage();
+
+    await guideDelivers(guide, ["Zulu Channel"]);
+
+    const startedAt = Date.now();
+
+    await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Alpha")));
+
+    assert.ok(lines.some((line) => line.message === "Cache frontier \"zulu channel\" passed target \"alpha\" without holding it."), "the frontier is reported");
+    assert.equal((fallbackLine()?.at ?? 0) - startedAt, 0, "and the tune went on to the guide search at the first read");
+  });
+
+  test("hands each search scroll the row it scrolls to and its bound, and reads the rows with no pause of its own", async (t) => {
+
+    /* The scroll waits in the page for the row it scrolled to, so the strategy pays no settle of its own between a scroll and its read: the search's probes, each
+     * a scroll handed its offset, its row and the 200 millisecond bound, take less time on the clock than one such settle past the cache wait's one cadence. The
+     * clock steps a millisecond at a time, so the strategy's own continuations add only a step or so each. The rows every probe reads sort before the target,
+     * so the search walks to the guide's end and reports the channel missing.
+     */
+    mockPagePauses(t);
+
+    const guide = makeSlingGuidePage({ grid: { rowHeight: 120, rowOffset: 30, totalRows: 20 }, window: [ { name: "alpha", rowIndex: 9 },
+      { name: "bravo", rowIndex: 10 } ] });
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    const startedAt = Date.now();
+    const result = await settleOnMockTimers(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")), { maxSteps: 5000, stepMs: 1, timers: t.mock.timers });
+    const elapsed = Date.now() - startedAt;
+
+    assert.deepEqual(result, { reason: "Could not find channel Zulu in Sling TV guide grid.", success: false }, "the search ran to the guide's end");
+    assert.deepEqual(guide.scrolls[0], [ 30 + (9 * 120), 9, 200 ], "the first probe's scroll was handed its offset, the midpoint row and the bound");
+    assert.deepEqual(guide.scrolls.map((args) => args[1]), [ 9, 14, 17, 18, 19 ], "each probe's scroll waited for the row it scrolled to");
+    assert.ok(guide.scrolls.every((args) => (args[0] === (30 + (Number(args[1]) * 120))) && (args[2] === 200)), "at that row's offset and the same bound");
+    assert.ok((elapsed >= 300) && (elapsed < 500), "with less than one settle spent past the cache wait's one cadence, " + String(elapsed) + "ms");
+  });
+
+  test("runs each search scroll in the page, setting the offset and answering for its row at once, on the change that renders it, or at its bound", async (t) => {
+
+    /* The scroll waits in the page, so the row takes the page function the search handed the page and runs it against a synthetic guide whose window carries
+     * the observer the wait watches the guide with, installed as a global for the body as a page's window carries it. The guide renders the scrolled-to row's
+     * channel from the start, on a container the virtualizer recycles by rewriting its row class, or never, and the bound runs on the runner's mock timers.
+     */
+    mockPagePauses(t);
+
+    const guide = makeSlingGuidePage({ grid: { rowHeight: 120, rowOffset: 30, totalRows: 20 }, window: [ { name: "alpha", rowIndex: 9 },
+      { name: "bravo", rowIndex: 10 } ] });
+
+    await guideDelivers(guide, ["Alpha"]);
+    await settleOnMockTimers(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")), { maxSteps: 5000, stepMs: 1, timers: t.mock.timers });
+
+    const scroll = (guide.scrollFunctions[0] ?? assert.fail("the search scrolled")) as (scrollTo: number, row: number, boundMs: number) => Promise<void>;
+    const [ offset, row, boundMs ] = (guide.scrolls[0] ?? []) as [number, number, number];
+
+    // A guide whose one row container names the given row and holds a channel.
+    const guideAt = (renderedRow: number): string => "<div class=\"guide-cell\"><div class=\"guide-row-container gridGuideRow-" + String(renderedRow) +
+      "\"><div data-testid=\"channel-alpha\"></div></div></div>";
+
+    // The change each phase makes to the guide once the scroll starts: none, or the virtualizer recycling the guide's one container to the scrolled-to row by
+    // rewriting its row class.
+    const unchanged = (): void => { /* The guide stays as it is. */ };
+    const recycle = (): void => {
+
+      document.querySelector(".guide-row-container")?.setAttribute("class", "guide-row-container gridGuideRow-" + String(row));
+    };
+
+    // Runs the scroll over a guide rendering the given row, makes the phase's change, and reads whether the scroll answered before its bound and by it, and the
+    // offset the guide was left at.
+    const scrollOver = async (renderedRow: number, change: () => void): Promise<ScrollReading> => withDocument(guideAt(renderedRow), async (window) => {
+
+      const globals = globalThis as { MutationObserver?: unknown };
+
+      globals.MutationObserver = window.MutationObserver;
+
+      try {
+
+        let answered = false;
+        const scrolled = scroll(offset, row, boundMs).then(() => { answered = true; });
+
+        change();
+        await immediate();
+        await immediate();
+
+        const beforeBound = answered;
+
+        t.mock.timers.tick(boundMs);
+        await immediate();
+
+        const atBound = answered;
+
+        // A bound that held past its window is released here, so the phase reads its answer rather than holding the row open.
+        t.mock.timers.tick(boundMs * 10);
+        await scrolled;
+
+        return { atBound, beforeBound, scrollTop: document.querySelector(".guide-cell")?.scrollTop ?? -1 };
+      } finally {
+
+        delete globals.MutationObserver;
+      }
+    });
+
+    assert.deepEqual(await scrollOver(row, unchanged), { atBound: true, beforeBound: true, scrollTop: offset }, "a row rendered already answers at once, at its offset");
+    assert.deepEqual(await scrollOver(row - 6, recycle), { atBound: true, beforeBound: true, scrollTop: offset }, "a container recycled to the row answers then");
+    assert.deepEqual(await scrollOver(row - 6, unchanged), { atBound: true, beforeBound: false, scrollTop: offset }, "a row that never renders answers at the bound");
+  });
+
+  test("leaves on the stream's reason when the tune's stream ends during the wait", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage();
+    const stream = new AbortController();
+
+    registerAbortController("sling-cache-wait", stream);
+    t.after(() => { unregisterAbortController("sling-cache-wait"); });
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    setTimeout(() => { guide.emit("response", gridResponse(["Bravo"])); }, 200);
+
+    // The stream ends as termination ends it, its controller aborted and then unregistered.
+    setTimeout(() => {
+
+      stream.abort();
+      unregisterAbortController("sling-cache-wait");
+    }, 400);
+
+    await assert.rejects(settle(runWithStreamContext({ streamId: "sling-cache-wait" }, async () => slingProvider.strategy.execute(guide.stub,
+      slingProfile("Zulu")))), (error: unknown) => error === stream.signal.reason, "the tune left on the stream's reason");
+    assert.equal(fallbackLine(), null, "without falling back to the guide");
+  });
+});
+
+describe("Sling's guide click", () => {
+
+  // A guide whose first probe renders the target, so the search finds it at once and the strategy goes on to its on-now click.
+  const TARGET_GUIDE: SlingGuidePageOptions = { grid: { rowHeight: 120, rowOffset: 30, totalRows: 20 }, window: [{ name: "zulu", rowIndex: 9 }] };
+
+  test("a route within the document opens the player on the click's first attempt", async (t) => {
+
+    // Sling's on-now click routes inside the document rather than loading the player page, and the navigation wait, armed before the click, answers that route.
+    const settle = mockPagePauses(t);
+    const guide = makeSlingGuidePage(TARGET_GUIDE);
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    const result = await settle(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+    const wait = nthOf(guide.navigationWaits, 0, "navigation wait");
+
+    assert.deepEqual(result, { success: true }, "the route opened the player");
+    assert.deepEqual(guide.clicks, [ON_NOW_POINT], "on one click of the on-now cell");
+    assert.equal(guide.navigationWaits.length, 1, "after one navigation wait");
+    assert.equal(wait.waitUntil, "domcontentloaded", "which a full load would answer at its DOMContentLoaded");
+    assert.equal(wait.timeout, 0, "with its own timer off");
+    assert.ok(wait.signal instanceof AbortSignal, "so the page wait around it ends it through its signal");
+  });
+
+  test("a click whose route never lands gives up at each attempt's window, naming the player page once", async (t) => {
+
+    // Each attempt holds its window from the attempt ladder, the first two the retry timeout and the last the navigation timeout, and the failure the last one
+    // answers states its page wait's give-up after the click's own sentence.
+    mockPagePauses(t);
+
+    const guide = makeSlingGuidePage({ ...TARGET_GUIDE, route: "never" });
+
+    await guideDelivers(guide, ["Alpha"]);
+
+    const result = await settleOnMockTimers(slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")), { maxSteps: 400, timers: t.mock.timers });
+
+    assert.equal(guide.clicks.length, 3, "every attempt clicked");
+    assert.equal(result.success, false, "and the tune failed");
+    assert.equal(result.reason, "Sling TV's guide click did not open the player: The wait for Sling TV's player page reached its " +
+      formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit; the page showed no activity.", "naming the page once");
+    assert.ok(isPageWaitError(result.cause) && (result.cause.kind === "ceiling"), "and carrying the page wait's give-up as its cause");
+  });
+
+  for(const attempt of [ 1, 3 ]) {
+
+    test("a stream that ends during attempt " + String(attempt) + "'s wait ends the tune on its reason, with no further attempt", async (t) => {
+
+      // An attempt's wait ends with the tune's stream, and the attempt leaves on the stream's reason rather than answering a failure the ladder would retry.
+      // Each earlier attempt gives up at its retry window first, and the stream ends a second into the attempt the row names, as termination ends it, its
+      // controller aborted and then unregistered.
+      mockPagePauses(t);
+
+      const stream = new AbortController();
+      const guide = makeSlingGuidePage({ ...TARGET_GUIDE, onClick: (count) => {
+
+        if(count === attempt) {
+
+          setTimeout(() => {
+
+            stream.abort();
+            unregisterAbortController("sling-click-stream");
+          }, 1000);
+        }
+      }, route: "never" });
+
+      registerAbortController("sling-click-stream", stream);
+      t.after(() => { unregisterAbortController("sling-click-stream"); });
+
+      await guideDelivers(guide, ["Alpha"]);
+
+      const tune = runWithStreamContext({ streamId: "sling-click-stream" }, async () => slingProvider.strategy.execute(guide.stub, slingProfile("Zulu")));
+      const ended = await settleOnMockTimers(tune.then(() => null, (error: unknown) => error), { maxSteps: 400, timers: t.mock.timers });
+
+      assert.ok(stream.signal.aborted, "precondition: the stream ended during the attempt");
+      assert.equal(ended, stream.signal.reason, "the tune left on the stream's reason");
+      assert.equal(guide.clicks.length, attempt, "with no attempt after the one the stream ended");
+    });
+  }
 });

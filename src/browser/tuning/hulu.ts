@@ -2,7 +2,7 @@
  *
  * hulu.ts: Hulu Live TV channel selection. Fetch interception for direct tuning, with guide grid fallback (binary search, position-based inference, row caching).
  */
-import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, waitOnTunePage,
+import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide, waitOnTunePage,
   walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
@@ -77,8 +77,43 @@ const HULU_LIVE_PATH = "/live";
 // selector, which the tune reads, and the discovery walk opens the list through it.
 const HULU_CHANNELS_TAB_SELECTOR = "#CHANNELS";
 
-// The short first window the guide's rows get before the tab is clicked once more, in milliseconds, on a tune and a walk alike.
-const GUIDE_ROWS_PROBE_MS = 5000;
+// The guide's channel rows, which the rows wait waits for and the tab's panel is read for.
+const GUIDE_ROW_SELECTOR = "[data-testid=\"live-guide-row\"]";
+
+// Any element of the guide, each carrying a test id that opens "live-guide": what the wait after the guide's dismissal reads the center of the viewport against.
+const HULU_GUIDE_SELECTOR = "[data-testid^=\"live-guide\"]";
+
+// The bound on the wait after the Escape that dismisses the guide for the guide to stop covering the center of the viewport, where the player shows, in
+// milliseconds. The guide had left the center by the first sample, 16 ms after the Escape (measured 2026-11-01). The wait answers the moment the center is
+// uncovered, so the bound is paid in full only by a guide that never leaves it, and the page enforces it on its own timer, so a slow round trip to the browser
+// never stretches it.
+const GUIDE_DISMISS_BOUND_MS = 300;
+
+// The bound on a guide scroll's wait for the rows its read needs, in milliseconds. The wait answers the moment every one of those rows renders, so the bound is
+// paid in full only by a scroll whose rows never all render, and the page enforces it on its own timer, so a slow round trip to the browser never stretches it.
+const GUIDE_SCROLL_BOUND_MS = 200;
+
+// How many rows each step of a linear scan of the guide moves: about the rows the virtualizer renders at once, so the windows the steps read cover the whole
+// list. Each step's scroll waits for every row of its step, so a step never reads the window the scroll before it left.
+const GUIDE_SCAN_STEP = 10;
+
+// The bound on the wait after a click of the channel list's tab for the tab to read selected, in milliseconds. The tab read selected at the first sample after
+// its click, 102 ms later, when the previous panel was gone and no guide row showed (measured 2026-10-31), so the rows wait that follows reads the panel the
+// tab opened rather than the one it closed. The wait answers the moment the tab reads selected, so the bound is paid in full only by a tab that never does, and
+// the page enforces it on its own timer, so a slow round trip to the browser never stretches it.
+const GUIDE_TAB_SELECT_BOUND_MS = 300;
+
+// How long the rows wait lets a click of the channel list's tab stand, in milliseconds, before it clicks the tab again while the panel the tab controls holds no
+// guide row. The first selection's listing and details answered within 400 ms of the click (measured 2026-10-31), so a panel still empty a second after a
+// click is one that click left without its listing, which a click on the selected tab draws.
+const GUIDE_TAB_RECLICK_MS = 1000;
+
+// The bound on the frame wait before the play click, in milliseconds, which the page enforces on its own timer.
+const PLAY_FRAME_BOUND_MS = 100;
+
+// How often the guide rows wait reads whether the interceptor resolved the tune and whether the tab's panel is still empty, in milliseconds. The reads run for as
+// long as the rows wait does, so they take the slower cadence the profile screen's watch reads at.
+const RESOLUTION_CADENCE_MS = 250;
 
 // How every Hulu document load waits. The guide is a heavy single-page application whose documents never fire the load event, so a load ends at the main
 // frame's own DOMContentLoaded and then settles the network; the provider profile below declares the same preference from this one statement.
@@ -406,21 +441,82 @@ async function readGridMeta(page: Page): Promise<Nullable<HuluGridMeta>> {
 }
 
 /**
- * Scrolls the Hulu live guide to the specified row index and waits for the virtualizer to render. The scroll target is calculated from the grid's document-level
- * offset and the dynamically measured row height. Shared by guideGridStrategy (binary search) and discoverHuluChannels (linear scan).
+ * Scrolls the Hulu live guide to the specified row index and waits in the page for the virtualizer to render every row the caller's read needs, from the
+ * scrolled-to row through the last row it names. The scroll target is calculated from the grid's document-level offset and the dynamically measured row
+ * height. Shared by guideGridStrategy (binary search) and discoverHuluChannels (linear scan).
+ *
+ * Each row is read from its channel button's screen-reader text as readRenderedChannels reads it, "row N of" counting from 1, so the wait answers on the rows
+ * the read that follows takes. A read needs every row of its range rather than the scrolled-to row alone, because a scan's step lands inside the window the
+ * scroll before it left, where that row already stands while the rest of the step has yet to render. Rows already rendered answer at once; otherwise an
+ * observer over the document answers on the change that renders the last of them, watching attributes and text as well as children because a virtualizer can
+ * recycle a row by rewriting it, and GUIDE_SCROLL_BOUND_MS answers for rows that never all render. The observer and the timer are released before the wait
+ * answers, so nothing the wait armed outlives it.
  * @param page - The Puppeteer page object.
  * @param gridDocTop - The grid viewport's document-level top offset (from readGridMeta).
  * @param rowHeight - The measured row height in pixels (from readGridMeta).
  * @param rowIndex - The zero-based row index to scroll to.
+ * @param lastRow - The zero-based index of the last row the caller's read needs, the scrolled-to row itself for a read that needs only that one.
  */
-async function scrollToGuideRow(page: Page, gridDocTop: number, rowHeight: number, rowIndex: number): Promise<void> {
+async function scrollToGuideRow(page: Page, gridDocTop: number, rowHeight: number, rowIndex: number, lastRow: number): Promise<void> {
 
-  await evaluateWithAbort(page, (scrollTo: number): void => {
+  await evaluateWithAbort(page, async (scrollTo: number, firstRow: number, finalRow: number, boundMs: number): Promise<void> => {
+
+    const rendered = (): boolean => {
+
+      const rows = new Set<number>();
+
+      for(const container of Array.from(document.querySelectorAll("[data-testid^=\"live-guide-channel-kyber-\"]"))) {
+
+        const text = container.querySelector("[data-testid=\"live-guide-channel-button\"]")?.querySelector(".sr-only, [class*=\"sr-only\"]")?.textContent ?? "";
+        const rowMatch = /row (\d+) of/.exec(text);
+
+        if(rowMatch?.[1]) {
+
+          rows.add(parseInt(rowMatch[1], 10) - 1);
+        }
+      }
+
+      for(let row = firstRow; row <= finalRow; row++) {
+
+        if(!rows.has(row)) {
+
+          return false;
+        }
+      }
+
+      return true;
+    };
 
     document.documentElement.scrollTop = scrollTo;
-  }, [gridDocTop + (rowIndex * rowHeight)]);
 
-  await delay(200);
+    if(rendered()) {
+
+      return;
+    }
+
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+
+    const settle = (): void => {
+
+      observer.disconnect();
+      clearTimeout(timer);
+      resolve(undefined);
+    };
+
+    const observer = new MutationObserver(() => {
+
+      if(rendered()) {
+
+        settle();
+      }
+    });
+
+    const timer = setTimeout(settle, boundMs);
+
+    observer.observe(document.body, { attributes: true, characterData: true, childList: true, subtree: true });
+
+    await promise;
+  }, [ gridDocTop + (rowIndex * rowHeight), rowIndex, lastRow, GUIDE_SCROLL_BOUND_MS ]);
 }
 
 /**
@@ -571,10 +667,22 @@ async function waitForPlayButton(page: Page, playSelector?: string, timeout?: nu
 
     await page.waitForSelector(playSelector, { timeout: timeout ?? CONFIG.streaming.videoTimeout, visible: true });
 
-    // Wait two animation frames for React to flush pending state updates. The play button may be visible in the DOM before React's concurrent mode has committed
-    // the channel selection state to the component's event handlers. Without this, clicking immediately can trigger playback of the previously-selected channel
-    // rather than the one we just chose. The double-rAF pattern synchronizes with the browser's rendering pipeline rather than using a fixed delay.
-    await evaluateWithAbort(page, async () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { resolve(); }))));
+    /* Wait two animation frames for React to flush pending state updates. The play button may be visible in the DOM before React's concurrent mode has committed
+     * the channel selection state to the component's event handlers. Without this, clicking immediately can trigger playback of the previously-selected channel
+     * rather than the one we just chose. The double-rAF pattern synchronizes with the browser's rendering pipeline rather than using a fixed delay. Frames come
+     * only in a page Chrome draws, so the wait also answers at PLAY_FRAME_BOUND_MS, whichever comes first: without a bound of its own, the wait in a page Chrome
+     * does not draw runs to the evaluate's own bound, DEFAULT_EVALUATE_TIMEOUT, and fails the attempt (inferred).
+     */
+    await evaluateWithAbort(page, async (boundMs: number): Promise<void> => new Promise<void>((resolve) => {
+
+      const timer = setTimeout(() => { resolve(); }, boundMs);
+
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+
+        clearTimeout(timer);
+        resolve();
+      }));
+    }), [PLAY_FRAME_BOUND_MS]);
 
     // Get the play button's coordinates for a real mouse click. Like the on-now cell click, we use page.mouse.click() to generate the full pointer event chain
     // rather than a bare DOM .click().
@@ -751,6 +859,28 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
 }
 
 /**
+ * Reads whether the in-page fetch interceptor has resolved the tune, through the flag its query endpoint answers. This is the one reader of that flag: a tune's
+ * guide rows wait asks it while the rows render, and the fast path asks it once the wait answers and again after the search. A page the interceptor was never
+ * installed on answers false.
+ * @param page - The Puppeteer page object.
+ * @returns True when the interceptor resolved the tune.
+ */
+async function readDirectTuneResolved(page: Page): Promise<boolean> {
+
+  return evaluateWithAbort(page, (): boolean => {
+
+    const checker = (window as unknown as Record<string, unknown>)["__prismcastIsDirectTuneResolved"];
+
+    if(typeof checker === "function") {
+
+      return (checker as () => boolean)();
+    }
+
+    return false;
+  });
+}
+
+/**
  * Attempts a fast-path tune by either injecting UUID+EAB from the unified cache into the in-page interceptor, or detecting that the interceptor has already
  * self-resolved from in-page API data. Two resolution mechanisms handle different channel types:
  *
@@ -761,7 +891,7 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
  *    Details+Listing API responses and resolved the playlist autonomously. Primary mechanism for non-affiliate channels on cold cache, where the interceptor's
  *    in-page name matching succeeds before the guide grid completes binary search.
  *
- * On success, dismisses the guide overlay so the video player is visible for capture.
+ * On success, dismisses the guide overlay and waits in the page for it to stop covering the player, so the video player is visible for capture.
  * @param page - The Puppeteer page object.
  * @param entry - The unified cache entry for the target channel, or null if not yet available.
  * @param channelName - The original channel name for logging.
@@ -808,17 +938,7 @@ async function tryFastPathTune(page: Page, entry: Nullable<HuluChannelEntry>, ch
   // responses triggered by the Channels tab click and resolves the held playlist autonomously, making the guide grid click redundant.
   if(!resolved) {
 
-    const selfResolved = await evaluateWithAbort(page, (): boolean => {
-
-      const checker = (window as unknown as Record<string, unknown>)["__prismcastIsDirectTuneResolved"];
-
-      if(typeof checker === "function") {
-
-        return (checker as () => boolean)();
-      }
-
-      return false;
-    });
+    const selfResolved = await readDirectTuneResolved(page);
 
     if(selfResolved) {
 
@@ -832,11 +952,48 @@ async function tryFastPathTune(page: Page, entry: Nullable<HuluChannelEntry>, ch
     return false;
   }
 
-  // Dismiss the guide overlay so the video player is visible for capture. The guide was opened for binary search and is still covering the player.
+  // Dismiss the guide overlay so the video player is visible for capture. The guide was opened to find the channel and still covers the player.
   try {
 
     await withEvaluateBound(() => page.keyboard.press("Escape"));
-    await delay(300);
+
+    /* The guide leaving the center of the viewport is the dismissal's own signal, because the player the capture shows sits there. A center already
+     * uncovered answers at once; otherwise an observer over the document answers on the change that uncovers it, watching attributes as well as children
+     * because the guide can leave by restyling rather than by removal, and the bound answers for a guide that never leaves. The observer and the timer are
+     * released before the wait answers, so nothing the wait armed outlives it.
+     */
+    await evaluateWithAbort(page, async (selector: string, boundMs: number): Promise<void> => {
+
+      const uncovered = (): boolean => ((document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)?.closest(selector) ?? null) === null);
+
+      if(uncovered()) {
+
+        return;
+      }
+
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+
+      const settle = (): void => {
+
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(undefined);
+      };
+
+      const observer = new MutationObserver(() => {
+
+        if(uncovered()) {
+
+          settle();
+        }
+      });
+
+      const timer = setTimeout(settle, boundMs);
+
+      observer.observe(document.body, { attributes: true, childList: true, subtree: true });
+
+      await promise;
+    }, [ HULU_GUIDE_SELECTOR, GUIDE_DISMISS_BOUND_MS ]).catch((): void => { /* A read that fails leaves the tune to go on. */ });
   } catch(error) {
 
     LOG.debug("tuning:hulu", "Could not dismiss guide after fast-path tune: %s.", formatError(error));
@@ -976,72 +1133,173 @@ async function enterHuluGuide(page: Page, budget: DocumentLoadBudget = {}): Prom
 }
 
 /**
- * Opens the guide's channel list: waits for the tab to become visible, clicks it, and settles for the tab switch and the virtualizer's start. The wait is for
- * VISIBLE rather than present because the guide overlay may exist in the DOM while still hidden during page initialization or animation, and clicking a hidden
- * tab dispatches a DOM event with no visual effect - the guide remains hidden and the virtualizer never populates rows. The wait passes the "Who's Watching?"
+ * Opens the guide's channel list: waits for the tab to become visible, clicks it, and waits in the page for the tab to read selected. The wait is for VISIBLE
+ * rather than present because the guide overlay may exist in the DOM while still hidden during page initialization or animation, and clicking a hidden tab
+ * dispatches a DOM event with no visual effect - the guide remains hidden and the virtualizer never populates rows. The wait passes the "Who's Watching?"
  * screen, which blocks the tab and the rows beneath it. The click is dispatched as a real pointer chain at the tab's own coordinates, which is what React's
  * handlers on Hulu's application answer to, and the click helper hit-tests the point first, so a spinner or an overlay covering the tab is reached by the
  * in-page click instead. The tab waits through the shared guide wait: on a tune for the video timeout, ending with the tune's stream, and on a walk while the
- * guide makes progress, up to the walk's budget. The click's answer is not read, so only a rejection of the wait or the click leaves this function, and each
- * caller decides what that rejection means for its own path, a ProfilePickerError ending each caller's path at once.
+ * guide makes progress, up to the walk's budget.
+ *
+ * A click that landed answers the moment it resolved, which the rows wait counts its first click again from, once the tab reads selected or
+ * GUIDE_TAB_SELECT_BOUND_MS has passed; a click that answered false waits for nothing and answers null. A selection read that fails is let go, leaving the rows
+ * wait to decide, so only a rejection of the visible wait or the click leaves this function, and each caller decides what that rejection means for its own
+ * path, a ProfilePickerError ending each caller's path at once.
  * @param page - The Puppeteer page object, on the live guide.
  * @param tabSelector - The selector of the tab that reveals the channel list.
+ * @returns When the click resolved, on the system clock, or null when the click answered false.
  */
-async function openChannelList(page: Page, tabSelector: string): Promise<void> {
+async function openChannelList(page: Page, tabSelector: string): Promise<Nullable<number>> {
 
   await waitPastHuluProfiles(page, async (signal: AbortSignal) => waitOnGuide({ describe: "Hulu's channel list tab", page,
     ready: untilSelector(page, tabSelector, { visible: true }), signal }));
-  await clickSelectorByCoordinate(page, tabSelector);
 
-  // Brief delay for the tab switch animation and virtualizer initialization.
-  await delay(300);
+  if(!await clickSelectorByCoordinate(page, tabSelector)) {
+
+    return null;
+  }
+
+  const clickedAt = systemClock.now();
+
+  /* The tab's selection is the tab switch's own signal: the panel it closed is gone by the time the tab reads selected, so the rows wait that follows never
+   * answers on the closed panel's rows. A tab already selected answers at once; otherwise an observer over the document answers on the change that selects it,
+   * watching for added nodes as well as the attribute because the application can render the tab anew rather than rewrite it, and the bound answers for a tab
+   * that never reads selected. The observer and the timer are released before the wait answers, so nothing the wait armed outlives it.
+   */
+  await evaluateWithAbort(page, async (selector: string, boundMs: number): Promise<void> => {
+
+    const selected = (): boolean => document.querySelector(selector)?.getAttribute("aria-selected") === "true";
+
+    if(selected()) {
+
+      return;
+    }
+
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+
+    const settle = (): void => {
+
+      observer.disconnect();
+      clearTimeout(timer);
+      resolve(undefined);
+    };
+
+    const observer = new MutationObserver(() => {
+
+      if(selected()) {
+
+        settle();
+      }
+    });
+
+    const timer = setTimeout(settle, boundMs);
+
+    observer.observe(document.body, { attributeFilter: ["aria-selected"], attributes: true, childList: true, subtree: true });
+
+    await promise;
+  }, [ tabSelector, GUIDE_TAB_SELECT_BOUND_MS ]).catch((): void => { /* A read that fails leaves the rows wait to decide. */ });
+
+  return clickedAt;
 }
 
 /**
- * Waits for the guide's channel rows to become visible, answering whether they did. Rows that do not appear within a short first window get the tab clicked once
- * more, when the caller hands its selector, before the full wait: the first click may have fired during a transitional state before the guide was fully
- * interactive, or while the guide was still animating open. Each wait runs through the shared guide wait. The short first window holds on a tune and a walk
- * alike, since it is a probe ahead of the second click, and the full wait takes its path's windows: the video timeout on a tune, ending with the tune's stream,
- * and on a walk while the guide makes progress, up to the walk's budget.
+ * Reads whether the panel a tab controls holds no guide row: the tab's aria-controls names a panel in the document and no row renders inside it. A tab that
+ * names no panel, or a panel not yet in the document, answers false.
  * @param page - The Puppeteer page object, on the live guide.
- * @param tabSelector - The tab to click again when the first window lapses, or undefined when the caller opened no tab.
- * @returns True when the rows rendered.
+ * @param tabSelector - The tab whose panel is read.
+ * @returns True when the tab's panel stands empty.
  */
-async function waitForGuideRows(page: Page, tabSelector?: string): Promise<boolean> {
+async function readTabPanelEmpty(page: Page, tabSelector: string): Promise<boolean> {
 
-  const rowsVisible = async (windowMs?: number): Promise<boolean> => {
+  return evaluateWithAbort(page, (selector: string, rowSelector: string): boolean => {
 
-    try {
+    const panelId = document.querySelector(selector)?.getAttribute("aria-controls");
+    const panel = panelId ? document.getElementById(panelId) : null;
 
-      await waitOnGuide({ describe: "Hulu's guide rows", page, ready: untilSelector(page, "[data-testid=\"live-guide-row\"]", { visible: true }), windowMs });
+    return (panel !== null) && (panel.querySelector(rowSelector) === null);
+  }, [ tabSelector, GUIDE_ROW_SELECTOR ]);
+}
 
-      return true;
-    } catch {
+/**
+ * Options for waitForGuideRows().
+ */
+interface GuideRowsWaitOptions {
 
-      return false;
-    }
-  };
+  // When the tab's opening click resolved, on the system clock, which the first click again counts its second from. Defaults to the wait's start, for a caller
+  // whose click landed nowhere or that made none.
+  readonly clickedAt?: number;
 
-  if(await rowsVisible(GUIDE_ROWS_PROBE_MS)) {
+  // The tab to click again while its panel holds no guide row, or undefined when the caller opened no tab.
+  readonly tabSelector?: string;
 
-    return true;
+  // Whether the wait also answers once the interceptor resolves the tune, which a tune asks for and a walk, which tunes nothing, does not. Defaults to false.
+  readonly untilTuned?: boolean;
+}
+
+/**
+ * Waits for the guide's channel rows to become visible, answering whether they did. The wait is one shared guide wait on its path's windows: the video timeout
+ * on a tune, ending with the tune's stream, and on a walk while the guide makes progress, up to the walk's budget.
+ *
+ * A first click of the channel list's tab can select the tab and leave its panel empty: the panel draws the opening listing's few channels and never the rest,
+ * and a click on the selected tab draws the full listing (measured 2026-10-31). So, given the tab, the wait's readiness also runs a loop on the resolution
+ * read's cadence that clicks the tab again GUIDE_TAB_RECLICK_MS after the last click while the panel the tab controls holds no row. The loop counts the
+ * opening click's second from the moment its caller hands it, the moment that click resolved, or from the wait's start when it is handed none, and answers
+ * nothing: it ends with the slice it runs in, and a click of its own still settling then is dropped before it is sent. A panel read or a click that fails
+ * counts as a panel the loop leaves alone, so the rows wait decides.
+ *
+ * A tune asks for the interceptor's resolution as well, because the details response the guide's data request draws can identify the channel before the rows
+ * render, and a tune it resolved has no rows left to wait for (measured 2026-10-31). The readiness then races the rows against a read of the resolution on its
+ * own cadence, and a read that fails counts as unresolved, so a destroyed context or a read past its bound leaves the rows wait waiting rather than ending it
+ * as rows that never rendered.
+ * @param page - The Puppeteer page object, on the live guide.
+ * @param options - The tab to click again, when its opening click resolved, and whether the interceptor's resolution also answers the wait. See
+ *   GuideRowsWaitOptions.
+ * @returns True when the rows rendered or, on a wait that asked for it, the interceptor resolved the tune.
+ */
+async function waitForGuideRows(page: Page, options: GuideRowsWaitOptions = {}): Promise<boolean> {
+
+  const { clickedAt = systemClock.now(), tabSelector, untilTuned = false } = options;
+  const racers: ((slice: PageWaitSlice) => Promise<unknown>)[] = [untilSelector(page, GUIDE_ROW_SELECTOR, { visible: true })];
+
+  if(untilTuned) {
+
+    racers.push(untilRead({ cadenceMs: RESOLUTION_CADENCE_MS, read: async (): Promise<boolean> => readDirectTuneResolved(page).catch((): boolean => false),
+      until: (resolved: boolean): boolean => resolved }));
   }
 
   if(tabSelector) {
 
-    LOG.debug("tuning:hulu", "Guide rows not visible after initial wait. Retrying tab click for %s.", tabSelector);
+    let lastClickAt = clickedAt;
 
-    try {
+    // The click is skipped once the slice has ended, because the panel read is a round trip during which the rows can render and the wait answer, and a click
+    // started after the wait answered would land on a guide the tune has moved on to read. For the same reason the click carries the slice's signal, so a click
+    // still in its settle when the rows show and the wait answers is dropped rather than sent.
+    racers.push(async (slice: PageWaitSlice): Promise<unknown> => untilRead({ cadenceMs: RESOLUTION_CADENCE_MS, read: async (): Promise<boolean> => {
 
-      await clickSelectorByCoordinate(page, tabSelector);
-      await delay(500);
-    } catch {
+      if(((systemClock.now() - lastClickAt) >= GUIDE_TAB_RECLICK_MS) && await readTabPanelEmpty(page, tabSelector).catch((): boolean => false) &&
+        !slice.signal.aborted) {
 
-      // Retry click failed. Fall through to the final wait.
-    }
+        LOG.debug("tuning:hulu", "Hulu's %s panel showed no guide rows a second after its click, so the tab is clicked again.", tabSelector);
+
+        await clickSelectorByCoordinate(page, tabSelector, { signal: slice.signal }).catch((): boolean => false);
+
+        lastClickAt = systemClock.now();
+      }
+
+      return false;
+    }, until: (): boolean => false })(slice));
   }
 
-  return rowsVisible();
+  try {
+
+    await waitOnGuide({ describe: "Hulu's guide rows", page,
+      ready: async (slice: PageWaitSlice): Promise<unknown> => Promise.race(racers.map((racer) => racer(slice))) });
+
+    return true;
+  } catch {
+
+    return false;
+  }
 }
 
 /**
@@ -1051,19 +1309,21 @@ async function waitForGuideRows(page: Page, tabSelector?: string): Promise<boole
  * the page scroll position (`document.documentElement.scrollTop`), so we scroll to bring the target channel into the DOM, then interact with it directly.
  *
  * Four mechanisms handle different channel types:
- * 1. Binary search with passive row number caching - primary mechanism for most channels (~800ms first time, ~200ms on cache hit)
+ * 1. Binary search with passive row number caching - primary mechanism for most channels, a cache hit scrolling once to the row it remembers
  * 2. Position-based inference - handles local affiliates when searching by network name (e.g., "ABC" finds the local call sign at the right sort position)
- * 3. Linear scan fallback - safety net for raw call sign searches or any channel the binary search cannot find (~2.4 seconds)
- * 4. Fast-path direct tune (tryFastPathTune) - after the channel is located, attempts a direct tune via unified cache injection or interceptor
- *    self-resolution; a successful outcome returns success without reaching the on-now-cell click or play-button steps
+ * 3. Linear scan fallback - safety net for raw call sign searches or any channel the binary search cannot find
+ * 4. Fast-path direct tune (tryFastPathTune) - an interceptor that resolved the tune itself while the rows wait ran ends the tune before any search, and once
+ *    the channel is located a direct tune is attempted via unified cache injection or interceptor self-resolution; a successful outcome returns success without
+ *    reaching the on-now-cell click or play-button steps
  *
  * The selection process:
  * 1. If listSelector is provided, click the tab/button to reveal the channel list (e.g., a "Channels" tab), passing any "Who's Watching?" screen over the guide
- * 2. Wait for the channel grid rows to render in the DOM
- * 3. Check the unified cache for a row number direct-scroll shortcut
+ * 2. Wait for the channel grid rows to render in the DOM or for the interceptor to resolve the tune itself, and return success at once when it did
+ * 3. Check the unified cache for a row number direct-scroll shortcut, a row found there going straight on to step 6
  * 4. Binary search: scroll to the midpoint row, read rendered channels (caching row numbers), check for exact match or infer local affiliate
  * 5. If binary search fails, linear scan from top to bottom as a universal fallback
- * 6. Attempt a fast-path direct tune via tryFastPathTune; on success, return immediately, skipping steps 7 and 8
+ * 6. Attempt a fast-path direct tune via tryFastPathTune once more, with the cache entry the guide's data and any search have filled; on success, return
+ *    immediately, skipping steps 7 and 8, and otherwise release the held playlist, which the shortcut's row and the search's alike meet before the click
  * 7. Click the on-now program cell (`.LiveGuideProgram--first`) in the target channel's row to open the playback overlay
  * 8. If playSelector is provided, wait for and click the play button to start live playback
  * @param page - The Puppeteer page object.
@@ -1076,13 +1336,15 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   const { listSelector, playSelector } = channelSelection;
 
   // Ensure the guide is open and on the correct tab. A tab that cannot be opened is warned about rather than fatal to the tune, because the row wait below still
-  // decides whether the guide rendered, clicking the tab once more when the rows are slow to appear. A profile screen the pass could not answer is the exception:
-  // the rows beneath it never render, so the tune ends on the pass's own error.
+  // decides whether the guide rendered, clicking the tab again while its panel holds no rows, a second after the tab's click where one landed. A profile screen
+  // the pass could not answer is the exception: the rows beneath it never render, so the tune ends on the pass's own error.
+  let clickedAt: Nullable<number> = null;
+
   if(listSelector) {
 
     try {
 
-      await openChannelList(page, listSelector);
+      clickedAt = await openChannelList(page, listSelector);
     } catch(error) {
 
       if(error instanceof ProfilePickerError) {
@@ -1094,13 +1356,44 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     }
   }
 
-  if(!await waitForGuideRows(page, listSelector)) {
+  if(!await waitForGuideRows(page, { clickedAt: clickedAt ?? undefined, tabSelector: listSelector, untilTuned: true })) {
 
     return { guideUnavailable: true, reason: "Channel grid rows did not render.", success: false };
   }
 
+  // The rows wait also answers when the interceptor resolved the tune, so the resolution is read once here with no cache entry to inject: a resolved tune is
+  // done, and an unresolved one searches the guide as the rows wait left it.
+  if(await tryFastPathTune(page, null, channelName)) {
+
+    return { success: true };
+  }
+
   // Normalize the channel name to lowercase for case-insensitive matching against data-testid suffixes.
   const normalizedName = normalizeChannelName(channelName);
+
+  /* Every row the tune finds, through the cached-row shortcut or the search, ends here, so a found row meets the fast path and the playlist release alike. Fast
+   * path: attempt a direct tune via unified cache injection or interceptor self-resolution detection. The Channels tab click (before the search) triggers full
+   * Details+Listing API responses. For non-affiliates, the in-page interceptor may have self-resolved from those responses since the rows wait read it
+   * (capturing UUID+EAB and swapping the playlist autonomously). For channels where the interceptor hasn't self-resolved, the unified cache provides UUID+EAB
+   * for injection. Either path avoids the redundant on-now cell click. Note: for affiliates, the inference block below may have already called
+   * tryFastPathTune with the same entry - that call is redundant here but harmless (~10ms), and avoiding it with a flag would create a fragile coupling to the
+   * inference block.
+   */
+  const tuneFoundRow = async (rowName: string): Promise<ChannelSelectorResult> => {
+
+    if(await tryFastPathTune(page, findHuluChannelEntry(normalizedName), channelName)) {
+
+      return { success: true };
+    }
+
+    // Release the held playlist before falling through to the click path. Neither tryFastPathTune nor the inference block calls releaseHeldPlaylist - they
+    // either inject successfully (resolving the held playlist directly) or return false without side effects. The release is a no-op if the hold was already
+    // resolved.
+    await releaseHeldPlaylist(page);
+
+    // Click the on-now program cell and wait for the play button, with click retries to handle React hydration timing.
+    return clickOnNowCellAndPlay(page, rowName, playSelector, channelName);
+  };
 
   const gridMeta = await readGridMeta(page);
 
@@ -1122,7 +1415,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
     LOG.debug("tuning:hulu", "Guide cache hit for %s at row %s.", channelName, cachedEntry.rowNumber);
 
-    await scrollToGuideRow(page, gridDocTop, rowHeight, cachedEntry.rowNumber);
+    await scrollToGuideRow(page, gridDocTop, rowHeight, cachedEntry.rowNumber, cachedEntry.rowNumber);
 
     // Read rendered channels to update the cache and confirm the channel is present.
     const rendered = await readRenderedChannels(page, huluCache.map);
@@ -1137,7 +1430,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
       if(match) {
 
-        return await clickOnNowCellAndPlay(page, match.name, playSelector, channelName);
+        return await tuneFoundRow(match.name);
       }
     }
 
@@ -1194,7 +1487,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     },
     probe: async (rowIndex): Promise<GridProbeResult<RenderedChannel, string>> => {
 
-      await scrollToGuideRow(page, gridDocTop, rowHeight, rowIndex);
+      await scrollToGuideRow(page, gridDocTop, rowHeight, rowIndex, rowIndex);
 
       // Read all rendered channels, populating the unified cache with row numbers as a side effect.
       const rendered = await readRenderedChannels(page, huluCache.map);
@@ -1230,10 +1523,10 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
     LOG.debug("tuning:hulu", "Binary search did not find %s. Starting linear scan fallback.", channelName);
 
-    for(let row = 0; row < totalRows; row += 10) {
+    for(let row = 0; row < totalRows; row += GUIDE_SCAN_STEP) {
 
       // eslint-disable-next-line no-await-in-loop
-      await scrollToGuideRow(page, gridDocTop, rowHeight, row);
+      await scrollToGuideRow(page, gridDocTop, rowHeight, row, Math.min(row + GUIDE_SCAN_STEP - 1, totalRows - 1));
 
       // eslint-disable-next-line no-await-in-loop
       const rendered = await readRenderedChannels(page, huluCache.map);
@@ -1275,24 +1568,7 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     return { reason: "Could not find channel " + channelName + " in guide grid.", success: false };
   }
 
-  // Fast path: attempt direct tune via unified cache injection or interceptor self-resolution detection. The Channels tab click (before binary search)
-  // triggers full Details+Listing API responses. For non-affiliates, the in-page interceptor may have already self-resolved from those responses (capturing
-  // UUID+EAB and swapping the playlist autonomously). For channels where the interceptor hasn't self-resolved, the unified cache provides UUID+EAB for
-  // injection. Either path avoids the redundant on-now cell click. Note: for affiliates, the inference block above may have already called tryFastPathTune with
-  // the same entry - that call is redundant here but harmless (~10ms), and avoiding it with a flag would create a fragile coupling to the inference block.
-  const fastPathSuccess = await tryFastPathTune(page, findHuluChannelEntry(normalizedName), channelName);
-
-  if(fastPathSuccess) {
-
-    return { success: true };
-  }
-
-  // Release the held playlist before falling through to the click path. Neither tryFastPathTune nor the inference block calls releaseHeldPlaylist - they either
-  // inject successfully (resolving the held playlist directly) or return false without side effects. The release is a no-op if the hold was already resolved.
-  await releaseHeldPlaylist(page);
-
-  // Click the on-now program cell and wait for the play button, with click retries to handle React hydration timing.
-  return await clickOnNowCellAndPlay(page, clickTarget, playSelector, channelName);
+  return await tuneFoundRow(clickTarget);
 }
 
 /**
@@ -1685,8 +1961,9 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
       };
 
       // Query endpoint for the guide grid strategy to check if the interceptor has already resolved the direct tune. Returns true if the playlist was swapped
-      // (self-resolution from API data, external injection, or warm cache). The guide grid checks this after finding the target channel - if the interceptor
-      // already handled the tune, the on-now cell click is redundant and can be skipped.
+      // (self-resolution from API data, external injection, or warm cache). A tune's guide rows wait reads this as the rows render, and the strategy reads it
+      // again once the wait answers and after it finds the target channel - if the interceptor already handled the tune, the search and the on-now cell click
+      // are redundant and can be skipped.
       (window as unknown as Record<string, unknown>)["__prismcastIsDirectTuneResolved"] = (): boolean => directTuneResolved;
 
       // In-page EAB map built dynamically from listing API responses. On the first cold tune, cachedEabs is empty (no pre-computed data from Node.js), so this
@@ -2151,9 +2428,11 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
   // Click the Channels tab to reveal the channel list and trigger full API expansion, through the same tab click and row wait the tuning path opens the list
   // with. A walk has no use for a guide it cannot open, so a tab that fails or rows that never render end it with nothing found, and a profile screen the pass
   // could not answer ends it on the pass's error.
+  let clickedAt: Nullable<number>;
+
   try {
 
-    await openChannelList(page, HULU_CHANNELS_TAB_SELECTOR);
+    clickedAt = await openChannelList(page, HULU_CHANNELS_TAB_SELECTOR);
   } catch(error) {
 
     if(error instanceof ProfilePickerError) {
@@ -2164,7 +2443,7 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
     return [];
   }
 
-  if(!await waitForGuideRows(page, HULU_CHANNELS_TAB_SELECTOR)) {
+  if(!await waitForGuideRows(page, { clickedAt: clickedAt ?? undefined, tabSelector: HULU_CHANNELS_TAB_SELECTOR })) {
 
     return [];
   }
@@ -2179,14 +2458,14 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
 
   const { gridDocTop, rowHeight, totalRows } = gridMeta;
 
-  // Linear scan through the entire guide grid to collect all channels. Step by 10 rows (~the virtualizer render window) to cover the full list.
+  // Linear scan through the entire guide grid to collect all channels, a window of GUIDE_SCAN_STEP rows at a time to cover the full list.
   const allChannels: RenderedChannel[] = [];
   const seenNames = new Set<string>();
 
-  for(let row = 0; row < totalRows; row += 10) {
+  for(let row = 0; row < totalRows; row += GUIDE_SCAN_STEP) {
 
     // eslint-disable-next-line no-await-in-loop
-    await scrollToGuideRow(page, gridDocTop, rowHeight, row);
+    await scrollToGuideRow(page, gridDocTop, rowHeight, row, Math.min(row + GUIDE_SCAN_STEP - 1, totalRows - 1));
 
     // eslint-disable-next-line no-await-in-loop
     const rendered = await readRenderedChannels(page, draft.map);

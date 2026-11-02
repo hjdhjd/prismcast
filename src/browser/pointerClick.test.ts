@@ -10,11 +10,87 @@
  * needs geometry stubs it on its own elements and its own document.
  */
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
-import { clickAtPoint, clickSelectorByCoordinate, clickSelectorInPage, isSelectorAtPoint, locateSelectorCoordinate } from "./pointerClick.ts";
+import { clickAtPoint, clickSelectorByCoordinate, clickSelectorInPage, clickSelectorSynthetic, isSelectorAtPoint, locateSelectorCoordinate } from "./pointerClick.ts";
 import { describe, test } from "node:test";
 import { requireElement, stubRect, withDocument } from "../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
+
+/**
+ * Builds a page double for a point click, recording each pointer click it dispatches.
+ * @returns The pointer clicks, in order, and the page.
+ */
+function makePointPage(): { clicks: { x: number; y: number }[]; page: Page } {
+
+  const clicks: { x: number; y: number }[] = [];
+
+  const page = {
+
+    mouse: {
+
+      click: async (x: number, y: number): Promise<void> => {
+
+        clicks.push({ x, y });
+      }
+    }
+  } as unknown as Page;
+
+  return { clicks, page };
+}
+
+/**
+ * Builds a page double for a selector click: the target resolves to one point, the hit test answers whether the target paints there, running a row's hook as
+ * it answers, and an in-page click answers "clicked". Each page function the click hands the page and each pointer click it dispatches is recorded.
+ * @param options - What the hit test answers, and the hook it runs first.
+ * @returns The pointer clicks and the page functions evaluated, in order, and the page.
+ */
+function makeSelectorPage(options: { onHitTest?: () => void; onTop: boolean }): { clicks: { x: number; y: number }[]; evaluated: unknown[]; page: Page } {
+
+  const clicks: { x: number; y: number }[] = [];
+  const evaluated: unknown[] = [];
+
+  const page = {
+
+    evaluate: async (fn: unknown): Promise<unknown> => {
+
+      evaluated.push(fn);
+
+      if(fn === locateSelectorCoordinate) {
+
+        return { x: 30, y: 40 };
+      }
+
+      if(fn === isSelectorAtPoint) {
+
+        options.onHitTest?.();
+
+        return options.onTop;
+      }
+
+      return "clicked";
+    },
+    mouse: {
+
+      click: async (x: number, y: number): Promise<void> => {
+
+        clicks.push({ x, y });
+      }
+    }
+  } as unknown as Page;
+
+  return { clicks, evaluated, page };
+}
+
+/**
+ * Answers how a click stands once the queue has come to rest, by racing its settlement against a turn of the queue, so a row reads a click that ignored its
+ * signal, still waiting on a settle the row's clock never ends, as a failed assertion rather than as a hang.
+ * @param clicking - The click in flight.
+ * @returns Whether the click resolved, rejected, or is still pending.
+ */
+async function settlementOf(clicking: Promise<unknown>): Promise<"pending" | "rejected" | "resolved"> {
+
+  return Promise.race([ clicking.then((): "resolved" => "resolved", (): "rejected" => "rejected"), settle().then((): "pending" => "pending") ]);
+}
 
 describe("clickAtPoint - point click", () => {
 
@@ -47,6 +123,58 @@ describe("clickAtPoint - point click", () => {
     assert.deepEqual(clock.requested, [ 200, 15000 ], "the settle, then the bound the dispatch waits under");
     assert.equal(clock.pending, 0, "nothing stayed registered on the clock after the click");
     assert.deepEqual(clicks, [{ x: 30, y: 40 }], "one pointer click at the point, once the settle ended");
+  });
+
+  test("clicks as it does with no signal when its signal never ends", async () => {
+
+    const clock = new TestClock();
+    const point = makePointPage();
+
+    const clicking = clickAtPoint(point.page, { x: 30, y: 40 }, { clock, signal: new AbortController().signal });
+
+    await drainClock(clock);
+    await clicking;
+
+    assert.deepEqual(clock.requested, [ 200, 15000 ], "the settle, then the bound the dispatch waits under, as with no signal");
+    assert.deepEqual(point.clicks, [{ x: 30, y: 40 }], "and the one pointer click at the point");
+  });
+
+  test("sends nothing and rejects when its signal ends during the settle", async () => {
+
+    // A wait that answers while its own click is still settling hands that click its signal, so the click is dropped there: no dispatch, and so no bound armed
+    // for one.
+    const clock = new TestClock();
+    const point = makePointPage();
+    const controller = new AbortController();
+
+    const clicking = clickAtPoint(point.page, { x: 30, y: 40 }, { clock, signal: controller.signal });
+
+    await settle();
+    controller.abort();
+
+    assert.equal(await settlementOf(clicking), "rejected", "the click settles once its signal ends");
+    await assert.rejects(clicking, { name: "AbortError" }, "the click rejects");
+    assert.deepEqual(clock.requested, [200], "its ledger ends at the settle");
+    assert.equal(clock.pending, 0, "the settle left nothing registered on the clock");
+    assert.deepEqual(point.clicks, [], "and no pointer click was dispatched");
+  });
+
+  test("sends nothing when its signal ends as the settle ends, before the dispatch", async () => {
+
+    // The settle's end and the signal's can land in one turn, the settle's continuation still to run, so the signal is read again before the dispatch.
+    const clock = new TestClock();
+    const point = makePointPage();
+    const controller = new AbortController();
+
+    const clicking = clickAtPoint(point.page, { x: 30, y: 40 }, { clock, signal: controller.signal });
+
+    await settle();
+    clock.advance(200);
+    controller.abort();
+
+    await assert.rejects(clicking, { name: "AbortError" }, "the click rejects");
+    assert.deepEqual(clock.requested, [200], "its ledger ends at the settle");
+    assert.deepEqual(point.clicks, [], "and no pointer click was dispatched");
   });
 });
 
@@ -127,6 +255,49 @@ describe("clickSelectorByCoordinate - selector click", () => {
     assert.deepEqual(evaluated, [ locateSelectorCoordinate, isSelectorAtPoint ], "the click resolved the target and hit-tested it, and ran no in-page click");
     assert.deepEqual(clicks, [], "no pointer click is dispatched at a covered point");
   });
+
+  test("sends nothing and rejects when its signal ends during the settle, with no hit test, in-page click or dispatch", async () => {
+
+    const clock = new TestClock();
+    const selectorPage = makeSelectorPage({ onTop: true });
+    const controller = new AbortController();
+
+    const clicking = clickSelectorByCoordinate(selectorPage.page, "#accept", { clock, signal: controller.signal });
+
+    await settle();
+    controller.abort();
+
+    assert.equal(await settlementOf(clicking), "rejected", "the click settles once its signal ends");
+    await assert.rejects(clicking, { name: "AbortError" }, "the click rejects");
+    assert.deepEqual(clock.requested, [ 15000, 200 ], "its ledger ends at the settle, after the resolver's bound");
+    assert.deepEqual(selectorPage.evaluated, [locateSelectorCoordinate], "the target was resolved, and no hit test or in-page click ran");
+    assert.deepEqual(selectorPage.clicks, [], "and no pointer click was dispatched");
+  });
+
+  test("sends no click after a hit test its signal ended during, whichever click would have followed", async () => {
+
+    // The signal is read again before each page call after the settle, so a signal that ends during the hit test stops the dispatch an uncovered target would
+    // take and the in-page click a covered one would.
+    for(const onTop of [ true, false ]) {
+
+      const clock = new TestClock();
+      const controller = new AbortController();
+      const selectorPage = makeSelectorPage({ onHitTest: (): void => { controller.abort(); }, onTop });
+
+      // The rejection is awaited from the start, because the click rejects while the clock drains.
+      const rejected = assert.rejects(clickSelectorByCoordinate(selectorPage.page, "#accept", { clock, signal: controller.signal }), { name: "AbortError" },
+        "the click rejects");
+
+      // eslint-disable-next-line no-await-in-loop -- Each case drains its own clock before its click is read.
+      await drainClock(clock);
+
+      // eslint-disable-next-line no-await-in-loop -- Each case's click settles before the next case starts.
+      await rejected;
+      assert.deepEqual(selectorPage.evaluated, [ locateSelectorCoordinate, isSelectorAtPoint ], "the hit test was the last page call, the target " +
+        (onTop ? "uncovered" : "covered"));
+      assert.deepEqual(selectorPage.clicks, [], "and no pointer click was dispatched");
+    }
+  });
 });
 
 describe("isSelectorAtPoint - hit test", () => {
@@ -189,6 +360,21 @@ describe("isSelectorAtPoint - hit test", () => {
 
       assert.equal(isSelectorAtPoint({ selector: "#missing", x: 60, y: 25 }), false, "an absent element cannot be what the document paints at the point");
     });
+  });
+});
+
+describe("clickSelectorSynthetic - synthetic click by selector", () => {
+
+  test("sends nothing and rejects when its signal has ended", async () => {
+
+    const selectorPage = makeSelectorPage({ onTop: true });
+    const controller = new AbortController();
+
+    controller.abort();
+
+    await assert.rejects(clickSelectorSynthetic(selectorPage.page, "#close", { clock: new TestClock(), signal: controller.signal }), { name: "AbortError" },
+      "the click rejects");
+    assert.deepEqual(selectorPage.evaluated, [], "and no in-page click ran");
   });
 });
 

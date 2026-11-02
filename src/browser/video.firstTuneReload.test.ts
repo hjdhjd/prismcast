@@ -20,7 +20,7 @@
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
 import type { ChannelSelectorResult, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
 import type { FirstTuneReload, VideoTuneDeps } from "./video.ts";
-import { LOG, formatProseDuration } from "../utils/index.ts";
+import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { MANIFEST_REFUSAL_GRACE_MS, POST_RELOAD_ALLOWANCE_MS, firstTuneReloadFits, initializePlayback } from "./video.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -863,6 +863,42 @@ describe("initializePlayback - a profile selection screen during the video wait"
     const { page, videoWaits } = makeTunePage([pendUntilAborted], makeScreenSite(PARAMOUNT_PIN_URL));
     const rejection = assert.rejects(initializePlayback(page, makeTuneProfile(), { requestedUrl: PARAMOUNT_URL }, makeDeps(clock)),
       { constructor: ProfilePickerError, message: PARAMOUNT_STAYED_OPEN }, "the pass's error, carrying its warning, ends the tune");
+
+    await finish(clock);
+    await rejection;
+
+    assert.deepEqual(events, ["pick"], "the first profile is chosen, and the page is never classified, loaded back or reloaded");
+    assert.equal(videoWaits.length, 1, "no second wait runs");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === PARAMOUNT_STAYED_OPEN).length, 1, "the warning is written once");
+    assert.equal(clock.pending, 0, "no timer is left on the clock");
+  });
+
+  test("ends a tune under its stream on the pass's error after one wait when the screen stays past a 5 second Video Timeout", async (t) => {
+
+    /* Under its stream the pass's waits on the screen keep their own ceilings whatever the Video Timeout, so a screen that stays after its first profile's
+     * press fails the pass on its warning. The tune ends on that error after the one wait, which is the failure a tune on a cached link keeps its link for,
+     * rather than waiting again on a screen no wait can pass.
+     */
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const videoTimeout = CONFIG.streaming.videoTimeout;
+    const stream = new AbortController();
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", () => undefined);
+
+    CONFIG.streaming.videoTimeout = 5000;
+    registerAbortController("screen-stream", stream);
+    t.after(() => {
+
+      CONFIG.streaming.videoTimeout = videoTimeout;
+      unregisterAbortController("screen-stream");
+    });
+
+    const clock = new TestClock();
+    const { page, videoWaits } = makeTunePage([pendUntilAborted], makeScreenSite(PARAMOUNT_PICKER_URL));
+    const rejection = assert.rejects(runWithStreamContext({ streamId: "screen-stream" }, async () => initializePlayback(page, makeTuneProfile(),
+      { requestedUrl: PARAMOUNT_URL }, makeDeps(clock))), { constructor: ProfilePickerError, message: PARAMOUNT_STAYED_OPEN },
+    "the pass's error, carrying its warning, ends the tune");
 
     await finish(clock);
     await rejection;

@@ -475,7 +475,7 @@ describe("initializePlayback - the guide-unavailable retry", () => {
   test("leaves on the stream's own reason, with no warning or reload, when the tune's stream ended its guide wait", async (t) => {
 
     // A guide wait the stream ended answers as a guide that never rendered, but the stream's end says nothing about the page, so the retry would only reload a
-    // page nobody is waiting on and fail its second selection at once.
+    // page nobody is waiting on and fail its second selection at once. The stream ends as termination ends it, its controller aborted and then unregistered.
     const warn = t.mock.method(LOG, "warn", () => undefined);
     const stream = new AbortController();
     const streamDeps: VideoTuneDeps = { ...deps, selectChannel: async (): Promise<ChannelSelectorResult> => {
@@ -483,6 +483,7 @@ describe("initializePlayback - the guide-unavailable retry", () => {
       selectCalls++;
       pageEvents.push("select");
       stream.abort();
+      unregisterAbortController("guide-retry-stream");
 
       return { guideUnavailable: true, reason: "Spectrum guide grid did not load.", success: false };
     } };
@@ -563,6 +564,54 @@ describe("initializePlayback - a profile selection screen after a failed selecti
     assert.deepEqual(pageEvents, [ "mute", "select", "pick", "goto", "mute", "select", "classify" ], "the second failure was diagnosed, and nothing was reloaded");
   });
 
+  test("leaves on the stream's reason, with no guide retry, when the stream stops as the screen clears onto the return address", async (t) => {
+
+    /* Disney+ routes to its profile selection screen in the guide's place, and here a pick lands the page back on the address the tune loaded. A stream that
+     * stops during the read finding the screen cleared there leaves the pass answering absent, as a pass whose stream stopped does, so the failed selection
+     * meets the guide retry with its stream ended. The stream ends as termination ends it, its controller aborted and then unregistered, so only a check
+     * holding the signal from the tune's start reads the stop.
+     */
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const stream = new AbortController();
+    const streamId = "guide-retry-screen-stream";
+    const page = makeStubPage({ landing: DISNEY_URL, screen: DISNEY_PICKER_URL });
+    const readAddress = page.url.bind(page);
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", () => undefined);
+
+    // The first read of the page's address that finds it on the return address, which is the pass's read of the screen clearing, stops the stream.
+    Object.assign(page, { url: (): string => {
+
+      const address = readAddress();
+
+      if((address === DISNEY_URL) && !stream.signal.aborted) {
+
+        stream.abort();
+        unregisterAbortController(streamId);
+      }
+
+      return address;
+    } });
+
+    selectResults = [{ guideUnavailable: true, reason: "Disney+ live tiles did not render.", success: false }];
+
+    registerAbortController(streamId, stream);
+    t.after(() => { unregisterAbortController(streamId); });
+
+    const clock = new TestClock();
+    const rejection = assert.rejects(runWithStreamContext({ streamId }, async () => initializePlayback(page, makeGuideProfile("tileClick"),
+      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock))), (error: unknown) => error === stream.signal.reason, "the tune leaves on the stream's reason");
+
+    await drainClock(clock);
+    await rejection;
+
+    assert.ok(stream.signal.aborted, "precondition: the stream stopped as the screen cleared");
+    assert.deepEqual(pageEvents, [ "mute", "select", "pick" ], "the pass chose the first profile, and nothing was reloaded, selected again or classified");
+    assert.equal(warn.mock.calls.filter((call) => String(call.arguments[0]).startsWith("Channel selection failed because the guide did not render")).length, 0,
+      "and no guide-retry warning");
+  });
+
   test("ends the tune on the pass's error when the screen clears onto a locked profile, with no reload or diagnosis", async (t) => {
 
     // The guide-unavailable signal would earn a reload and the failure a diagnosis, but a locked profile is a fact neither can change.
@@ -584,6 +633,44 @@ describe("initializePlayback - a profile selection screen after a failed selecti
     assert.equal(selectCalls, 1, "selection ran once");
     assert.deepEqual(pageEvents, [ "mute", "select", "pick" ], "the pass chose the first profile, and nothing was reloaded, loaded back or classified");
     assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === DISNEY_STAYED_OPEN).length, 1, "the warning is written once");
+  });
+
+  test("ends a tune under its stream on the pass's error when the screen stays past a 5 second Video Timeout, with no reload or guide retry", async (t) => {
+
+    /* Under its stream the pass's waits on the screen keep their own ceilings whatever the Video Timeout, so a screen that stays after its first profile's
+     * press fails the pass on its warning. The guide-unavailable signal would earn the guide retry, whose reload meets the same screen, so the tune ends on the
+     * pass's error instead, with no retry warning naming a guide that never rendered.
+     */
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const videoTimeout = CONFIG.streaming.videoTimeout;
+    const stream = new AbortController();
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", () => undefined);
+
+    CONFIG.streaming.videoTimeout = 5000;
+    registerAbortController("screen-stream", stream);
+    t.after(() => {
+
+      CONFIG.streaming.videoTimeout = videoTimeout;
+      unregisterAbortController("screen-stream");
+    });
+
+    selectResults = [{ guideUnavailable: true, reason: "Disney+ live tiles did not render.", success: false }];
+
+    const clock = new TestClock();
+    const rejection = assert.rejects(runWithStreamContext({ streamId: "screen-stream" }, async () => initializePlayback(makeStubPage({ landing: DISNEY_PICKER_URL,
+      screen: DISNEY_PICKER_URL }), makeGuideProfile("tileClick"), { requestedUrl: DISNEY_URL }, makeScreenDeps(clock))),
+    { constructor: ProfilePickerError, message: DISNEY_STAYED_OPEN }, "the pass's error, carrying its warning, ends the tune");
+
+    await drainClock(clock);
+    await rejection;
+
+    assert.equal(selectCalls, 1, "selection ran once");
+    assert.deepEqual(pageEvents, [ "mute", "select", "pick" ], "the pass chose the first profile, and nothing was reloaded, loaded back or classified");
+    assert.equal(warn.mock.calls.filter((call) => String(call.arguments[0]).startsWith("Channel selection failed because the guide did not render")).length, 0,
+      "no guide-retry warning");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === DISNEY_STAYED_OPEN).length, 1, "the pass's warning is written once");
   });
 
   test("lets a profile screen's error the selection raised leave the tune with no pass, retry or diagnosis", async () => {

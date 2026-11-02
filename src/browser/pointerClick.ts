@@ -16,8 +16,9 @@ import { systemClock } from "homebridge-plugin-utils";
  * A click by selector resolves its element's point in the page, scrolling the element into view, settles, and hit-tests the point before it dispatches, so the
  * pointer chain never lands on whatever covers the element. A click at a point takes coordinates its caller already resolved and scrolled into view, and
  * settles before it dispatches. Every page call the module makes, each read and each dispatch, waits under the evaluate bound, so a click ends with its stream
- * and gives up on a page that stops answering. The suites' page doubles recognize the in-page functions by their names and their source, so renaming one or
- * rewording its body is a change to every double that answers it.
+ * and gives up on a page that stops answering. A caller can also hand a click a signal that ends it before its dispatch: a click whose signal ends during its
+ * settle, or before any page call after it, sends nothing and rejects, so a click a wait made is never sent once that wait has answered. The suites' page doubles
+ * recognize the in-page functions by their names and their source, so renaming one or rewording its body is a change to every double that answers it.
  */
 
 // The settle between resolving a click's point and dispatching it, so content the scroll brought into view finishes rendering and its handlers bind first.
@@ -31,6 +32,10 @@ export interface ClickOptions {
   // The clock the settle before a dispatch sleeps on and each page call's bound arms on: a poll's clock, so one timeline drives the click, its reads and the
   // cadence around it. Defaults to the system clock.
   readonly clock?: Clock;
+
+  // The signal that ends a click before its dispatch: the settle sleeps under it, and it is checked again before each page call after the settle, so a click
+  // whose signal ends first sends nothing and rejects. A click already dispatched is not recalled. Defaults to none, a click that always runs.
+  readonly signal?: AbortSignal;
 }
 
 /**
@@ -47,13 +52,16 @@ export interface ClickSelectorOptions extends ClickOptions {
  * React and SPA sites that drop a synthetic DOM click.
  * @param page - The Puppeteer page object.
  * @param target - The viewport point to click.
- * @param options - The clock the settle and the dispatch's bound run on. See ClickOptions.
+ * @param options - The clock the settle and the dispatch's bound run on, and the signal that ends the click before its dispatch. See ClickOptions.
  */
 export async function clickAtPoint(page: Page, target: ClickTarget, options: ClickOptions = {}): Promise<void> {
 
-  const { clock = systemClock } = options;
+  const { clock = systemClock, signal } = options;
 
-  await clock.delay(CLICK_SETTLE_MS);
+  await clock.delay(CLICK_SETTLE_MS, { signal });
+
+  signal?.throwIfAborted();
+
   await dispatchPointerClick(page, target, clock);
 }
 
@@ -125,12 +133,13 @@ export function locateSelectorCoordinate(sel: string): { x: number; y: number } 
  * @param page - The Puppeteer page.
  * @param selector - The CSS selector for the element to click.
  * @param options - The clock the settle and each page call's bound run on, a poll's clock where a poll clicks and the system clock by default, so a caller
- *   outside a poll, such as a provider route clicking its own guide, passes nothing; and whether a covered target is clicked in the page. See ClickSelectorOptions.
+ *   outside a poll, such as a provider route clicking its own guide, passes nothing; whether a covered target is clicked in the page; and the signal that ends
+ *   the click before its dispatch. See ClickSelectorOptions.
  * @returns True if the element was found and clicked.
  */
 export async function clickSelectorByCoordinate(page: Page, selector: string, options: ClickSelectorOptions = {}): Promise<boolean> {
 
-  const { clock = systemClock, inPageFallback = true } = options;
+  const { clock = systemClock, inPageFallback = true, signal } = options;
   const target = await evaluateWithAbort(page, locateSelectorCoordinate, [selector], { clock });
 
   if(!target) {
@@ -139,8 +148,11 @@ export async function clickSelectorByCoordinate(page: Page, selector: string, op
   }
 
   // The settle after the resolver's scroll, before the hit test and the dispatch. It paces real page physics and runs only once the element is located, on the
-  // clock the options carry, so a poll's test drives it with the poll's cadence.
-  await clock.delay(CLICK_SETTLE_MS);
+  // clock the options carry, so a poll's test drives it with the poll's cadence. It sleeps under the click's signal, which is checked again before each page
+  // call below, so a click whose signal ends meanwhile sends nothing.
+  await clock.delay(CLICK_SETTLE_MS, { signal });
+
+  signal?.throwIfAborted();
 
   /* The hit test sits between the settle and the dispatch because it has to read the layout the click will land on: once capture is established the video and its
    * ancestors are lifted above the rest of the page, so a banner that appears afterwards sits beneath them at the resolved coordinates and the pointer click lands
@@ -157,10 +169,14 @@ export async function clickSelectorByCoordinate(page: Page, selector: string, op
       return false;
     }
 
+    signal?.throwIfAborted();
+
     const result = await evaluateWithAbort(page, clickSelectorInPage, [selector], { clock });
 
     return result === "clicked";
   }
+
+  signal?.throwIfAborted();
 
   await dispatchPointerClick(page, target, clock);
 
@@ -231,12 +247,14 @@ export function isSelectorAtPoint(input: { selector: string; x: number; y: numbe
  * its querySelector so a malformed selector is reported as "invalid-selector" rather than throwing and killing the caller's poll tick.
  * @param page - The Puppeteer page.
  * @param selector - The CSS selector for the element to click.
- * @param options - The clock the click's bound arms on. See ClickOptions.
+ * @param options - The clock the click's bound arms on, and the signal that ends the click before it is sent. See ClickOptions.
  * @returns "clicked" when the element was found and clicked, "absent" when the valid selector matched nothing, "invalid-selector" when the selector is malformed.
  */
 export async function clickSelectorSynthetic(page: Page, selector: string, options: ClickOptions = {}): Promise<SyntheticClickResult> {
 
-  const { clock = systemClock } = options;
+  const { clock = systemClock, signal } = options;
+
+  signal?.throwIfAborted();
 
   return evaluateWithAbort(page, clickSelectorInPage, [selector], { clock });
 }

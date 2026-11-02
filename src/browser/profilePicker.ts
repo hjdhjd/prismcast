@@ -2,7 +2,7 @@
  *
  * profilePicker.ts: The profile picker pass, which answers a site's "who's watching" screen with the account's first profile so a tune or a guide read continues.
  */
-import { LOG, evaluateWithAbort, pollUntil } from "../utils/index.ts";
+import { LOG, evaluateWithAbort, getStreamSignal, pollUntil } from "../utils/index.ts";
 import type { Nullable, ProfilePicker } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { DeclaredProfilePicker } from "../config/services.ts";
@@ -30,6 +30,10 @@ import { systemClock } from "homebridge-plugin-utils";
  *
  * Every read the pass makes counts a failure as "not showing", because a page that navigates or closes mid-read is a page the screen has left, and a pass
  * on a page that closed answers "absent" without a word, leaving the consumer's own next step to meet the closed page as it would have anyway.
+ *
+ * A pass decides a screen only from a wait that ran its whole ceiling, so no time limit turns a slow site into a false remedy, and every wait holds its own
+ * ceiling whatever the video timeout setting. A pass ends with its stream, answering "absent" without a word in place of the next wait, verdict or load back it
+ * would have taken, so the stopped tune's own failure answers for it.
  */
 
 // How often the watch a consumer's wait races reads the page for the screen. It reads for as long as the wait runs, so it is the slower cadence.
@@ -73,8 +77,8 @@ export class ProfilePickerError extends Error {
 }
 
 /**
- * What a pass answers: no screen was showing, or the page closed under the pass ("absent"); the screen was answered ("passed"); or the screen could not be
- * answered ("failed"), carrying the error that names the service and the remedy.
+ * What a pass answers: no screen was showing, the page closed under the pass, or its stream stopped before it was done ("absent"); the screen was answered
+ * ("passed"); or the screen could not be answered ("failed"), carrying the error that names the service and the remedy.
  */
 export type ProfilePickerOutcome = { readonly error: ProfilePickerError; readonly kind: "failed" } | { readonly kind: "absent" | "passed" };
 
@@ -302,7 +306,9 @@ function differsFrom(current: string, returnTo: string): boolean {
  * screen to clear, and loads the page back where a routed screen left it elsewhere. The sequence is linear, every poll runs at one cadence on the pass's clock, and
  * every click goes through the pointer-click module's coordinate click on that clock.
  *
- * 1. No screen showing, or a page closed at any step, answers "absent" with nothing logged.
+ * 1. No screen showing, a page closed at any step, or a stream that stopped answers "absent" with nothing logged. Every poll runs under the stream's signal,
+ *    and a walk's pass, with no stream, runs its polls unsignalled. A routed screen whose stream stopped as it cleared answers "absent" before its route is
+ *    read, so neither the locked route's warning nor the load back acts for a tune nobody is waiting on.
  * 2. The screen has drawn once its first profile renders, polled under the tile ceiling.
  * 3. A site's "Don't Ask Again" control is pressed only while its label reads the declared one, because pressing it again turns the setting back off. A press
  *    that registers opens a confirmation, which is pressed and then waited out; a confirmation that never opens carries on to the profile. The confirmation sits
@@ -321,12 +327,16 @@ export async function passProfilePicker(page: Page, options: PassProfilePickerOp
   const { clock = systemClock, declared, navigate, returnTo } = options;
   const { label, picker } = declared;
   const absent = { kind: "absent" } as const;
+  const signal = getStreamSignal();
 
-  // Every poll in a pass runs at the pass's cadence on its clock, without an abort: each ends at its own ceiling or at the first read its predicate accepts, and
-  // the page-closed check that follows answers absent for a page that closed under it.
-  const poll = async <T>(read: () => Promise<T>, until: (value: T) => boolean, ceilingMs: number): Promise<PollSettled<T>> => {
+  // Every poll in a pass runs at the pass's cadence on its clock under the stream's signal: each ends at its ceiling, at the first read its predicate accepts,
+  // or at once when the stream stops, which the poll answers as null so its site answers absent before it reads anything else. The page-closed check that
+  // follows each poll answers absent for a page that closed under it.
+  const poll = async <T>(read: () => Promise<T>, until: (value: T) => boolean, ceilingMs: number): Promise<Nullable<PollSettled<T>>> => {
 
-    return pollUntil({ cadenceMs: PASS_CADENCE_MS, ceilingMs, clock, read, until });
+    const outcome = await pollUntil({ cadenceMs: PASS_CADENCE_MS, ceilingMs, clock, read, signal, until });
+
+    return (outcome.status === "aborted") ? null : outcome;
   };
 
   // A press that fails reads as a press that did not register, so the poll around it presses again.
@@ -360,7 +370,7 @@ export async function passProfilePicker(page: Page, options: PassProfilePickerOp
 
   const drawn = await poll(async () => readTile(page, picker.tile, clock), (name) => name !== null, TILE_CEILING_MS);
 
-  if(page.isClosed()) {
+  if((drawn === null) || page.isClosed()) {
 
     return absent;
   }
@@ -375,9 +385,19 @@ export async function passProfilePicker(page: Page, options: PassProfilePickerOp
     const { confirm, control, label: offer } = picker.dontAsk;
     const offered = await poll(async () => readTile(page, control, clock), (name) => name === offer, CONFIRM_CEILING_MS);
 
+    if(offered === null) {
+
+      return absent;
+    }
+
     if((offered.status === "satisfied") && await press(control)) {
 
       const opened = await poll(async () => readTile(page, confirm, clock), (name) => name !== null, CONFIRM_CEILING_MS);
+
+      if(opened === null) {
+
+        return absent;
+      }
 
       if(opened.status === "satisfied") {
 
@@ -387,9 +407,14 @@ export async function passProfilePicker(page: Page, options: PassProfilePickerOp
         }
 
         // The confirmation is waited out until it is gone and the page has left its route, so the read of the screen below never takes the confirmation's
-        // route for the screen clearing.
-        await poll(async () => ((await readTile(page, confirm, clock)) === null) && !underAny(pathOf(readAddress(page)), picker.lock ?? []), (gone) => gone,
-          CONFIRM_CEILING_MS);
+        // route for the screen clearing. How the wait ends is not read, unless the stream's stop ended it.
+        const closed = await poll(async () => ((await readTile(page, confirm, clock)) === null) && !underAny(pathOf(readAddress(page)), picker.lock ?? []),
+          (gone) => gone, CONFIRM_CEILING_MS);
+
+        if(closed === null) {
+
+          return absent;
+        }
       }
     }
 
@@ -416,7 +441,7 @@ export async function passProfilePicker(page: Page, options: PassProfilePickerOp
       return (await shows()) ? null : { kind: "gone" };
     }, (read) => read !== null, TILE_CEILING_MS);
 
-    if(page.isClosed()) {
+    if((pick === null) || page.isClosed()) {
 
       return absent;
     }
@@ -433,7 +458,7 @@ export async function passProfilePicker(page: Page, options: PassProfilePickerOp
 
       const cleared = await poll(async () => !await shows(), (gone) => gone, CLEAR_CEILING_MS);
 
-      if(page.isClosed()) {
+      if((cleared === null) || page.isClosed()) {
 
         return absent;
       }
@@ -448,6 +473,13 @@ export async function passProfilePicker(page: Page, options: PassProfilePickerOp
   if(picker.kind === "overlay") {
 
     return { kind: "passed" };
+  }
+
+  // The route's read decides a verdict and a load back, so a pass whose stream stopped as the screen cleared answers absent before it, as a poll the stop ended
+  // does, and neither warns nor loads the page back for a tune nobody is waiting on.
+  if(signal?.aborted === true) {
+
+    return absent;
   }
 
   const landed = readAddress(page);

@@ -6,7 +6,7 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, Disco
 import type { HTTPResponse, Page } from "puppeteer-core";
 import { LOG, chromeFetch, delay, evaluateWithAbort, formatError, getStreamSignal, pollUntil, startTimer, timeoutSignal, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
-import { logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
+import { logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
 import type { ProviderChannelCacheDraft } from "./cache.ts";
@@ -66,22 +66,30 @@ const SLING_PLAYBACK_LOOKUP_TIMEOUT_MS = 5000;
 // at it, so all three read the one constant.
 const SLING_GUIDE_URL = "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z";
 
-// Polling interval for the frontier-based cache wait. 300ms balances responsiveness (detecting newly arrived API pages quickly) against CPU overhead from cache
-// scans. The API delivers pages in bursts, so shorter intervals provide diminishing returns.
+// Polling interval for the cache wait, and so the span the cache must grow within for the wait to go on. The grid API delivers the pages the guide's viewport
+// asks for rather than the whole alphabet (measured 2026-10-31), so a guide's load files its opening viewport's pages in one burst and nothing more until a
+// scroll asks for others, and a read that finds the cache no larger than the read one interval before has seen that burst end.
 const FRONTIER_POLL_INTERVAL = 300;
 
-// Maximum time to wait for the target channel's GUID to appear in the cache. The full Sling channel alphabet takes 3-5 seconds to deliver via the paginated
-// grid API. Five seconds ensures even the latest-alphabet channels are captured while bounding worst-case wait time for channels that genuinely aren't in the
-// lineup (where the frontier never passes the target because it IS the last channel alphabetically).
+// The ceiling on the cache wait, the bound on a guide whose pages are still arriving. The grid API delivers only the pages the guide's viewport asks for
+// (measured 2026-10-31), so a target outside the opening viewport never arrives during a cold guide's load, and the wait ends once the cache stops growing,
+// well before this ceiling.
 const FRONTIER_MAX_WAIT = 5000;
+
+// The bound on a guide scroll's wait for the row it scrolled to, in milliseconds. The virtualizer renders a scrolled-to region 4 to 83 ms after the scroll
+// (measured 2026-10-31), and the wait answers the moment the row renders, so the bound is paid in full only by a scroll whose row never renders. The page
+// enforces it on its own timer, so a slow round trip to the browser never stretches it.
+const SCROLL_ROW_BOUND_MS = 200;
 
 // Minimum expected channel count for a complete Sling guide enumeration. Sling's grid includes hundreds of channels across all subscription tiers (paid channels
 // plus Freestream). If the cache has fewer than this after the initial waitForNetworkIdle, API responses are likely still in flight on a slow connection. The
 // precache loop retries waitForNetworkIdle up to PRECACHE_MAX_NETWORK_IDLE_RETRIES additional times to give the remaining responses time to arrive.
 const PRECACHE_MIN_CHANNELS = 200;
 
-// Maximum number of additional waitForNetworkIdle attempts when the channel cache appears incomplete after the initial wait. Each retry uses the standard
-// videoTimeout (11s), giving up to ~33 additional seconds for slow connections. Retries bail early if the cache reaches PRECACHE_MIN_CHANNELS.
+// Maximum number of additional waitForNetworkIdle attempts when the channel cache appears incomplete after the initial wait. Each retry waits up to the standard
+// videoTimeout, and every retry runs inside the walk's deadline, which closes the walk's page: a full scroll pass of the guide takes about 38 seconds of a
+// minute's deadline (measured 2026-10-31), so it leaves room for about one retry, and a walk that would need more is ended by the deadline. Retries bail early
+// if the cache reaches PRECACHE_MIN_CHANNELS.
 const PRECACHE_MAX_NETWORK_IDLE_RETRIES = 3;
 
 /**
@@ -227,33 +235,44 @@ const GUIDE_URL_MARKER = "grid_guide";
 const MAX_CLICK_ATTEMPTS = 3;
 
 /**
- * Clicks the on-now program cell and waits for Sling to navigate to the player page. The click triggers a full page navigation to a /1/asset/{assetId}/watch URL,
- * so we use Promise.all with page.waitForNavigation() to ensure the player page's DOM is ready before returning. Without this wait, initializePlayback() could run
- * against a page that is mid-transition - either finding nothing or grabbing a stale element from the guide page. Uses domcontentloaded rather than load because
- * the player page only needs to render a <video> element - waiting for all subresources (images, fonts) would add unnecessary latency since waitForVideoReady()
- * independently waits for the video element. No settle delay before the click because readSlingChannelsAndLocate() already called scrollIntoView and read
- * getBoundingClientRect, confirming the element is positioned, and any mispositioned click is caught by the navigation timeout.
+ * Clicks the on-now program cell and waits for Sling to open the player. The click routes within the document to a /1/program/{id}/watch URL rather than loading
+ * a new one (measured 2026-10-31), and the navigation wait answers that same-document route as it answers a full load's DOMContentLoaded, so initializePlayback()
+ * never runs against a page that is mid-transition - either finding nothing or grabbing a stale element from the guide page. DOMContentLoaded rather than load
+ * for a full load, because the player page only needs to render a <video> element and waitForVideoReady() independently waits for it. The wait runs through
+ * the shared tune page wait at the attempt's window, so it ends with the tune's stream and the page's close, and its give-up names the page it waited for. No
+ * settle delay before the click because readSlingChannelsAndLocate() already called scrollIntoView and read getBoundingClientRect, confirming the element is
+ * positioned, and any mispositioned click is caught by the wait's window.
  * @param page - The Puppeteer page object.
  * @param target - The x/y coordinates of the on-now cell to click.
- * @param timeout - Navigation timeout in milliseconds. Defaults to CONFIG.streaming.navigationTimeout.
+ * @param timeout - The attempt's window in milliseconds. Defaults to CONFIG.streaming.navigationTimeout.
  * @returns Result object with success status and optional failure reason.
+ * @throws The stream's reason when the tune's stream ended during the attempt.
  */
 async function clickSlingOnNowAndWaitForNavigation(
   page: Page, target: ClickTarget, timeout = CONFIG.streaming.navigationTimeout
 ): Promise<ChannelSelectorResult> {
 
+  // The tune's stream signal, read once as the attempt starts. Termination aborts the signal and then unregisters it, so the catch below looking it up after
+  // the stream ended would find nothing registered; the signal held from here still reads as aborted.
+  const streamSignal = getStreamSignal();
+
   try {
 
-    // Register the navigation wait before the click fires to avoid a race where the navigation completes before waitForNavigation starts listening.
+    // The navigation wait is created before the click fires, and the page wait arms its readiness before its first await, so a route that lands during the click
+    // is never missed.
     await Promise.all([
-      page.waitForNavigation({ timeout, waitUntil: "domcontentloaded" }),
+      waitOnTunePage({ describe: "Sling TV's player page", page, ready: async ({ signal }): Promise<unknown> => page.waitForNavigation({ signal, timeout: 0,
+        waitUntil: "domcontentloaded" }), windowMs: timeout }),
       withEvaluateBound(() => page.mouse.click(target.x, target.y))
     ]);
 
     return { success: true };
   } catch(error) {
 
-    return { cause: error, reason: "Navigation to Sling TV player page failed: " + formatError(error) + ".", success: false };
+    // An attempt the tune's stream ended leaves on the stream's reason, as the fast path's lookup does, so no attempt follows a stopped stream.
+    streamSignal?.throwIfAborted();
+
+    return { cause: error, reason: "Sling TV's guide click did not open the player: " + formatError(error) + ".", success: false };
   }
 }
 
@@ -360,8 +379,9 @@ function findChannelGuid(normalizedName: string): Nullable<string> {
 }
 
 /**
- * Returns the alphabetically latest key in the channel cache. Used by the polling loop to detect when the API has delivered pages past the target's position -
- * if the frontier sorts after the target name, the API page covering the target's range has already been processed and the channel is not in the lineup.
+ * Returns the alphabetically latest key in the channel cache. Used by the cache wait to end once the cache holds channels past the target's position. The grid
+ * API delivers the pages the guide's viewport asks for (measured 2026-10-31), so a frontier past the target says only that the pages filed so far run past it
+ * without holding it: a cache an earlier tune's scroll filled can pass a target whose own page never arrived, and the search that follows finds such a channel.
  * @returns The alphabetically latest cache key, or null if the cache is empty.
  */
 function getCacheFrontier(): Nullable<string> {
@@ -568,6 +588,10 @@ async function resolveSlingDirectUrl(channelSelector: string, page: Page): Promi
 
   const normalizedName = normalizeChannelName(channelSelector);
 
+  // The tune's stream signal, read once as the resolution starts. Termination aborts the signal and then unregisters it, so the catch below looking it up after
+  // the stream ended would find nothing registered; the signal held from here still reads as aborted.
+  const streamSignal = getStreamSignal();
+
   // Warm cache: resolve the player URL from the channel cache and the public playback info endpoint.
   try {
 
@@ -582,7 +606,7 @@ async function resolveSlingDirectUrl(channelSelector: string, page: Page): Promi
   } catch(error) {
 
     // A lookup the tune's stream ended leaves on the stream's reason rather than sending a stopped tune on to the guide.
-    getStreamSignal()?.throwIfAborted();
+    streamSignal?.throwIfAborted();
 
     LOG.debug("tuning:sling", "Sling playback info fetch failed for %s: %s.", channelSelector, formatError(error));
 
@@ -641,8 +665,9 @@ async function waitForSlingRows(page: Page): Promise<void> {
  *
  * The selection process:
  * 1. Wait for channel entries to appear in the DOM (confirms guide grid has loaded and API data is flowing), passing any profile screen Sling routes to first
- * 2. API fast path with frontier polling: poll the channel cache until the target channel appears, the cache frontier passes the target's position, or 5 seconds
- *    elapse - then fetch the current asset_id and navigate directly, skipping all steps below
+ * 2. API fast path with frontier polling: poll the channel cache until the target channel appears, the cache stops growing between two reads, the cache
+ *    frontier passes the target's position, or 5 seconds elapse - the grid API delivers the pages the guide's viewport asks for (measured 2026-10-31), so a
+ *    target outside it is searched for at once - then fetch the current asset_id and navigate directly, skipping all steps below
  * 3. Read grid metadata: locate the .guide-cell scroll host, measure row height from a rendered .guide-row-container, and compute total rows from
  *    (scrollHeight - rowOffset) / that measured height
  * 4. Check the slingRowCache for a direct-scroll shortcut from a previous tune
@@ -656,6 +681,10 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   const channelName = profile.channelSelector;
   const normalizedName = normalizeChannelName(channelName);
+
+  // The tune's stream signal, read once as the strategy starts and handed to the frontier poll and the lookup below. Termination aborts the signal and then
+  // unregisters it, so a check looking it up after the stream ended would find nothing registered; the signal held from here still reads as aborted.
+  const streamSignal = getStreamSignal();
 
   // Phase 1: Wait for the guide grid to render, passing the profile screen Sling may route to first. A profile screen the pass could not answer ends the tune on
   // the pass's own error rather than as a guide that did not render, which would reload the page into the same screen.
@@ -672,29 +701,48 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     return { guideUnavailable: true, reason: "Sling TV guide grid did not load.", success: false };
   }
 
-  /* API fast path with frontier-based polling, stated through the project's poll policy. The channel cache populates progressively as paginated grid API responses
-   * arrive in alphabetical order during page load. Rather than checking the cache once (missing late-alphabet channels whose API page hasn't arrived yet), poll
-   * until any of the following conditions is met: the target channel's GUID appears in the cache, the cache frontier (alphabetically latest entry) passes the
-   * target's position (confirming the channel is not in the lineup), or the ceiling elapses. This ensures the cache is fully populated for all subsequent tunes -
-   * a one-time cost that eliminates binary search for the rest of the session.
+  /* API fast path with frontier-based polling, stated through the project's poll policy. The channel cache fills as the grid API's responses arrive during the
+   * guide's load, and the API delivers the pages the guide's viewport asks for (measured 2026-10-31): the opening viewport's pages arrive in one burst, and
+   * nothing more arrives until a scroll asks for it. So rather than checking the cache once, which would miss a page still on its way, the poll reads it until
+   * the target channel's GUID appears, the cache stops growing (a read that finds it non-empty and no larger than the read before, the burst having ended), the
+   * cache frontier (alphabetically latest entry) passes the target's position, or the ceiling elapses. A channel the cache holds tunes through the playback
+   * info lookup, and any other is searched for in the guide once the cache is done filling. The poll ends with the tune's stream, and a poll the stream ended
+   * leaves on the stream's reason, as the lookup below does, rather than sending a stopped tune on to the guide.
    */
   const elapsed = startTimer();
-  const frontierPoll = await pollUntil({ cadenceMs: FRONTIER_POLL_INTERVAL, ceilingMs: FRONTIER_MAX_WAIT,
-    read: async (): Promise<{ found: boolean; frontier: Nullable<string> }> => ({ found: findChannelGuid(normalizedName) !== null, frontier: getCacheFrontier() }),
-    until: (state): boolean => state.found || ((state.frontier !== null) && (state.frontier > normalizedName)) });
 
-  // Report a frontier that passed the target's alphabetical position: the API page covering the target's range has already been processed, so the channel is not
-  // in the lineup and no further polling would have helped.
+  let previousSize: Nullable<number> = null;
+
+  const frontierPoll = await pollUntil({ cadenceMs: FRONTIER_POLL_INTERVAL, ceilingMs: FRONTIER_MAX_WAIT,
+    read: async (): Promise<{ found: boolean; frontier: Nullable<string>; stopped: boolean }> => {
+
+      const size = slingCache.map.size;
+      const stopped = (previousSize !== null) && (size > 0) && (size <= previousSize);
+
+      previousSize = size;
+
+      return { found: findChannelGuid(normalizedName) !== null, frontier: getCacheFrontier(), stopped };
+    },
+    signal: streamSignal,
+    until: (state): boolean => state.found || state.stopped || ((state.frontier !== null) && (state.frontier > normalizedName)) });
+
+  if(frontierPoll.status === "aborted") {
+
+    throw streamSignal?.reason;
+  }
+
+  // Report a frontier that passed the target's alphabetical position: the pages filed so far run past the target without holding it, so the poll ends and the
+  // search below looks for the channel in the guide itself.
   if(!frontierPoll.value.found && (frontierPoll.value.frontier !== null) && (frontierPoll.value.frontier > normalizedName)) {
 
-    LOG.debug("tuning:sling", "Cache frontier \"%s\" passed target \"%s\". Channel not in Sling lineup.", frontierPoll.value.frontier, normalizedName);
+    LOG.debug("tuning:sling", "Cache frontier \"%s\" passed target \"%s\" without holding it.", frontierPoll.value.frontier, normalizedName);
   }
 
   // After polling, attempt the full resolve pipeline: GUID lookup -> asset_id fetch -> player URL construction. A failed lookup falls back to the guide, unless the
   // tune's stream ended it, which leaves the tune on the stream's reason.
   const playerUrl = await resolvePlayerUrl(normalizedName).catch((): null => {
 
-    getStreamSignal()?.throwIfAborted();
+    streamSignal?.throwIfAborted();
 
     return null;
   });
@@ -763,22 +811,61 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   const { rowHeight, rowOffset, totalRows } = gridMeta;
 
-  // Helper: scroll the .guide-cell container to a specific row index and wait for the virtualizer to render.
+  /* Helper: scroll the .guide-cell container to a specific row index and wait in the page for the virtualizer to render that row. The search reads the rendered
+   * window as the rows around its midpoint, so the wait is for the scrolled-to row's own channel element, its row read from its row container's gridGuideRow
+   * class as readSlingChannelsAndLocate reads it: the virtualizer renders a region as one update, so that row standing means its window stands with it, and
+   * a read before it would find the prior scroll's rows. A row already rendered answers at once; otherwise an observer over the guide answers on the change
+   * that renders it, watching attributes as well as children because a virtualizer can recycle a row container by rewriting its class, and the bound answers
+   * for a row that never renders. The observer and the timer are released before the wait answers, so nothing the wait armed outlives it.
+   */
   const scrollToRow = async (rowIndex: number): Promise<void> => {
 
-    await evaluateWithAbort(page, (scrollTo: number): void => {
+    await evaluateWithAbort(page, async (scrollTo: number, row: number, boundMs: number): Promise<void> => {
 
       const guideCell = document.querySelector(".guide-cell");
 
-      if(guideCell) {
+      if(!guideCell) {
 
-        guideCell.scrollTop = scrollTo;
+        return;
       }
-    }, [rowOffset + (rowIndex * rowHeight)]);
 
-    // The .guide-cell virtualizer needs the full 200ms to recycle and render rows for the newly scrolled region. A shorter wait lets readSlingChannelsAndLocate
-    // read stale rows from the prior scroll position.
-    await delay(200);
+      const rendered = (): boolean => Array.from(document.querySelectorAll("[data-testid^=\"channel-\"]")).some((el) => {
+
+        const classMatch = /gridGuideRow-(\d+)/.exec(el.closest(".guide-row-container")?.className ?? "")?.[1];
+
+        return (classMatch !== undefined) && (parseInt(classMatch, 10) === row);
+      });
+
+      guideCell.scrollTop = scrollTo;
+
+      if(rendered()) {
+
+        return;
+      }
+
+      const { promise, resolve } = Promise.withResolvers<undefined>();
+
+      const settle = (): void => {
+
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(undefined);
+      };
+
+      const observer = new MutationObserver(() => {
+
+        if(rendered()) {
+
+          settle();
+        }
+      });
+
+      const timer = setTimeout(settle, boundMs);
+
+      observer.observe(guideCell, { attributeFilter: ["class"], attributes: true, childList: true, subtree: true });
+
+      await promise;
+    }, [ rowOffset + (rowIndex * rowHeight), rowIndex, SCROLL_ROW_BOUND_MS ]);
   };
 
   // Phase 3: Check the cache for a direct-scroll shortcut. If we've tuned to this channel before, skip binary search and scroll directly.
@@ -947,8 +1034,9 @@ async function walkSlingGuide(
 
     const { clientHeight, scrollHeight } = scrollMeta;
 
-    // Scroll through the entire guide in viewport-sized steps. Each scroll triggers the virtualizer to fetch API pages for the newly visible region. A brief
-    // delay between scrolls gives the API responses time to arrive and be processed by the response interceptor.
+    // Scroll through the entire guide in viewport-sized steps. Each scroll triggers the virtualizer to fetch API pages for the newly visible region, and the
+    // pause between scrolls holds each region in view while it asks for them. The pause waits for no response itself: the listener files each response
+    // whenever it lands, and the network-idle wait after the pass collects any still in flight.
     for(let scrollTop = 0; scrollTop < scrollHeight; scrollTop += clientHeight) {
 
       // eslint-disable-next-line no-await-in-loop
@@ -972,7 +1060,8 @@ async function walkSlingGuide(
   // region, but some responses may still be in flight when scrolling completes. Network idle (zero in-flight requests for 500ms) confirms all data has been
   // received and processed by the response interceptor before we read the draft. On slow connections, the initial wait may time out before all pages arrive. If
   // the draft looks incomplete (below PRECACHE_MIN_CHANNELS), retry up to PRECACHE_MAX_NETWORK_IDLE_RETRIES additional times to give the remaining responses
-  // time to land. This is a background task, so the extra patience costs nothing.
+  // time to land. The retries run inside the walk's deadline, which closes the page and ends the walk, and after a full scroll pass that deadline leaves room
+  // for about one of them (measured 2026-10-31).
   try {
 
     await page.waitForNetworkIdle({ idleTime: 500, timeout: CONFIG.streaming.videoTimeout });

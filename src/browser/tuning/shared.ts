@@ -239,8 +239,9 @@ export interface GuideReadListeners {
 }
 
 /**
- * The ceiling on a single discovery walk, in milliseconds. Measured walks finish in a few seconds to about seventeen, and an empty walk's reload-and-retry gets a
- * budget of its own, so a minute is far past anything a healthy walk needs: a walk still running at that point is wedged on a page that is not going to answer.
+ * The ceiling on a single discovery walk, in milliseconds. Most guides' walks finish within seconds, and Sling's, the longest measured, takes about 41 seconds,
+ * about 38 of them its scroll pass (measured 2026-10-31), which leaves its walk about 19 seconds under a minute. An empty walk's reload-and-retry gets a budget
+ * of its own, so a minute holds every healthy walk with that margin: a walk still running at that point is wedged on a page that is not going to answer.
  * The ceiling is a failure to report rather than a delay anyone pays, and it sits deliberately low because the alternative is worse - the stale-page sweep is a
  * safety net for pages nothing owns, not this walk's timer, so a walk without a ceiling of its own has none at all. Failing fast hands the service to the
  * deferred re-attempt, which tries again on a settled system. The precache cycle closes the walk's page at this ceiling, and a provider whose walk waits on its

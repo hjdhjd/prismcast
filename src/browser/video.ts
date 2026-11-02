@@ -2637,6 +2637,10 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   deps: VideoTuneDeps = defaultVideoTuneDeps): Promise<TuneResult> {
 
   const elapsed = startTimer(deps.clock);
+
+  // The tune's stream signal, read once as the tune starts. Termination aborts the signal and then unregisters it, so a check looking it up after the stream
+  // ended would find nothing registered and go on as though the stream were live; the signal held from here still reads as aborted for the rest of the tune.
+  const streamSignal = getStreamSignal();
   const { firstTune, persistResolution, requestedUrl, skipChannelSelection = false } = options;
 
   // A first tune may reload only when it ran no channel selection, because a reload after a guide walk lands on whatever the page then shows, a different channel
@@ -2706,7 +2710,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
          * cheap retries inside a single attempt, the coordinator owns this one.
          *
          * The budget it spends: the retry only fires after a selection has already failed, which for most providers costs up to videoTimeout and for Hulu - whose
-         * grid strategy chains a list wait and a two-phase rows wait - closer to half a minute. The reload adds up to its ceiling, Hulu's route to its guide
+         * grid strategy chains a list wait and a rows wait, each holding videoTimeout - twice that. The reload adds up to its ceiling, Hulu's route to its guide
          * included, and a reload whose route stops waiting warns and leaves the second selection the page as it stands. Hulu's worst case therefore runs past the
          * playback-initialization bound and is truncated by it, failing exactly as the un-retried attempt was already going to fail. The bound is deliberately
          * left where it is: the retry can never make a tune worse than the certain failure it replaces.
@@ -2717,7 +2721,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
           // A guide wait the tune's own stream ended answers as a guide that never rendered, but the stream's end says nothing about the page, so a tune whose
           // stream has ended leaves on that stream's reason rather than warning and reloading a page nobody is waiting on.
-          getStreamSignal()?.throwIfAborted();
+          streamSignal?.throwIfAborted();
 
           LOG.warn("Channel selection failed because the guide did not render: %s. Reloading the page and retrying once.",
             formatError(channelResult.reason ?? "Unknown reason"));

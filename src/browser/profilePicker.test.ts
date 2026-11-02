@@ -7,17 +7,21 @@
  * The double answers the module's reads and the pointer-click module's click functions by name. A row's script is the site: what the overlay read answers,
  * what each selector's tile read answers, and what a pointer click on a selector does to the page - route it, close the screen, open a confirmation. The sites
  * the rows name are the builtin declarations themselves, read through getProfilePicker, so a row tests the selectors and routes the table carries.
+ *
+ * The rows that read a pass's waits under a stream run it as a tune does, inside a stream context whose controller the row registers.
  */
 import type { Nullable, ProfilePicker } from "../types/index.ts";
 import { ProfilePickerError, passProfilePicker, readProfilePickerOverlay, readProfilePickerTile, waitPastProfilePicker, watchForProfilePicker } from "./profilePicker.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { assertNoUnhandledRejections, makeFakePage, withDocument } from "../testing.helpers.ts";
+import { registerAbortController, runWithStreamContext, subscribeToLogs, unregisterAbortController } from "../utils/index.ts";
+import { CONFIG } from "../config/index.ts";
 import type { DeclaredProfilePicker } from "../config/services.ts";
 import type { FakePage } from "../testing.helpers.ts";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { getProfilePicker } from "../config/services.ts";
-import { subscribeToLogs } from "../utils/index.ts";
 
 // The consumer URLs the rows run under: an overlay site, a routed site, a routed site with its own "Don't Ask Again", and a site that declares no screen.
 const HULU_URL = "https://www.hulu.com/hub/home";
@@ -44,6 +48,8 @@ const HULU_NO_PROFILE = "Hulu's profile selection screen showed no profile to ch
   "login icon in the channel table.";
 const HULU_STAYED_OPEN = "Hulu's profile selection screen stayed open after its first profile was chosen. If that profile is locked, make an unlocked profile " +
   "the first one in your Hulu account, or click any Hulu channel's login icon in the channel table and choose another profile.";
+const SLING_STAYED_OPEN = "Sling TV's profile selection screen stayed open after its first profile was chosen. If that profile is locked, make an unlocked " +
+  "profile the first one in your Sling TV account, or click any Sling TV channel's login icon in the channel table and choose another profile.";
 const PARAMOUNT_STAYED_OPEN = "Paramount+'s profile selection screen stayed open after its first profile was chosen. If that profile is locked, make an unlocked " +
   "profile the first one in your Paramount+ account, or click any Paramount+ channel's login icon in the channel table and choose another profile.";
 
@@ -63,6 +69,9 @@ interface SiteState {
 
   // Selectors whose next coordinate read answers nothing, which makes that one press land nowhere.
   readonly unlocated: Set<string>;
+
+  // Selectors whose presses land nowhere until the row's clock reaches the moment given.
+  readonly unlocatedUntil: Map<string, number>;
 }
 
 // A site double and the record of what the pass did to it.
@@ -95,7 +104,7 @@ function makeSite(clock: TestClock, url: string, onClick: (selector: string, sit
 
   const clicks: string[] = [];
   const navigations: string[] = [];
-  const state: SiteState = { overlay: false, tiles: new Map(), unlocated: new Set() };
+  const state: SiteState = { overlay: false, tiles: new Map(), unlocated: new Set(), unlocatedUntil: new Map() };
 
   // The selector the click helper last resolved, which the pointer click that follows lands on.
   let located = "";
@@ -124,7 +133,7 @@ function makeSite(clock: TestClock, url: string, onClick: (selector: string, sit
         case "locateSelectorCoordinate": {
 
           located = String(call.args[1]);
-          call.resolve(state.unlocated.delete(located) ? null : { x: 10, y: 10 });
+          call.resolve((state.unlocated.delete(located) || (clock.now() < (state.unlocatedUntil.get(located) ?? 0))) ? null : { x: 10, y: 10 });
 
           break;
         }
@@ -678,6 +687,570 @@ describe("passProfilePicker", () => {
     assert.equal(outcome.error.message, HULU_STAYED_OPEN, "with the stayed-open warning");
     assert.deepEqual(linesAt("warn"), [outcome.error.message], "which is the one warning logged");
     assert.deepEqual(linesAt("info"), [HULU_CHOSE], "after the choice was logged");
+  });
+});
+
+// The stream the rows below run a pass under, whose id prefixes every line the pass logs inside it.
+const PASS_STREAM_ID = "pass-stream";
+
+/**
+ * Reads a line as the log carries it when it was logged inside the pass's stream.
+ * @param message - The line.
+ * @returns The line behind the stream's prefix.
+ */
+function streamLine(message: string): string {
+
+  return "[" + PASS_STREAM_ID + "] " + message;
+}
+
+/**
+ * Runs a pass under a stream context, as a tune runs one, with the stream's controller registered for the row and unregistered when it ends.
+ * @param t - The row's test context.
+ * @param clock - The row's virtual clock, read when the pass settles.
+ * @param run - The pass to run.
+ * @returns The stream's controller, and the pass's outcome with the clock's reading when it settled.
+ */
+function passUnderStream<T>(t: TestContext, clock: TestClock, run: () => Promise<T>): { ended: Promise<{ at: number; outcome: T }>; stream: AbortController } {
+
+  const stream = new AbortController();
+
+  registerAbortController(PASS_STREAM_ID, stream);
+  t.after(() => { unregisterAbortController(PASS_STREAM_ID); });
+
+  return { ended: runWithStreamContext({ streamId: PASS_STREAM_ID }, run).then((outcome) => ({ at: clock.now(), outcome })), stream };
+}
+
+/**
+ * Sets the Video Timeout for the length of a row.
+ * @param t - The row's test context.
+ * @param videoTimeout - The Video Timeout, in milliseconds.
+ */
+function useVideoTimeout(t: TestContext, videoTimeout: number): void {
+
+  const saved = CONFIG.streaming.videoTimeout;
+
+  CONFIG.streaming.videoTimeout = videoTimeout;
+  t.after(() => { CONFIG.streaming.videoTimeout = saved; });
+}
+
+// How long a consumer's held wait runs before it lapses, past the end of any pass a row runs.
+const WAIT_LAPSE_MS = 30000;
+
+/**
+ * A consumer's wait that answers nothing and rejects when its signal aborts, as Puppeteer's waits do, so a screen that shows abandons it. A wait still running
+ * once a row's passes are done lapses on the row's clock, so a pass that answers otherwise than the row expects fails the row rather than holding it open.
+ * @param clock - The row's virtual clock.
+ * @returns The wait, handed the race's signal.
+ */
+function heldWait(clock: TestClock): (signal: AbortSignal) => Promise<string> {
+
+  return async (signal: AbortSignal): Promise<string> => {
+
+    const held = Promise.withResolvers<string>();
+    const lapse = clock.schedule(() => { held.reject(new Error("The wait lapsed.")); }, WAIT_LAPSE_MS);
+
+    signal.addEventListener("abort", () => {
+
+      lapse[Symbol.dispose]();
+      held.reject(new Error("The wait was aborted."));
+    }, { once: true });
+
+    return held.promise;
+  };
+}
+
+/**
+ * Reads back the INFO and WARN lines of a row in the order they were logged, each opening with its level.
+ * @returns The lines.
+ */
+function choicesAndWarnings(): string[] {
+
+  return logs.filter((entry) => [ "info", "warn" ].includes(entry.level)).map((entry) => entry.level + " " + entry.message);
+}
+
+/**
+ * Builds Sling's stuck screen: its first profile draws at the given moment on the row's clock, its "Don't Ask Again" control never reads the declared label,
+ * and the screen stays after the first profile's press.
+ * @param clock - The row's virtual clock.
+ * @param drawMs - When the first profile draws. At 0 it draws on the clock's first step, a cadence after the pass's first read.
+ * @returns The site.
+ */
+function makeStuckSlingSite(clock: TestClock, drawMs: number): Site {
+
+  const site = makeSite(clock, SLING_PICKER_URL);
+
+  clock.schedule(() => { site.state.tiles.set(routeFor(SLING_URL).tile, PROFILE_NAME); }, drawMs);
+
+  return site;
+}
+
+/**
+ * Builds Sling's healthy screen on its live step timings (measured 2026-10-23): the confirmation's route 103 milliseconds after the "Don't Ask Again" control's
+ * press, the screen back 21 after the confirmation's, and the dashboard 102 after the profile's.
+ * @param clock - The row's virtual clock.
+ * @param drawMs - When the first profile draws.
+ * @param labelMs - When the control reads its declared label.
+ * @returns The site.
+ */
+function makeLiveSlingSite(clock: TestClock, drawMs: number, labelMs: number): Site {
+
+  const route = routeFor(SLING_URL);
+
+  assert.ok(route.dontAsk, "Sling declares its own setting");
+
+  const { confirm, control, label } = route.dontAsk;
+  const site = makeSite(clock, SLING_PICKER_URL, (selector, pressed) => {
+
+    switch(selector) {
+
+      case control: {
+
+        clock.schedule(() => {
+
+          pressed.state.tiles.clear();
+          pressed.state.tiles.set(confirm, "OKAY");
+          pressed.fake.setUrl(SLING_MODAL_URL);
+        }, 103);
+
+        break;
+      }
+
+      case confirm: {
+
+        clock.schedule(() => {
+
+          pressed.state.tiles.delete(confirm);
+          pressed.state.tiles.set(route.tile, PROFILE_NAME);
+          pressed.fake.setUrl(SLING_PICKER_URL);
+        }, 21);
+
+        break;
+      }
+
+      default: {
+
+        clock.schedule(() => {
+
+          pressed.state.tiles.clear();
+          pressed.fake.setUrl(SLING_HOME_URL);
+        }, 102);
+
+        break;
+      }
+    }
+  });
+
+  clock.schedule(() => { site.state.tiles.set(route.tile, PROFILE_NAME); }, drawMs);
+  clock.schedule(() => { site.state.tiles.set(control, label); }, labelMs);
+
+  return site;
+}
+
+/* The stuck screens' cells, at an 11 second Video Timeout and at one shorter than a pass's own steps: when each screen fails the pass. Every wait in a pass
+ * holds its own ceiling, so a pass fails Sling's screen drawn a second in at 11.2 seconds, Sling's screen drawn at once at 10.3 and Hulu's at 5.2, whatever
+ * the Video Timeout.
+ */
+const STUCK_SCREEN_CELLS = [
+
+  { huluFailsAt: 5200, named: "an 11 second", slingDrawnAtOnceFailsAt: 10300, slingFailsAt: 11200, videoTimeout: 11000 },
+  { huluFailsAt: 5200, named: "a 5 second", slingDrawnAtOnceFailsAt: 10300, slingFailsAt: 11200, videoTimeout: 5000 }
+] as const;
+
+describe("a pass's waits", () => {
+
+  for(const cell of STUCK_SCREEN_CELLS) {
+
+    const atTimeout = "under a stream at " + cell.named + " Video Timeout, ";
+
+    test(atTimeout + "Sling's slowest stuck screen fails the pass with its warning after its choice, at " + String(cell.slingFailsAt) + "ms", async (t) => {
+
+      /* Sling's slowest warning path: a profile that draws a second in, a "Don't Ask Again" control that never reads the declared label, and a screen that
+       * stays after the first profile's press. The control's wait holds its whole ceiling, so the profile is pressed as that ceiling ends, and the clear after
+       * the press holds its whole ceiling too, so the warning follows a full clear on the screen the pass pressed.
+       */
+      useVideoTimeout(t, cell.videoTimeout);
+
+      const clock = new TestClock();
+      const site = makeStuckSlingSite(clock, 1000);
+      const { ended } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared: declaredFor(SLING_URL), navigate: site.navigate,
+        returnTo: SLING_URL }));
+
+      await drainClock(clock);
+
+      const { at, outcome } = await ended;
+
+      assert.ok((outcome.kind === "failed") && (outcome.error.message === SLING_STAYED_OPEN), "the screen fails the pass with the stayed-open warning");
+      assert.equal(at, cell.slingFailsAt, "a whole clear after the profile's press");
+      assert.deepEqual(choicesAndWarnings(), [ "info " + streamLine(SLING_CHOSE), "warn " + streamLine(SLING_STAYED_OPEN) ], "one choice, then the warning");
+      assert.deepEqual(site.navigations, [], "and nothing is loaded back");
+    });
+
+    for(const { drawMs, drawn, failsAt } of [ { drawMs: 0, drawn: "at once", failsAt: cell.slingDrawnAtOnceFailsAt }, { drawMs: 1000, drawn: "a second in",
+      failsAt: cell.slingFailsAt } ]) {
+
+      test(atTimeout + "a wait that meets Sling's stuck screen drawn " + drawn + " rejects with the pass's error at " + String(failsAt) + "ms",
+        async (t) => {
+
+          // The screen shows at the watch's first read, so the wait is abandoned and its pass ends the wait on the pass's error, which a tune ends on.
+          useVideoTimeout(t, cell.videoTimeout);
+
+          const clock = new TestClock();
+          const site = makeStuckSlingSite(clock, drawMs);
+          const { ended } = passUnderStream(t, clock, async () => waitPastProfilePicker(site.fake.page, { clock, navigate: site.navigate, url: SLING_URL,
+            wait: heldWait(clock) }).catch((error: unknown) => error));
+
+          await drainClock(clock);
+
+          const { at, outcome } = await ended;
+
+          assert.ok((outcome instanceof ProfilePickerError) && (outcome.message === SLING_STAYED_OPEN), "the wait rejects with the pass's own error");
+          assert.equal(at, failsAt, "a whole clear after the profile's press");
+          assert.deepEqual(choicesAndWarnings(), [ "info " + streamLine(SLING_CHOSE), "warn " + streamLine(SLING_STAYED_OPEN) ],
+            "one choice, then the warning, from the one pass");
+        });
+    }
+
+    test(atTimeout + "a wait that meets Hulu's stuck screen rejects with the pass's error at " + String(cell.huluFailsAt) + "ms", async (t) => {
+
+      // Hulu's screen draws its profile at once and stays after the press, so the pass presses it at its first read and fails a whole clear later.
+      useVideoTimeout(t, cell.videoTimeout);
+
+      const clock = new TestClock();
+      const declared = declaredFor(HULU_URL);
+      const site = makeSite(clock, HULU_URL);
+
+      site.state.overlay = true;
+      site.state.tiles.set(declared.picker.tile, PROFILE_NAME);
+
+      const { ended } = passUnderStream(t, clock, async () => waitPastProfilePicker(site.fake.page, { clock, navigate: site.navigate, url: HULU_URL,
+        wait: heldWait(clock) }).catch((error: unknown) => error));
+
+      await drainClock(clock);
+
+      const { at, outcome } = await ended;
+
+      assert.ok((outcome instanceof ProfilePickerError) && (outcome.message === HULU_STAYED_OPEN), "the wait rejects with the pass's own error");
+      assert.equal(at, cell.huluFailsAt, "a whole clear after the profile's press");
+      assert.deepEqual(choicesAndWarnings(), [ "info " + streamLine(HULU_CHOSE), "warn " + streamLine(HULU_STAYED_OPEN) ], "one choice, then the warning");
+    });
+  }
+
+  test("under a stream, a pass ends at once with its stream, answering absent", async (t) => {
+
+    const clock = new TestClock();
+    const declared = declaredFor(HULU_URL);
+    const site = makeSite(clock, HULU_URL);
+
+    site.state.overlay = true;
+    site.state.tiles.set(declared.picker.tile, PROFILE_NAME);
+
+    const { ended, stream } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared, navigate: site.navigate,
+      returnTo: HULU_URL }));
+
+    clock.schedule(() => { stream.abort(); }, 1000);
+    await drainClock(clock);
+
+    const { at, outcome } = await ended;
+
+    assert.deepEqual(outcome, { kind: "absent" }, "a pass its stream ended is absent");
+    assert.equal(at, 1000, "the moment the stream ended, inside the clear poll");
+    assert.deepEqual(linesAt("warn"), [], "with no warning");
+  });
+
+  test("under a stream, a clear that lapses warns at its own ceiling", async (t) => {
+
+    const clock = new TestClock();
+    const declared = declaredFor(HULU_URL);
+    const site = makeSite(clock, HULU_URL);
+
+    site.state.overlay = true;
+    site.state.tiles.set(declared.picker.tile, PROFILE_NAME);
+
+    const { ended } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared, navigate: site.navigate, returnTo: HULU_URL }));
+
+    await drainClock(clock);
+
+    const { at, outcome } = await ended;
+
+    assert.ok((outcome.kind === "failed") && (outcome.error.message === HULU_STAYED_OPEN), "the screen that stays fails the pass with its warning");
+    assert.equal(at, 5200, "a whole clear after the profile's press");
+    assert.deepEqual(linesAt("warn"), [streamLine(HULU_STAYED_OPEN)], "and the warning is logged");
+  });
+
+  test("under a stream at a 1 second Video Timeout, a screen that clears 3 seconds in passes there", async (t) => {
+
+    // The clear keeps its whole ceiling whatever the Video Timeout, so a screen that clears past a 1 second Video Timeout is passed as it clears.
+    useVideoTimeout(t, 1000);
+
+    const clock = new TestClock();
+    const declared = declaredFor(HULU_URL);
+    const site = makeSite(clock, HULU_URL);
+
+    site.state.overlay = true;
+    site.state.tiles.set(declared.picker.tile, PROFILE_NAME);
+    clock.schedule(() => { site.state.overlay = false; }, 3000);
+
+    const { ended } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared, navigate: site.navigate, returnTo: HULU_URL }));
+
+    await drainClock(clock);
+
+    const { at, outcome } = await ended;
+
+    assert.deepEqual(outcome, { kind: "passed" }, "the screen is passed");
+    assert.equal(at, 3000, "as it clears");
+    assert.deepEqual(choicesAndWarnings(), ["info " + streamLine(HULU_CHOSE)], "with its choice and no warning");
+  });
+
+  test("under a stream at a 1 second Video Timeout, a profile drawn 3 seconds in that clears 3 seconds after its press passes", async (t) => {
+
+    // The draw, the pick and the clear each keep their whole ceiling whatever the Video Timeout, so a profile that draws 3 seconds in is pressed, and a screen
+    // that answers the press 3 seconds later is passed.
+    useVideoTimeout(t, 1000);
+
+    const clock = new TestClock();
+    const declared = declaredFor(HULU_URL);
+    const site = makeSite(clock, HULU_URL, (_selector, pressed) => { clock.schedule(() => { pressed.state.overlay = false; }, 3000); });
+
+    site.state.overlay = true;
+    clock.schedule(() => { site.state.tiles.set(declared.picker.tile, PROFILE_NAME); }, 3000);
+
+    const { ended } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared, navigate: site.navigate, returnTo: HULU_URL }));
+
+    await drainClock(clock);
+
+    const { at, outcome } = await ended;
+
+    assert.deepEqual(outcome, { kind: "passed" }, "the screen is passed");
+    assert.equal(at, 6200, "3 seconds after the press, which landed at 3.2 seconds");
+    assert.deepEqual(choicesAndWarnings(), ["info " + streamLine(HULU_CHOSE)], "with its choice and no warning");
+  });
+
+  test("under a stream at a 1 second Video Timeout, a profile drawn 3 seconds in whose press registers only 6 seconds in passes", async (t) => {
+
+    // The pick keeps its whole ceiling whatever the Video Timeout, so a press that lands nowhere until 6 seconds in is made again on each read until it
+    // registers, and the screen it clears is passed.
+    useVideoTimeout(t, 1000);
+
+    const clock = new TestClock();
+    const declared = declaredFor(HULU_URL);
+    const site = makeSite(clock, HULU_URL, (_selector, pressed) => { pressed.state.overlay = false; });
+
+    site.state.overlay = true;
+    site.state.unlocatedUntil.set(declared.picker.tile, 6000);
+    clock.schedule(() => { site.state.tiles.set(declared.picker.tile, PROFILE_NAME); }, 3000);
+
+    const { ended } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared, navigate: site.navigate, returnTo: HULU_URL }));
+
+    await drainClock(clock);
+
+    const { at, outcome } = await ended;
+
+    assert.deepEqual(outcome, { kind: "passed" }, "the screen is passed");
+    assert.equal(at, 6200, "as the press that registered at the 6 second read clears it");
+    assert.deepEqual(site.clicks, [declared.picker.tile], "the one press that registered");
+    assert.deepEqual(choicesAndWarnings(), ["info " + streamLine(HULU_CHOSE)], "with its choice and no warning");
+  });
+
+  for(const { drawMs, passesAt } of [ { drawMs: 4500, passesAt: 5600 }, { drawMs: 4900, passesAt: 6000 } ]) {
+
+    test("under a stream at a 5 second Video Timeout, Sling's screen drawn " + String(drawMs / 1000) + " seconds in on its live step timings passes", async (t) => {
+
+      /* The control reads its label as the profile draws, and every wait after the control's press keeps its whole ceiling past the Video Timeout, so the
+       * confirmation's route is waited out, the setting and the profile are chosen, and the guide is loaded back.
+       */
+      useVideoTimeout(t, 5000);
+
+      const clock = new TestClock();
+      const route = routeFor(SLING_URL);
+
+      assert.ok(route.dontAsk, "Sling declares its own setting");
+
+      const site = makeLiveSlingSite(clock, drawMs, drawMs);
+      const { ended } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared: declaredFor(SLING_URL), navigate: site.navigate,
+        returnTo: SLING_URL }));
+
+      await drainClock(clock);
+
+      const { at, outcome } = await ended;
+
+      assert.deepEqual(outcome, { kind: "passed" }, "the screen is passed");
+      assert.equal(at, passesAt, "once the dashboard shows");
+      assert.deepEqual(site.clicks, [ route.dontAsk.control, route.dontAsk.confirm, route.tile ], "the control, its confirmation, then the first profile");
+      assert.deepEqual(choicesAndWarnings(), [ "info " + streamLine(SLING_DONT_ASK), "info " + streamLine(SLING_CHOSE) ],
+        "the setting's choice, then the profile's, and no warning");
+      assert.deepEqual(site.navigations, [SLING_URL], "and the guide is loaded back");
+    });
+  }
+
+  test("under a stream at a 1 second Video Timeout, Sling's control that reads its label 5.5 seconds in, after a profile drawn 4.8 seconds in, is pressed",
+    async (t) => {
+
+      // The control's wait holds its whole ceiling whatever the Video Timeout, so a label that reads well past the setting is still pressed and Sling stops
+      // asking which profile is watching, and the screen passes once the dashboard shows.
+      useVideoTimeout(t, 1000);
+
+      const clock = new TestClock();
+      const route = routeFor(SLING_URL);
+
+      assert.ok(route.dontAsk, "Sling declares its own setting");
+
+      const site = makeLiveSlingSite(clock, 4800, 5500);
+      const { ended } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared: declaredFor(SLING_URL), navigate: site.navigate,
+        returnTo: SLING_URL }));
+
+      await drainClock(clock);
+
+      const { at, outcome } = await ended;
+
+      assert.deepEqual(outcome, { kind: "passed" }, "the screen is passed");
+      assert.equal(at, 6600, "once the dashboard shows");
+      assert.deepEqual(site.clicks, [ route.dontAsk.control, route.dontAsk.confirm, route.tile ], "the control, its confirmation, then the first profile");
+      assert.deepEqual(choicesAndWarnings(), [ "info " + streamLine(SLING_DONT_ASK), "info " + streamLine(SLING_CHOSE) ],
+        "the setting's choice, then the profile's, and no warning");
+      assert.deepEqual(site.navigations, [SLING_URL], "and the guide is loaded back");
+    });
+
+  for(const { landing, onto } of [ { landing: PARAMOUNT_HOME_URL, onto: "the home page" }, { landing: PARAMOUNT_PIN_URL, onto: "a locked profile's PIN prompt" } ]) {
+
+    test("a pass whose stream stops as the screen clears onto " + onto + " answers absent with no warning and loads nothing back", async (t) => {
+
+      /* The stream stops during the read that finds the routed screen cleared, so the route the pass would read next decides a load back for the home page and
+       * the stayed-open warning for the PIN prompt, each for a tune nobody is waiting on: the pass answers absent before reading it, and the tune's own failure
+       * answers for the stop.
+       */
+      const clock = new TestClock();
+      const declared = declaredFor(PARAMOUNT_URL);
+      const pressed = { landed: false };
+      const site = makeSite(clock, PARAMOUNT_PICKER_URL, (_selector, picked) => {
+
+        picked.fake.setUrl(landing);
+        pressed.landed = true;
+      });
+      const page = site.fake.page as unknown as { url: () => string };
+      const readUrl = page.url;
+
+      site.state.tiles.set(declared.picker.tile, PROFILE_NAME);
+
+      const { ended, stream } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared, navigate: site.navigate,
+        returnTo: PARAMOUNT_URL }));
+
+      page.url = (): string => {
+
+        if(pressed.landed) {
+
+          stream.abort();
+        }
+
+        return readUrl();
+      };
+
+      await drainClock(clock);
+
+      assert.deepEqual((await ended).outcome, { kind: "absent" }, "a pass its stream ended before its route was read is absent");
+      assert.equal(stream.signal.aborted, true, "precondition: the stream stopped as the screen cleared");
+      assert.deepEqual(linesAt("warn"), [], "with no warning");
+      assert.deepEqual(site.navigations, [], "and nothing was loaded back");
+    });
+  }
+
+  for(const ending of [ "timeout", "stop" ] as const) {
+
+    test("under a stream, " + ((ending === "timeout") ? "at a 2 second Video Timeout Sling's confirmation closing onto its /modal route keeps the close's " +
+      "ceiling, failing the pass on the locked route" : "a stop while Sling's confirmation closes onto its /modal route ends the pass there, absent with no " +
+      "warning"), async (t) => {
+
+      /* Sling's confirmation sits on /modal, the route its locked profiles land on, and here the confirmation closes while the route stays there. The wait for
+       * the close holds its whole ceiling whatever the Video Timeout, so at a 2 second one the pass then reads the screen gone and the route locked and fails
+       * with the stayed-open warning. A stream that stops 2 seconds in ends the wait there instead, and the pass answers absent without a word.
+       */
+      const clock = new TestClock();
+      const route = routeFor(SLING_URL);
+
+      assert.ok(route.dontAsk, "Sling declares its own setting");
+
+      const { confirm, control, label } = route.dontAsk;
+      const site = makeSite(clock, SLING_PICKER_URL, (selector, pressed) => {
+
+        if(selector === control) {
+
+          pressed.state.tiles.delete(control);
+          pressed.state.tiles.set(confirm, "OKAY");
+          pressed.fake.setUrl(SLING_MODAL_URL);
+        }
+
+        // The confirmation closes, and the route stays on /modal.
+        if(selector === confirm) {
+
+          pressed.state.tiles.delete(confirm);
+        }
+      });
+
+      site.state.tiles.set(route.tile, PROFILE_NAME);
+      site.state.tiles.set(control, label);
+
+      if(ending === "timeout") {
+
+        useVideoTimeout(t, 2000);
+      }
+
+      const { ended, stream } = passUnderStream(t, clock, async () => passProfilePicker(site.fake.page, { clock, declared: declaredFor(SLING_URL),
+        navigate: site.navigate, returnTo: SLING_URL }));
+
+      if(ending === "stop") {
+
+        clock.schedule(() => { stream.abort(); }, 2000);
+      }
+
+      await drainClock(clock);
+
+      const { at, outcome } = await ended;
+
+      if(ending === "timeout") {
+
+        assert.ok((outcome.kind === "failed") && (outcome.error.message === SLING_STAYED_OPEN), "the locked route fails the pass with the stayed-open warning");
+        assert.equal(at, 5400, "once the close's whole ceiling has passed after the confirmation's press");
+        assert.deepEqual(choicesAndWarnings(), [ "info " + streamLine(SLING_DONT_ASK), "warn " + streamLine(SLING_STAYED_OPEN) ],
+          "the setting's choice, then the warning");
+
+        return;
+      }
+
+      assert.deepEqual(outcome, { kind: "absent" }, "the stopped pass is absent");
+      assert.equal(at, 2000, "the moment the stream stopped, inside the close's wait");
+      assert.deepEqual(choicesAndWarnings(), ["info " + streamLine(SLING_DONT_ASK)], "after the setting's choice, with no warning");
+    });
+  }
+
+  test("waitPastProfilePicker hands its passes no limit, so with no stream Sling's control reading its label 5.5 seconds in is pressed", async (t) => {
+
+    /* No stream runs, as on a walk, and each of the pass's waits keeps its own ceiling whatever the Video Timeout: the control that reads its label 4.5 seconds
+     * after the profile draws is still pressed. The pass loads the guide back, and the wait that runs after it answers.
+     */
+    useVideoTimeout(t, 1000);
+
+    const clock = new TestClock();
+    const route = routeFor(SLING_URL);
+
+    assert.ok(route.dontAsk, "Sling declares its own setting");
+
+    const site = makeLiveSlingSite(clock, 1000, 5500);
+    const held = heldWait(clock);
+
+    let waits = 0;
+
+    const running = waitPastProfilePicker(site.fake.page, { clock, navigate: site.navigate, url: SLING_URL, wait: async (signal: AbortSignal): Promise<string> => {
+
+      waits++;
+
+      return (waits === 1) ? held(signal) : "after";
+    } });
+
+    await drainClock(clock);
+
+    assert.equal(await running, "after", "the wait that ran after the pass answered");
+    assert.deepEqual(site.clicks, [ route.dontAsk.control, route.dontAsk.confirm, route.tile ], "the control, its confirmation, then the first profile");
+    assert.deepEqual(choicesAndWarnings(), [ "info " + SLING_DONT_ASK, "info " + SLING_CHOSE ], "the setting's choice, then the profile's, and no warning");
+    assert.deepEqual(site.navigations, [SLING_URL], "and the guide is loaded back");
   });
 });
 
