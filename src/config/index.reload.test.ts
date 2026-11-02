@@ -811,8 +811,8 @@ describe("saveConfiguration - the DeviceID correction", () => {
  */
 describe("writeProcessFields - the process write", () => {
 
-  const REFUSED_WRITE = "The configuration file refused a process write of %s (%s), so the new value applies to the running configuration alone.";
-  const HANDLER_REFUSED = "A configuration handler refused %s (%s), so the running configuration keeps the value regardless.";
+  const REFUSED_WRITE = "PrismCast could not save %s to the configuration file (%s), so the new value applies only until PrismCast restarts.";
+  const HANDLER_REFUSED = "A configuration handler refused %s (%s), but the running configuration takes the new value anyway.";
   const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.";
 
   /**

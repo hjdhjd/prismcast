@@ -17,6 +17,7 @@
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { FakeCdpSession, assertNoUnhandledRejections, makeFakePage, nthOf } from "../../testing.helpers.ts";
 import { describe, test } from "node:test";
+import { CONFIG } from "../../config/index.ts";
 import type { ComcastPolymerProviderConfig } from "./comcastPolymer.ts";
 import type { FakePage } from "../../testing.helpers.ts";
 import { LOG } from "../../utils/index.ts";
@@ -113,6 +114,21 @@ function namesOf(channels: Nullable<DiscoveredChannel[]>): string[] {
 function withMembers(page: Page, overrides: Record<string, unknown>): Page {
 
   return Object.assign(Object.create(page) as object, overrides) as unknown as Page;
+}
+
+// The debug lines a walk whose page its caller closed records in place of its warnings, one for each place the close can end the walk.
+const CLOSED_LOAD_LINE = "The %s guide load stopped because its page closed.";
+const CLOSED_READ_LINE = "The %s channel lineup read stopped because its page closed.";
+
+/**
+ * Counts the calls a mocked debug logger recorded with the given message, in the test provider's category and naming the test provider.
+ * @param calls - The calls the mock recorded.
+ * @param message - The message.
+ * @returns How many times it was logged so.
+ */
+function linesOf(calls: readonly { readonly arguments: readonly unknown[] }[], message: string): number {
+
+  return calls.filter((call) => (call.arguments[0] === "tuning:xfinity") && (call.arguments[1] === message) && (call.arguments[2] === "Comcast Polymer Test")).length;
 }
 
 /**
@@ -288,6 +304,68 @@ describe("Comcast Polymer channel discovery", () => {
     assert.deepEqual(namesOf(await walkWithResponse(provider, FIRST_LINEUP, fake)), [ "Alpha Network", "Bravo Network" ], "the retry answers its own read");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and its draft committed");
     assert.equal(fake.listeners.length, 0, "neither walk left a listener on the page");
+  });
+
+  test("a walk whose guide load fails on a page still open warns", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
+    const fake = makeFakePage({ onGoto: (call) => { call.reject(new Error("Navigation failed.")); } });
+
+    assert.deepEqual(await makeProvider().discoverChannels(fake.page), [], "the failed walk answers an empty list");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments.slice(0, 2)), [[ "Failed to load %s guide page: %s.", "Comcast Polymer Test" ]],
+      "the failure warns once");
+    assert.equal(linesOf(debug.mock.calls, CLOSED_LOAD_LINE), 0, "and records no closed page");
+  });
+
+  test("a walk whose page closed before its guide load failed records the end at debug level and warns nothing", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
+    const fake = makeFakePage();
+    const walk = makeProvider().discoverChannels(fake.page);
+
+    // The caller closed the page to end the walk, and the load it was waiting on fails for that close.
+    fake.setClosed(true);
+    nthOf(fake.navigations, 0, "guide load").reject(new Error("Navigation failed because the target closed."));
+
+    assert.deepEqual(await walk, [], "the stopped walk answers an empty list");
+    assert.equal(warn.mock.calls.length, 0, "the close's failed load warns nothing");
+    assert.equal(linesOf(debug.mock.calls, CLOSED_LOAD_LINE), 1, "and is recorded once at debug level, in the provider's category");
+  });
+
+  test("a walk whose lineup read finds nothing on a page still open warns", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
+    const videoTimeout = CONFIG.streaming.videoTimeout;
+
+    // A zero ceiling reads the draft once, so the poll lapses on its first read rather than waiting out the video timeout on the system clock.
+    CONFIG.streaming.videoTimeout = 0;
+    t.after(() => { CONFIG.streaming.videoTimeout = videoTimeout; });
+
+    const fake = makeFakePage({ onGoto: (call) => { call.resolve(null); } });
+
+    assert.deepEqual(await makeProvider().discoverChannels(fake.page), [], "the empty walk answers an empty list");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "%s channel lineup did not return any channels.", "Comcast Polymer Test" ]],
+      "the empty read warns once");
+    assert.equal(linesOf(debug.mock.calls, CLOSED_READ_LINE), 0, "and records no closed page");
+  });
+
+  test("a walk whose page closed before its lineup read landed records the end at debug level and warns nothing", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
+    const fake = makeFakePage();
+    const walk = makeProvider().discoverChannels(fake.page);
+
+    // The caller closed the page to end the walk, so the poll's first read after the load finds the page gone and the draft empty.
+    fake.setClosed(true);
+    nthOf(fake.navigations, 0, "guide load").resolve(null);
+
+    assert.deepEqual(await walk, [], "the stopped walk answers an empty list");
+    assert.equal(warn.mock.calls.length, 0, "the close's empty read warns nothing");
+    assert.equal(linesOf(debug.mock.calls, CLOSED_READ_LINE), 1, "and is recorded once at debug level, in the provider's category");
   });
 
   test("a tune's channelmap response lands in the live cache", async () => {

@@ -663,7 +663,8 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
     // Retry the full sequence after a brief delay to allow further React hydration.
     if(attempt < MAX_CLICK_ATTEMPTS - 1) {
 
-      LOG.debug("tuning:hulu", "Channel selection attempt failed for %s: %s. Retrying (attempt %s of %s).", channelName, result.reason, attempt + 2, MAX_CLICK_ATTEMPTS);
+      LOG.debug("tuning:hulu", "Channel selection attempt failed for %s: %s. Retrying (attempt %s of %s).",
+        channelName, formatError(result.reason), attempt + 2, MAX_CLICK_ATTEMPTS);
 
       // eslint-disable-next-line no-await-in-loop
       await delay(CLICK_RETRY_DELAY);

@@ -3003,8 +3003,8 @@ describe("createBrowserAdapter", () => {
 
   test("a mark raises the alarm's sentence once", async (t) => {
 
-    const alarm = "The browser could not start a capture (%s). Its running captures continue, new stream requests receive a 503 back-off, it is re-checked " +
-      "periodically while they run, and it will relaunch as soon as nothing holds a page on it.";
+    const alarm = "The browser could not start a capture (%s). Streams already running continue, and new stream requests are refused with a 503 until it " +
+      "recovers. PrismCast re-checks it periodically and relaunches it as soon as nothing is using it.";
     const error = t.mock.method(LOG, "error", () => undefined);
     const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
     const marked = firstOf(world.doubles);

@@ -2,11 +2,12 @@
  *
  * fmp4Segmenter.ts: fMP4 HLS segmentation for PrismCast.
  */
-import { LOG, toError } from "../utils/index.ts";
+import { LOG, isCategoryEnabled, toError } from "../utils/index.ts";
 import { buildPrerollEntries, buildPrerollInitUri, computePrerollWindow, getPrerollTotalDurationSec } from "./preroll.ts";
 import { computeTimelinePosition, createMP4BoxParser, detectMoofKeyframe, offsetMoofTimestamps, parseInitSegmentTrackInfo, parseMoovCodecConfig,
   parseMoovTrackInfo } from "./mp4Parser.ts";
 import { getSegmentCount, storeInitSegment, storeSegment, updatePlaylist } from "./hlsSegments.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { MP4Box } from "./mp4Parser.ts";
@@ -25,15 +26,12 @@ import { systemClock } from "homebridge-plugin-utils";
  * fragment per group of pictures), (2) parse MP4 box structure to identify ftyp + moov (initialization segment) and
  * moof + mdat pairs (media fragments), (3) store init segment and accumulate media fragments into segments, and (4) generate and update the m3u8 playlist.
  *
- * Keyframe detection is available for diagnostics by setting KEYFRAME_DEBUG to true. When enabled, each moof's traf/trun sample flags are parsed (ISO 14496-12) to
- * determine whether fragments start with sync samples (keyframes). Statistics are logged at stream termination and per-segment warnings are emitted for segments that
- * don't start with a keyframe. When disabled, the keyframe sample-flag parse is skipped; the moof is still read for its per-track durations and its tfdt rewritten
- * by the timestamp offset pass.
+ * Keyframe detection is available for diagnostics through the streaming:segmenter debug category. While the category is on, each moof's traf/trun sample flags
+ * are parsed (ISO 14496-12) to determine whether fragments start with sync samples (keyframes), which is useful for diagnosing frozen screen issues in
+ * downstream HLS consumers. The statistics are logged as their own debug line at stream termination, and a segment that does not start with a keyframe is
+ * noted at debug. The category is read at each fragment, so a toggle on the debug page applies from the next fragment. While it is off, the keyframe
+ * sample-flag parse is skipped; the moof is still read for its per-track durations and its tfdt rewritten by the timestamp offset pass.
  */
-
-// Set to true to enable keyframe detection and statistics. This parses traf/trun sample flags in each moof to track keyframe frequency and log per-segment warnings.
-// Useful for diagnosing frozen screen issues in downstream HLS consumers.
-const KEYFRAME_DEBUG = false;
 
 /* The inter-track spread, in milliseconds, at or past which a segment boundary opens an episode the log warns about. Half a second is well above the spread a
  * healthy capture shows at a boundary, tens of milliseconds, and below a key interval, so a transient hold of one track's audio never crosses it and a drift a
@@ -251,6 +249,17 @@ export interface FMP4SegmenterResult {
 }
 
 /**
+ * The input stream a segmenter was piped to and the listeners pipe attached there, each bound to the context pipe ran in.
+ */
+interface PipedInput {
+
+  readonly data: (chunk: Buffer) => void;
+  readonly end: () => void;
+  readonly error: (error: Error) => void;
+  readonly stream: Readable;
+}
+
+/**
  * Internal state for tracking segmentation progress.
  */
 interface SegmenterState {
@@ -390,8 +399,9 @@ interface SegmenterState {
 // Keyframe Stats Formatting.
 
 /**
- * Formats keyframe statistics into a human-readable summary for the termination log. Returns an empty string if no moof boxes were processed. The format mirrors
- * formatRecoveryMetricsSummary() in recovery.ts, which the termination log in lifecycle.ts composes alongside it.
+ * Formats keyframe statistics into a human-readable summary, which stream termination in lifecycle.ts logs as its own streaming:segmenter debug line beside the
+ * session summary. The statistics cover the newest capture, since a tab replacement starts a segmenter of its own whose statistics start afresh, and they are
+ * gathered only while that category is on. Returns an empty string if no moof boxes were processed.
  *
  * Example output:
  * - "Keyframes: 2490 of 2490 moofs (100.0%), interval 1.9-2.1s avg 2.0s."
@@ -640,8 +650,8 @@ export function anchoredTrackOffsets({ firstTfdts, referenceSec, timescales }: {
 }
 
 /**
- * Creates an fMP4 segmenter that transforms MP4 input into HLS segments. The segmenter parses MP4 boxes, extracts the init segment, optionally detects keyframes
- * in each moof fragment when KEYFRAME_DEBUG is enabled, and accumulates media fragments into segments based on the segment duration it is given.
+ * Creates an fMP4 segmenter that transforms MP4 input into HLS segments. The segmenter parses MP4 boxes, extracts the init segment, detects keyframes in each
+ * moof fragment while the streaming:segmenter debug category is on, and accumulates media fragments into segments based on the segment duration it is given.
  * @param options - Segmenter options including stream ID and callbacks.
  * @returns The segmenter interface with pipe, stop, and keyframe stats methods.
  */
@@ -697,8 +707,8 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     trackTimestamps: new Map(initialTrackTimestamps)
   };
 
-  // Reference to the input stream for cleanup.
-  let inputStream: Nullable<Readable> = null;
+  // The input stream pipe attached to and the listeners it attached there, held so stop removes exactly the references pipe added.
+  let input: Nullable<PipedInput> = null;
 
   /**
    * Generates the m3u8 playlist content. When preroll metadata is present (prerollSegmentCount > 0), the playlist includes both preroll entries (served from global
@@ -941,7 +951,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
           if(state.syncSpreadEpisodeMaxMs === null) {
 
-            LOG.warn("The audio and video timelines of this stream are %d ms apart at segment %d, past the %d ms bound, so its sound may fall out of step with " +
+            LOG.warn("This stream's audio and video timestamps are %dms apart at segment %d, beyond the %dms limit, so its sound may fall out of step with " +
               "its picture.", Math.round(spreadMs), state.segmentIndex, SYNC_SPREAD_WARN_MS);
 
             state.sessionStats.syncSpreadEpisodeCount++;
@@ -952,8 +962,8 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           }
         } else if(state.syncSpreadEpisodeMaxMs !== null) {
 
-          LOG.info("The audio and video timelines of this stream are back within %d ms at segment %d, after %d ms apart at worst.", SYNC_SPREAD_WARN_MS,
-            state.segmentIndex, Math.round(state.syncSpreadEpisodeMaxMs));
+          LOG.info("This stream's audio and video timestamps are back within %dms of each other at segment %d, after drifting %dms apart at worst.",
+            SYNC_SPREAD_WARN_MS, state.segmentIndex, Math.round(state.syncSpreadEpisodeMaxMs));
 
           state.syncSpreadEpisodeMaxMs = null;
         }
@@ -995,7 +1005,8 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
   }
 
   /**
-   * Processes keyframe detection results for a moof box. Updates running statistics and logs warnings when segments don't start with keyframes.
+   * Processes keyframe detection results for a moof box. Updates running statistics and logs a streaming:segmenter debug line when a segment doesn't start with
+   * a keyframe.
    */
   function trackKeyframe(isKeyframe: Nullable<boolean>): void {
 
@@ -1043,7 +1054,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
         state.segmentsWithoutLeadingKeyframe++;
 
-        LOG.warn("Segment %d does not start with a keyframe.", state.segmentIndex);
+        LOG.debug("streaming:segmenter", "Segment %d does not start with a keyframe.", state.segmentIndex);
       }
     }
   }
@@ -1320,10 +1331,10 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
         LOG.debug("streaming:segmenter", "Failed to apply offset to moof timestamps.");
       }
 
-      // When keyframe debugging is enabled, parse traf/trun sample flags to detect whether this moof starts with a keyframe. Wrapped in try/catch for failure
-      // isolation - a malformed moof should never crash the segmenter.
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-      if(KEYFRAME_DEBUG) {
+      // While the streaming:segmenter debug category is on, parse traf/trun sample flags to detect whether this moof starts with a keyframe. The category is read
+      // here, at each fragment, so a toggle on the debug page applies from the next fragment, and with no debug pattern set the read is one boolean. Wrapped in
+      // try/catch for failure isolation - a malformed moof should never crash the segmenter.
+      if(isCategoryEnabled("streaming:segmenter")) {
 
         try {
 
@@ -1479,11 +1490,15 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
     pipe: (stream: Readable): void => {
 
-      inputStream = stream;
+      /* Each input listener is bound to the context pipe runs in, as the capture session binds its own readers, because the capture stream emits from its
+       * recording socket's callbacks, outside any stream's context, and every line the segmenter writes from its input belongs to the stream it was piped for.
+       * The bound references are the ones attached, so they are the ones stop removes.
+       */
+      input = { data: AsyncLocalStorage.bind(handleData), end: AsyncLocalStorage.bind(handleEnd), error: AsyncLocalStorage.bind(handleError), stream };
 
-      stream.on("data", handleData);
-      stream.on("end", handleEnd);
-      stream.on("error", handleError);
+      stream.on("data", input.data);
+      stream.on("end", input.end);
+      stream.on("error", input.error);
     },
 
     stop: (): void => {
@@ -1496,11 +1511,11 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
       state.stopped = true;
 
       // Remove listeners from input stream.
-      if(inputStream) {
+      if(input) {
 
-        inputStream.removeListener("data", handleData);
-        inputStream.removeListener("end", handleEnd);
-        inputStream.removeListener("error", handleError);
+        input.stream.removeListener("data", input.data);
+        input.stream.removeListener("end", input.end);
+        input.stream.removeListener("error", input.error);
       }
 
       // Flush the parser.

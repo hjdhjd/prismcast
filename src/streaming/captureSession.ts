@@ -133,6 +133,7 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
   const endController = new AbortController();
 
   let disposed = false;
+  let droppedRepeats = 0;
   let filledGaps = 0;
   let filledMs = 0;
   let reported = false;
@@ -200,14 +201,16 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
       return;
     }
 
-    LOG.info("The capture placed its video clock by the tracks' arrival skew, because the host's clock reading implied a first-frame latency of %d ms.",
-      Math.round(videoClock.latencyMs));
+    LOG.info("The capture lined up its video with its audio by their arrival times, because its clock reading implied an implausible %dms delay for the " +
+      "first video frame.", Math.round(videoClock.latencyMs));
   });
 
   /* Each gap the capture extension's audio pump met in its input, one line per gap, the gaps that inserted silence counted and summed for the capture's closing
-   * line. A gap that inserted silence warns, because at the audio queue's depth only a stall of several seconds reaches the fill, and such a stall is always
-   * worth a line; one that inserted none, a negative gap or one the pump could not fill, is a debug line. The listener is bound to the context the session was
-   * created in, as report is, because the recording emits from its socket's callbacks, outside any stream's context.
+   * line. The pump fills every positive gap past half a buffer, so a jump in the capture's own audio timestamps reaches the fill at any length, while a stall
+   * of the recording worker's thread reaches it only once it outlasts the several seconds the audio queue holds. A gap that inserted silence warns, because a
+   * fill leaves a silence in the recording whatever its cause; one that inserted none, a negative gap or one the pump could not fill, is a debug line. The
+   * listener is bound to the context the session was created in, as report is, because the recording emits from its socket's callbacks, outside any stream's
+   * context.
    */
   rawCaptureStream.on(AUDIO_GAP_EVENT, AsyncLocalStorage.bind((gap: AudioGap): void => {
 
@@ -221,20 +224,20 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
     filledGaps++;
     filledMs += gap.filledMs;
 
-    LOG.warn("The capture's audio input jumped by %d ms, so %d ms of silence were inserted to keep its sound in step with its picture.", Math.round(gap.gapMs),
+    LOG.warn("The capture's audio input had a %dms gap, so %dms of silence were inserted to keep the sound in step with the picture.", Math.round(gap.gapMs),
       Math.round(gap.filledMs));
   }));
 
   /* Each pause the capture extension's video pump met in its input, one line per pause, counted and summed for the capture's closing lines. The pump reports
-   * only a pause long enough for a viewer to notice, a freeze of the picture, so every one warns. The listener is bound to the context the session was created
-   * in, as the audio gap's is.
+   * only a pause long enough for a viewer to notice, a freeze of the picture, and the closing line counts every one, so each pause's own line is debug under
+   * streaming:capture. The listener is bound to the context the session was created in, as the audio gap's is.
    */
   rawCaptureStream.on(VIDEO_GAP_EVENT, AsyncLocalStorage.bind((gap: VideoGap): void => {
 
     videoPauses++;
     videoPausedMs += gap.gapMs;
 
-    LOG.warn("The capture's video input paused for %d ms, so its picture froze for that long.", Math.round(gap.gapMs));
+    LOG.debug("streaming:capture", "The capture's video input paused for %d ms, so its picture froze for that long.", Math.round(gap.gapMs));
   }));
 
   /* Each report of the frame rate the capture extension's video encoder settled on for the rate the page delivers, made at the measurement's first settlement
@@ -249,29 +252,37 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
   }));
 
   // Each sample the capture muxer dropped for repeating its predecessor's timestamp, one line per drop naming the sample's time and the muxer's verdict on its
-  // bytes, which tells a frame the capture delivered twice from a second encode. A drop is rare, and its line is the one trace of a sample the capture or its
-  // encoder delivered twice, so it is information rather than debug. The listener is bound to the context the session was created in, as the audio gap's is.
+  // bytes, which tells a frame the capture delivered twice from a second encode. The capture's closing line counts every drop, so each drop's own line is
+  // debug under streaming:capture. The listener is bound to the context the session was created in, as the audio gap's is.
   rawCaptureStream.on(SAMPLE_REPEAT_EVENT, AsyncLocalStorage.bind((repeat: SampleRepeat): void => {
 
-    LOG.info("The capture's %s track dropped a sample at %d ms whose timestamp repeated its predecessor's, %s.", repeat.track,
+    droppedRepeats++;
+
+    LOG.debug("streaming:capture", "The capture's %s track dropped a sample at %d ms whose timestamp repeated its predecessor's, %s.", repeat.track,
       Math.round(repeat.timestampUs / MICROSECONDS_PER_MILLISECOND), REPEAT_BYTES_PHRASE[repeat.bytes]);
   }));
 
-  /* The capture's closing lines, written once from dispose: the audio line when any silence was inserted and the video line when any pause was seen, each
-   * independently of the other. They are bound at creation as report is, because every teardown path disposes outside the stream's context. The totals are this
-   * capture's own rather than a part of the segmenter's session summary, because a tab replacement starts a new capture with a session of its own, while the
-   * segmenter carries its statistics across a replacement by a design of its own.
+  /* The capture's closing lines, written once from dispose: the audio line when any silence was inserted, the video line when any pause was seen and the drop
+   * line when any repeated sample was dropped, each independently of the others. They are bound at creation as report is, because every teardown path disposes
+   * outside the stream's context. The totals are this capture's own rather than a part of the segmenter's session summary, because a tab replacement starts a
+   * new capture with a session of its own, while the segmenter carries its statistics across a replacement by a design of its own.
    */
   const summarize = AsyncLocalStorage.bind((): void => {
 
     if(filledGaps > 0) {
 
-      LOG.info("This capture filled its audio input gaps, %d in all, with %d ms of silence.", filledGaps, Math.round(filledMs));
+      LOG.info("This capture filled %d audio gap%s with %dms of silence in all.", filledGaps, (filledGaps === 1) ? "" : "s", Math.round(filledMs));
     }
 
     if(videoPauses > 0) {
 
-      LOG.info("This capture's video input pauses, %d in all, froze its picture for %d ms.", videoPauses, Math.round(videoPausedMs));
+      LOG.info("This capture's video paused %d time%s, freezing the picture for %dms in all.", videoPauses, (videoPauses === 1) ? "" : "s",
+        Math.round(videoPausedMs));
+    }
+
+    if(droppedRepeats > 0) {
+
+      LOG.info("This capture dropped %d frame%s that repeated the timestamp of the frame before.", droppedRepeats, (droppedRepeats === 1) ? "" : "s");
     }
   });
 

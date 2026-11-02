@@ -317,7 +317,7 @@ async function pretuneChannel(channelId: string, jobName: string, startTimeMs: n
   if(!validation.valid) {
 
     LOG.debug("streaming:pretune", "Pretune validation failed for %s: %s.", channelId,
-      typeof validation.body === "string" ? validation.body : "validation error");
+      formatError(typeof validation.body === "string" ? validation.body : "validation error"));
 
     return;
   }

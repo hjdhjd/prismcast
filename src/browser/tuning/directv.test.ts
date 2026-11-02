@@ -27,6 +27,9 @@ const DIRECTV_GUIDE_URL = "https://stream.directv.com/guide";
 const FIRST_LINEUP: readonly string[] = [ "Alpha Network", "Bravo Network" ];
 const SECOND_LINEUP: readonly string[] = [ "Alpha Network", "Charlie Network" ];
 
+// The debug line a walk whose page its caller closed records in place of the install failure's warning.
+const CLOSED_INSTALL_LINE = "Discovery stopped before its interceptor installed because its page closed.";
+
 /**
  * Builds the console message the interceptor emits for a lineup, each channel carrying the identifiers a tune dispatches with.
  * @param names - The channel names the lineup lists.
@@ -171,6 +174,34 @@ describe("DirecTV channel discovery", () => {
 
     assert.deepEqual(await directvProvider.discoverChannels(makeDirectvPage({ installRejects: true }).page), [], "the failed walk answers an empty list");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
+  });
+
+  test("a walk whose interceptor fails to install on a page still open warns", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
+
+    assert.deepEqual(await directvProvider.discoverChannels(makeDirectvPage({ installRejects: true }).page), [], "the failed walk answers an empty list");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ["Failed to install DirecTV discovery interceptor: %s."], "the failure warns once");
+    assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === CLOSED_INSTALL_LINE).length, 0, "and records no closed page");
+  });
+
+  test("a walk whose page closed before its interceptor installed records the end at debug level and warns nothing", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
+
+    // The caller closed the page to end the walk, and the install it was waiting on fails for that close.
+    const fake: FakePage = makeFakePage({ onEvaluateOnNewDocument: (call) => {
+
+      fake.setClosed(true);
+      call.reject(new Error("The new-document script could not be installed because the target closed."));
+    } });
+
+    assert.deepEqual(await directvProvider.discoverChannels(fake.page), [], "the stopped walk answers an empty list");
+    assert.equal(warn.mock.calls.length, 0, "the close's failed install warns nothing");
+    assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === CLOSED_INSTALL_LINE).map((call) => call.arguments[0]), ["tuning:directv"],
+      "and is recorded once at debug level, in the walk's category");
   });
 
   test("a walk its caller stops keeps the held lineup, even with the read it completed", async () => {

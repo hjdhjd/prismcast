@@ -233,23 +233,26 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   { category: "native:probe", description: "DRM probe: variant count, bandwidths, encryption classification, key accessibility, cache hit/miss." },
   { category: "native:proxy", description: "Manifest polling, segment fetch/store, playlist generation, segment rotation, key rotation." },
   { category: "native:token", description: "Token refresh: expiry parsed, timer scheduled, refresh triggered, manifest acquired." },
-  { category: "persistence:write", description: "File store writes: per-mutation save to disk after successful atomic temp+rename and integrity check." },
-  { category: "precache", description: "Channel lineup precaching: deferred runs, waits while streaming, stopped walks, enabled-service skips." },
+  { category: "persistence:write", description: "File store writes: per-mutation save to disk after successful atomic temp+rename and integrity check, and the " +
+    "capture values a configuration write corrects." },
+  { category: "precache", description: "Channel lineup precaching: deferred runs, waits while streaming, stopped walks, skips of services not in use, background " +
+    "guide page timeouts." },
   { category: "recovery:context", description: "Video context: frame detachment, re-search." },
   { category: "recovery:general", description: "General recovery: playback buffering, monitor abort." },
   { category: "recovery:nav", description: "Page navigation recovery: new tab detection, URL validation." },
   { category: "recovery:resolution", description: "Video resolution monitoring: ABR degradation detection, grace periods, recovery escalation." },
   { category: "recovery:tab", description: "Tab replacement: old tab cleanup, new tab creation, retries." },
   { category: "retry", description: "Retry attempts, page-closed aborts." },
-  { category: "streaming:capture", description: "Capture pipeline: audio input gaps and the silence inserted for them, " +
-    "and the frame rate the video encoder settles on." },
+  { category: "streaming:capture", description: "Capture pipeline: audio input gaps and the silence inserted for them, video input pauses, samples dropped " +
+    "for a repeated timestamp, and the frame rate the video encoder settles on." },
   { category: "streaming:ffmpeg", description: "FFmpeg stderr output, pipe errors." },
   { category: "streaming:hls", description: "HLS segment storage, page close errors." },
   { category: "streaming:logos", description: "Channel logo cache: DVR device extraction, TMS station lookups, cache population." },
   { category: "streaming:mpegts", description: "MPEG-TS client connections, FFmpeg remuxer spawn and errors." },
   { category: "streaming:preroll", description: "Preroll lifecycle: fMP4 generation, preroll playlist delivery, transition to live content." },
   { category: "streaming:pretune", description: "Predictive channel pretuning: DVR job polling, timer scheduling, tune triggers." },
-  { category: "streaming:segmenter", description: "fMP4 parsing: keyframes, init segments, duration clamping." },
+  { category: "streaming:segmenter", description: "fMP4 segmenting: init segments, codec parameters, track offsets, keyframe detection and its statistics, " +
+    "the session summary at a stream's end, the segmenter's stop." },
   { category: "streaming:setup", description: "Stream setup: redirect resolution, profile override, capture init." },
   { category: "streaming:showinfo", description: "Channels DVR show name lookups, device mapping." },
   { category: "timing:browser", description: "Browser launch: process spawn, extension init, capability detection." },

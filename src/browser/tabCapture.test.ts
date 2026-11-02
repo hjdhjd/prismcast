@@ -278,7 +278,7 @@ describe("acquireCaptureStream", () => {
 
     assert.equal(fake.starts.length, 1, "exactly one start is made for the refusal");
     assert.equal(warnings.length, 1, "exactly one warning");
-    assert.equal(warnings[0]?.message, "Chrome refused to start the tab capture after " + String(startSpanMs) + "ms, with the window normal.",
+    assert.equal(warnings[0]?.message, "Chrome refused to start the tab capture after " + String(startSpanMs) + "ms (window state: normal).",
       "the warning names the refusal, the time the acquisition took, and the window state Chrome reported");
   });
 

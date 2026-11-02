@@ -470,8 +470,8 @@ describe("createCaptureSession - the video clock", () => {
 
       assert.equal(lines.length, 1, "one line per recording");
       assert.equal(lines[0]?.streamId, "nbc-arrival", "in the stream's own context");
-      assert.equal(format(...lines[0].args), "The capture placed its video clock by the tracks' arrival skew, because the host's clock reading implied a first-frame " +
-        "latency of 10021 ms.", "naming the fallback and the latency, rounded to the millisecond, the whole line one sentence");
+      assert.equal(format(...lines[0].args), "The capture lined up its video with its audio by their arrival times, because its clock reading implied an " +
+        "implausible 10021ms delay for the first video frame.", "naming the fallback and the latency, rounded to the millisecond, the whole line one sentence");
       assert.equal(debug.mock.calls.filter((call) => call.arguments[0] === "streaming:setup").length, 0, "and no debug line of the bridge's");
     });
 });
@@ -555,7 +555,9 @@ describe("createCaptureSession - the audio gaps", () => {
     assert.equal(lines.length, 1, "one line, however often the session is disposed");
     assert.equal(lines[0]?.streamId, "nbc-summary", "in the stream's own context");
     assert.equal(lines[0].args[1], 2, "counting the gaps that inserted silence");
-    assert.equal(lines[0].args[2], 3601, "and the silence they inserted in all, rounded");
+    assert.equal(lines[0].args[2], "s", "in the plural");
+    assert.equal(lines[0].args[3], 3601, "and the silence they inserted in all, rounded");
+    assert.equal(format(...lines[0].args), "This capture filled 2 audio gaps with 3601ms of silence in all.", "the whole line one sentence");
   });
 
   test("logs no information line at dispose for a capture that inserted no silence", (t) => {
@@ -572,12 +574,13 @@ describe("createCaptureSession - the audio gaps", () => {
 
 describe("createCaptureSession - the video gaps", () => {
 
-  test("logs a pause at warn level with its length, rounded, in the stream's context", async (t) => {
+  test("logs a pause once at debug level under streaming:capture with its length, rounded, in the stream's context, and nothing at warn level", async (t) => {
 
     // The recording emits each pause from its socket's callbacks, outside the stream's context, so the line reads the context the session was created in.
-    const warnings: { args: unknown[]; streamId: string | undefined }[] = [];
+    const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+    const warn = t.mock.method(LOG, "warn", () => undefined);
 
-    t.mock.method(LOG, "warn", (...args: unknown[]) => { warnings.push({ args, streamId: getStreamId() }); });
+    t.mock.method(LOG, "debug", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
 
     const rig = createRig();
 
@@ -585,10 +588,13 @@ describe("createCaptureSession - the video gaps", () => {
 
     rig.reportVideoGap({ gapMs: 1500.4 });
 
-    assert.equal(warnings.length, 1, "one line for the pause");
-    assert.equal(warnings[0]?.streamId, "nbc-pause", "in the stream's own context");
-    assert.match(String(warnings[0].args[0]), /so its picture froze for that long/, "naming the freeze");
-    assert.equal(warnings[0].args[1], 1500, "carrying the pause, rounded");
+    const pauses = lines.filter((line) => line.args[0] === "streaming:capture");
+
+    assert.equal(pauses.length, 1, "one line for the pause");
+    assert.equal(pauses[0]?.streamId, "nbc-pause", "in the stream's own context");
+    assert.match(String(pauses[0].args[1]), /so its picture froze for that long/, "naming the freeze");
+    assert.equal(pauses[0].args[2], 1500, "carrying the pause, rounded");
+    assert.equal(warn.mock.callCount(), 0, "and no warning");
   });
 
   test("logs one information line at dispose counting the pauses and their total, in the stream's context", async (t) => {
@@ -597,8 +603,8 @@ describe("createCaptureSession - the video gaps", () => {
     // line that summed the rounded pauses reads another value, and a second dispose writes no second line.
     const lines: { args: unknown[]; streamId: string | undefined }[] = [];
 
+    t.mock.method(LOG, "debug", () => undefined);
     t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
-    t.mock.method(LOG, "warn", () => undefined);
 
     const rig = createRig();
     const session = await runWithStreamContext({ streamId: "nbc-pauses" },
@@ -611,9 +617,11 @@ describe("createCaptureSession - the video gaps", () => {
 
     assert.equal(lines.length, 1, "one line, however often the session is disposed");
     assert.equal(lines[0]?.streamId, "nbc-pauses", "in the stream's own context");
-    assert.match(String(lines[0].args[0]), /This capture's video input pauses/, "the video line");
+    assert.match(String(lines[0].args[0]), /This capture's video paused/, "the video line");
     assert.equal(lines[0].args[1], 2, "counting the pauses");
-    assert.equal(lines[0].args[2], 2201, "and their total, rounded");
+    assert.equal(lines[0].args[2], "s", "in the plural");
+    assert.equal(lines[0].args[3], 2201, "and their total, rounded");
+    assert.equal(format(...lines[0].args), "This capture's video paused 2 times, freezing the picture for 2201ms in all.", "the whole line one sentence");
   });
 
   test("logs no video line at dispose for a capture that saw no pause, and leaves the audio line as it stands", (t) => {
@@ -630,9 +638,10 @@ describe("createCaptureSession - the video gaps", () => {
     session.dispose();
 
     assert.equal(lines.length, 1, "one closing line, the audio one");
-    assert.match(String(lines[0]?.[0]), /filled its audio input gaps/, "the audio line");
+    assert.match(String(lines[0]?.[0]), /filled %d audio gap%s/, "the audio line");
     assert.equal(lines[0]?.[1], 1, "counting its one gap");
-    assert.equal(lines[0][2], 2400, "and its silence, rounded");
+    assert.equal(lines[0][2], "", "in the singular");
+    assert.equal(lines[0][3], 2400, "and its silence, rounded");
   });
 
   test("logs the audio closing line and then the video closing line at dispose, for a capture that filled an audio gap and saw a pause", (t) => {
@@ -640,6 +649,7 @@ describe("createCaptureSession - the video gaps", () => {
     // Each closing line is written independently of the other, so a summary that stopped after the audio line reads one line here.
     const lines: unknown[][] = [];
 
+    t.mock.method(LOG, "debug", () => undefined);
     t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push(args); });
     t.mock.method(LOG, "warn", () => undefined);
 
@@ -651,10 +661,10 @@ describe("createCaptureSession - the video gaps", () => {
     session.dispose();
 
     assert.equal(lines.length, 2, "two closing lines");
-    assert.match(String(lines[0]?.[0]), /filled its audio input gaps/, "the audio line first");
-    assert.deepEqual(lines[0]?.slice(1), [ 1, 2400 ], "counting its one gap and its silence, rounded");
-    assert.match(String(lines[1]?.[0]), /video input pauses/, "then the video line");
-    assert.deepEqual(lines[1]?.slice(1), [ 1, 1500 ], "counting its one pause and its length, rounded");
+    assert.match(String(lines[0]?.[0]), /filled %d audio gap%s/, "the audio line first");
+    assert.deepEqual(lines[0]?.slice(1), [ 1, "", 2400 ], "counting its one gap in the singular and its silence, rounded");
+    assert.match(String(lines[1]?.[0]), /video paused %d time%s/, "then the video line");
+    assert.deepEqual(lines[1]?.slice(1), [ 1, "", 1500 ], "counting its one pause in the singular and its length, rounded");
   });
 });
 
@@ -701,33 +711,38 @@ describe("createCaptureSession - the video rate", () => {
 
 describe("createCaptureSession - a repeated sample", () => {
 
-  test("logs one information line per dropped repeat, naming its track, its time and its bytes' verdict, in the stream's context", async (t) => {
+  test("logs one debug line per dropped repeat under streaming:capture, naming its track, its time and its bytes' verdict, in the stream's context",
+    async (t) => {
 
-    // The recording emits each drop from its socket's callbacks, outside the stream's context, so the line reads the context the session was created in. The
-    // row's track is audio, so a line that named the video track whatever the event carried reads another value, and its timestamp falls between two
-    // milliseconds, so a line that cut the figure short rather than rounding it reads another one.
-    const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+      // The recording emits each drop from its socket's callbacks, outside the stream's context, so the line reads the context the session was created in. The
+      // row's track is audio, so a line that named the video track whatever the event carried reads another value, and its timestamp falls between two
+      // milliseconds, so a line that cut the figure short rather than rounding it reads another one.
+      const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+      const info = t.mock.method(LOG, "info", () => undefined);
 
-    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
+      t.mock.method(LOG, "debug", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
 
-    const rig = createRig();
+      const rig = createRig();
 
-    await runWithStreamContext({ streamId: "nbc-repeat" }, async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+      await runWithStreamContext({ streamId: "nbc-repeat" }, async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
 
-    rig.reportRepeat({ bytes: "copy", timestampUs: 7000600, track: "audio" });
+      rig.reportRepeat({ bytes: "copy", timestampUs: 7000600, track: "audio" });
 
-    assert.equal(lines.length, 1, "one line for the drop");
-    assert.equal(lines[0]?.streamId, "nbc-repeat", "in the stream's own context");
-    assert.equal(format(...lines[0].args), "The capture's audio track dropped a sample at 7001 ms whose timestamp repeated its predecessor's, a byte-for-byte " +
-      "copy of its predecessor.", "naming the drop, its time rounded to the millisecond and the copy, the whole line one sentence");
-    assert.equal(lines[0].args[1], "audio", "and the track it was dropped from");
-  });
+      const drops = lines.filter((line) => line.args[0] === "streaming:capture");
+
+      assert.equal(drops.length, 1, "one line for the drop");
+      assert.equal(drops[0]?.streamId, "nbc-repeat", "in the stream's own context");
+      assert.equal(format(...drops[0].args.slice(1)), "The capture's audio track dropped a sample at 7001 ms whose timestamp repeated its predecessor's, a " +
+        "byte-for-byte copy of its predecessor.", "naming the drop, its time rounded to the millisecond and the copy, the whole line one sentence");
+      assert.equal(drops[0].args[2], "audio", "and the track it was dropped from");
+      assert.equal(info.mock.callCount(), 0, "and no information line before the dispose");
+    });
 
   test("closes a dropped repeat's line on the second encode's words when its bytes differ from its predecessor's", (t) => {
 
     const lines: string[] = [];
 
-    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push(format(...args)); });
+    t.mock.method(LOG, "debug", (...args: unknown[]) => { lines.push(format(...args.slice(1))); });
 
     const rig = createRig();
 
@@ -736,6 +751,62 @@ describe("createCaptureSession - a repeated sample", () => {
 
     assert.deepEqual(lines, ["The capture's video track dropped a sample at 1231632020 ms whose timestamp repeated its predecessor's, a second encode whose " +
       "bytes differ from its predecessor's."], "one line, closing on the second encode's words");
+  });
+
+  test("logs one information line at dispose counting the dropped repeats in the plural, in the stream's context, however often it is disposed", async (t) => {
+
+    // Every teardown path disposes outside the stream's context, so the line reads the context the session was created in. Each drop counts once whichever
+    // track it came from, and a second dispose writes no second line.
+    const lines: { args: unknown[]; streamId: string | undefined }[] = [];
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push({ args, streamId: getStreamId() }); });
+
+    const rig = createRig();
+    const session = await runWithStreamContext({ streamId: "nbc-drops" },
+      async () => Promise.resolve(createCaptureSession({ rawCaptureStream: rig.rawCaptureStream })));
+
+    rig.reportRepeat({ bytes: "copy", timestampUs: 7000600, track: "video" });
+    rig.reportRepeat({ bytes: "encode", timestampUs: 7033900, track: "video" });
+    rig.reportRepeat({ bytes: "unread", timestampUs: 7050000, track: "audio" });
+    session.dispose();
+    session.dispose();
+
+    assert.equal(lines.length, 1, "one line, however often the session is disposed");
+    assert.equal(lines[0]?.streamId, "nbc-drops", "in the stream's own context");
+    assert.equal(lines[0].args[1], 3, "counting every drop");
+    assert.equal(lines[0].args[2], "s", "in the plural");
+    assert.equal(format(...lines[0].args), "This capture dropped 3 frames that repeated the timestamp of the frame before.", "the whole line one sentence");
+  });
+
+  test("logs the drop line in the singular for one drop, after the video closing line", (t) => {
+
+    const lines: unknown[][] = [];
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push(args); });
+
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    rig.reportRepeat({ bytes: "copy", timestampUs: 7000600, track: "video" });
+    rig.reportVideoGap({ gapMs: 1500.4 });
+    session.dispose();
+
+    assert.equal(lines.length, 2, "two closing lines");
+    assert.match(String(lines[0]?.[0]), /video paused %d time%s/, "the video line first");
+    assert.equal(format(...(lines[1] ?? [])), "This capture dropped 1 frame that repeated the timestamp of the frame before.", "then the drop line, in the singular");
+  });
+
+  test("logs no drop line at dispose for a capture that dropped no repeat", (t) => {
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const rig = createRig();
+    const session = createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+
+    session.dispose();
+
+    assert.equal(info.mock.callCount(), 0, "a capture with no drop writes no drop line");
   });
 });
 

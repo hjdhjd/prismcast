@@ -184,6 +184,19 @@ const copySize = ({ height, width }: PixelSize): PixelSize => ({ height, width }
 // The number of pixels a size covers, the measure every comparison between delivered sizes reads.
 const pixelArea = (size: PixelSize): number => size.width * size.height;
 
+// The largest of a channel's records by pixel area, the learned size getLearnedSize returns and the record verbs report. Ties go to the newer record.
+const largestSize = (sizes: readonly PixelSize[]): PixelSize => sizes.reduce((largest, size) => (pixelArea(size) >= pixelArea(largest)) ? size : largest);
+
+/* The learned size a write of a channel's records on one domain moved the channel to: the largest record after the write when no record stood before it or when
+ * it differs from the largest before it in width or height, and null when the learned size stands as it was. The record verbs report through this one comparison.
+ */
+const movedLearnedSize = (before: readonly PixelSize[], after: readonly PixelSize[]): Nullable<PixelSize> => {
+
+  const learned = largestSize(after);
+
+  return ((before.length === 0) || !sameSize(largestSize(before), learned)) ? copySize(learned) : null;
+};
+
 /* Adopts a persisted delivered-size entry at the load boundary, returning it in exactly the shape the store writes, or null when it is malformed: a domain that is
  * not a string, or sizes that are not one to DELIVERED_SIZE_HISTORY delivered sizes. health.json is hand-editable, so the load keeps an entry it can trust and
  * drops one it cannot whole, the way it adopts domain values rather than passing them through.
@@ -744,32 +757,31 @@ export function getDomainsNeedingLogin(): string[] {
  * moved is a different source. A size that is not a positive whole number of pixels in each dimension records nothing, so the verb accepts only what the next load
  * keeps. Emits no health event and leaves the channel's tune status untouched.
  *
- * The verb reports whether the size is news: true when the channel holds no record on this domain or its newest record there differs from the size in width or
- * height, and false when the newest record is the same size or the size is refused. The comparison reads the newest record rather than the learned size, because
- * the learned size is the largest of the records and stands still while a channel alternates between a larger size and a smaller one, where the newest record
- * follows every stream.
+ * The verb reports the channel's learned size on this domain when the record changed it in width or height, and null when the learned size stands as it was or
+ * the size is refused. The report follows the learned size because the capture surface reads it, so a stream that repeats a size below it, or alternates between
+ * sizes below it, changes nothing PrismCast does and reports nothing. A record lowers the learned size when it drops the older record that held it.
  * @param channelKey - The canonical channel key.
  * @param domain - The auth domain the stream was delivered from.
  * @param size - The size the stream delivered.
- * @returns True when the size is news to the channel's records on this domain, false when it repeats the newest record or is refused.
+ * @returns The channel's learned size on this domain when the record changed it, or null when it stands as it was or the size is refused.
  */
-export function recordDeliveredSize(channelKey: string, domain: string, size: PixelSize): boolean {
+export function recordDeliveredSize(channelKey: string, domain: string, size: PixelSize): Nullable<PixelSize> {
 
   if(!isDeliveredSize(size)) {
 
-    return false;
+    return null;
   }
 
   const entry = deliveredSizes.get(channelKey);
   const kept = (entry?.domain === domain) ? entry.sizes : [];
-  const newest = kept.at(-1);
+  const sizes = [ ...kept, copySize(size) ].slice(-DELIVERED_SIZE_HISTORY);
 
-  deliveredSizes.set(channelKey, { domain, sizes: [ ...kept, copySize(size) ].slice(-DELIVERED_SIZE_HISTORY) });
+  deliveredSizes.set(channelKey, { domain, sizes });
 
   flushHealthState();
 
-  // With no record on this domain there is no newest record to compare against, so the first record on a domain is news.
-  return (newest === undefined) || !sameSize(newest, size);
+  // With no record on this domain the channel has no learned size there, so the first record on a domain moves the learned size to that record.
+  return movedLearnedSize(kept, sizes);
 }
 
 /**
@@ -777,31 +789,38 @@ export function recordDeliveredSize(channelKey: string, domain: string, size: Pi
  * frames is remembered at its best. A raise never lowers a record. With no record on the domain - no entry, or one learned on another domain - the size opens a
  * record as recordDeliveredSize does. A flush is armed only when the record changes, so a raise at a size the record already covers re-arms nothing and cannot hold
  * back the debounced write the marks around it armed. Emits no health event and leaves the channel's tune status untouched.
+ *
+ * The verb reports as recordDeliveredSize does, for the same reason: the channel's learned size on this domain when the raise changed it in width or height, and
+ * null when the learned size stands as it was or the size is refused. A raise that lifts the newest record past the learned size moves it, while one that stays
+ * at or below an older record's size leaves it where it stood.
  * @param channelKey - The canonical channel key.
  * @param domain - The auth domain the stream is delivered from.
  * @param size - The size the stream delivers.
+ * @returns The channel's learned size on this domain when the raise changed it, or null when it stands as it was or the size is refused.
  */
-export function raiseDeliveredSize(channelKey: string, domain: string, size: PixelSize): void {
+export function raiseDeliveredSize(channelKey: string, domain: string, size: PixelSize): Nullable<PixelSize> {
 
   const entry = deliveredSizes.get(channelKey);
   const newest = (entry?.domain === domain) ? entry.sizes.at(-1) : undefined;
 
-  // With no record open on this domain there is nothing to raise, so the size opens one.
+  // With no record open on this domain there is nothing to raise, so the size opens one and the raise reports what that record reports.
   if(!entry || !newest) {
 
-    recordDeliveredSize(channelKey, domain, size);
-
-    return;
+    return recordDeliveredSize(channelKey, domain, size);
   }
 
   if(!isDeliveredSize(size) || (pixelArea(size) <= pixelArea(newest))) {
 
-    return;
+    return null;
   }
 
-  deliveredSizes.set(channelKey, { domain, sizes: [ ...entry.sizes.slice(0, -1), copySize(size) ] });
+  const sizes = [ ...entry.sizes.slice(0, -1), copySize(size) ];
+
+  deliveredSizes.set(channelKey, { domain, sizes });
 
   flushHealthState();
+
+  return movedLearnedSize(entry.sizes, sizes);
 }
 
 /**
@@ -829,8 +848,8 @@ export function getLearnedSize(channelKey: string, domain: string): Nullable<Pix
     return null;
   }
 
-  // Every entry holds at least one record: the load drops an empty one, and the verbs above only append or replace. Ties go to the newer record.
-  return copySize(entry.sizes.reduce((largest, size) => (pixelArea(size) >= pixelArea(largest)) ? size : largest));
+  // Every entry holds at least one record: the load drops an empty one, and the verbs above only append or replace.
+  return copySize(largestSize(entry.sizes));
 }
 
 /**

@@ -10,7 +10,8 @@
  *
  * The file also holds the monitor's reading of the stream's settings: its tick interval, which only a running monitor's cadence shows. And it holds the
  * replacement's one retry, counted the same way: made once on a browser that can still start a capture, a handler's throw included, and declined on a marked
- * browser or a stopped monitor.
+ * browser or a stopped monitor. And it holds the reason each ending hands the stream's termination, read through the callback's double on every call that ends a
+ * stream.
  */
 import type { MonitorDeps, MonitorStreamInfo } from "./monitor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
@@ -371,10 +372,10 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
     t.mock.method(LOG, "debug", (_category: string, message: string) => { breadcrumbs.push(message); });
 
     const fake = makeFakePage({ clock });
+    const reasons: string[] = [];
 
     let impairment: Nullable<CaptureImpairment> = null;
     let replacements = 0;
-    let breaks = 0;
 
     // The deps every row starts from, with the impairment read made live so the mark the replacement lands is visible to every later read.
     const markableDeps: MonitorDeps = {
@@ -387,7 +388,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "hung-marked-1", streamInfo(9303, clock), {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -420,7 +421,7 @@ describe("monitorPlaybackHealth: a failed replacement throttles the next attempt
 
     assert.ok((clock.now() - failedAt) < RECOVERY_GRACE_MS, "the strike landed inside what would have been the window, which is what this row is about");
     assert.equal(countMessages(messages, "Tab unresponsive and tab replacement is unavailable"), 1, "and the unrecoverable stream terminated on it");
-    assert.equal(breaks, 1, "through the breaker, exactly once");
+    assert.deepEqual(reasons, ["tab stopped responding"], "through the breaker, exactly once, naming the tab that stopped responding");
     assert.equal(replacements, attemptsAtFailure, "with no further attempt made, because none could start");
   });
 
@@ -560,6 +561,9 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
   // The line the dead-recording check's terminate emits, which is what every dead-recording row that terminates counts.
   const ENDED_TERMINATION_LINE = "The tab's recording ended and tab replacement is unavailable";
 
+  // The line the dead-recording check's terminate emits for a tab closed ahead of its recording's end, in place of the ended termination line.
+  const CLOSED_TERMINATION_LINE = "The tab closed and tab replacement is unavailable";
+
   // The line the circuit breaker's trip emits.
   const BREAKER_LINE = "Recovery failed after";
 
@@ -666,13 +670,13 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
+    const reasons: string[] = [];
 
     let replacements = 0;
-    let breaks = 0;
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "stale-marked-1", streamInfo(9321, clock), {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -693,7 +697,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     assert.equal(terminations(), 1, "the unrecoverable stream was terminated, once");
     assert.equal(countMessages(messages, "No new segments produced"), 1, "on the trigger's first firing rather than a later one");
-    assert.equal(breaks, 1, "through the breaker, exactly once");
+    assert.deepEqual(reasons, ["capture stalled"], "through the breaker, exactly once, naming the stalled capture");
     assert.equal(replacements, 0, "with no replacement attempted, because none could start");
     assert.equal(countMessages(messages, "Playback"), 0, "and with no rung of the in-page ladder announced");
 
@@ -842,13 +846,13 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
     const messages = captureLogs(t);
     const fake = makeFakePage({ clock });
+    const reasons: string[] = [];
 
     let replacements = 0;
-    let breaks = 0;
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-marked-1", streamInfo(9325, clock), {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         replacements++;
@@ -876,7 +880,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     assert.equal(firedAt, 1, "the line fired on the monitor's next tick");
     assert.deepEqual(ended.checkTicks(), [], "ahead of any segment check, at the head of the tick");
     assert.ok((tick * MONITOR_INTERVAL) < SEGMENT_STALENESS_TIMEOUT_MS, "and the stream ended well inside the staleness bound, so the end itself is what fired");
-    assert.equal(breaks, 1, "through the breaker, exactly once");
+    assert.deepEqual(reasons, ["recording ended"], "through the breaker, exactly once, naming the ended recording");
     assert.equal(replacements, 0, "with no replacement attempted, because none could start");
   });
 
@@ -1213,6 +1217,89 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       assert.equal(breaks, 0, "with no termination");
     });
 
+    test("a closed page under a live attached stream terminates the stream on a browser that can start no replacement, naming the closed tab", async (t) => {
+
+      /* The row above on a marked browser, the mark the only difference, so the closed tab meets the arm that terminates rather than the handler. The session
+       * still reads live, so the termination's line names the tab that closed rather than an ended recording, and so does the reason it hands the stream's end.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9351, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+      const reasons: string[] = [];
+
+      let replacements = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-marked-1", streamInfo(9351, clock), {
+
+        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return null;
+        }
+      }, makeMarkedDeps(clock));
+
+      fake.setClosed(true);
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, CLOSED_LINE), 1, "the closed tab's line fired on the next tick");
+      assert.equal(countMessages(messages, CLOSED_TERMINATION_LINE), 1, "and the stream was terminated under the closed tab's own line");
+      assert.equal(countMessages(messages, ENDED_TERMINATION_LINE), 0, "rather than the ended recording's");
+      assert.deepEqual(reasons, ["tab closed"], "through the breaker, exactly once, naming the closed tab");
+      assert.equal(replacements, 0, "with no replacement attempted, because none could start");
+    });
+
+    test("a closed page's replacement reports the closed tab as the stream's last issue", async (t) => {
+
+      /* The replacement's context is the issue the stream's status carries to the status page, so a tab closed ahead of its recording's end reports a closed
+       * tab rather than an ended recording.
+       */
+      const clock = new TestClock();
+      const statuses: StreamStatus[] = [];
+
+      registerCapturing(9365, makeStalledSegmenter());
+      captureLogs(t);
+
+      // The emitter drops updates for a stream it has never seen, so the stream is announced to it before the monitor starts.
+      emitStreamAdded(createInitialStreamStatus({ channelName: null, numericStreamId: 9365, serviceName: "two-phase-test", startTime: clock.now(),
+        url: "https://two-phase.test/watch" }));
+
+      const unsubscribe = subscribeToStatus((event, data) => {
+
+        if((event === "streamHealthChanged") && ((data as StreamStatus).id === 9365)) {
+
+          statuses.push(data as StreamStatus);
+        }
+      });
+
+      try {
+
+        const fake = makeFakePage({ clock });
+        const fresh = makeFakePage({ clock });
+
+        handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "closed-live-issue", streamInfo(9365, clock), {
+
+          onCircuitBreak: (): void => { /* The breaker is not reached on this arm. */ },
+          onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => ({ context: fresh.page, page: fresh.page })
+        }, makeUnmarkedDeps(clock));
+
+        fake.setClosed(true);
+
+        await advance(clock, MONITOR_INTERVAL * 2);
+      } finally {
+
+        unsubscribe();
+        emitStreamRemoved(9365);
+      }
+
+      assert.equal(statuses.at(-1)?.lastIssueType, "tab closed", "the stream's latest status names the closed tab as its last issue");
+    });
+
     test("a closed page read inside the recovery grace keeps the monitor ticking and is answered on the first tick after the window", async (t) => {
 
       /* The check falls through inside the recovery grace, so a tab that closes in that window reaches the closed-page return, which keeps a registered capture
@@ -1427,13 +1514,13 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
 
       const messages = captureLogs(t);
       const fake = makeAnsweringPage(clock);
+      const reasons: string[] = [];
 
       let replacements = 0;
-      let breaks = 0;
 
       handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "ended-recurring-1", streamInfo(9350, clock), {
 
-        onCircuitBreak: (): void => { breaks++; },
+        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
         onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
           replacements++;
@@ -1442,14 +1529,14 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
         }
       }, makeUnmarkedDeps(clock));
 
-      for(let tick = 0; (tick < 200) && (breaks === 0); tick++) {
+      for(let tick = 0; (tick < 200) && (reasons.length === 0); tick++) {
 
         // Sequential by definition: the deaths accumulate one tick at a time.
         // eslint-disable-next-line no-await-in-loop
         await advance(clock, MONITOR_INTERVAL);
       }
 
-      assert.equal(breaks, 1, "the recurring death ended through the breaker, once");
+      assert.deepEqual(reasons, ["recovery kept failing"], "the recurring death ended through the breaker, once, naming the failures that tripped it");
       assert.equal(countMessages(messages, BREAKER_LINE), 1, "under the breaker's own trip line");
       assert.equal(countMessages(messages, ENDED_LINE), threshold, "on the threshold's count of deaths");
       assert.equal(replacements, threshold - 1, "every death before the last answered by a replacement, and the last by none");
@@ -1929,12 +2016,11 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
     registerStream(entry);
 
     const fake = makeFakePage({ clock });
-
-    let breaks = 0;
+    const reasons: string[] = [];
 
     handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "l3-terminated-1", streamInfo(9314, clock), {
 
-      onCircuitBreak: (): void => { breaks++; },
+      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
       onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
 
         // The page the stream was running on is gone by the time the attempt exhausts.
@@ -1946,8 +2032,188 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     await advance(clock, MONITOR_INTERVAL * 2);
 
-    assert.equal(breaks, 1, "the stranded stream was terminated through the breaker");
+    assert.deepEqual(reasons, ["tab replacement failed"], "the stranded stream was terminated through the breaker, naming the failed replacement");
     assert.equal(relay.stops(), 1, "and the relay was released exactly once");
+  });
+});
+
+describe("monitorPlaybackHealth: the reason each ending hands the stream's termination", () => {
+
+  /* The endings no row above reaches, each read through the callback's double, which records the reason the stream's end line will carry. The rows above that
+   * terminate a stream read the reasons of the endings they reach, so with these every call that ends a stream is read once. A breaker that trips on its first
+   * failure or a page-reload budget of zero puts an ending on the first tick that reaches it, each set for its row alone and restored after it.
+   */
+
+  /**
+   * Builds a page double that answers every read the moment it is issued, each with the answer the row supplies, so every tick runs to completion inside its own
+   * firing.
+   * @param clock - The clock the double stamps its issue times from.
+   * @param answer - The answer every read receives, called once per read.
+   * @returns The page double.
+   */
+  function makeAnswering(clock: TestClock, answer: () => unknown): ReturnType<typeof makeFakePage> {
+
+    return makeFakePage({ clock, onEvaluate: (call): void => { call.resolve(answer()); } });
+  }
+
+  test("a native stream whose relay died on a browser that can start no capture ends naming the unavailable fallback", async (t) => {
+
+    // The fallback's arm ahead of any replacement. One tick, because the owner's termination is what stops the monitor, and the double terminates nothing.
+    const clock = new TestClock();
+    const relay = makeProxyDouble({ errored: true });
+
+    entry = { ...makeEntry(9360), identity: makeNativeIdentity({ nativeProxy: relay.proxy }) };
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+    const reasons: string[] = [];
+
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-fallback-1", streamInfo(9360, clock), {
+
+      onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+      onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+    }, makeMarkedDeps(clock));
+
+    await advance(clock, MONITOR_INTERVAL);
+
+    assert.equal(countMessages(messages, "Capture fallback not available for"), 1, "the fallback found no capture it could start");
+    assert.deepEqual(reasons, ["capture fallback unavailable"], "and ended the stream naming the unavailable fallback");
+  });
+
+  test("a replacement whose failure trips the breaker ends the stream naming the failures", async (t) => {
+
+    // The breaker read at a replacement's exhaustion. A native stream's dead relay reaches the replacement on its first tick with no failure counted before it.
+    const clock = new TestClock();
+    const relay = makeProxyDouble({ errored: true });
+    const threshold = CONFIG.recovery.circuitBreakerThreshold;
+
+    entry = { ...makeEntry(9361), identity: makeNativeIdentity({ nativeProxy: relay.proxy }) };
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ clock });
+    const reasons: string[] = [];
+
+    CONFIG.recovery.circuitBreakerThreshold = 1;
+
+    try {
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-exhausted-1", streamInfo(9361, clock), {
+
+        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL * 2);
+    } finally {
+
+      CONFIG.recovery.circuitBreakerThreshold = threshold;
+    }
+
+    assert.equal(countMessages(messages, "Recovery exhausted"), 1, "the failed replacement tripped the breaker");
+    assert.deepEqual(reasons, ["recovery kept failing"], "and ended the stream naming the failures");
+  });
+
+  test("a video player the page never shows trips the breaker at its navigation, ending the stream naming the failures", async (t) => {
+
+    // Every read answers that no video exists, so the third tick escalates to the page navigation and reads the breaker there before navigating.
+    const clock = new TestClock();
+    const threshold = CONFIG.recovery.circuitBreakerThreshold;
+
+    entry = makeEntry(9362);
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+    const fake = makeAnswering(clock, () => null);
+    const reasons: string[] = [];
+
+    CONFIG.recovery.circuitBreakerThreshold = 1;
+
+    try {
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-notfound-1", streamInfo(9362, clock), {
+
+        onCircuitBreak: (reason: string): void => { reasons.push(reason); }
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL * 4);
+    } finally {
+
+      CONFIG.recovery.circuitBreakerThreshold = threshold;
+    }
+
+    assert.equal(countMessages(messages, "Video element not found - recovering via"), 1, "the missing player escalated to the page navigation");
+    assert.equal(countMessages(messages, "Recovery failed after"), 1, "where the breaker tripped");
+    assert.deepEqual(reasons, ["recovery kept failing"], "and ended the stream naming the failures");
+    assert.equal(fake.navigations.length, 0, "with no navigation made");
+  });
+
+  test("a video player the page never shows ends the stream at the page-reload limit, naming the missing player", async (t) => {
+
+    // The row above with the breaker at its default and a page-reload budget of zero, so the navigation meets the reload limit instead of the breaker.
+    const clock = new TestClock();
+    const maxPageReloads = CONFIG.playback.maxPageReloads;
+
+    entry = makeEntry(9363);
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+    const fake = makeAnswering(clock, () => null);
+    const reasons: string[] = [];
+
+    CONFIG.playback.maxPageReloads = 0;
+
+    try {
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-notfound-2", streamInfo(9363, clock), {
+
+        onCircuitBreak: (reason: string): void => { reasons.push(reason); }
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL * 4);
+    } finally {
+
+      CONFIG.playback.maxPageReloads = maxPageReloads;
+    }
+
+    assert.equal(countMessages(messages, "Page navigation rate limit reached"), 1, "the navigation met the page-reload limit");
+    assert.equal(countMessages(messages, "Recovery failed after"), 0, "rather than the breaker");
+    assert.deepEqual(reasons, ["video player not found"], "and ended the stream naming the missing player");
+    assert.equal(fake.navigations.length, 0, "with no navigation made");
+  });
+
+  test("a video whose playback errors trips the breaker at its first recovery, ending the stream naming the failures", async (t) => {
+
+    // An errored video calls for recovery on its first tick, and the recovery reads the breaker before it picks a rung.
+    const clock = new TestClock();
+    const threshold = CONFIG.recovery.circuitBreakerThreshold;
+
+    entry = makeEntry(9364);
+    registerStream(entry);
+
+    const messages = captureLogs(t);
+    const fake = makeAnswering(clock, () => ({ currentTime: ++playheadSeconds, ended: false, error: true, muted: false, networkState: 1, paused: false,
+      readyState: 3, videoHeight: 0, videoWidth: 0, volume: 1 }));
+    const reasons: string[] = [];
+
+    CONFIG.recovery.circuitBreakerThreshold = 1;
+
+    try {
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "reason-recovery-1", streamInfo(9364, clock), {
+
+        onCircuitBreak: (reason: string): void => { reasons.push(reason); }
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL * 2);
+    } finally {
+
+      CONFIG.recovery.circuitBreakerThreshold = threshold;
+    }
+
+    assert.equal(countMessages(messages, "Recovery failed after"), 1, "the recovery tripped the breaker");
+    assert.deepEqual(reasons, ["recovery kept failing"], "and ended the stream naming the failures");
   });
 });
 

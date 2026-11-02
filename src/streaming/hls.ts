@@ -8,7 +8,7 @@ import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
 import type { HLSState, SetupFailureStatus, StreamRegistryEntry } from "./registry.ts";
 import { LOG, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortSignal, runWithStreamContext,
   startTimer } from "../utils/index.ts";
-import type { Nullable, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
+import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { StreamSetupError, createPageWithCapture, generateStreamId, isBrowserRefusal, reestablishChannelManifest, setupStream, validateStreamUrl } from "./setup.ts";
@@ -117,7 +117,7 @@ function buildSegmenterEndHandlers(streamId: number, channelName: string, sessio
         return;
       }
 
-      LOG.warn("The capture's segmenter stopped" + logSfx + " for %s, and the playback monitor answers the recording's end.", channelName);
+      LOG.debug("streaming:segmenter", "The capture's segmenter stopped" + logSfx + " for %s, and the playback monitor answers the recording's end.", channelName);
     }
   };
 }
@@ -1071,8 +1071,10 @@ interface DeliveredSizeRecorderOptions {
  * can move the surface the channel's next stream captures at and that stream should find its variant ready. The ask is not awaited, since an encode never
  * holds up the monitor's tick.
  *
- * A learned size is logged at info only when the store reports it as news, so a channel that delivers one size on every stream notes it once and a repeat goes
- * to the recovery:resolution debug category. Each line names the size by its standard label where it has one, as the dashboard and the Streaming line do.
+ * A record or a raise is logged at info only when the store reports that it changed the channel's learned size, naming the learned size it changed to. The line
+ * follows the learned size because the capture surface reads it, so a stream that repeats or alternates below it changes nothing PrismCast does: its learned
+ * event goes to the recovery:resolution debug category, and its raised event writes only its own debug line. Each line names a size by its standard label where
+ * it has one, as the dashboard and the Streaming line do.
  *
  * Exported so the recording and the ask are unit-tested through an injected ask, as createTabReplacementHandler is through its injected establishment; the
  * production ask is the scheduler's.
@@ -1081,17 +1083,27 @@ interface DeliveredSizeRecorderOptions {
  */
 export function createDeliveredSizeRecorder({ ask, channelName, domain }: DeliveredSizeRecorderOptions): (event: DeliveredSizeEvent) => void {
 
+  const labelOf = (size: PixelSize): string => formatResolutionLabel(formatResolution(size.width, size.height));
+
+  // The line a record or a raise that changed the channel's learned size writes, naming the learned size it changed to.
+  const noteLearned = (learned: PixelSize): void => {
+
+    LOG.info("Learned that this channel delivers %s.", labelOf(learned));
+  };
+
   return (event: DeliveredSizeEvent): void => {
 
-    const label = formatResolutionLabel(formatResolution(event.size.width, event.size.height));
+    const label = labelOf(event.size);
 
     switch(event.kind) {
 
       case "learned": {
 
-        if(recordDeliveredSize(channelName, domain, event.size)) {
+        const learned = recordDeliveredSize(channelName, domain, event.size);
 
-          LOG.info("Learned that this channel delivers %s.", label);
+        if(learned) {
+
+          noteLearned(learned);
         } else {
 
           LOG.debug("recovery:resolution", "The channel still delivers %s.", label);
@@ -1102,9 +1114,14 @@ export function createDeliveredSizeRecorder({ ask, channelName, domain }: Delive
 
       case "raised": {
 
-        raiseDeliveredSize(channelName, domain, event.size);
+        const learned = raiseDeliveredSize(channelName, domain, event.size);
 
         LOG.debug("recovery:resolution", "Raised the size %s delivers to %s.", channelName, label);
+
+        if(learned) {
+
+          noteLearned(learned);
+        }
 
         break;
       }
@@ -1543,7 +1560,7 @@ async function startNativeProxy(options: NativeProxyOptions): Promise<Nullable<N
 
       // Log the error and clear the probe cache. The proxy has already stopped itself (set errorThresholdReached + stopped). The monitor detects
       // hasErrored() on the next 2-second tick and triggers L3 fallback to capture mode, preserving the stream for the DVR client.
-      LOG.warn("Native proxy error for %s: %s. Falling back to capture.", channelName, error);
+      LOG.warn("Native proxy error for %s: %s. Falling back to capture.", channelName, formatError(error));
 
       clearProbeCache(channelName);
     },
@@ -1757,7 +1774,7 @@ export function createCaptureSegmenter(options: CaptureSegmenterOptions): boolea
    */
   if(setup.captureSession.ended) {
 
-    LOG.warn("The tab's recording ended before its segmenter attached, so the stream cannot start.");
+    LOG.warn("The tab's recording ended before the stream could use it, so the stream cannot start.");
 
     terminateStream(numericStreamId, channelName, "recording ended during setup");
     void emitCurrentSystemStatus();
@@ -1862,19 +1879,20 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
       { channelSelector, profile: profileOverride, url })
   };
 
-  /* Circuit breaker callback - terminates this stream on unrecoverable errors, by the id the closure was built for. Resolving the id through the channel index
-   * at fire time could reach a different stream: a channel re-tuned while this callback was in flight is registered under the same name with a newer id, and the
-   * breaker's verdict belongs to the stream whose monitor reached it.
+  /* The monitor's termination callback - terminates this stream when its monitor gives it up, by the id the closure was built for, with the reason the monitor
+   * names for the ending, which the stream's end line carries. Resolving the id through the channel index at fire time could reach a different stream: a channel
+   * re-tuned while this callback was in flight is registered under the same name with a newer id, and the monitor's verdict belongs to the stream whose monitor
+   * reached it.
    *
    * The registry-presence guard is what makes a repeated or late invocation silent. terminateStream's own guard covers only a termination already underway - its
    * tracking entry is removed when that termination completes - so a late call (a monitor recovery step settling after the stream was already terminated
    * elsewhere) would otherwise log a second termination summary and re-emit the stream-removed event for a stream long gone.
    */
-  const onCircuitBreak = (): void => {
+  const onCircuitBreak = (reason: string): void => {
 
     if(getStream(numericStreamId)) {
 
-      terminateStream(numericStreamId, channelName, "too many errors");
+      terminateStream(numericStreamId, channelName, reason);
       void emitCurrentSystemStatus();
     }
   };

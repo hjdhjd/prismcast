@@ -200,7 +200,7 @@ function createConsoleListener(page: Page, target: ProviderChannelCacheTarget<Di
     // Tune failure signal - the playConsumable dispatch failed or the target channel was not found in the Redux store.
     if(text.startsWith("[DIRECTV-TUNE-FAIL]")) {
 
-      LOG.debug("tuning:directv", "Tune failure signal: %s.", text);
+      LOG.debug("tuning:directv", "Tune failure signal: %s.", formatError(text));
       pendingTunes.get(page)?.resolve(false);
 
       return;
@@ -995,7 +995,15 @@ async function discoverDirectvChannels(page: Page): Promise<DiscoveredChannel[]>
         await installDirectTuneInterceptor(page, "", true);
       } catch(error) {
 
-        LOG.warn("Failed to install DirecTV discovery interceptor: %s.", formatError(error));
+        // The walk's caller closes the page to end the walk (a refresh, the walk's deadline or a stop), so an install the close cut short is recorded at debug
+        // level, and an install that failed on a page still open warns.
+        if(page.isClosed()) {
+
+          LOG.debug("tuning:directv", "Discovery stopped before its interceptor installed because its page closed.");
+        } else {
+
+          LOG.warn("Failed to install DirecTV discovery interceptor: %s.", formatError(error));
+        }
 
         return [];
       }

@@ -131,12 +131,12 @@ const SUCCESS_FIELDS: Record<RecoveryMethodValue, keyof RecoveryMetrics> = {
   [RECOVERY_METHODS.tabReplacement]: "tabReplacementSuccesses"
 };
 
-// Maps the resolution ladder's step names, spelled as the monitor's restore line spells them, to the counter fields of the restores that followed each step, in
-// the order the ladder takes its steps.
+// Maps the resolution ladder's steps, keyed by the recovery method names the monitor's restore line names them by, to the counter fields of the restores that
+// followed each step, in the order the ladder takes its steps.
 const RESOLUTION_RESTORE_FIELDS: Record<string, keyof ResolutionRecoveryMetrics> = {
 
-  "page reload": "restoredByPageReload",
-  "tab replacement": "restoredByTabReplacement"
+  [RECOVERY_METHODS.pageNavigation]: "restoredByPageReload",
+  [RECOVERY_METHODS.tabReplacement]: "restoredByTabReplacement"
 };
 
 /**
@@ -213,17 +213,6 @@ function getTotalRecoverySuccesses(metrics: RecoveryMetrics): number {
 function getResolutionSteps(resolution: ResolutionRecoveryMetrics): number {
 
   return resolution.pageReloads + resolution.tabReplacements;
-}
-
-/**
- * Whether any recovery ladder acted on the stream: a stall recovery attempted, or a resolution step issued. The termination prologue reads this to decide
- * whether the stream's end line carries the recovery summary, so a stream whose only recoveries were the resolution ladder's carries its sentence too.
- * @param metrics - The recovery metrics object.
- * @returns True when a stall recovery was attempted or a resolution step was issued.
- */
-export function hasRecoveryActivity(metrics: RecoveryMetrics): boolean {
-
-  return (getTotalRecoveryAttempts(metrics) > 0) || (getResolutionSteps(metrics.resolution) > 0);
 }
 
 /**
@@ -375,7 +364,7 @@ function formatResolutionRecoveries(resolution: ResolutionRecoveryMetrics): Null
 
   const acceptedTail = (resolution.accepted > 0) ? ", " + String(resolution.accepted) + " accepted at reduced quality" : "";
 
-  // Format: "Resolution recoveries: 2 (1x page reload, 1x tab replacement), 1 accepted at reduced quality."
+  // Format: "Resolution recoveries: 2 (1x page navigation, 1x tab replacement), 1 accepted at reduced quality."
   if(parts.length > 0) {
 
     return "Resolution recoveries: " + String(restores) + " (" + parts.join(", ") + ")" + acceptedTail + ".";
@@ -432,15 +421,15 @@ function formatStallRecoveries(metrics: RecoveryMetrics): Nullable<string> {
 
 /**
  * Formats the recovery metrics summary for the termination log as one sentence per recovery ladder that acted: the stall ladder's when it attempted a recovery,
- * then the resolution ladder's when it issued a step. A stream no ladder acted on reads "No recoveries needed.".
+ * then the resolution ladder's when it issued a step, so a stream whose only recoveries were the resolution ladder's carries its sentence too.
  * @param metrics - The recovery metrics object.
- * @returns The summary sentences joined by a space, or "No recoveries needed." when no ladder acted.
+ * @returns The summary sentences joined by a space, or null when no ladder acted.
  */
-export function formatRecoveryMetricsSummary(metrics: RecoveryMetrics): string {
+export function formatRecoveryMetricsSummary(metrics: RecoveryMetrics): Nullable<string> {
 
   const sentences = [ formatStallRecoveries(metrics), formatResolutionRecoveries(metrics.resolution) ].filter((sentence) => sentence !== null);
 
-  return (sentences.length > 0) ? sentences.join(" ") : "No recoveries needed.";
+  return (sentences.length > 0) ? sentences.join(" ") : null;
 }
 
 /**

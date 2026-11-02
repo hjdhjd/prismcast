@@ -628,6 +628,21 @@ export async function findVideoContext(page: Page, profile: ResolvedSiteProfile,
 }
 
 /**
+ * A readiness wait's lapse: the rejection the wait throws, the timeout it waited and the phrase naming the phase that lapsed.
+ */
+interface VideoReadyLapse {
+
+  /** The rejection the wait throws once it has handed the lapse over, so a caller can tell this lapse's rejection from any other. */
+  readonly error: unknown;
+
+  /** The phrase naming the phase that lapsed. */
+  readonly phrase: string;
+
+  /** The timeout the wait waited, in milliseconds. */
+  readonly timeoutMs: number;
+}
+
+/**
  * Options for waitForVideoReady().
  */
 interface WaitForVideoReadyOptions {
@@ -635,10 +650,24 @@ interface WaitForVideoReadyOptions {
   /** The clock the wait's one deadline is measured on. Defaults to the system clock. */
   readonly clock?: Clock;
 
+  /** Takes the wait's lapse in place of the readiness warning, so a caller that may answer the lapse with a reload writes the one line its answer calls for. The
+   * state's debug line stays in the wait. Absent, the wait writes the readiness warning itself.
+   */
+  readonly onLapse?: (lapse: VideoReadyLapse) => void;
+
   /** An abort signal; when aborted the wait is abandoned without emitting the timeout warning, so the caller can supersede it after accepting an embedded-player
-   * consent gate that triggers a reload.
+   * consent gate that triggers a reload. It is read again once the wait has read the video's state, so a wait superseded during that read records nothing.
    */
   readonly signal?: AbortSignal;
+}
+
+/**
+ * Writes the readiness warning for a wait's lapse, the one place its words live, so a wait and a caller it handed its lapse to write the same line.
+ * @param lapse - The lapse, its timeout and the phrase naming the phase that lapsed.
+ */
+function warnVideoNotReady(lapse: VideoReadyLapse): void {
+
+  LOG.warn("The video did not become playable within %sms: %s.", lapse.timeoutMs, lapse.phrase);
 }
 
 /**
@@ -655,15 +684,17 @@ interface WaitForVideoReadyOptions {
  * or playback issues.
  *
  * One deadline bounds the whole wait: the element wait and the playable wait share the one timeout, the playable wait taking whatever the element wait left of
- * it, so a wait lapses within the timeout it names whichever phase lapses. The warning fires once, naming the phase that lapsed, and only for a timeout: a
- * closed page or a destroyed context rejects a wait with its own error, which is the normal end of a tune its owner abandoned, and rethrows with nothing logged.
+ * it, so a wait lapses within the timeout it names whichever phase lapses. The warning fires once, naming the phase that lapsed, and only for a timeout, or,
+ * when the caller passes onLapse, the lapse is handed to it in the warning's place: a closed page or a destroyed context rejects a wait with its own error,
+ * which is the normal end of a tune its owner abandoned, and rethrows with nothing logged, and a wait its signal superseded, before its state read or during
+ * it, rethrows with nothing logged or handed over.
  * @param context - The frame or page containing the video element.
  * @param profile - The site profile with video selection preferences.
- * @param options - The clock the deadline is measured on and an optional abort signal (see WaitForVideoReadyOptions).
+ * @param options - The clock the deadline is measured on, an optional taker of the lapse and an optional abort signal (see WaitForVideoReadyOptions).
  */
 export async function waitForVideoReady(context: Frame | Page, profile: ResolvedSiteProfile, options: WaitForVideoReadyOptions = {}): Promise<void> {
 
-  const { clock = systemClock, signal } = options;
+  const { clock = systemClock, onLapse, signal } = options;
 
   // Use the per-domain video timeout if configured, otherwise fall back to the global default.
   const timeout = profile.videoTimeout ?? CONFIG.streaming.videoTimeout;
@@ -674,7 +705,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
   const remaining = (): number => Math.max(1, timeout - elapsed());
 
   // The phase a lapse belongs to, for the warning: the element wait's until it resolves, the playable wait's from then on.
-  let lapse = "no video element appeared";
+  let phrase = "no video player appeared on the page";
 
   try {
 
@@ -682,7 +713,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
     // signal lets a caller abandon the wait cleanly - used when an embedded-player consent gate is accepted and the page is about to be reloaded.
     await context.waitForSelector("video", { signal, timeout: remaining() });
 
-    lapse = "the video element never became playable";
+    phrase = "the video player appeared but never buffered enough to play";
 
     // Scroll the video into view to satisfy Chrome's Intersection Observer autoplay policy. Chrome suppresses autoplay for offscreen videos, preventing them from
     // buffering and reaching readyState >= 3. Scrolling the video into the viewport unblocks autoplay. This is a no-op when the video is already visible.
@@ -769,7 +800,22 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
       }).join("; ");
     }).catch((): string => "unable to query video state");
 
-    LOG.warn("Video did not reach a playable state within %sms: %s.", timeout, lapse);
+    // A wait its caller superseded while the state read ran is abandoned as one superseded before it is, so it records nothing and warns nothing.
+    if(signal?.aborted) {
+
+      throw error;
+    }
+
+    const lapse: VideoReadyLapse = { error, phrase, timeoutMs: timeout };
+
+    if(onLapse) {
+
+      onLapse(lapse);
+    } else {
+
+      warnVideoNotReady(lapse);
+    }
+
     LOG.debug("browser:video", "Video state at timeout: %s.", timeoutState);
 
     throw error;
@@ -1494,7 +1540,7 @@ async function runFullscreenSequence(
   }
 
   // All simple retries exhausted. Escalate by re-applying the styling at important priority.
-  LOG.warn("Fullscreen could not be verified after %s attempts. Re-applying the fullscreen styling at important priority.", maxSimpleRetries);
+  LOG.debug("browser:video", "Fullscreen could not be verified after %s attempts. Re-applying the fullscreen styling at important priority.", maxSimpleRetries);
 
   // When the native Fullscreen API is in use, click for a second source of activation beside the evaluate's own and trigger once more, ahead of the styling so
   // the raise follows the request.
@@ -1513,7 +1559,7 @@ async function runFullscreenSequence(
 
   if(!finalCheck) {
 
-    LOG.warn("Fullscreen could not be verified even at important priority. The video may not fill the viewport.");
+    LOG.warn("Fullscreen could not be verified, even after forcing the fullscreen styling. The video may not fill the captured picture.");
 
     return;
   }
@@ -2572,7 +2618,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
          */
         if((pass.kind === "absent") && (channelResult.guideUnavailable === true)) {
 
-          LOG.warn("Channel selection failed because the guide did not render: %s. Reloading the page and retrying once.", channelResult.reason ?? "Unknown reason");
+          LOG.warn("Channel selection failed because the guide did not render: %s. Reloading the page and retrying once.",
+            formatError(channelResult.reason ?? "Unknown reason"));
 
           await reloadPage(page, profile);
 
@@ -2676,6 +2723,12 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   // Holds the tune to one second pass across every trigger: the embed gate, the profile selection screen, the refused first manifest and the lapsed first load.
   let reloaded = false;
 
+  /* The first wait's lapse, which the wait hands here in place of its readiness warning, so the catch below writes the one line the lapse's answer calls for:
+   * the merged line when the reload goes ahead, and the readiness warning on every other exit. The lapse is a field rather than a bare local because a closure
+   * sets it, which the compiler's narrowing of a local cannot see.
+   */
+  const firstLapse: { lapse: Nullable<VideoReadyLapse> } = { lapse: null };
+
   void deps.startOverlayHandling(page, profile, {
 
     clock: deps.clock,
@@ -2753,7 +2806,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   try {
 
     // The first wait, held apart from the race so a refusal that cannot reload keeps waiting on it.
-    const firstWait = waitForVideoReady(context, profile, { clock: deps.clock, signal: waitController.signal }).then((): VideoWaitOutcome => ({ kind: "video" }));
+    const firstWait = waitForVideoReady(context, profile, { clock: deps.clock, onLapse: (lapse): void => { firstLapse.lapse = lapse; },
+      signal: waitController.signal }).then((): VideoWaitOutcome => ({ kind: "video" }));
     const gate = embedGate.promise.then((): VideoWaitOutcome => ({ kind: "gate" }));
 
     // The watch for the requested site's profile selection screen runs under the wait's controller, so it ends with the race. It answers null only once that
@@ -2824,8 +2878,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
       case "refused": {
 
-        LOG.warn("The first manifest this tune observed was refused with HTTP %s and the video is not playing %s seconds later, so the page is reloaded once.",
-          outcome.status, MANIFEST_REFUSAL_GRACE_MS / 1000);
+        LOG.warn("The service refused this tune's first stream manifest with HTTP %s, and the video is still not playing %s seconds later, so the page is " +
+          "reloaded once.", outcome.status, MANIFEST_REFUSAL_GRACE_MS / 1000);
 
         context = await reloadOnce(reload);
 
@@ -2842,6 +2896,19 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
     // The race is over, so a refused manifest's grace still pending is cancelled and the profile selection screen's watch ended.
     waitController.abort();
 
+    /* The first wait's lapse, when this rejection is the one it handed over. A rejection from anywhere else, a second wait's among them, reads none, and the
+     * second wait writes its own readiness warning. Every exit below that does not reload writes the warning the first wait withheld, after whatever line the
+     * exit's own reading writes, and the reload writes the merged line in its place.
+     */
+    const lapse = (firstLapse.lapse?.error === videoError) ? firstLapse.lapse : null;
+    const warnLapse = (): void => {
+
+      if(lapse) {
+
+        warnVideoNotReady(lapse);
+      }
+    };
+
     // A profile selection screen the pass could not answer, met by the video wait's own pass or by a reload's navigator, is the tune's answer as it stands,
     // because the classifier could read the screen, or a PIN prompt behind it, as a sign-in wall.
     if(videoError instanceof ProfilePickerError) {
@@ -2851,6 +2918,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
     // Playback never became ready. Without the requested URL there is nothing to classify the page against, so the failure propagates exactly as it occurred.
     if(requestedUrl === undefined) {
+
+      warnLapse();
 
       throw videoError;
     }
@@ -2864,17 +2933,22 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
     if(blocked) {
 
+      warnLapse();
+
       throw blocked;
     }
 
-    // An unrecognized page whose wait lapsed, rather than closed under it, on a first tune that has not reloaded is the player's own first load failing, which one
-    // reload may cure. Any other failure on an unrecognized page rethrows this same rejection unchanged.
-    if(!isNavigationTimeoutError(videoError) || !reloadPermitted()) {
+    // An unrecognized page whose first wait lapsed, rather than closed under it, on a first tune that has not reloaded is the player's own first load failing,
+    // which one reload may cure. The lapse the wait handed over is that timeout, so no lapse means no reload. Any other failure on an unrecognized page rethrows
+    // this same rejection unchanged.
+    if((lapse === null) || !reloadPermitted()) {
+
+      warnLapse();
 
       throw videoError;
     }
 
-    LOG.warn("The video did not become playable on this tune's first load, so the page is reloaded once.");
+    LOG.warn("The video did not become playable within %sms on this tune's first load (%s), so the page is reloaded once.", lapse.timeoutMs, lapse.phrase);
 
     // The second wait's own failure is diagnosed and thrown, with no third wait; a second wait that resolves falls through to the playback step below, as every
     // other route through the wait does.

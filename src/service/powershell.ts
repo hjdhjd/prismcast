@@ -75,7 +75,7 @@ export function spawnDetached(command: string, args: readonly string[], spawnImp
   // child, so the failure is reported in the log rather than raised as an uncaught exception.
   child.on("error", (error: Error): void => {
 
-    LOG.warn("The detached helper could not be started: %s.", formatError(error));
+    LOG.warn("The PowerShell helper that completes the restart or upgrade could not be started: %s.", formatError(error));
   });
 
   child.unref();

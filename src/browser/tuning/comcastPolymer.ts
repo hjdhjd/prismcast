@@ -931,7 +931,15 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
           await page.goto(config.guideUrl, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "networkidle2" });
         } catch(error) {
 
-          LOG.warn("Failed to load %s guide page: %s.", config.label, formatError(error));
+          // The walk's caller closes the page to end the walk (a refresh, the walk's deadline or a stop), so a load the close cut short is recorded at debug
+          // level, and a load that failed on a page still open warns.
+          if(page.isClosed()) {
+
+            LOG.debug(config.debugCategory, "The %s guide load stopped because its page closed.", config.label);
+          } else {
+
+            LOG.warn("Failed to load %s guide page: %s.", config.label, formatError(error));
+          }
 
           // The channelmap response can land before the load fails, and its listener files the entries and the completeness mark together, so a draft holding
           // entries holds the whole read. The walk answers that read at once rather than waiting on a guide that did not load, and answers nothing otherwise.
@@ -948,7 +956,15 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
         if(draft.map.size === 0) {
 
-          LOG.warn("%s channel lineup did not return any channels.", config.label);
+          // The walk's caller closes the page to end the walk (a refresh, the walk's deadline or a stop), so a read the close cut short is recorded at debug
+          // level, and an empty read on a page still open warns.
+          if(page.isClosed()) {
+
+            LOG.debug(config.debugCategory, "The %s channel lineup read stopped because its page closed.", config.label);
+          } else {
+
+            LOG.warn("%s channel lineup did not return any channels.", config.label);
+          }
 
           return [];
         }

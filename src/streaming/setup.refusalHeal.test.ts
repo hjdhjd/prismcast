@@ -159,7 +159,7 @@ beforeEach(() => {
 describe("createPageWithCapture - the refusal retry", () => {
 
   // The line the establishment logs once a verdict sends it to the retry.
-  const RETRY_LINE = "Chrome refused the capture start and the probe's verdict is %s, so the capture is retried once.";
+  const RETRY_LINE = "Chrome refused to start the tab capture, and PrismCast's capture check %s, so the capture is retried once.";
 
   /**
    * Answers the arguments of every call a mocked LOG.info recorded with the retry line, in the order they were logged.
@@ -190,7 +190,7 @@ describe("createPageWithCapture - the refusal retry", () => {
     assert.equal(acquisitions, 2, "the refusal is followed by exactly one more capture start");
     assert.equal(verdictCalls, 1, "and exactly one verdict was asked for");
     assert.deepEqual(timeline, [ "page:close", "verdict" ], "the failed attempt's page was released before anything waited on the verdict");
-    assert.deepEqual(retryLines(info.mock.calls), [[ RETRY_LINE, "captured" ]], "the retry is announced once, naming the probe's verdict");
+    assert.deepEqual(retryLines(info.mock.calls), [[ RETRY_LINE, "passed" ]], "the retry is announced once, naming the capture check's phrase for its verdict");
   });
 
   test("retries on the browser the second acquisition hands back when the verdict is a failure", async (t) => {
@@ -210,7 +210,7 @@ describe("createPageWithCapture - the refusal retry", () => {
     assert.equal(acquisitions, 2, "the retry ran");
     assert.equal(openedOn[0], REFUSING_BROWSER, "the refused attempt ran against the browser that refused it");
     assert.equal(openedOn[1], FRESH_BROWSER, "and the retry ran against the instance the relaunch published");
-    assert.deepEqual(retryLines(info.mock.calls), [[ RETRY_LINE, "failed" ]], "the retry is announced once, naming the probe's verdict");
+    assert.deepEqual(retryLines(info.mock.calls), [[ RETRY_LINE, "failed" ]], "the retry is announced once, naming the capture check's phrase for its verdict");
   });
 
   test("propagates the impaired refusal when the relaunch could not run", async () => {

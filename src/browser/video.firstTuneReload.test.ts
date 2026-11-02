@@ -36,10 +36,26 @@ import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 const VIDEO_TIMEOUT = 10000;
 const BOUND_MS = 45000;
 
-// The format strings of the reload warnings and of the debug line a skipped reload writes.
-const REFUSAL_WARNING = "The first manifest this tune observed was refused with HTTP %s and the video is not playing %s seconds later, so the page is reloaded once.";
-const LAPSE_WARNING = "The video did not become playable on this tune's first load, so the page is reloaded once.";
+// The format strings of the reload warnings, of the readiness warning a lapse that is not reloaded writes, and of the debug line a skipped reload writes.
+const REFUSAL_WARNING = "The service refused this tune's first stream manifest with HTTP %s, and the video is still not playing %s seconds later, so the page is " +
+  "reloaded once.";
+const LAPSE_WARNING = "The video did not become playable within %sms on this tune's first load (%s), so the page is reloaded once.";
+const READINESS_WARNING = "The video did not become playable within %sms: %s.";
 const SKIPPED_LINE = "The first tune's reload is skipped because %s, with %sms left of the establishment bound and %sms needed for a reload.";
+
+// The phrase a lapse of the element wait names, the wait every row's script answers.
+const ELEMENT_PHRASE = "no video player appeared on the page";
+
+/**
+ * Answers the arguments of every recorded warning that reports a video readiness lapse, the merged reload line and the readiness warning, in the order they
+ * were written, so a row compares the whole list and a missing, doubled or reordered line fails it.
+ * @param calls - The calls the row's LOG.warn mock recorded.
+ * @returns Each such warning's arguments.
+ */
+function readinessLines(calls: readonly { readonly arguments: readonly unknown[] }[]): unknown[][] {
+
+  return calls.filter((call) => [ LAPSE_WARNING, READINESS_WARNING ].includes(String(call.arguments[0]))).map((call) => [...call.arguments]);
+}
 
 // The address every row's page sits on unless the row plays a profile selection screen.
 const STUB_URL = "https://www.stub-first-tune.test/watch";
@@ -383,7 +399,8 @@ describe("initializePlayback - a first tune's reload", () => {
 
     assert.equal(result.context, page, "the tune completes on the reloaded page");
     assert.deepEqual(events, [ "classify", "reload" ], "the page is classified first and then reloaded once");
-    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === LAPSE_WARNING).length, 1, "the lapse warning is written once");
+    assert.deepEqual(readinessLines(warn.mock.calls), [[ LAPSE_WARNING, VIDEO_TIMEOUT, ELEMENT_PHRASE ]],
+      "one warning, the merged line naming the timeout and the phase that lapsed, and no readiness warning beside it");
     assert.deepEqual(phases, [ "tuneSetup", "videoWait", "postReload" ], "the second wait runs under the postReload poll");
   });
 
@@ -412,7 +429,8 @@ describe("initializePlayback - a first tune's reload", () => {
 
   test("fails a second lapse after the lapse's reload with the diagnosis, running no third wait", async (t) => {
 
-    t.mock.method(LOG, "warn", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
     t.mock.method(LOG, "debug", () => undefined);
 
     const clock = new TestClock();
@@ -426,6 +444,8 @@ describe("initializePlayback - a first tune's reload", () => {
 
     assert.deepEqual(events, [ "classify", "reload", "classify" ], "each lapse is classified and the page reloaded once between them");
     assert.equal(videoWaits.length, 2, "no third wait runs");
+    assert.deepEqual(readinessLines(warn.mock.calls), [ [ LAPSE_WARNING, VIDEO_TIMEOUT, ELEMENT_PHRASE ], [ READINESS_WARNING, VIDEO_TIMEOUT, ELEMENT_PHRASE ] ],
+      "the merged line for the first lapse, then the second wait's own readiness warning, and nothing more");
   });
 
   test("rethrows a profile screen's error from the lapse's reload with no diagnosis", async (t) => {
@@ -477,7 +497,8 @@ describe("initializePlayback - a first tune's reload", () => {
     await assert.rejects(pending, (error: unknown) => error === secondLapse, "the second wait's lapse rethrows by reference");
 
     assert.deepEqual(events, [ "reload", "classify" ], "the page is reloaded once, and the lapse that follows is classified and never reloaded");
-    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === LAPSE_WARNING).length, 0, "no lapse reload is announced");
+    assert.deepEqual(readinessLines(warn.mock.calls), [[ READINESS_WARNING, VIDEO_TIMEOUT, ELEMENT_PHRASE ]],
+      "no lapse reload is announced, and the second wait writes its readiness warning once");
   });
 
   test("fails a lapse with no first-tune option", async (t) => {
@@ -497,11 +518,11 @@ describe("initializePlayback - a first tune's reload", () => {
     assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === SKIPPED_LINE).length, 0, "a tune with no option writes no skipped-reload line");
   });
 
-  test("fails a lapse whose remaining bound cannot fit a reload, naming the bound at debug", async (t) => {
+  test("fails a lapse whose remaining bound cannot fit a reload, naming the bound at debug and then writing the readiness warning", async (t) => {
 
-    const debug = t.mock.method(LOG, "debug", () => undefined);
-
-    t.mock.method(LOG, "warn", () => undefined);
+    const written: string[] = [];
+    const debug = t.mock.method(LOG, "debug", (_category: string, message: string) => { written.push(message); });
+    const warn = t.mock.method(LOG, "warn", (message: string) => { written.push(message); });
 
     // A bound one millisecond short of the lapse's elapsed time plus the second pass.
     const clock = new TestClock();
@@ -519,6 +540,89 @@ describe("initializePlayback - a first tune's reload", () => {
     assert.equal(skipped.length, 1, "the skipped reload is written once at debug");
     assert.deepEqual(skipped[0]?.arguments, [ "browser:video", SKIPPED_LINE, "the reload does not fit", SECOND_PASS_MS - 1, SECOND_PASS_MS ],
       "naming the reason, what the bound has left and what a reload needs");
+    assert.deepEqual(readinessLines(warn.mock.calls), [[ READINESS_WARNING, VIDEO_TIMEOUT, ELEMENT_PHRASE ]], "the readiness warning is written once");
+    assert.ok(written.indexOf(READINESS_WARNING) > written.indexOf(SKIPPED_LINE), "after the skipped reload's line");
+  });
+
+  test("fails a lapse with no requested URL, writing the readiness warning once and reloading nothing", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune();
+    const lapse = makeTimeoutError("Waiting for selector `video` failed");
+    const { page } = makeTunePage([lapseAfterTimeout(clock, lapse)]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune }, makeDeps(clock)), (error: unknown) => error === lapse,
+      "the lapse rethrows by reference");
+
+    assert.deepEqual(events, [], "the page is neither classified nor reloaded");
+    assert.deepEqual(readinessLines(warn.mock.calls), [[ READINESS_WARNING, VIDEO_TIMEOUT, ELEMENT_PHRASE ]], "the readiness warning is written once");
+  });
+
+  test("writes no readiness warning for a first wait a gate supersedes while the wait reads the video's state", async (t) => {
+
+    /* The first wait lapses, and while it reads the video's state for its diagnosis, the embed gate is accepted and the gate's reload supersedes it. The wait
+     * is abandoned as one superseded before its state read is, so the tune that the second wait completes writes no readiness line at all. The state read is
+     * held by the page double until the gate has won.
+     */
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune();
+    const stateRead = Promise.withResolvers<string>();
+    let acceptGate: (() => void) | undefined;
+    let holdStateRead = false;
+    const deps: VideoTuneDeps = { ...makeDeps(clock), startOverlayHandling: async (_page, _profile, options): Promise<void> => {
+
+      phases.push(options.phase);
+
+      if(options.phase === "videoWait") {
+
+        acceptGate = options.onEmbedGateAccepted;
+      }
+    } };
+
+    const { page } = makeTunePage([ async (): Promise<unknown> => {
+
+      holdStateRead = true;
+      clock.advance(VIDEO_TIMEOUT);
+
+      throw makeTimeoutError("Waiting for selector `video` failed");
+    }, resolveNow ]);
+    const evaluate = page.evaluate.bind(page);
+
+    Object.assign(page, { evaluate: async (pageFunction: { name?: string }, ...args: unknown[]): Promise<unknown> => {
+
+      if(holdStateRead) {
+
+        holdStateRead = false;
+
+        return stateRead.promise;
+      }
+
+      return (evaluate as (fn: unknown, ...rest: unknown[]) => Promise<unknown>)(pageFunction, ...args);
+    } });
+
+    const pending = initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, deps);
+
+    await settle();
+
+    assert.ok(acceptGate, "precondition: the video wait's overlay poll was started");
+    acceptGate();
+    await settle();
+    stateRead.resolve("[0] readyState=0");
+    await finish(clock);
+
+    const result = await pending;
+
+    assert.equal(result.context, page, "the tune completes on the reloaded page");
+    assert.deepEqual(events, ["reload"], "the gate's reload ran, with no classification");
+    assert.deepEqual(readinessLines(warn.mock.calls), [], "and no readiness line is written");
   });
 
   test("never reloads a first tune whose stream was terminated at the lapse", async (t) => {
@@ -633,9 +737,16 @@ describe("initializePlayback - a first tune's reload", () => {
     assert.ok(!clock.requested.includes(MANIFEST_REFUSAL_GRACE_MS), "the refusal armed no grace");
   });
 
-  test("never reloads a lapse on a sign-in wall, throwing the actionable error", async (t) => {
+  test("never reloads a lapse on a sign-in wall, throwing the actionable error after the classification and the readiness warning", async (t) => {
 
-    t.mock.method(LOG, "warn", () => undefined);
+    const warn = t.mock.method(LOG, "warn", (message: string) => {
+
+      if(message === READINESS_WARNING) {
+
+        events.push("readiness");
+      }
+    });
+
     t.mock.method(LOG, "debug", () => undefined);
 
     classifyResult = { evidence: "a sign-in form is present at stub-first-tune.test/signin", kind: "authWall" };
@@ -647,7 +758,8 @@ describe("initializePlayback - a first tune's reload", () => {
     await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
       (error: unknown) => (error instanceof Error) && error.message.includes("is presenting an authentication wall"), "the wall's actionable error is thrown");
 
-    assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+    assert.deepEqual(events, [ "classify", "readiness" ], "the page is classified, never reloaded, and the readiness warning follows the classification");
+    assert.deepEqual(readinessLines(warn.mock.calls), [[ READINESS_WARNING, VIDEO_TIMEOUT, ELEMENT_PHRASE ]], "written once");
   });
 
   test("never reloads a lapse on a consent overlay, throwing the actionable error", async (t) => {

@@ -57,8 +57,8 @@ type CaughtPort = AsyncPort | "releaseInstanceSlot" | "saveResumeState" | "sched
   "terminateStream";
 
 // The line the runner and the guard each log for a step that throws, and the line the runner logs for a bounded step that lapses.
-const FAILURE_LINE = "The %s failed during the exit: %s. The exit continues.";
-const LAPSE_LINE = "The %s did not finish within %dms, so the exit continues.";
+const FAILURE_LINE = "The %s failed during shutdown: %s. Shutdown continues.";
+const LAPSE_LINE = "The %s did not finish within %dms, so shutdown continues.";
 
 // Every step the sequence catches, by the name its lines carry and the port it calls.
 const CAUGHT_STEPS: readonly { readonly name: string; readonly port: CaughtPort }[] = [

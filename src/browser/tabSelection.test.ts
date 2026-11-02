@@ -935,7 +935,7 @@ describe("withTabSelected", () => {
 
     /* A body this module does not own can hang - an extension evaluate has no timeout of its own - and a chain wedged by one body would block every later open
      * and fullscreen request for the life of the process, surviving even a browser relaunch. The ceiling ends the HOLD rather than the body: the give-back runs
-     * under the same ceiling, so it is skipped and the selection stays on the held tab, the next hold's own select takes the window, and the caller still
+     * under the same ceiling, so it is skipped and the held tab stays selected, the next tab request goes ahead and selects its own tab, and the caller still
      * receives what its own body eventually produced.
      */
     const fixture = makeFixture();
@@ -979,8 +979,8 @@ describe("withTabSelected", () => {
     const lapseWarnings = warnings.filter((entry) => entry.level === "warn");
 
     assert.equal(lapseWarnings.length, 1, "the lapse is reported once");
-    assert.match(lapseWarnings[0]?.message ?? "", /held past its 10000ms ceiling, so the selection is left on the held tab/,
-      "naming the ceiling it was held past and the selection it left");
+    assert.equal(lapseWarnings[0]?.message, "A tab selection was held past its 10000ms limit, so the held tab stays selected and the next tab request goes " +
+      "ahead while the slow operation continues.", "naming the limit it was held past and the selection it left");
   });
 
   test("uses the ceiling its caller names", async () => {

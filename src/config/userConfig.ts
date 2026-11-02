@@ -1234,8 +1234,8 @@ export function collectStoredCaptureCorrections(data: UserConfig): CaptureCorrec
 
 /**
  * Normalizes a configuration file into the shape every write stores: the stored capture values corrected to ones the running configuration can hold, with one
- * info line naming the corrections when there are any, and then only the values that differ from their defaults. It reads nothing but its argument, so a value
- * the environment supplies is never written, and it changes nothing in place.
+ * debug line under persistence:write naming the corrections when there are any, and then only the values that differ from their defaults. It reads nothing but
+ * its argument, so a value the environment supplies is never written, and it changes nothing in place.
  * @param data - The configuration file a write is about to store.
  * @returns The normalized file.
  */
@@ -1248,7 +1248,8 @@ export function normalizeStoredConfig(data: UserConfig): UserConfig {
     return filterDefaults(data);
   }
 
-  LOG.info("The configuration file is written with its capture values corrected (%s).", corrections.map((correction) => correction.kind).join(", "));
+  LOG.debug("persistence:write", "The configuration file is written with its capture values corrected (%s).",
+    corrections.map((correction) => correction.kind).join(", "));
 
   return filterDefaults({ ...data, streaming: { ...data.streaming, ...values } });
 }

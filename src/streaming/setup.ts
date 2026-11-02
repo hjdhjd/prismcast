@@ -15,6 +15,7 @@ import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/vide
 import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController, retryOperation, runWithStreamContext,
   startTimer, timeoutSignal, waitWithTimeout } from "../utils/index.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
+import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
 import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
 import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
@@ -25,7 +26,6 @@ import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { MonitorStreamInfo } from "./monitor.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { ProfilePickerError } from "../browser/profilePicker.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
@@ -853,7 +853,8 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
         throw error;
       }
 
-      LOG.info("Chrome refused the capture start and the probe's verdict is %s, so the capture is retried once.", verdict.kind);
+      LOG.info("Chrome refused to start the tab capture, and PrismCast's capture check %s, so the capture is retried once.",
+        (verdict.kind === "captured") ? "passed" : "failed");
 
       return await createPageWithCapture({ ...options, _refusalRetried: true }, deps);
     }
@@ -1268,14 +1269,14 @@ export async function adjudicateChannelSelection(handle: ManifestInterceptorHand
  * - Triggering cleanup when the stream ends
  *
  * @param options - Stream configuration options.
- * @param onCircuitBreak - Callback invoked when the circuit breaker trips (stream unrecoverable).
+ * @param onCircuitBreak - Callback the monitor invokes when it ends the stream as unrecoverable, with the reason the stream's end line names.
  * @param deps - The injected browser-boundary collaborators (see CreatePageWithCaptureDeps), forwarded to every establishment attempt this function makes and
  * read directly by its cleanup closure; defaults to defaultCreatePageWithCaptureDeps. Threaded for the same reason createPageWithCapture takes them: a test drives
  * the establishment sequence - including its guide fallback - without a live Chrome.
  * @returns Setup result with capture session, cleanup function, and metadata.
  * @throws StreamSetupError if setup fails with appropriate status code and message.
  */
-export async function setupStream(options: StreamSetupOptions, onCircuitBreak: () => void,
+export async function setupStream(options: StreamSetupOptions, onCircuitBreak: MonitorCallbacks["onCircuitBreak"],
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<StreamSetupResult> {
 
   const { bitrateMode, channel, channelName, channelSelector, clickSelector, clickToPlay, codecString, numericStreamId, onDeliveredSize, onTabReplacementFactory,
@@ -1785,7 +1786,7 @@ export async function verifyCaptureSystem(browser: Browser, clock: Clock = syste
     // If we have retries remaining, log a warning and wait before the next attempt.
     if(attempt < PROBE_MAX_ATTEMPTS) {
 
-      LOG.warn("Capture probe attempt %d of %d failed: %s. Retrying in %ds.", attempt, PROBE_MAX_ATTEMPTS, result, PROBE_RETRY_DELAY / 1000);
+      LOG.warn("Capture probe attempt %d of %d failed: %s. Retrying in %ds.", attempt, PROBE_MAX_ATTEMPTS, formatError(result), PROBE_RETRY_DELAY / 1000);
 
       // eslint-disable-next-line no-await-in-loop -- Deliberate delay between sequential retry attempts.
       await clock.delay(PROBE_RETRY_DELAY);

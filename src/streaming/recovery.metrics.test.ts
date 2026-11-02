@@ -1,11 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * recovery.metrics.test.ts: Unit tests for recovery metrics tracking - createRecoveryMetrics, getTotalRecoveryAttempts, recordRecoveryAttempt,
- * recordRecoverySuccess, formatRecoveryDuration, formatRecoveryMetricsSummary with the resolution ladder's sentence beside the stall ladder's, and
- * hasRecoveryActivity. Issue classification helpers live in recovery.test.ts; circuit-breaker primitives live in recovery.circuitBreaker.test.ts.
+ * recordRecoverySuccess, formatRecoveryDuration, and formatRecoveryMetricsSummary with the resolution ladder's sentence beside the stall ladder's and its null
+ * answer when no ladder acted. Issue classification helpers live in recovery.test.ts; circuit-breaker primitives live in recovery.circuitBreaker.test.ts.
  */
-import { RECOVERY_METHODS, createRecoveryMetrics, formatRecoveryDuration, formatRecoveryMetricsSummary, getTotalRecoveryAttempts, hasRecoveryActivity,
-  recordRecoveryAttempt, recordRecoverySuccess } from "./recovery.ts";
+import { RECOVERY_METHODS, createRecoveryMetrics, formatRecoveryDuration, formatRecoveryMetricsSummary, getTotalRecoveryAttempts, recordRecoveryAttempt,
+  recordRecoverySuccess } from "./recovery.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -209,9 +209,9 @@ describe("formatRecoveryDuration", () => {
 
 describe("formatRecoveryMetricsSummary", () => {
 
-  test("returns the no-recoveries-needed message when no attempts were recorded", () => {
+  test("answers null when no attempts were recorded, so the end line carries no recovery sentence", () => {
 
-    assert.equal(formatRecoveryMetricsSummary(createRecoveryMetrics()), "No recoveries needed.");
+    assert.equal(formatRecoveryMetricsSummary(createRecoveryMetrics()), null);
   });
 
   test("formats successes with a per-method breakdown and average duration", () => {
@@ -224,7 +224,7 @@ describe("formatRecoveryMetricsSummary", () => {
     metrics.pageNavigationSuccesses = 3;
     metrics.totalRecoveryTimeMs = 33600;
 
-    const summary = formatRecoveryMetricsSummary(metrics);
+    const summary = formatRecoveryMetricsSummary(metrics) ?? "";
 
     assert.match(summary, /Recoveries: 8/, "total successes count");
     assert.match(summary, /5x source reload/, "source-reload breakdown");
@@ -253,14 +253,11 @@ describe("formatRecoveryMetricsSummary", () => {
   });
 });
 
-describe("formatRecoveryMetricsSummary: the resolution ladder's sentence, and hasRecoveryActivity", () => {
+describe("formatRecoveryMetricsSummary: the resolution ladder's sentence beside the stall ladder's", () => {
 
-  test("reads no activity on fresh metrics, which need no recovery", () => {
+  test("answers null on fresh metrics, which no ladder acted on", () => {
 
-    const metrics = createRecoveryMetrics();
-
-    assert.equal(hasRecoveryActivity(metrics), false, "no ladder acted");
-    assert.equal(formatRecoveryMetricsSummary(metrics), "No recoveries needed.");
+    assert.equal(formatRecoveryMetricsSummary(createRecoveryMetrics()), null, "no ladder acted");
   });
 
   test("carries the stall sentence alone when only the stall ladder acted", () => {
@@ -271,7 +268,6 @@ describe("formatRecoveryMetricsSummary: the resolution ladder's sentence, and ha
     metrics.playUnmuteSuccesses = 2;
     metrics.totalRecoveryTimeMs = 2000;
 
-    assert.equal(hasRecoveryActivity(metrics), true, "the stall ladder acted");
     assert.equal(formatRecoveryMetricsSummary(metrics), "Recoveries: 2 (2x play/unmute), avg 1.0s.", "the stall sentence as it reads with no resolution step");
   });
 
@@ -283,8 +279,7 @@ describe("formatRecoveryMetricsSummary: the resolution ladder's sentence, and ha
     metrics.resolution.restoredByPageReload = 1;
 
     assert.equal(getTotalRecoveryAttempts(metrics), 0, "precondition: the stall ladder attempted nothing");
-    assert.equal(hasRecoveryActivity(metrics), true, "the resolution ladder's step is activity the end line reports");
-    assert.equal(formatRecoveryMetricsSummary(metrics), "Resolution recoveries: 1 (1x page reload).");
+    assert.equal(formatRecoveryMetricsSummary(metrics), "Resolution recoveries: 1 (1x page navigation).");
   });
 
   test("names the restores by the step each followed, then the runs accepted at reduced quality", () => {

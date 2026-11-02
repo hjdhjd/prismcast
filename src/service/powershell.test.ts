@@ -104,7 +104,8 @@ describe("spawnDetached", () => {
     spawnDetached("powershell.exe", [ "-Command", "x" ], ((): EventEmitter => child) as unknown as typeof spawn);
     child.emit("error", new Error("spawn powershell.exe ENOENT"));
 
-    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "The detached helper could not be started: %s.", "spawn powershell.exe ENOENT" ]],
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments),
+      [[ "The PowerShell helper that completes the restart or upgrade could not be started: %s.", "spawn powershell.exe ENOENT" ]],
       "one warning, with the spawn's error in the sentence");
   });
 });

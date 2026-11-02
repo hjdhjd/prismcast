@@ -320,11 +320,11 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
 
       if((await boundedWait(promise, EXIT_STEP_BOUND_MS, { clock: deps.clock })) === null) {
 
-        LOG.warn("The %s did not finish within %dms, so the exit continues.", name, EXIT_STEP_BOUND_MS);
+        LOG.warn("The %s did not finish within %dms, so shutdown continues.", name, EXIT_STEP_BOUND_MS);
       }
     } catch(error) {
 
-      LOG.warn("The %s failed during the exit: %s. The exit continues.", name, formatError(error));
+      LOG.warn("The %s failed during shutdown: %s. Shutdown continues.", name, formatError(error));
     }
   };
 
@@ -335,7 +335,7 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
       step();
     } catch(error) {
 
-      LOG.warn("The %s failed during the exit: %s. The exit continues.", name, formatError(error));
+      LOG.warn("The %s failed during shutdown: %s. Shutdown continues.", name, formatError(error));
     }
   };
 

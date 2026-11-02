@@ -159,14 +159,14 @@ function onSupervisorStateChange(next: BrowserLifecycle, previous: BrowserLifecy
     // The published browser has been marked as unable to start captures. The transition carrying a mark happens once per mark, whichever way that mark later ends -
     // a re-check's clear, a relaunch, a readiness loss - so the alarm fires once per mark too, and it says what an operator watching a stalled tune needs: the
     // running captures are unaffected, new requests back off, and the cure arrives on its own, by a re-check that captures or by the relaunch.
-    LOG.error("The browser could not start a capture (%s). Its running captures continue, new stream requests receive a 503 back-off, it is re-checked " +
-      "periodically while they run, and it will relaunch as soon as nothing holds a page on it.", next.impairment.reason);
+    LOG.error("The browser could not start a capture (%s). Streams already running continue, and new stream requests are refused with a 503 until it " +
+      "recovers. PrismCast re-checks it periodically and relaunches it as soon as nothing is using it.", next.impairment.reason);
   } else if((next.kind === "ready") && (next.impairment === null) && (previous.kind === "ready") && (previous.impairment !== null)) {
 
     // A re-check started a capture on the marked browser and cleared the mark in place. The alarm told the operator tunes were refused, so the clear tells them
     // they are served again, naming the failure the mark recorded.
-    LOG.info("The browser can start captures again: a re-check succeeded where a capture start had failed (%s). New tunes are served, and no relaunch waits on it.",
-      previous.impairment.reason);
+    LOG.info("The browser can start captures again: a re-check succeeded after a capture start failed (%s). New stream requests are accepted again, and no " +
+      "browser relaunch is needed.", previous.impairment.reason);
   }
 
   // The browser's connectivity is part of the SSE system status, so emit when a ready browser is published. Readiness-loss emits are owned by the adapter's
@@ -1940,8 +1940,8 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
   } catch(error) {
 
-    LOG.warn("Browser capability detection failed: %s. The hardware encoding answer carried from an earlier launch of this Chrome version stands, and with none " +
-      "carried it is unknown.", formatError(error));
+    LOG.warn("Browser capability detection failed: %s. PrismCast keeps the hardware encoding result saved from an earlier launch of this Chrome version, or " +
+      "treats hardware encoding as unknown when none was saved.", formatError(error));
   } finally {
 
     // Clean up temporary page if we created one.

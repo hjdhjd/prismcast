@@ -323,20 +323,21 @@ describe("capture corrections", () => {
 
   test("a stored list with an unrecognized codec normalizes to the list in effect, which differs from the default and is kept", (t) => {
 
-    t.mock.method(LOG, "info", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
 
     assert.deepEqual(normalizeStoredConfig({ streaming: { captureCodecs: [ "h264", "av1" ] } }), { streaming: { captureCodecs: ["h264"] } });
   });
 
   test("a stored list without the baseline normalizes to a file with no codec list, because its correction holds the default's members", (t) => {
 
-    t.mock.method(LOG, "info", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
 
     assert.deepEqual(normalizeStoredConfig({ streaming: { captureCodecs: ["hevc"] } }), {});
   });
 
-  test("normalizing logs one info line naming the corrections a file needed, and nothing for a file that needs none", (t) => {
+  test("normalizing logs one debug line under persistence:write naming the corrections a file needed, and nothing for a file that needs none", (t) => {
 
+    const debug = t.mock.method(LOG, "debug", () => undefined);
     const info = t.mock.method(LOG, "info", () => undefined);
     const unrecognized = { streaming: { captureCodecs: [ "h264", "av1" ] } };
     const clean = { server: { port: 6000 } };
@@ -346,12 +347,13 @@ describe("capture corrections", () => {
 
     normalizeStoredConfig(unrecognized);
 
-    assert.deepEqual(info.mock.calls.map((call) => call.arguments), [[ CORRECTION_LINE, "unrecognizedCodecs" ]]);
+    assert.deepEqual(debug.mock.calls.map((call) => call.arguments), [[ "persistence:write", CORRECTION_LINE, "unrecognizedCodecs" ]]);
+    assert.equal(info.mock.calls.length, 0, "and no information line");
 
-    info.mock.resetCalls();
+    debug.mock.resetCalls();
     normalizeStoredConfig(clean);
 
-    assert.equal(info.mock.calls.length, 0, "a file that needs no correction logs nothing");
+    assert.equal(debug.mock.calls.length, 0, "a file that needs no correction logs nothing");
   });
 
   test("a file with no capture values normalizes with none while the environment and the running configuration hold capture values", () => {
@@ -382,7 +384,7 @@ describe("capture corrections", () => {
 
   test("a write through the configuration store stores corrected capture values", async (t) => {
 
-    const info = t.mock.method(LOG, "info", () => undefined);
+    const debug = t.mock.method(LOG, "debug", () => undefined);
 
     // The row points the data directory at a temporary directory withTempDir removes, so once the row ends the resolver names os.tmpdir() instead, a directory
     // that exists, as the services suite's store row leaves it.
@@ -399,8 +401,8 @@ describe("capture corrections", () => {
       assert.deepEqual((await readConfig()).config.streaming?.captureCodecs, ["h264"], "the file holds the list in effect");
     });
 
-    assert.deepEqual(info.mock.calls.filter((call) => call.arguments[0] === CORRECTION_LINE).map((call) => [...call.arguments]),
-      [[ CORRECTION_LINE, "unrecognizedCodecs" ]],
+    assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === CORRECTION_LINE).map((call) => [...call.arguments]),
+      [[ "persistence:write", CORRECTION_LINE, "unrecognizedCodecs" ]],
       "the write logged its correction once");
   });
 });

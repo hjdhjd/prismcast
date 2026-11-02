@@ -371,8 +371,8 @@ export async function writeProcessFields(
 
     const values = fields(structuredClone(CONFIG));
 
-    LOG.warn("The configuration file refused a process write of %s (%s), so the new value applies to the running configuration alone.",
-      Object.keys(values).join(", "), formatError(error));
+    LOG.warn("PrismCast could not save %s to the configuration file (%s), so the new value applies only until PrismCast restarts.", Object.keys(values).join(", "),
+      formatError(error));
 
     await commitProcessFields(values);
 
@@ -403,7 +403,7 @@ async function commitProcessFields(values: ProcessFieldValues): Promise<void> {
 
   for(const refusal of dispatch.rejected) {
 
-    LOG.warn("A configuration handler refused %s (%s), so the running configuration keeps the value regardless.", refusal.change.path, refusal.reason);
+    LOG.warn("A configuration handler refused %s (%s), but the running configuration takes the new value anyway.", refusal.change.path, refusal.reason);
   }
 
   // Each value is cloned so CONFIG never shares an array with the loaded snapshot or with the file the store wrote.

@@ -1094,24 +1094,51 @@ describe("delivered-size records", () => {
     assert.deepEqual(await persistedEntry("switch"), { domain: "after.com", sizes: [SIZE_480] });
   });
 
-  test("a record reports whether the size is news against the channel's newest record on the domain, whatever its learned size", async () => {
+  test("a record reports the channel's learned size on the domain when it moves it, and null when the learned size stands or the size is refused", async () => {
 
-    /* The second size is smaller than the first, so the learned size stays at the first while the newest record moves to the second, and a report read against
-     * the learned size would answer the repeat of the second as news. The repeat is recorded all the same, because every healthy stream adds to the history. Each
-     * size after it differs from the newest record in one dimension alone, so a report that reads only the width or only the height misses one of them.
+    /* The second size is smaller than the first, so the newest record moves to it while the learned size stays at the first, and a report read against the newest
+     * record would answer it as a change. Its repeat stands below the learned size too, and each is recorded all the same, because every healthy stream adds to
+     * the history. The fourth record fills the history past its bound and drops the first, the record that held the learned size, so the learned size falls to
+     * the largest record left although the size repeats the newest record.
      */
     const smaller = { height: 576, width: 1024 };
-    const narrower = { height: 576, width: 768 };
-    const shorter = { height: 432, width: 768 };
 
-    assert.equal(recordDeliveredSize("news", "news.com", SIZE_720), true, "the first record on the domain is news");
-    assert.equal(recordDeliveredSize("news", "news.com", smaller), true, "a size other than the newest record's is news");
-    assert.equal(recordDeliveredSize("news", "news.com", smaller), false, "a repeat of the newest record is not");
-    assert.deepEqual(await persistedEntry("news"), { domain: "news.com", sizes: [ SIZE_720, smaller, smaller ] }, "and the repeat is recorded all the same");
-    assert.equal(recordDeliveredSize("news", "news.com", narrower), true, "a size that differs from the newest record in width alone is news");
-    assert.equal(recordDeliveredSize("news", "news.com", shorter), true, "and so is one that differs in height alone");
-    assert.equal(recordDeliveredSize("news", "moved.com", shorter), true, "on another domain the size is news again, whatever the newest record on news.com");
-    assert.equal(recordDeliveredSize("news", "moved.com", { height: 0, width: 1280 }), false, "and a size the store refuses is not news");
+    assert.deepEqual(recordDeliveredSize("learned", "learned.com", SIZE_720), SIZE_720, "the first record on the domain moves the learned size to it");
+    assert.equal(recordDeliveredSize("learned", "learned.com", smaller), null, "a smaller size leaves the learned size where it stood");
+    assert.equal(recordDeliveredSize("learned", "learned.com", smaller), null, "and so does its repeat");
+    assert.deepEqual(await persistedEntry("learned"), { domain: "learned.com", sizes: [ SIZE_720, smaller, smaller ] }, "and each is recorded all the same");
+    assert.deepEqual(recordDeliveredSize("learned", "learned.com", smaller), smaller, "the record that drops the largest moves the learned size to the largest left");
+    assert.deepEqual(recordDeliveredSize("learned", "moved.com", SIZE_480), SIZE_480, "on another domain the first record moves it, whatever stood on learned.com");
+    assert.equal(recordDeliveredSize("learned", "moved.com", { height: 0, width: 1280 }), null, "and a size the store refuses moves nothing");
+  });
+
+  test("a record reports a learned size that moved in width alone or in height alone", () => {
+
+    // Each record covers more pixels than the one before it and differs from it in one dimension alone, so a report that reads only the width or only the height
+    // misses one of them.
+    const wider = { height: 720, width: 1440 };
+    const taller = { height: 800, width: 1440 };
+
+    recordDeliveredSize("dimension", "dimension.com", SIZE_720);
+
+    assert.deepEqual(recordDeliveredSize("dimension", "dimension.com", wider), wider, "a learned size that moved in width alone is reported");
+    assert.deepEqual(recordDeliveredSize("dimension", "dimension.com", taller), taller, "and so is one that moved in height alone");
+  });
+
+  test("a raise reports the learned size it lifts the newest record past, null when the learned size stands, and the record's report when it opens one", () => {
+
+    const largest = { height: 1440, width: 2560 };
+
+    assert.deepEqual(raiseDeliveredSize("raise-report", "raise-report.com", SIZE_540), SIZE_540, "a raise with no record opens one and reports what it reports");
+
+    recordDeliveredSize("raise-report", "raise-report.com", SIZE_1080);
+    recordDeliveredSize("raise-report", "raise-report.com", SIZE_480);
+
+    assert.equal(raiseDeliveredSize("raise-report", "raise-report.com", SIZE_480), null, "a raise at the newest record's size changes nothing");
+    assert.equal(raiseDeliveredSize("raise-report", "raise-report.com", SIZE_720), null, "a raise that stays below an older record leaves the learned size standing");
+    assert.deepEqual(getLearnedSize("raise-report", "raise-report.com"), SIZE_1080, "the older record still holds the learned size");
+    assert.deepEqual(raiseDeliveredSize("raise-report", "raise-report.com", largest), largest, "a raise past the learned size moves it");
+    assert.equal(raiseDeliveredSize("raise-report", "raise-report.com", { height: 2160.5, width: 3840 }), null, "and a size the store refuses moves nothing");
   });
 
   test("a read with no entry answers null, and a read on another domain deletes the entry", async () => {

@@ -544,8 +544,8 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
           throw error;
         }
 
-        LOG.warn("A tab selection was held past its %dms ceiling, so the selection is left on the held tab for the next hold's own select while the operation " +
-          "that took it continues.", ceilingMs);
+        LOG.warn("A tab selection was held past its %dms limit, so the held tab stays selected and the next tab request goes ahead while the slow operation " +
+          "continues.", ceilingMs);
 
         /* The body keeps running detached and its result still reaches the caller...what ends here is the hold, so the next open or fullscreen request is not
          * queued behind work this module cannot bound. The promise is returned unawaited on purpose: awaiting it here would put the wait INSIDE the try,
@@ -731,7 +731,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
       LOG.warn("A tab could not be opened in PrismCast's own browser window, so Chrome chose the window for it.");
     } else {
 
-      LOG.debug("browser:lifecycle", "A tab was created without the shared window's opener anchor: %s.", reason);
+      LOG.debug("browser:lifecycle", "A tab was created without the shared window's opener anchor: %s.", formatError(reason));
     }
 
     return browser.newPage({ background: true });

@@ -11,6 +11,7 @@
  * dependency injection point - the same one browser/index.ts wires at startup - with a stub browser and page, rather than substituting the accessor.
  */
 import { BrowserCaptureImpairedError, BrowserUnavailableError } from "../browser/index.ts";
+import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { buildResumeContinuity, createCaptureSegmenter, createPendingEntry, describeSetupFailure, formatCapturePipelineLabel, formatNativeQuality,
@@ -25,7 +26,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/index.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
-import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
 import type { Response } from "express";
 import { StreamSetupError } from "./setup.ts";
@@ -1009,32 +1009,45 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
     await new Promise<void>((resolve) => { setImmediate(resolve); });
   }
 
-  test("the segmenter's stop on a live stream is noted and leaves the stream registered for the monitor to answer", async (t) => {
+  test("the segmenter's stop on a live stream is noted at debug in the stream's context and leaves the stream registered for the monitor to answer",
+    async (t) => {
 
-    // A recording's end reaches the segmenter's stop, and the stop decides nothing: the monitor's ladder reads the session on its next tick and replaces the tab or
-    // terminates through the breaker, so the handler leaves the entry exactly where the ladder will find it.
-    const warn = t.mock.method(LOG, "warn", () => undefined);
-    const summaries = captureTerminations(t);
-    const { entry, recording, session, setup } = registerRecordingEntry("lifecycle-stop");
+      // A recording's end reaches the segmenter's stop, and the stop decides nothing: the monitor's ladder reads the session on its next tick and replaces the tab
+      // or terminates through the breaker, so the handler leaves the entry exactly where the ladder will find it. The segmenter is piped inside the stream's
+      // context and the recording's end arrives outside it, so the line's stream ID is the one the bound end listener carried.
+      const stopLines: { args: unknown[]; streamId: string | undefined }[] = [];
+      const warn = t.mock.method(LOG, "warn", () => undefined);
 
-    try {
+      t.mock.method(LOG, "debug", (...args: unknown[]) => {
 
-      assert.equal(createCaptureSegmenter({ entry, now: Date.now(), setup }), true, "precondition: the segmenter attached");
+        if((args[0] === "streaming:segmenter") && String(args[1]).startsWith("The capture's segmenter stopped")) {
 
-      recording.stream.push(null);
-      await settleEvents();
+          stopLines.push({ args, streamId: getStreamId() });
+        }
+      });
 
-      const stopLines = warn.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The capture's segmenter stopped"));
+      const summaries = captureTerminations(t);
+      const { entry, recording, session, setup } = registerRecordingEntry("lifecycle-stop");
 
-      assert.equal(stopLines.length, 1, "the segmenter's stop was noted once");
-      assert.equal(getStream(entry.id), entry, "and the stream is still registered, its end left to the monitor's ladder");
-      assert.equal(summaries.length, 0, "with no termination");
-    } finally {
+      try {
 
-      session.dispose();
-      unregisterStream(entry.id);
-    }
-  });
+        assert.equal(await runWithStreamContext({ streamId: "nbc-stop" }, async () => Promise.resolve(createCaptureSegmenter({ entry, now: Date.now(), setup }))),
+          true, "precondition: the segmenter attached");
+
+        recording.stream.push(null);
+        await settleEvents();
+
+        assert.equal(stopLines.length, 1, "the segmenter's stop was noted once");
+        assert.equal(stopLines[0]?.streamId, "nbc-stop", "in the context the segmenter was piped under");
+        assert.equal(warn.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The capture's segmenter stopped")).length, 0, "and not at warn level");
+        assert.equal(getStream(entry.id), entry, "and the stream is still registered, its end left to the monitor's ladder");
+        assert.equal(summaries.length, 0, "with no termination");
+      } finally {
+
+        session.dispose();
+        unregisterStream(entry.id);
+      }
+    });
 
   test("the segmenter's error on a live stream faults the session, which reads ended, and leaves the stream registered", async (t) => {
 
@@ -1090,7 +1103,8 @@ describe("createCaptureSegmenter: the end handlers observe, and the setup answer
       assert.equal(session.ended, true, "precondition: the recording ended before the segmenter attached");
       assert.equal(createCaptureSegmenter({ entry, now, setup }), false, "the setup reports that no segmenter attached");
 
-      const endedLines = warn.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The tab's recording ended before its segmenter attached"));
+      const endedLines = warn.mock.calls.filter((call) => call.arguments[0] === "The tab's recording ended before the stream could use it, so the stream cannot " +
+        "start.");
 
       assert.equal(endedLines.length, 1, "the death was named once");
       assert.equal(getStream(entry.id), undefined, "the stream was terminated");

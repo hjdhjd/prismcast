@@ -9,13 +9,13 @@
  * only for codec/timescale fidelity.
  */
 import type { FMP4SegmenterResult, KeyframeStats, SessionStats } from "./fmp4Segmenter.ts";
+import { LOG, getStreamId, initDebugFilter, runWithStreamContext } from "../utils/index.ts";
 import { SYNC_SPREAD_WARN_MS, computeDiscontinuitySequence, createFMP4Segmenter, formatKeyframeStatsSummary, formatSessionStatsSummary,
   pruneDiscontinuityIndices, rescaleTrackCounters } from "./fmp4Segmenter.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import { getInitSegment, getPlaylist, getSegment, getSegmentCount, storeSegment } from "./hlsSegments.ts";
 import { getStream, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
-import { LOG } from "../utils/index.ts";
 import { PassThrough } from "node:stream";
 import type { PrerollVariantKey } from "./preroll.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -566,6 +566,20 @@ function makeTestMoof(trackId = 1): Buffer {
   return makeMoof(makeTraf(makeTfhd({ defaultSampleDuration: 2000, trackId }), makeTfdt(0), makeTrun({ sampleCount: 1 })));
 }
 
+/* makeKeyframeMoof builds the same one-sample moof with its trun carrying first_sample_flags that mark the sample as depending on no other, so the keyframe
+ * detection reads it as starting with a keyframe, where makeTestMoof's trun carries no flags and reads as undetermined.
+ */
+function makeKeyframeMoof(): Buffer {
+
+  const payload = Buffer.alloc(12);
+
+  payload.writeUInt32BE(0x000004, 0);
+  payload.writeUInt32BE(1, 4);
+  payload.writeUInt32BE(0x02000000, 8);
+
+  return makeMoof(makeTraf(makeTfhd({ defaultSampleDuration: 2000, trackId: 1 }), makeTfdt(0), makeBox("trun", payload)));
+}
+
 // The timescales the track-declaring moov gives its video track (track 1) and its audio track (track 2), and the duration of the one sample each track's traf
 // carries, in that track's timescale.
 const VIDEO_TIMESCALE = 90000;
@@ -683,7 +697,7 @@ function driveSpreads(streamId: number, spreadsMs: readonly number[]): FMP4Segme
  */
 function syncLines(calls: readonly { arguments: readonly unknown[] }[]): string[] {
 
-  return calls.map((call) => format(...call.arguments)).filter((line) => line.startsWith("The audio and video timelines"));
+  return calls.map((call) => format(...call.arguments)).filter((line) => line.startsWith("This stream's audio and video timestamps"));
 }
 
 /* reportCount counts the captured info lines that announce a changed initialization on a continued capture. Reading by prefix rather than by total keeps the
@@ -1049,6 +1063,124 @@ describe("createFMP4Segmenter", () => {
     assert.doesNotThrow(() => { segmenter.stop(); }, "a second stop() call is a silent no-op, not a throw");
   });
 
+  test("stop() leaves the input's data, end and error listener counts where they stood before the pipe", () => {
+
+    /* Every handler returns at once on a stopped segmenter, so a listener left attached produces nothing a row could read from the output. The counts are what
+     * show it: the pipe attaches its bound listeners, and the stop must remove those same references, which a removal by the unbound handlers would miss.
+     */
+    const segmenter = createFMP4Segmenter({ onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration: makeStreamSettings().segmentDuration,
+      streamId });
+    const readable = new PassThrough();
+    const events = [ "data", "end", "error" ] as const;
+    const counts = (): number[] => events.map((event) => readable.listenerCount(event));
+    const before = counts();
+
+    segmenter.pipe(readable);
+
+    assert.deepEqual(counts(), before.map((count) => count + 1), "precondition: the pipe attached one listener for each event");
+
+    segmenter.stop();
+
+    assert.deepEqual(counts(), before, "the stop removed every listener the pipe attached");
+  });
+
+  test("a line the segmenter writes from input fed outside any stream context carries the stream ID it was piped under", async (t) => {
+
+    // The capture stream emits from its recording socket's callbacks, outside any stream's context, so the row pipes inside a stream's context and feeds the
+    // input from outside it. The spread warning is written from the data listener, so its stream ID is the one the bound listener carried.
+    const warnings: { message: string; streamId: string | undefined }[] = [];
+
+    t.mock.method(LOG, "warn", (message: string) => { warnings.push({ message, streamId: getStreamId() }); });
+
+    const clock = new TestClock(1700000000000);
+    const { segmentDuration } = makeStreamSettings();
+    const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration, streamId });
+    const readable = new PassThrough();
+
+    await runWithStreamContext({ streamId: "nbc-piped" }, async () => { segmenter.pipe(readable); });
+
+    assert.equal(getStreamId(), undefined, "precondition: the input is fed outside any stream context");
+
+    readable.write(makeFtyp());
+    readable.write(makeTrackMoov());
+
+    for(const [ index, spreadMs ] of [ 600, 0 ].entries()) {
+
+      const videoEndMs = (index + 1) * segmentDuration * 1000;
+
+      clock.advance(segmentDuration * 1000);
+      readable.write(makeSyncMoof(videoEndMs, videoEndMs + spreadMs));
+      readable.write(makeMdat("m" + String(index)));
+    }
+
+    const spreadWarnings = warnings.filter((warning) => warning.message.startsWith("This stream's audio and video timestamps"));
+
+    assert.equal(spreadWarnings.length, 1, "precondition: the spread past the bound was warned about");
+    assert.equal(spreadWarnings[0]?.streamId, "nbc-piped", "under the stream ID the segmenter was piped under");
+
+    segmenter.stop();
+  });
+
+  /**
+   * Drives a fresh segmenter through fragments a segment duration apart: a keyframe, an undetermined fragment that opens the second segment, and a keyframe
+   * that opens the third.
+   * @returns The segmenter, every fragment fed.
+   */
+  function driveKeyframes(): FMP4SegmenterResult {
+
+    const clock = new TestClock(1700000000000);
+    const { segmentDuration } = makeStreamSettings();
+    const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration, streamId });
+    const readable = new PassThrough();
+
+    segmenter.pipe(readable);
+    readable.write(makeFtyp());
+    readable.write(makeMoov());
+
+    for(const [ index, moof ] of [ makeKeyframeMoof(), makeTestMoof(), makeKeyframeMoof() ].entries()) {
+
+      clock.advance(segmentDuration * 1000);
+      readable.write(moof);
+      readable.write(makeMdat("m" + String(index)));
+    }
+
+    return segmenter;
+  }
+
+  test("gathers the keyframe statistics and notes a segment without a leading keyframe at debug while streaming:segmenter is on", (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    initDebugFilter("streaming:segmenter");
+    t.after(() => { initDebugFilter(""); });
+
+    const stats = driveKeyframes().getKeyframeStats();
+
+    assert.equal(stats.keyframeCount, 2, "each keyframe is counted");
+    assert.equal(stats.indeterminateCount, 1, "and the undetermined fragment");
+    assert.equal(stats.segmentsWithoutLeadingKeyframe, 1, "the segment the undetermined fragment opened has no leading keyframe");
+    assert.match(formatKeyframeStatsSummary(stats), /^Keyframes: 2 of 3 moofs \(66\.7%\), interval .*, 1 segment without leading keyframe\.$/,
+      "so the statistics line has something to say");
+    assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === "Segment %d does not start with a keyframe.").map((call) => call.arguments),
+      [[ "streaming:segmenter", "Segment %d does not start with a keyframe.", 1 ]], "the segment is noted once at debug under streaming:segmenter");
+    assert.equal(warn.mock.calls.length, 0, "and nothing warns");
+  });
+
+  test("gathers no keyframe statistics and notes nothing while streaming:segmenter is off", (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+
+    initDebugFilter("");
+
+    const stats = driveKeyframes().getKeyframeStats();
+
+    assert.deepEqual(stats, { averageKeyframeIntervalMs: 0, indeterminateCount: 0, keyframeCount: 0, maxKeyframeIntervalMs: 0, minKeyframeIntervalMs: 0,
+      nonKeyframeCount: 0, segmentsWithoutLeadingKeyframe: 0 }, "no fragment was read for its keyframe");
+    assert.equal(formatKeyframeStatsSummary(stats), "", "so the statistics line has nothing to say");
+    assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === "Segment %d does not start with a keyframe.").length, 0, "and no segment is noted");
+  });
+
   test("degrades gracefully on a minimal moov: a copyable timestamp map and a fresh stats object each call", () => {
 
     const onError = mock.fn();
@@ -1174,7 +1306,7 @@ describe("createFMP4Segmenter", () => {
       assert.equal(SYNC_SPREAD_WARN_MS, 500, "precondition: the bound the warning names");
       assert.equal(segmenter.getSessionStats().syncSpreadCount, spreadsMs.length, "precondition: every boundary measured the spread");
       assert.deepEqual(syncLines(warn.mock.calls),
-        ["The audio and video timelines of this stream are 500 ms apart at segment 1, past the 500 ms bound, so its sound may fall out of step with its picture."],
+        ["This stream's audio and video timestamps are 500ms apart at segment 1, beyond the 500ms limit, so its sound may fall out of step with its picture."],
         "one warning, at the boundary the spread first reached the bound");
       assert.deepEqual(syncLines(info.mock.calls), [], "and nothing reports the episode closed while the spread stays past the bound");
       assert.equal(segmenter.getSessionStats().syncSpreadEpisodeCount, 1, "the episode is counted once");
@@ -1192,11 +1324,12 @@ describe("createFMP4Segmenter", () => {
 
       assert.equal(SYNC_SPREAD_WARN_MS, 500, "precondition: the bound the lines name");
       assert.equal(segmenter.getSessionStats().syncSpreadCount, spreadsMs.length, "precondition: every boundary measured the spread");
-      assert.deepEqual(syncLines(info.mock.calls), ["The audio and video timelines of this stream are back within 500 ms at segment 3, after 900 ms apart at worst."],
+      assert.deepEqual(syncLines(info.mock.calls),
+        ["This stream's audio and video timestamps are back within 500ms of each other at segment 3, after drifting 900ms apart at worst."],
         "one line closes the episode, naming its worst spread");
       assert.deepEqual(syncLines(warn.mock.calls), [
-        "The audio and video timelines of this stream are 600 ms apart at segment 0, past the 500 ms bound, so its sound may fall out of step with its picture.",
-        "The audio and video timelines of this stream are 650 ms apart at segment 5, past the 500 ms bound, so its sound may fall out of step with its picture." ],
+        "This stream's audio and video timestamps are 600ms apart at segment 0, beyond the 500ms limit, so its sound may fall out of step with its picture.",
+        "This stream's audio and video timestamps are 650ms apart at segment 5, beyond the 500ms limit, so its sound may fall out of step with its picture." ],
       "each episode opens with a warning of its own");
       assert.equal(segmenter.getSessionStats().syncSpreadEpisodeCount, 2, "and the statistics count each episode once");
     });

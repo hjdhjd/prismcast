@@ -136,8 +136,7 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
     // acquisition draws no conclusion about the browser from a single refusal.
     if(refusal.message.includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE)) {
 
-      LOG.warn("Chrome refused to start the tab capture after %dms, with the window %s.", acquisitionElapsed(),
-        refusal.diagnostics.windowState ?? "in an unreported state");
+      LOG.warn("Chrome refused to start the tab capture after %dms (window state: %s).", acquisitionElapsed(), refusal.diagnostics.windowState ?? "unreported");
     }
 
     throw refusal;

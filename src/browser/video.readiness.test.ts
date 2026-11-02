@@ -23,7 +23,7 @@ const VIDEO_TIMEOUT = 10000;
 const ELEMENT_WAIT_MS = 3000;
 
 // The warning's format string, the line every lapse writes.
-const LAPSE_WARNING = "Video did not reach a playable state within %sms: %s.";
+const LAPSE_WARNING = "The video did not become playable within %sms: %s.";
 
 /**
  * Builds the rejection Puppeteer raises when a wait's timeout lapses, which carries its class's name, the one thing the readiness wait reads off it.
@@ -68,7 +68,7 @@ describe("waitForVideoReady - one deadline across its waits", () => {
     assert.equal(issuedTimeout(fake.functionWaits[0]), VIDEO_TIMEOUT - ELEMENT_WAIT_MS, "and the playable wait takes the remainder");
   });
 
-  test("warns once that no video element appeared when the element wait lapses, naming the whole timeout", async (t) => {
+  test("warns once that no video player appeared when the element wait lapses, naming the whole timeout", async (t) => {
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
 
@@ -92,10 +92,11 @@ describe("waitForVideoReady - one deadline across its waits", () => {
 
     assert.equal(fake.functionWaits.length, 0, "precondition: the playable wait was never issued");
     assert.equal(warn.mock.callCount(), 1, "the lapse warns once");
-    assert.deepEqual(warn.mock.calls[0]?.arguments, [ LAPSE_WARNING, VIDEO_TIMEOUT, "no video element appeared" ], "naming the element phase and the whole timeout");
+    assert.deepEqual(warn.mock.calls[0]?.arguments, [ LAPSE_WARNING, VIDEO_TIMEOUT, "no video player appeared on the page" ],
+      "naming the element phase and the whole timeout");
   });
 
-  test("warns once that the video element never became playable when the playable wait lapses, and writes the state line", async (t) => {
+  test("warns once that the video player never buffered enough to play when the playable wait lapses, and writes the state line", async (t) => {
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
     const debug = t.mock.method(LOG, "debug", () => undefined);
@@ -113,13 +114,78 @@ describe("waitForVideoReady - one deadline across its waits", () => {
       "the lapse rethrows as it arrived");
 
     assert.equal(warn.mock.callCount(), 1, "the lapse warns once");
-    assert.deepEqual(warn.mock.calls[0]?.arguments, [ LAPSE_WARNING, VIDEO_TIMEOUT, "the video element never became playable" ],
+    assert.deepEqual(warn.mock.calls[0]?.arguments, [ LAPSE_WARNING, VIDEO_TIMEOUT, "the video player appeared but never buffered enough to play" ],
       "naming the playable phase and the whole timeout");
 
     const stateLines = debug.mock.calls.filter((call) => call.arguments[1] === "Video state at timeout: %s.");
 
     assert.equal(stateLines.length, 1, "the state at the lapse is written once");
     assert.equal(stateLines[0]?.arguments[2], "[0] readyState=1, paused=true", "carrying what the page reported");
+  });
+
+  test("hands its lapse to onLapse in place of the warning, with its error by reference, its timeout and its phrase, and writes the state line", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const lapse = makeTimeoutError("Waiting for selector `video` failed");
+    const lapses: unknown[] = [];
+    const clock = new TestClock();
+    const fake = makeFakePage({
+
+      clock,
+      onEvaluate: (call): void => { call.resolve("no video elements in DOM"); },
+      onWaitForSelector: (call): void => {
+
+        clock.advance(VIDEO_TIMEOUT);
+        call.reject(lapse);
+      }
+    });
+
+    await assert.rejects(waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock, onLapse: (handed): void => { lapses.push(handed); } }),
+      (error: unknown) => error === lapse, "the lapse rethrows as it arrived");
+
+    assert.equal(warn.mock.callCount(), 0, "no warning is written");
+    assert.equal(lapses.length, 1, "the lapse is handed over once");
+    assert.deepEqual(lapses[0], { error: lapse, phrase: "no video player appeared on the page", timeoutMs: VIDEO_TIMEOUT },
+      "naming its timeout and the phase that lapsed");
+    assert.equal((lapses[0] as { error: unknown }).error, lapse, "and carrying the rejection it throws by reference");
+    assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === "Video state at timeout: %s.").length, 1, "the state line stays in the wait");
+  });
+});
+
+describe("waitForVideoReady - a wait superseded while it reads the video's state", () => {
+
+  test("rethrows with no warning", async (t) => {
+
+    // The deadline lapses, and the caller's signal aborts while the wait reads the video's state for the warning's diagnosis, so the wait is abandoned as one
+    // superseded before its state read is.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const lapse = makeTimeoutError("Waiting for selector `video` failed");
+    const controller = new AbortController();
+    const clock = new TestClock();
+    const fake = makeFakePage({
+
+      clock,
+      onEvaluate: (call): void => {
+
+        controller.abort();
+        call.resolve("no video elements in DOM");
+      },
+      onWaitForSelector: (call): void => {
+
+        clock.advance(VIDEO_TIMEOUT);
+        call.reject(lapse);
+      }
+    });
+
+    await assert.rejects(waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock, signal: controller.signal }),
+      (error: unknown) => error === lapse, "the lapse rethrows as it arrived");
+
+    assert.equal(fake.evaluations.length, 1, "precondition: the wait read the video's state");
+    assert.equal(warn.mock.callCount(), 0, "with no warning");
   });
 });
 

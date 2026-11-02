@@ -320,7 +320,6 @@ describe("initializeConfiguration - the boot's capture correction", () => {
   const BASELINE_WARNING = "The configured capture codecs (%s) omit the H.264 baseline, so it is restored and %s is in use.";
   const CAPTURE_WARNINGS = new Set<unknown>([ BASELINE_WARNING, UNRECOGNIZED_WARNING ]);
   const CORRECTION_LINE = "The configuration file is written with its capture values corrected (%s).";
-  const CORRECTION_LINES = new Set<unknown>([CORRECTION_LINE]);
   const DEVICE_ID_GENERATED = "An HDHomeRun DeviceID was generated: %s.";
   const DEVICE_ID_REPLACED = "The configured HDHomeRun DeviceID %s fails its checksum, so %s takes its place.";
   const DEVICE_ID_LINES = new Set<unknown>([ DEVICE_ID_GENERATED, DEVICE_ID_REPLACED ]);
@@ -340,6 +339,17 @@ describe("initializeConfiguration - the boot's capture correction", () => {
   function callsNaming(calls: readonly { readonly arguments: readonly unknown[] }[], messages: ReadonlySet<unknown>): unknown[][] {
 
     return calls.filter((call) => messages.has(call.arguments[0])).map((call) => [...call.arguments]);
+  }
+
+  /**
+   * Answers the arguments of every recorded debug call that writes the correction line under persistence:write, in the order they were logged, the category
+   * first, so a row compares the whole list as callsNaming lets it compare a level's lines.
+   * @param calls - The debug mock's recorded calls.
+   * @returns Each such call's arguments.
+   */
+  function correctionLines(calls: readonly { readonly arguments: readonly unknown[] }[]): unknown[][] {
+
+    return calls.filter((call) => (call.arguments[0] === "persistence:write") && (call.arguments[1] === CORRECTION_LINE)).map((call) => [...call.arguments]);
   }
 
   beforeEach(() => {
@@ -394,11 +404,11 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     assert.equal(store.file.streaming?.captureCodecs, undefined, "the held file stores no codec list, because the list in effect holds the default's members");
   });
 
-  test("a file a write before the boot already corrected, as a startup migration's write does, boots with no capture warning, info line or write",
+  test("a file a write before the boot already corrected, as a startup migration's write does, boots with no capture warning, correction line or write",
     async (t) => {
 
       const warn = t.mock.method(LOG, "warn", () => undefined);
-      const info = t.mock.method(LOG, "info", () => undefined);
+      const debug = t.mock.method(LOG, "debug", () => undefined);
 
       // The write a startup migration makes before the boot reads the file passes the store's write hook like every other write.
       store.file = { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureCodecs: [ "h264", "av1" ] } };
@@ -408,18 +418,18 @@ describe("initializeConfiguration - the boot's capture correction", () => {
         return async (): Promise<void> => Promise.resolve();
       });
 
-      assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, "unrecognizedCodecs" ]],
+      assert.deepEqual(correctionLines(debug.mock.calls), [[ "persistence:write", CORRECTION_LINE, "unrecognizedCodecs" ]],
         "precondition: the write before the boot stored the correction and logged it");
       assert.deepEqual(store.file, { hdhr: { deviceId: SEEDED_DEVICE_ID }, streaming: { captureCodecs: ["h264"] } },
         "precondition: the held file needs no further correction");
 
-      info.mock.resetCalls();
+      debug.mock.resetCalls();
       store.writes = 0;
 
       await initializeConfiguration(undefined, store);
 
       assert.deepEqual(callsNaming(warn.mock.calls, CAPTURE_WARNINGS), [], "no capture warning");
-      assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [], "no info line");
+      assert.deepEqual(correctionLines(debug.mock.calls), [], "no correction line");
       assert.equal(store.writes, 0, "no boot write");
     });
 
@@ -462,12 +472,12 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     assert.equal(store.writes, 0, "a value the environment supplies is never written");
   });
 
-  test("an environment codec list beside a stored unrecognized codec leaves one write that stores the stored list in effect, and the info line names the " +
-    "stored correction alone", async (t) => {
+  test("an environment codec list beside a stored unrecognized codec leaves one write that stores the stored list in effect, and the correction line names " +
+    "the stored correction alone", async (t) => {
 
     t.mock.method(LOG, "warn", () => undefined);
 
-    const info = t.mock.method(LOG, "info", () => undefined);
+    const debug = t.mock.method(LOG, "debug", () => undefined);
 
     process.env["CAPTURE_CODECS"] = "hevc";
     store.file = { streaming: { captureCodecs: [ "h264", "av1" ] } };
@@ -475,8 +485,8 @@ describe("initializeConfiguration - the boot's capture correction", () => {
 
     assert.equal(store.writes, 1, "the stored list asks for one write");
     assert.deepEqual(store.file.streaming?.captureCodecs, ["h264"], "the held file stores the stored list in effect, because the environment's is never written");
-    assert.deepEqual(callsNaming(info.mock.calls, CORRECTION_LINES), [[ CORRECTION_LINE, "unrecognizedCodecs" ]],
-      "the info line names the stored correction and nothing the environment supplied");
+    assert.deepEqual(correctionLines(debug.mock.calls), [[ "persistence:write", CORRECTION_LINE, "unrecognizedCodecs" ]],
+      "the debug line under persistence:write names the stored correction and nothing the environment supplied");
   });
 
   test("a file storing capture values the server can capture with causes no write", async () => {

@@ -245,14 +245,30 @@ export interface MonitorDeps {
 const defaultMonitorDeps: MonitorDeps = { clock: systemClock, getCaptureImpairment, isLoginOnScreen, readFullscreenOwner, restoreVideoFullscreen,
   syncWindowVisibility, watchFullscreenChanges };
 
+/* The reason each way the monitor ends a stream hands to the stream's owner, keyed by the ending. The owner's termination names it in the stream's end line, so the
+ * log says which failure ended each stream, and the endings that share a reason read it from one entry.
+ */
+const STREAM_END_REASONS = {
+
+  breakerTripped: "recovery kept failing",
+  captureStalled: "capture stalled",
+  fallbackUnavailable: "capture fallback unavailable",
+  recordingEnded: "recording ended",
+  replacementFailed: "tab replacement failed",
+  tabClosed: "tab closed",
+  tabUnresponsive: "tab stopped responding",
+  videoNotFound: "video player not found"
+} as const;
+
 /**
  * The per-stream hand-offs the monitor reports to its stream's owner. They are the owner's, built for this one stream, where MonitorDeps holds the process-wide
  * collaborators every monitor shares, so they travel as their own options object rather than as members of the deps.
  */
 export interface MonitorCallbacks {
 
-  // Terminates the stream when the circuit breaker trips, or when a stream nothing else can recover is given up on.
-  readonly onCircuitBreak: () => void;
+  // Terminates the stream when the circuit breaker trips, or when a stream nothing else can recover is given up on. The reason names the ending in the stream's
+  // end line.
+  readonly onCircuitBreak: (reason: string) => void;
 
   /* Receives the stream's first-minute observation: the size its channel delivered, learned once the first healthy minute closes, and any larger size a later
    * reading raises it to. Optional, because only a stream with a channel identity has records to keep, so a monitor given none observes nothing.
@@ -887,7 +903,7 @@ export function monitorPlaybackHealth(
     if(!canReplaceTab()) {
 
       LOG.warn("Capture fallback not available for %s: %s.", entry.info.storeKey, tabReplacementUnavailableReason());
-      onCircuitBreak();
+      onCircuitBreak(STREAM_END_REASONS.fallbackUnavailable);
 
       return;
     }
@@ -1317,7 +1333,7 @@ export function monitorPlaybackHealth(
       LOG.error("Recovery exhausted (%s) - terminating stream.", context);
 
       stopMonitoring();
-      onCircuitBreak();
+      onCircuitBreak(STREAM_END_REASONS.breakerTripped);
 
       return { outcome: "terminated" };
     }
@@ -1416,7 +1432,7 @@ export function monitorPlaybackHealth(
       LOG.error("Tab replacement failed and the original page is no longer available - terminating stream.");
 
       stopMonitoring();
-      onCircuitBreak();
+      onCircuitBreak(STREAM_END_REASONS.replacementFailed);
 
       return { outcome: "terminated" };
     }
@@ -1584,22 +1600,31 @@ export function monitorPlaybackHealth(
       logCircuitBreakerTrip(cbResult.totalCount, now);
 
       stopMonitoring();
-      onCircuitBreak();
+      onCircuitBreak(STREAM_END_REASONS.breakerTripped);
 
       return;
     }
+
+    // The death the session read, which names the replacement's context and, when no replacement can start, the stream's end.
+    const ending = sessionEnded ? STREAM_END_REASONS.recordingEnded : STREAM_END_REASONS.tabClosed;
 
     if(canReplaceTab()) {
 
-      await executeTabReplacement("recording ended");
+      await executeTabReplacement(ending);
 
       return;
     }
 
-    LOG.error("The tab's recording ended and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
+    if(sessionEnded) {
+
+      LOG.error("The tab's recording ended and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
+    } else {
+
+      LOG.error("The tab closed and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
+    }
 
     stopMonitoring();
-    onCircuitBreak();
+    onCircuitBreak(ending);
   }
 
   /**
@@ -1782,7 +1807,7 @@ export function monitorPlaybackHealth(
       LOG.error("Recovery failed after %s attempts - terminating stream.", cbResult.totalCount);
 
       stopMonitoring();
-      onCircuitBreak();
+      onCircuitBreak(STREAM_END_REASONS.breakerTripped);
 
       return;
     }
@@ -1803,7 +1828,7 @@ export function monitorPlaybackHealth(
         CONFIG.playback.maxPageReloads, Math.round(CONFIG.playback.pageReloadWindow / 60000));
 
       stopMonitoring();
-      onCircuitBreak();
+      onCircuitBreak(STREAM_END_REASONS.videoNotFound);
 
       return;
     }
@@ -1990,8 +2015,8 @@ export function monitorPlaybackHealth(
 
       if(peak.accepted || (resolutionState.recoveryAttempt > 0)) {
 
-        const method = (resolutionState.recoveryAttempt === 1) ? "page reload" :
-          ((resolutionState.recoveryAttempt === 2) ? "tab replacement" : "an unrelated recovery");
+        const method = (resolutionState.recoveryAttempt === 1) ? RECOVERY_METHODS.pageNavigation :
+          ((resolutionState.recoveryAttempt === 2) ? RECOVERY_METHODS.tabReplacement : "an unrelated recovery");
         const verb = describeResolutionOutcome({ peak, reading });
 
         LOG.info("Video resolution %s to %s\u00d7%s after %s.", verb, String(state.videoWidth), String(state.videoHeight), method);
@@ -2101,7 +2126,7 @@ export function monitorPlaybackHealth(
         resetEscalationState();
       } else {
 
-        LOG.warn("Resolution recovery via page reload unsuccessful.");
+        LOG.warn("Resolution recovery via page navigation unsuccessful.");
       }
 
       recoveryState.inProgress = false;
@@ -2315,7 +2340,7 @@ export function monitorPlaybackHealth(
       LOG.error("Capture pipeline stalled and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
 
       stopMonitoring();
-      onCircuitBreak();
+      onCircuitBreak(STREAM_END_REASONS.captureStalled);
 
       return true;
     }
@@ -2328,7 +2353,7 @@ export function monitorPlaybackHealth(
       logCircuitBreakerTrip(cbResult.totalCount, now);
 
       stopMonitoring();
-      onCircuitBreak();
+      onCircuitBreak(STREAM_END_REASONS.breakerTripped);
 
       return true;
     }
@@ -3287,7 +3312,7 @@ export function monitorPlaybackHealth(
             LOG.error("Tab unresponsive and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
 
             stopMonitoring();
-            onCircuitBreak();
+            onCircuitBreak(STREAM_END_REASONS.tabUnresponsive);
 
             return;
           }

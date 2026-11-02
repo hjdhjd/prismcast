@@ -6,7 +6,6 @@ import type { KeyframeStats, SessionStats } from "./fmp4Segmenter.ts";
 import { LOG, formatDuration, formatError, getAbortController, unregisterAbortController } from "../utils/index.ts";
 import { cancelPrerollTimer, getCaptureVideoRate, getStream, unregisterStream } from "./registry.ts";
 import { formatKeyframeStatsSummary, formatSessionStatsSummary } from "./fmp4Segmenter.ts";
-import { formatRecoveryMetricsSummary, hasRecoveryActivity } from "./recovery.ts";
 import { isGracefulShutdown, restartBrowserIfImpairedAndIdle, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
@@ -18,6 +17,7 @@ import { clearShowName } from "./showInfo.ts";
 import { drainPrerollEncodes } from "./preroll.ts";
 import { emitStreamRemoved } from "./statusEmitter.ts";
 import { format } from "node:util";
+import { formatRecoveryMetricsSummary } from "./recovery.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* This module provides the authoritative stream termination logic. All code paths that need to terminate a stream should call terminateStream() from this module. This
@@ -163,7 +163,7 @@ function disposeStreamResources(entry: StreamRegistryEntry): void {
  * batch of streams emit once for the whole batch, and lets one whose clients are already gone, such as graceful shutdown, skip the emission.
  * @param streamId - The numeric stream ID.
  * @param channelName - The channel name for channel mapping cleanup.
- * @param reason - The reason for termination (e.g., "idle timeout", "circuit breaker").
+ * @param reason - The reason for termination (e.g., "no active clients", "recovery kept failing").
  * @param clock - The clock the termination summary's duration reads; defaults to the system clock.
  */
 export function terminateStream(streamId: number, channelName: string, reason: string, clock: Clock = systemClock): void {
@@ -251,24 +251,19 @@ export function terminateStream(streamId: number, channelName: string, reason: s
 
   // Build termination log message from optional summary components. Each component is appended only when it has meaningful content, avoiding combinatorial branching.
   const summaryParts = ["Stream ended after " + formatDuration(durationMs) + reasonSuffix + "."];
+  const recoverySummary = recoveryMetrics ? formatRecoveryMetricsSummary(recoveryMetrics) : null;
 
-  if(recoveryMetrics && hasRecoveryActivity(recoveryMetrics)) {
+  if(recoverySummary !== null) {
 
-    summaryParts.push(formatRecoveryMetricsSummary(recoveryMetrics));
+    summaryParts.push(recoverySummary);
   }
 
-  // A capture whose encoder last reported a frame rate other than the one the stream asked for names the rate it encoded at and the page's. A rate that settled
-  // on the requested one adds nothing to the line.
+  // A capture whose encoder last reported a frame rate other than the one the stream asked for names the rate it encoded at, the page's, and the rate the
+  // stream asked for. A rate that settled on the requested one adds nothing to the line.
   if((videoRate !== null) && (requestedFrameRate !== null) && (videoRate.configuredFps !== requestedFrameRate)) {
 
-    summaryParts.push(format("Video encoded at %d fps for a page delivering %d fps.", videoRate.configuredFps, videoRate.deliveredFps));
-  }
-
-  const keyframeSummary = keyframeStats ? formatKeyframeStatsSummary(keyframeStats) : "";
-
-  if(keyframeSummary) {
-
-    summaryParts.push(keyframeSummary);
+    summaryParts.push(format("Video encoded at %d fps for a page delivering %d fps, with %d fps requested.", videoRate.configuredFps, videoRate.deliveredFps,
+      requestedFrameRate));
   }
 
   streamLog.info(summaryParts.join(" "));
@@ -289,5 +284,14 @@ export function terminateStream(streamId: number, channelName: string, reason: s
 
       streamLog.debug("streaming:segmenter", "%s", sessionSummary);
     }
+  }
+
+  // Log the keyframe statistics at debug level beside the session summary. The segmenter gathers them only while the streaming:segmenter category is on, so a
+  // stream that ran without it has none to log.
+  const keyframeSummary = keyframeStats ? formatKeyframeStatsSummary(keyframeStats) : "";
+
+  if(keyframeSummary) {
+
+    streamLog.debug("streaming:segmenter", "%s", keyframeSummary);
   }
 }

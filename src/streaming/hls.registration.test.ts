@@ -11,8 +11,9 @@
  *      nearest ready one, with no encode asked for by the registration.
  *
  *   3. The delivered-size recorder a channel stream's monitor reports to records a learned size and raises the newest record on a raised one, each under the
- *      domain it was built with, and asks for the channel's fitted variants once per event, after the record is written. A learned size is written at info
- *      only when the store reports it as news and a repeat of the newest record at debug, and every line names a standard size by its label.
+ *      domain it was built with, and asks for the channel's fitted variants once per event, after the record is written. A record or a raise writes the learned
+ *      line at info only when it moves the channel's learned size, naming the learned size it moved to, a learned event that leaves it standing is noted at
+ *      debug, and every line names a standard size by its label.
  *
  * registerPendingStream is synchronous and touches no browser, so the rows drive it directly with a stubbed request, on a health store established on a test
  * clock and a variant cache readied through the synthetic encoder. The variant cache lives for the process and has no reset, so every variant is readied once,
@@ -303,7 +304,8 @@ describe("registerPendingStream: the entry decides the surface and codec, and th
 
 describe("createDeliveredSizeRecorder: an observation event records under the stream's domain and asks for the channel's variants", () => {
 
-  // The lines the recorder writes: the learned line at info for a size that is news, and the repeat's line and the raise's under the resolution debug category.
+  // The lines the recorder writes: the learned line at info for an event that moves the channel's learned size, and the repeat's line and the raise's under the
+  // resolution debug category.
   const LEARNED_LINE = "Learned that this channel delivers %s.";
   const RAISED_LINE = "Raised the size %s delivers to %s.";
   const REPEAT_LINE = "The channel still delivers %s.";
@@ -378,7 +380,7 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
   test("a learned event on a domain the channel holds no record on writes the learned line once, naming a standard size by its label", (t) => {
 
-    // The channel's record is on another domain, a different source, so the same size learned on the stream's domain is news there.
+    // The channel's record is on another domain, a different source, so the stream's domain holds no learned size and the size learned there moves it.
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
     const domain = channelDomain();
@@ -393,10 +395,34 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
     assert.deepEqual(callsOpeningWith(debug.mock.calls, RESOLUTION_CATEGORY), [], "and no repeat is noted at debug");
   });
 
-  test("a learned event repeating the channel's newest record is noted at debug rather than info, and is still recorded and asks once", (t) => {
+  test("a learned event below the channel's learned size is noted at debug rather than info, alternating or repeating, and is still recorded and asks", (t) => {
 
-    /* The history is full with the oldest record the largest, so the repeat's own record pushes that one out and leaves the repeated size the learned one: a
-     * repeat that went unrecorded would leave the oldest standing.
+    /* The learned size is the larger record, so a stream that delivers the standard size alternates below it and the next one repeats it, and neither moves the
+     * size the capture surface reads. Each is recorded all the same, because every healthy stream adds to the history, and each asks once.
+     */
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+    const domain = channelDomain();
+    const largest: PixelSize = { height: 1080, width: 1920 };
+    const recorder = makeRecorder(domain);
+    const repeat = [ RESOLUTION_CATEGORY, REPEAT_LINE, "720p" ];
+
+    recordDeliveredSize(CHANNEL_KEY, domain, largest);
+
+    recorder({ kind: "learned", size: STANDARD });
+    recorder({ kind: "learned", size: STANDARD });
+
+    assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), largest, "the learned size stands at the larger record");
+    assert.deepEqual(asks, [ { learned: largest, name: CHANNEL_KEY }, { learned: largest, name: CHANNEL_KEY } ], "and each event asked once");
+    assert.equal(info.mock.calls.length, 0, "nothing is written at info");
+    assert.deepEqual(callsOpeningWith(debug.mock.calls, RESOLUTION_CATEGORY), [ repeat, repeat ], "each is noted once at debug, by its label");
+  });
+
+  test("a learned event whose record drops the largest from a full history writes the learned line naming the size left, though it repeats the newest", (t) => {
+
+    /* The history is full with the oldest record the largest, so the repeat's own record pushes that one out and leaves the repeated size the learned one, which
+     * the capture surface then reads: a repeat that went unrecorded would leave the oldest standing, and a line that followed the newest record would stay at
+     * debug.
      */
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
@@ -411,28 +437,22 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), STANDARD, "the repeat is recorded, so the oldest, largest record fell out");
     assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the channel followed");
-    assert.equal(info.mock.calls.length, 0, "nothing is written at info");
-    assert.deepEqual(callsOpeningWith(debug.mock.calls, RESOLUTION_CATEGORY), [[ RESOLUTION_CATEGORY, REPEAT_LINE, "720p" ]],
-      "the repeat is noted once at debug, by its label");
+    assert.deepEqual(callsOpeningWith(info.mock.calls, LEARNED_LINE), [[ LEARNED_LINE, "720p" ]], "the learned line names the learned size by its label, once");
+    assert.deepEqual(callsOpeningWith(debug.mock.calls, RESOLUTION_CATEGORY), [], "and no repeat is noted at debug");
   });
 
-  test("a learned event of a size other than the channel's newest record writes the learned line", (t) => {
+  test("a learned event above the channel's learned size writes the learned line naming it", (t) => {
 
-    /* The newest record is DELIVERED, so the standard size is news against it. The history is full with the oldest record the largest, so the learn's own record
-     * pushes that one out and leaves the new size the learned one.
-     */
+    // The newest record is the learned size, and the standard size covers more pixels, so the learn's own record moves the learned size to it.
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
     const domain = channelDomain();
 
-    for(const size of [ { height: 1080, width: 1920 }, { height: 360, width: 640 }, DELIVERED ]) {
-
-      recordDeliveredSize(CHANNEL_KEY, domain, size);
-    }
+    recordDeliveredSize(CHANNEL_KEY, domain, DELIVERED);
 
     makeRecorder(domain)({ kind: "learned", size: STANDARD });
 
-    assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), STANDARD, "the size is recorded, so the oldest, largest record fell out");
+    assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), STANDARD, "the size is recorded as the learned size");
     assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the channel followed");
     assert.deepEqual(callsOpeningWith(info.mock.calls, LEARNED_LINE), [[ LEARNED_LINE, "720p" ]], "the learned line names the new size by its label, once");
     assert.deepEqual(callsOpeningWith(debug.mock.calls, RESOLUTION_CATEGORY), [], "and no repeat is noted at debug");
@@ -456,11 +476,12 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
     assert.equal(asks.length, 1, "and one ask followed");
   });
 
-  test("a raised event lifts the newest record rather than opening another, and asks once", () => {
+  test("a raised event lifts the newest record rather than opening another, asks once, and writes no learned line while the learned size stands", (t) => {
 
     /* A full history with the oldest record the largest: a raise lifts the newest in place and keeps every record, so the largest still stands, where a new record would
-     * push the oldest out of the store's history and leave the raised size as the largest.
+     * push the oldest out of the store's history and leave the raised size as the largest. The learned size stands, so the raise writes its debug line alone.
      */
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const domain = channelDomain();
     const largest: PixelSize = { height: 1080, width: 1920 };
 
@@ -473,11 +494,17 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), largest, "the oldest, largest record still stands");
     assert.deepEqual(asks, [{ learned: largest, name: CHANNEL_KEY }], "and one ask for the channel followed");
+    assert.equal(info.mock.calls.length, 0, "with nothing written at info");
   });
 
-  test("a raised event names a standard size by its label in its debug line", (t) => {
+  test("a raised event past the channel's learned size writes its debug line and then the learned line, each naming a standard size by its label", (t) => {
 
-    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+    // The debug and info loggers write into one sequence, so the row reads the order the recorder wrote its lines in as well as their words.
+    const lines: unknown[][] = [];
+
+    t.mock.method(LOG, "debug", (...args: unknown[]) => { lines.push([ "debug", ...args ]); });
+    t.mock.method(LOG, "info", (...args: unknown[]) => { lines.push([ "info", ...args ]); });
+
     const domain = channelDomain();
 
     recordDeliveredSize(CHANNEL_KEY, domain, DELIVERED);
@@ -486,8 +513,8 @@ describe("createDeliveredSizeRecorder: an observation event records under the st
 
     assert.deepEqual(getLearnedSize(CHANNEL_KEY, domain), STANDARD, "the raise lifted the record to the size");
     assert.deepEqual(asks, [{ learned: STANDARD, name: CHANNEL_KEY }], "and one ask for the channel followed");
-    assert.deepEqual(callsOpeningWith(debug.mock.calls, RESOLUTION_CATEGORY), [[ RESOLUTION_CATEGORY, RAISED_LINE, CHANNEL_KEY, "720p" ]],
-      "the raised line names 1280x720 by its label, once");
+    assert.deepEqual(lines, [ [ "debug", RESOLUTION_CATEGORY, RAISED_LINE, CHANNEL_KEY, "720p" ], [ "info", LEARNED_LINE, "720p" ] ],
+      "the raised line, then the learned line, each naming 1280x720 by its label, once");
   });
 
   test("a recorder files under the domain it was built with, a selected service variant's, whatever the selection reads when the event arrives", () => {
