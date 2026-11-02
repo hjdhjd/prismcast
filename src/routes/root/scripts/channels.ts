@@ -269,7 +269,6 @@ export function generateChannelsSubtabScript(): string {
     "    modalId: 'wizard-modal',",
     "    onRender: renderProfileStep,",
     "    onValidate: validateProfileStep,",
-    "    stepCount: 5,",
     "    titleId: 'wizard-title'",
     "  });",
 
@@ -736,7 +735,6 @@ export function generateChannelsSubtabScript(): string {
     "    modalId: 'browse-modal',",
     "    onRender: renderBrowseStep,",
     "    onValidate: (step) => (step === 1 && !browseWizard.state.slug) ? 'Select a service.' : '',",
-    "    stepCount: 2,",
     "    titleId: 'browse-title'",
     "  });",
 
@@ -1152,7 +1150,6 @@ export function generateChannelsSubtabScript(): string {
     "    },",
     "    onRender: renderSetupStep,",
     "    onValidate: validateSetupStep,",
-    "    stepCount: 3,",
     "    stepsId: 'setup-steps',",
     "    titleId: 'setup-title'",
     "  });",
@@ -1303,11 +1300,23 @@ export function generateChannelsSubtabScript(): string {
     // Single function for applying tag mutation responses. Updates the tag manager modal body, the column header filter dropdown, the channel table patch, and shows
     // a toast. Exposed on window so both channels.ts and config.ts (bulkToggleTag) can use the same code path. No page reload needed. The server's message wins over
     // the caller's fallback so a mutation response can carry the playlist-reload hint; the fallback covers responses that carry no message.
-    "  window.applyTagResponse = (data, toastMessage) => {",
+    //
+    // The filter dropdown's new content renders every tag checked, so its re-render keeps the user's selection: the tags unchecked in the menu it replaces are
+    // read first and unchecked again in the new one, matched by data-tag, a renamed tag under its new name when a rename hands its names as the third argument
+    // ({ newTag, oldTag }). A new tag starts checked and a deleted one drops out with its checkbox, and the filter is then applied to the new selection.
+    "  window.applyTagResponse = (data, toastMessage, rename) => {",
     "    const contentDiv = document.getElementById('tag-manager-modal-content');",
     "    if(contentDiv && data.modalBody) { contentDiv.innerHTML = data.modalBody; }",
     "    const filterMenu = document.getElementById('tag-filter-menu');",
-    "    if(filterMenu && data.filterContent) { filterMenu.innerHTML = data.filterContent; applyTagColumnFilter(); }",
+    "    if(filterMenu && data.filterContent) {",
+    "      const unchecked = new Set(Array.from(filterMenu.querySelectorAll('.tag-filter-checkbox:not(:checked)'), (checkbox) => checkbox.getAttribute('data-tag')));",
+    "      if(rename && unchecked.has(rename.oldTag)) { unchecked.add(rename.newTag); }",
+    "      filterMenu.innerHTML = data.filterContent;",
+    "      for(const checkbox of filterMenu.querySelectorAll('.tag-filter-checkbox')) {",
+    "        if(unchecked.has(checkbox.getAttribute('data-tag'))) { checkbox.checked = false; }",
+    "      }",
+    "      channelTable.applyTagColumnFilter();",
+    "    }",
     "    if(data.patch) { channelTable.applyPatch(data.patch); }",
     "    const toast = data.message || toastMessage;",
     "    if(toast && window.showToast) { window.showToast(toast); }",
@@ -1386,48 +1395,13 @@ export function generateChannelsSubtabScript(): string {
     "    }",
     "  };",
 
-    // Tag Column Filter - client-side view filter that shows/hides rows based on their data-channel-tags attribute. Transient (not persisted, resets on page load).
-    // All tag checkboxes start checked (show all). Unchecking a tag hides rows that don't have ANY of the remaining checked tags.
-
-    "  window.applyTagColumnFilter = () => {",
-    "    const checkboxes = document.querySelectorAll('.tag-filter-checkbox');",
-    "    const checkedTags = [];",
-    "    let allChecked = true;",
-    "    for(const checkbox of checkboxes) {",
-    "      if(checkbox.checked) { checkedTags.push(checkbox.getAttribute('data-tag')); }",
-    "      else { allChecked = false; }",
-    "    }",
-    "    const rows = document.querySelectorAll('tr[id^=\"display-row-\"]');",
-    "    for(const row of rows) {",
-    "      const editRow = document.getElementById(row.id.replace('display-row-', 'edit-row-'));",
-    "      if(allChecked) {",
-    "        row.classList.remove('tag-filtered');",
-    "        if(editRow) editRow.classList.remove('tag-filtered');",
-    "        continue;",
-    "      }",
-    "      const tags = row.getAttribute('data-channel-tags');",
-    "      const channelTags = tags ? tags.split(',') : [];",
-    "      const visible = channelTags.some((ct) => checkedTags.includes(ct));",
-    "      row.classList.toggle('tag-filtered', !visible);",
-    "      if(editRow) editRow.classList.toggle('tag-filtered', !visible);",
-    "    }",
-
-    // Show or hide the playlist hint icon based on filter state. When the filter is active, users can click the icon to see the corresponding playlist URL.
-    "    const hintBtn = document.getElementById('playlist-hint-btn');",
-    "    if(hintBtn) { hintBtn.style.display = allChecked ? 'none' : ''; }",
-
-    // Update the toggle label to reflect the current state: "Show All" when some are unchecked, "Show None" when all are checked.
-    "    const toggle = document.getElementById('tag-filter-toggle');",
-    "    if(toggle) { toggle.textContent = allChecked ? 'Show None' : 'Show All'; }",
-    "  };",
-
     // Toggle all tag filter checkboxes. When all are checked, uncheck all. When any are unchecked, check all. Matches the browse modal's Select All pattern.
     "  window.toggleTagColumnFilter = () => {",
     "    const checkboxes = document.querySelectorAll('.tag-filter-checkbox');",
     "    let allChecked = true;",
     "    for(const checkbox of checkboxes) { if(!checkbox.checked) { allChecked = false; break; } }",
     "    for(const checkbox of checkboxes) { checkbox.checked = !allChecked; }",
-    "    applyTagColumnFilter();",
+    "    channelTable.applyTagColumnFilter();",
     "  };",
 
     // Playlist hint popover. Builds the content dynamically from the current filter state and shows it using the existing dropdown portal pattern. Uses whichever
@@ -1489,7 +1463,7 @@ export function generateChannelsSubtabScript(): string {
     "          showToast(extractErrorMessage(data, 'Failed to rename tag.'), 'error');",
     "          return;",
     "        }",
-    "        applyTagResponse(data, 'Tag renamed: ' + oldTag + ' \\u2192 ' + newTag);",
+    "        applyTagResponse(data, 'Tag renamed: ' + oldTag + ' \\u2192 ' + newTag, { newTag, oldTag });",
     "      } catch(err) {",
     "        console.error('Tag rename request failed.', err);",
     "        restore();",
@@ -1531,7 +1505,6 @@ export function generateChannelsSubtabScript(): string {
      * event mechanics (default prevention and dropdown close) live declaratively on the trigger element via the event-type-scoped
      * data-<event>-prevent-default and data-<event>-close-dropdown attributes that the dispatcher processes before the handler runs.
      */
-    "  window.registerAction('" + ACTIONS.applyTagColumnFilter + "', () => applyTagColumnFilter());",
     "  window.registerAction('" + ACTIONS.authDone + "', () => setupAuthDone());",
     "  window.registerAction('" + ACTIONS.authSkip + "', () => setupAuthSkip());",
     "  window.registerAction('" + ACTIONS.authStart + "', () => setupAuthService());",

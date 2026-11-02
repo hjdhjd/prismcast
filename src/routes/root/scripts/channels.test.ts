@@ -134,13 +134,14 @@ describe("generateChannelsSubtabScript", () => {
     assert.match(script, /data\.message \|\| toastMessage/);
   });
 
-  test("exposes the tag column filter handlers", () => {
+  test("exposes the tag column filter's toggle, the filter itself living in the shared channelTable namespace", () => {
 
-    // applyTagColumnFilter and toggleTagColumnFilter drive the dropdown in the column header that hides rows whose tags don't match.
+    // toggleTagColumnFilter drives the Show All and Show None item of the column header's tag filter dropdown. The filter that hides rows whose tags don't
+    // match is channelTable.applyTagColumnFilter in the shared script, so this script assigns no global of its own for it.
     const script = generateChannelsSubtabScript();
 
-    assert.match(script, /window\.applyTagColumnFilter\s*=/);
     assert.match(script, /window\.toggleTagColumnFilter\s*=/);
+    assert.doesNotMatch(script, /window\.applyTagColumnFilter/);
   });
 
   test("exposes the playlist hint show + copy handlers", () => {

@@ -10,8 +10,8 @@
  *   2. Boot the production-shaped Express app on an ephemeral port (bootApp). This is the same listener the real client would talk to - fetch calls from
  *      the synthetic DOM hit real production routes, persisting state to the temp data dir.
  *   3. Fetch the served HTML from the bootApp at the requested path.
- *   4. Construct a happy-dom Window with disableJavaScriptEvaluation: true. The Window's URL is pointed at the bootApp listener so relative-URL fetch calls
- *      from the emitted scripts resolve against the production server.
+ *   4. Construct a happy-dom Window with disableJavaScriptEvaluation: true and every timeout's delay capped at zero, intervals keeping theirs. The Window's URL
+ *      is pointed at the bootApp listener so relative-URL fetch calls from the emitted scripts resolve against the production server.
  *   5. Load the served HTML into the Window. With script evaluation disabled, the parser creates <script> elements but does not execute them; the harness
  *      extracts the inline bodies into an array indexed in document order.
  *   6. Tests opt in to which scripts to run via runScripts(predicate) or evaluate(code). This is deliberate: the emitted scripts have side-effecting init
@@ -20,9 +20,9 @@
  *
  * Why happy-dom and not jsdom: shared.ts's DOM usage is narrow and standard (querySelector, classList, addEventListener, getBoundingClientRect, localStorage,
  * fetch). happy-dom resolves these ~3-5x faster than jsdom and has no Custom Elements or Shadow DOM dependencies that would require jsdom's wider coverage.
- * The one happy-dom gap (EventSource) is sidestepped by selective script execution rather than papered over with a stub in the harness itself - papering
- * over would mask real regressions in status.ts. Tests that exercise status.ts (see test/e2e/dom-runtime/status-iife-runtime.test.ts) install their own
- * EventSource stub on the Window via evaluate() before running the script, keeping the polyfill scoped to the test that needs it.
+ * The one happy-dom gap (EventSource) is sidestepped by selective script execution rather than papered over with a stub the harness installs itself - papering
+ * over would mask real regressions in status.ts. Tests that exercise status.ts evaluate the stub this module exports, EVENT_SOURCE_STUB, on the Window before
+ * running the script, keeping the polyfill scoped to the tests that need it and its text in one place.
  *
  * Disposal: composed from createIntegrationContext. The Window is registered as a cleanup hook so it closes BEFORE the bootApp listener tears down - happy-dom
  * has open async tasks (microtasks, timers) that need to settle before the surrounding context completes. The disposal protocol drains LIFO via the structural
@@ -32,6 +32,29 @@ import type { BootedApp, DisposableIntegrationContext } from "./integration.help
 import { bootApp, createIntegrationContext, initializePersistence } from "./integration.helpers.ts";
 import type { Document } from "happy-dom";
 import { Window } from "happy-dom";
+import { checkPageTestCatalogRows } from "./catalog.helpers.ts";
+
+/**
+ * The EventSource stub a page test evaluates on the Window before it runs status.ts. The status IIFE calls new EventSource('/streams/status') inside
+ * connectStatusSSE, and happy-dom does not implement the class. The stub satisfies the surface the IIFE exercises - addEventListener registration, close on
+ * reconnect, onerror assignment - and records each listener the IIFE registers, so a row can deliver an event through window.harnessDispatch(type, payload), the
+ * only route into the IIFE's private state. The harness never installs it, so only a test that evaluates it runs status.ts against a stub.
+ */
+export const EVENT_SOURCE_STUB = [
+
+  "window.harnessSseListeners = {};",
+  "window.EventSource = function() {",
+  "  this.addEventListener = function(type, handler) {",
+  "    (window.harnessSseListeners[type] = window.harnessSseListeners[type] || []).push(handler);",
+  "  };",
+  "  this.close = function() {};",
+  "  this.onerror = null;",
+  "};",
+  "window.harnessDispatch = function(type, payload) {",
+  "  var handlers = window.harnessSseListeners[type] || [];",
+  "  for(var i = 0; i < handlers.length; i++) { handlers[i]({ data: JSON.stringify(payload) }); }",
+  "};"
+].join("\n");
 
 /**
  * Inline <script> block extracted from the served page HTML. Carries the source text plus the document-order index, which is the stable identifier the script
@@ -157,15 +180,19 @@ export type DisposableDomTestContext = DomTestContext & AsyncDisposable;
  * Why we don't auto-execute the served scripts: the emitted scripts have side-effecting init code (status.ts opens EventSource on load; happy-dom does not
  * implement EventSource). Executing every script by default would crash the harness before the test body could run. Tests opt in to which scripts to run via
  * runScripts(), which is the right scope for behavioral tests anyway - they should assert the runtime behavior of the script under test, not collateral effects
- * from other scripts loading alongside it. Tests that need EventSource (see status-iife-runtime.test.ts) stub it directly via evaluate() rather than the
- * harness providing a global polyfill.
+ * from other scripts loading alongside it. Tests that need EventSource evaluate EVENT_SOURCE_STUB through evaluate() rather than the harness installing a
+ * global polyfill.
  *
  * @param options - Optional path / persistence-bypass overrides. See DomTestContextOptions.
  * @returns A disposable DOM-runtime context. Bind via `await using ctx = await createDomTestContext()`.
  */
 export async function createDomTestContext(options?: DomTestContextOptions): Promise<DisposableDomTestContext> {
 
-  const ctx: DisposableIntegrationContext = await createIntegrationContext();
+  // The integration context is held on this stack from its creation until it is handed back, so a failure anywhere on the way disposes it, because a listener
+  // left open would keep the file's process from exiting after its tests fail. The return moves it off the stack into the context it hands back.
+  await using stack = new AsyncDisposableStack();
+
+  const ctx: DisposableIntegrationContext = stack.use(await createIntegrationContext());
 
   if(!options?.skipPersistence) {
 
@@ -187,6 +214,9 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
 
   const html = await response.text();
 
+  // A file that swapped in the page-test catalog proves on every page it loads that the swap took (test/helpers/catalog.helpers.ts).
+  checkPageTestCatalogRows(html);
+
   // Construct the happy-dom Window with script evaluation disabled. The parser will still create <script> elements when we set the HTML, but their bodies
   // do not execute automatically - leaving the test in control of which scripts run. The url field is what window.location.origin resolves to and what
   // window.fetch uses to resolve relative URLs.
@@ -194,7 +224,12 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
 
     settings: {
 
-      disableJavaScriptEvaluation: true
+      disableJavaScriptEvaluation: true,
+
+      // The page's toasts arm dismissals seconds long, and flushAsync waits on every pending timer, so with real delays a test would wait out each toast rather
+      // than the page's work. Capped at zero, every timeout still runs, in the order it was armed, at once. happy-dom's timer.maxTimeout caps setTimeout alone, so
+      // intervals keep their delays, their own cap being timer.maxIntervalTime.
+      timer: { maxTimeout: 0 }
     },
     url: booted.urlFor("/")
   });
@@ -229,6 +264,8 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
 
     scripts.push({ content: el.textContent, index: extractIndex++ });
   }
+
+  const owned = stack.move();
 
   return {
 
@@ -284,9 +321,9 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
 
     async [Symbol.asyncDispose](): Promise<void> {
 
-      // Delegate to the inner integration context's disposer. The Window close cleanup is already registered there (LIFO), so it fires first, then bootApp's
-      // listener.close, then temp dir removal.
-      await ctx[Symbol.asyncDispose]();
+      // Dispose the stack the context moved to, which runs the inner integration context's disposer. The Window close cleanup is already registered there
+      // (LIFO), so it fires first, then bootApp's listener.close, then temp dir removal.
+      await owned.disposeAsync();
     }
   };
 }

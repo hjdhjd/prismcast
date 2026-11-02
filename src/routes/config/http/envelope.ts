@@ -23,7 +23,6 @@ import { ConfigurationRejectedError } from "../../../config/index.ts";
 import { FileStoreRefusalError } from "../../../config/persistence.ts";
 import type { Nullable } from "../../../types/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.ts";
-import { getProfiles } from "../../../config/profiles.ts";
 
 // Shape of a counts-only patch returned when a mutation affects summary counts but not specific rows. Used by service-filter and setup-completed where CSS-level
 // visibility changes are applied client-side and only the header counters need server-side values.
@@ -100,7 +99,7 @@ export function sendSuccess(res: Response, payload: SuccessPayload = {}): void {
     body["patch"] = payload.patch;
   } else if(payload.affectedKeys?.length) {
 
-    body["patch"] = buildChannelTablePatch(payload.affectedKeys, getProfiles());
+    body["patch"] = buildChannelTablePatch(payload.affectedKeys);
   }
 
   // The tag UI bundle is attached verbatim to match the existing tag-endpoint contract the client expects.

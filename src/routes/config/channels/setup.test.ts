@@ -63,6 +63,7 @@ describe("setupChannelRoutes", () => {
       { method: "post", path: "/config/channels/bulk-tags" },
       // crud.ts
       { method: "post", path: "/config/channels" },
+      { method: "get", path: "/config/channels/:key/edit-form" },
       { method: "put", path: "/config/channels/:key" },
       { method: "delete", path: "/config/channels/:key" },
       { method: "post", path: "/config/channels/:key/revert" },
@@ -105,6 +106,6 @@ describe("setupChannelRoutes", () => {
     setupChannelRoutes(app);
 
     // Lock the current route count so any drift surfaces as a clear test diff.
-    assert.equal(routes.length, 25, "expected 25 channel-config routes");
+    assert.equal(routes.length, 26, "expected 26 channel-config routes");
   });
 });

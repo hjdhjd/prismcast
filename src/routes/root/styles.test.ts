@@ -61,6 +61,34 @@ describe("generateLandingPageStyles", () => {
     assert.match(css, /\.channel-table\s+th/, "header cell rule");
   });
 
+  test("keeps an open edit form inside the channel table's visible width, and a channel form's controls inside the form at every width", () => {
+
+    /* The frame around the wrapper is the query container the edit form's width bound reads, and it carries the space under the table in the wrapper's place.
+     * The edit cell does not clip, so the wrapper stays the scroll container the sticky form sticks to. The form is sticky at the cell padding, border-box sized
+     * and bounded by the frame's inline size less that padding on each side, the padding read from the one property the cells are padded by. At every width a
+     * channel form's select may shrink and its button row wraps, so the controls fit a bounded form, and neither rule sits inside a media block. Each rule here
+     * sits on one line of the sheet, so each assertion reads the line its rule opens rather than a match anywhere in the sheet.
+     */
+    const lines = generateLandingPageStyles().split("\n");
+    const rule = (opening: string): string => lines.find((line) => line.startsWith(opening)) ?? "";
+    const form = rule(".channel-table td[colspan] > .channel-form {");
+
+    assert.match(rule(".channel-table-frame {"), /container-type: inline-size;/, "the frame is an inline-size query container");
+    assert.match(rule(".channel-table-frame {"), /margin-bottom: 20px;/, "the frame carries the space under the table");
+    assert.match(rule(".channel-table-wrapper {"), /margin: 0 auto;/, "the wrapper leaves the space under the table to the frame");
+    assert.match(rule(".channel-table {"), /--channel-table-cell-padding-inline: 12px;/, "the table states its cells' inline padding once");
+    assert.match(rule(".channel-table th, .channel-table td {"), /padding: 10px var\(--channel-table-cell-padding-inline\);/, "the cells read that padding");
+    assert.match(rule(".channel-table td[colspan] {"), /overflow: visible;/, "the edit cell does not clip");
+    assert.match(form, /position: sticky;/, "the edit form is sticky");
+    assert.match(form, /left: var\(--channel-table-cell-padding-inline\);/, "the edit form sticks at the cell padding from the visible left edge");
+    assert.match(form, /box-sizing: border-box;/, "the edit form's bound is its outer width");
+    assert.match(form, /max-width: calc\(100cqi - 2 \* var\(--channel-table-cell-padding-inline\)\);/,
+      "the edit form is bounded by the frame's inline size less the cell padding on each side");
+    assert.equal(rule(".channel-form .form-select {"), ".channel-form .form-select { flex-shrink: 1; min-width: 0; }",
+      "a channel form's select may shrink at every width");
+    assert.equal(rule(".channel-form .form-buttons {"), ".channel-form .form-buttons { flex-wrap: wrap; }", "a channel form's button row wraps at every width");
+  });
+
   test("includes streams table styling for the overview tab", () => {
 
     const css = generateLandingPageStyles();
@@ -121,7 +149,8 @@ describe("generateLandingPageStyles", () => {
 
   test("includes responsive media queries for narrow viewports", () => {
 
-    // The source defines at least two @media (max-width: 768px) blocks (column hiding, toolbar stacking, toast-container layout), so the assertion floors at two.
+    // The source defines at least two @media (max-width: 768px) blocks (among them column hiding, toolbar stacking and the toast-container layout), so the
+    // assertion floors at two.
     const css = generateLandingPageStyles();
 
     const mediaQueries = css.match(/@media\s*\(max-width:\s*768px\)/g) ?? [];

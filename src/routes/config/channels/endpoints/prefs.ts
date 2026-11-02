@@ -6,11 +6,10 @@
  * state mutation and persistence lives in the config layer.
  */
 import type { Express, Request, Response } from "express";
+import { UNKNOWN_SORT_FIELD_MESSAGE, isChannelSortField } from "../../../../config/channelSort.ts";
 import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { VALID_OPTIONAL_COLUMNS, buildChannelTableState } from "../table.ts";
 import { markSetupCompleted, mutateChannelDisplayPrefs } from "../../../../config/userChannels.ts";
-import type { ChannelSortField } from "../../../../types/index.ts";
-import { VALID_SORT_FIELDS } from "../../../../config/channelSort.ts";
 import { route } from "../http/handler.ts";
 
 /**
@@ -51,9 +50,9 @@ export function registerPrefsRoutes(app: Express): void {
       }
     }
 
-    if((body.sortField !== undefined) && !VALID_SORT_FIELDS.has(body.sortField as ChannelSortField)) {
+    if((body.sortField !== undefined) && !isChannelSortField(body.sortField)) {
 
-      sendValidationError(res, "Unknown sort field: " + body.sortField);
+      sendValidationError(res, UNKNOWN_SORT_FIELD_MESSAGE);
 
       return;
     }
@@ -65,8 +64,8 @@ export function registerPrefsRoutes(app: Express): void {
       return;
     }
 
-    // After the validation guards above, sortDirection narrows to "asc" | "desc" via TypeScript's control-flow analysis. sortField stays string-typed because
-    // Set.has does not carry a type predicate, so the cast bridges that gap.
+    // After the validation guards above, TypeScript's control-flow analysis narrows sortDirection to "asc" | "desc" and, through isChannelSortField's type
+    // predicate, sortField to a ChannelSortField.
     const update: Parameters<typeof mutateChannelDisplayPrefs>[0] = {};
 
     if(body.sortDirection !== undefined) {
@@ -76,7 +75,7 @@ export function registerPrefsRoutes(app: Express): void {
 
     if(body.sortField !== undefined) {
 
-      update.channelSortField = body.sortField as ChannelSortField;
+      update.channelSortField = body.sortField;
     }
 
     if(body.visibleColumns !== undefined) {

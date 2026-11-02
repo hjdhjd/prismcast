@@ -2,11 +2,12 @@
  *
  * crud.ts: RESTful CRUD endpoints for individual channel records.
  *
- * Each handler is a thin adapter: parse the typed body, delegate decisions to the channelForm domain helpers, write through mutateChannels, respond with an
- * envelope patch.
+ * Each handler is a thin adapter: a write parses the typed body, delegates decisions to the channelForm domain helpers, writes through mutateChannels and
+ * responds with an envelope patch, and the read renders the channel's edit form and answers it in the envelope.
  *
  * Endpoints:
  *   POST   /config/channels                  - Create a new user channel.
+ *   GET    /config/channels/:key/edit-form   - The channel's edit form, built when the user opens Edit.
  *   PUT    /config/channels/:key             - Full replace/edit. Decides between revert, variant revert, or delta override based on submitted values.
  *   DELETE /config/channels/:key             - Delete a user channel.
  *   POST   /config/channels/:key/revert      - Revert a predefined channel override to defaults.
@@ -22,12 +23,14 @@ import { clearChannelOverrides, getPredefinedChannel, inferTargetVariant, inters
   validateChannelUrl } from "../../../../config/userChannels.ts";
 import { getResolvedChannel, resolveServiceKey } from "../../../../config/services.ts";
 import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
-import { readRequestBody, sendFormErrors, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { readRequestBody, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { ChannelFormValues } from "../../../../config/channelForm.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildServiceFilterWarning } from "../http/serviceWarning.ts";
+import { generateChannelEditRow } from "../table.ts";
 import { getBuiltinProfile } from "../../../../config/sites.ts";
+import { getProfiles } from "../../../../config/profiles.ts";
 import { getUserProfiles } from "../../../../config/userProfiles.ts";
 import { route } from "../http/handler.ts";
 import { updateChannelLogo } from "../../../../streaming/showInfo.ts";
@@ -458,6 +461,35 @@ export function registerCrudRoutes(app: Express): void {
       playlistHint: true,
       serviceWarning: buildServiceFilterWarning(formValues.url)
     });
+  }));
+
+  // GET /config/channels/:key/edit-form - The channel's edit form, which the channel table places when the user opens Edit. The page carries no form, so the
+  // server builds this one on request from the channel, its tags and the profiles as they stand, and the answer's editRow is the form row the table places.
+  app.get("/config/channels/:key/edit-form", route("load channel edit form", (req: Request, res: Response): void => {
+
+    const key = (req.params as { key?: string }).key?.trim();
+
+    if(!key) {
+
+      sendValidationError(res, "Channel key is required.");
+
+      return;
+    }
+
+    // The form is the channel as it stands at this request, so the answer is never stored: a cache answering a later open, or the reload of an open form after
+    // an update, would place a form older than its row.
+    res.setHeader("Cache-Control", "no-store");
+
+    const editRow = generateChannelEditRow(key, getProfiles());
+
+    if(!editRow) {
+
+      sendNotFoundError(res, "Only a channel in the channel list has an edit form, and the list holds no channel '" + key + "'.");
+
+      return;
+    }
+
+    sendSuccess(res, { data: { editRow } });
   }));
 
   // PUT /config/channels/:key - Edit an existing channel. Dispatches to the predefined-edit path (with delta/variant revert decisions) or the user-channel path

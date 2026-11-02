@@ -4,7 +4,7 @@
  */
 import type { ChannelSortField, SortDirection } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
-import { VALID_SORT_FIELDS, compareChannelSort } from "../config/channelSort.ts";
+import { VALID_SORT_FIELDS, compareChannelSort, isChannelSortField } from "../config/channelSort.ts";
 import { getActiveTagVocabulary, getAllChannels, getChannelEffectiveTags, tagsMatch } from "../config/userChannels.ts";
 import { getAllServiceTags, getServiceTagForChannel, resolveServiceKey } from "../config/services.ts";
 import { CONFIG } from "../config/index.ts";
@@ -251,6 +251,19 @@ export function generatePlaylistContent(baseUrl: string, serviceFilter?: Include
 const VALID_SORT_DIRECTIONS = new Set<SortDirection>([ "asc", "desc" ]);
 
 /**
+ * Reads whether a requested sort direction is one the playlist sorts in, narrowing it to a SortDirection so the endpoint uses it without a cast.
+ * @param value - The requested sort direction.
+ * @returns True when VALID_SORT_DIRECTIONS holds the value.
+ */
+function isSortDirection(value: string): value is SortDirection {
+
+  // The set is read through a ReadonlySet<string> view, as isChannelSortField reads its own, so the check takes the unchecked string without a cast.
+  const directions: ReadonlySet<string> = VALID_SORT_DIRECTIONS;
+
+  return directions.has(value);
+}
+
+/**
  * Creates the playlist endpoint that serves an M3U playlist in Channels DVR format. The playlist lists all configured channels with their stream URLs, allowing
  * Channels DVR to import them as custom channels. The endpoint dynamically constructs URLs using the request host header so the playlist works regardless of how
  * the server is accessed (localhost, IP address, or hostname).
@@ -301,7 +314,7 @@ export function setupPlaylistEndpoint(app: Express): void {
     }
 
     // Validate the sort field if specified.
-    if(sortParam && !VALID_SORT_FIELDS.has(sortParam as ChannelSortField)) {
+    if((sortParam !== undefined) && !isChannelSortField(sortParam)) {
 
       sendValidationError(res, { error: "Invalid sort field: " + sortParam + ".", validFields: [...VALID_SORT_FIELDS].toSorted() });
 
@@ -309,16 +322,14 @@ export function setupPlaylistEndpoint(app: Express): void {
     }
 
     // Validate the sort direction if specified.
-    if(directionParam && !VALID_SORT_DIRECTIONS.has(directionParam as SortDirection)) {
+    if((directionParam !== undefined) && !isSortDirection(directionParam)) {
 
       sendValidationError(res, { error: "Invalid sort direction: " + directionParam + ".", validDirections: [...VALID_SORT_DIRECTIONS] });
 
       return;
     }
 
-    const sort = sortParam as ChannelSortField | undefined;
-    const direction = directionParam as SortDirection | undefined;
-    const playlist = generatePlaylistContent(baseUrl, serviceFilter, tagFilter, sort, direction);
+    const playlist = generatePlaylistContent(baseUrl, serviceFilter, tagFilter, sortParam, directionParam);
 
     res.set("Content-Type", "audio/x-mpegurl");
     res.send(playlist);

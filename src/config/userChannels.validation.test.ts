@@ -10,9 +10,9 @@
  * persistence framework, and service-group construction), so the channel route tests in src/routes/config/channels/endpoints/crud.test.ts cover those
  * duplicate-check branches on a temporary data directory. The pure branches are exhaustively covered here.
  */
-import { describe, test } from "node:test";
-import { validateChannelKey, validateChannelName, validateChannelNumber, validateChannelProfile, validateChannelUrl,
+import { CHANNEL_KEY_PATTERN, validateChannelKey, validateChannelName, validateChannelNumber, validateChannelProfile, validateChannelUrl,
   validateImportedChannels } from "./userChannels.ts";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 describe("validateChannelUrl", () => {
@@ -264,6 +264,19 @@ describe("validateChannelKey - pure branches (isNew=false short-circuits the dup
 
     assert.equal(validateChannelKey("abc.com", false), "Channel key must contain only lowercase letters, numbers, and hyphens.");
     assert.equal(validateChannelKey("abc/hulu", false), "Channel key must contain only lowercase letters, numbers, and hyphens.");
+  });
+
+  test("the channel-key rule compiles under the v flag a pattern attribute takes and agrees with the server on every key", () => {
+
+    /* A browser anchors a pattern attribute and compiles it under the v flag, so the rule is compiled that way here, and each key's answer is held against the
+     * answer validateChannelKey gives the same key: a key the field marks is exactly a key the server refuses on its format.
+     */
+    const browserRule = new RegExp("^(?:" + CHANNEL_KEY_PATTERN + ")$", "v");
+    const keys = [ "abc-hulu", "123", "a", "-abc", "ABC", "abc_hulu", "abc hulu", "abc.com", "café" ];
+
+    assert.deepEqual(keys.map((key) => validateChannelKey(key, false) === undefined), keys.map((key) => browserRule.test(key)),
+      "the field and the server agree on every key");
+    assert.deepEqual(keys.filter((key) => browserRule.test(key)), [ "abc-hulu", "123", "a", "-abc" ], "the rule accepts and refuses as stated");
   });
 
   test("rejects a key longer than 50 characters", () => {

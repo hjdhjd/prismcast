@@ -2078,6 +2078,22 @@ export function getUserChannels(): StoredChannelMap {
 
 // Tag Registry.
 
+// The longest tag name a channel can carry. The tag endpoint's validateTagName enforces it and the tag-manager input's maxlength attribute reads it, so the
+// two cannot drift.
+export const TAG_NAME_MAX_LENGTH = 30;
+
+/* The tag-name rule: a name starts and ends with a letter or number, with only letters, numbers, spaces and hyphens between. It is one source string that the
+ * tag endpoint anchors into the RegExp validateTagName tests and the tag-manager input reads as its pattern attribute, so the field marks exactly the names the
+ * server refuses. The class's hyphen is escaped because a browser compiles a pattern attribute under the v flag, where an unescaped hyphen inside a class makes
+ * the whole pattern invalid and the field marks nothing.
+ */
+export const TAG_NAME_PATTERN = "[a-zA-Z0-9]([a-zA-Z0-9 \\-]*[a-zA-Z0-9])?";
+
+// The channel-key rule: lowercase letters, numbers and hyphens only. It is one source string that validateChannelKey anchors into the RegExp it tests and the
+// add-channel form's Channel Key field reads as its pattern attribute, its hyphen escaped as the tag-name rule's is, so the field compiles under the v flag and
+// marks exactly the keys the server refuses for their characters.
+export const CHANNEL_KEY_PATTERN = "[a-z0-9\\-]+";
+
 /**
  * Returns the current tag registry state.
  * @returns A copy of the tag registry with user-created tags and deleted predefined tags.
@@ -2692,6 +2708,9 @@ export function isChannelAvailable(key: string): boolean {
 /* These functions validate channel data before saving.
  */
 
+// The channel-key rule CHANNEL_KEY_PATTERN states, anchored so a key matches it whole.
+const CHANNEL_KEY_EXPRESSION = new RegExp("^" + CHANNEL_KEY_PATTERN + "$");
+
 /**
  * Validates a channel key for format and uniqueness.
  * @param key - The channel key to validate.
@@ -2707,7 +2726,7 @@ export function validateChannelKey(key: string, isNew: boolean): string | undefi
   }
 
   // Check format: lowercase alphanumeric and hyphens only.
-  if(!/^[a-z0-9-]+$/.test(key)) {
+  if(!CHANNEL_KEY_EXPRESSION.test(key)) {
 
     return "Channel key must contain only lowercase letters, numbers, and hyphens.";
   }

@@ -4,8 +4,9 @@
  * table patch covering the rows whose rendered state the change can affect: the channel whose health was recorded, plus every other channel sharing the event's
  * domain whether or not the listing currently shows it, since the domain-verification indicator on those rows reflects state held across the whole service.
  *
- * Enforces that channel row presentation has a single source of truth - generateChannelRowHtml on the server. Client code never composes channel row HTML,
- * classes, or titles imperatively; every change flows through buildChannelTablePatch...emitChannelUpdate...channelTable.applyPatch.
+ * Enforces that channel row presentation has a single source of truth - generateChannelRowHtml on the server, whose display rows every patch carries.
+ * Client code never composes channel row HTML, classes, or titles imperatively; every change flows through
+ * buildChannelTablePatch...emitChannelUpdate...channelTable.applyPatch.
  */
 import { getHealthSnapshot, subscribeToHealth } from "../../../config/health.ts";
 import type { ChannelTablePatch } from "./table.ts";
@@ -13,7 +14,6 @@ import type { HealthEvent } from "../../../config/health.ts";
 import { buildChannelTablePatch } from "./table.ts";
 import { emitChannelUpdate } from "../../../streaming/statusEmitter.ts";
 import { getChannelListing } from "../../../config/userChannels.ts";
-import { getProfiles } from "../../../config/profiles.ts";
 import { resolveChannelAuthDomain } from "../../../config/services.ts";
 
 /**
@@ -66,7 +66,7 @@ export function installHealthBridge(): () => void {
       return;
     }
 
-    emitChannelUpdate(buildChannelTablePatch(affectedKeys, getProfiles()));
+    emitChannelUpdate(buildChannelTablePatch(affectedKeys));
   });
 }
 
@@ -92,5 +92,5 @@ export function buildSnapshotChannelPatch(): ChannelTablePatch {
     }
   }
 
-  return buildChannelTablePatch(Array.from(keys), getProfiles());
+  return buildChannelTablePatch(Array.from(keys));
 }

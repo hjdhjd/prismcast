@@ -15,11 +15,27 @@ import { getProfileForChannel } from "./profiles.ts";
  * modules that own each layer.
  */
 
-// Valid sort field values for the channels table. Exported as the single source of truth for sort field validation, shared by the config POST handler and the
-// playlist endpoint's query parameter validation.
+// Valid sort field values for the channels table, the single source of truth for sort field validation. Every check of a requested sort field reads it through
+// isChannelSortField: the auto-number and display-prefs endpoints under /config/channels and the playlist endpoint's sort query parameter.
 export const VALID_SORT_FIELDS = new Set<ChannelSortField>(
   [ "channelNumber", "channelSelector", "hdhrEnabled", "key", "name", "profile", "service", "stationId", "tags" ]
 );
+
+// The sentence the auto-number and display-prefs endpoints refuse a sort field outside VALID_SORT_FIELDS with.
+export const UNKNOWN_SORT_FIELD_MESSAGE = "The sort field must be one of the channel table's sortable columns.";
+
+/**
+ * Reads whether a requested sort field is one of the channel table's sortable fields, narrowing it to a ChannelSortField so a caller uses it without a cast.
+ * @param value - The requested sort field.
+ * @returns True when VALID_SORT_FIELDS holds the value.
+ */
+export function isChannelSortField(value: string): value is ChannelSortField {
+
+  // A Set<ChannelSortField> takes only a ChannelSortField, so the check reads the set through a ReadonlySet<string> view, which the assignment widens to without a cast.
+  const fields: ReadonlySet<string> = VALID_SORT_FIELDS;
+
+  return fields.has(value);
+}
 
 /**
  * Extracts a sortable string value from a channel for the specified sort field. Channel numbers are zero-padded to 6 digits for correct numeric ordering within a

@@ -392,7 +392,7 @@ export function generateSharedUtilitiesScript(): string {
     // with validation, error display, and open/close lifecycle. Each wizard instance provides its own renderStep and validateStep callbacks. The controller exposes
     // a state object for the caller to store wizard-specific data (e.g., selected providers, form values). State is reset to {} on close.
     //
-    // Config shape: { contentId, errorId?, modalId, onClose?, onRender, onValidate, stepCount, stepsId?, titleId? }
+    // Config shape: { contentId, errorId?, modalId, onClose?, onRender, onValidate, stepsId?, titleId? }
     //   - contentId:  ID of the wizard-content div. Accepted for shape parity with the server-side wizard shell but not read by this controller.
     //   - errorId:    ID of the wizard-error div (optional, omit for modals without validation).
     //   - modalId:    ID of the wizard-modal root div.
@@ -400,9 +400,11 @@ export function generateSharedUtilitiesScript(): string {
     //   - onRender:   function(step) called to render step content into the content div.
     //   - onValidate: function(step) returns an error string or empty string (sync), or a Promise resolving to one (async). Async validation is supported for
     //                 operations like saving data to the server before advancing. The controller detects thenable returns and waits for resolution.
-    //   - stepCount:  Total number of steps (0 for non-step modals).
     //   - stepsId:    ID of the wizard-steps container (optional, defaults to modalId + '-steps').
     //   - titleId:    ID of the title h3 element (optional, for dynamic title updates).
+    //
+    // The wizard's step count is not configured: the controller reads it, each time it needs one, from the .wizard-step elements generateWizardModal rendered
+    // from the wizard's steps list into the steps container, and a modal that renders no steps has none.
     //
     // Returns: { back, close, getStep, goToStep, hide, next, open, setError, setTitle, show, state }
     "  window.createWizardController = (config) => {",
@@ -410,13 +412,16 @@ export function generateSharedUtilitiesScript(): string {
     "    let highestStep = 1;",
     "    const stepsContainerId = config.stepsId || (config.modalId + '-steps');",
 
-    // Update the step indicator DOM. Iterates .wizard-step children within the scoped container, setting active/completed/clickable classes and attaching
-    // click handlers for visited steps.
-    "    function updateStepIndicator() {",
+    // The steps the modal renders, read from the steps container, none when it has no container.
+    "    function renderedSteps() {",
     "      const container = document.getElementById(stepsContainerId);",
-    "      if(!container) return;",
-    "      const steps = container.querySelectorAll('.wizard-step');",
-    "      for(const step of steps) {",
+    "      return container ? container.querySelectorAll('.wizard-step') : [];",
+    "    }",
+
+    // Update the step indicator DOM. Iterates the rendered steps, setting active/completed/clickable classes and attaching click handlers for visited steps; a
+    // modal that renders no steps has nothing to update.
+    "    function updateStepIndicator() {",
+    "      for(const step of renderedSteps()) {",
     "        const stepNum = parseInt(step.getAttribute('data-step'), 10);",
     "        step.classList.remove('active', 'completed', 'clickable');",
     "        if(stepNum < currentStep) step.classList.add('completed');",
@@ -436,7 +441,7 @@ export function generateSharedUtilitiesScript(): string {
     // Render the current step. Clears errors, updates the step indicator, and delegates to the caller's onRender callback.
     "    function render() {",
     "      clearError();",
-    "      if(config.stepCount > 0) updateStepIndicator();",
+    "      updateStepIndicator();",
     "      config.onRender(currentStep);",
     "    }",
 
@@ -502,7 +507,7 @@ export function generateSharedUtilitiesScript(): string {
     // Navigate forward one step. Validates the current step first. Always returns a Promise, since validateAndAdvance is itself async; it resolves to false
     // if validation failed, regardless of whether onValidate is sync or async.
     "      next() {",
-    "        if(currentStep >= config.stepCount) return true;",
+    "        if(currentStep >= renderedSteps().length) return true;",
     "        return validateAndAdvance(currentStep + 1);",
     "      },",
 
@@ -563,6 +568,15 @@ export function generateSharedUtilitiesScript(): string {
     /* Channel table DOM manipulation namespace. All functions that insert, remove, filter, sort, or update channel table rows live here as methods of a single
      * namespace object. Internal collaborators invoke each other via this.* which keeps the call graph contained inside the namespace. External callers across
      * all client scripts use channelTable.* (e.g., channelTable.applyPatch, channelTable.filter).
+     *
+     * The page carries display rows only. A channel's edit form is the server's, fetched when the user opens Edit: placeEditRow puts it after its display row,
+     * and removeEditRow takes it away when the editor closes, so an edit row in the table is always an open editor.
+     *
+     * A row whose editor holds the user's changes keeps its update until the editor closes. While the edit form differs from the values it opened with, or while
+     * the channel number or station ID cell editor is open, applyPatch keeps the server's newest entry for the row whole, and releaseRow applies it when the
+     * editor closes. An open edit form that matches the values it opened with takes its row's update at once, the new display row hidden behind the form, and
+     * showEditForm loads the form again on the new render, so a save from a form the user never edited sends the newest render's values rather than writing back
+     * one that changed elsewhere. A remove, every other row and every count a patch carries apply on arrival.
      */
     "  window.channelTable = {",
 
@@ -572,6 +586,38 @@ export function generateSharedUtilitiesScript(): string {
      * structure. If that assumption changes, set _colIndexCache = null after rewriting the header row.
      */
     "    _colIndexCache: null,",
+
+    /* The entries held for rows whose editor holds the user's changes, keyed by channel key. Each record carries the server's newest entry for the row whole, its
+     * display row, because the client never composes row markup, beside the newest logo URL stamped while it waited, null when none was. releaseRow applies a
+     * record once the row's editors have closed, and any entry that applies for the key, a remove among them, drops it.
+     */
+    "    _heldRows: new Map(),",
+
+    // The state of a row's editors, which decides what an update for the row does and whether an edit form that lands for the row is placed: 'changed' while the
+    // channel number or station ID cell editor is open, or while the open edit form differs from the serialization recordEditForm took when it opened;
+    // 'untouched' while the open edit form equals it; 'none' when no editor is open, the row holding no edit form. The cell editor counts as changed whenever it
+    // is open, because its save sends only the field typed and only when it changed. It is public because the config script's showEditForm reads it as a loaded
+    // form lands, and a script reaches this namespace only through its public members.
+    "    editorState(key) {",
+    "      if(document.getElementById('display-row-' + key)?.querySelector('input.inline-edit')) return 'changed';",
+    "      const editRow = document.getElementById('edit-row-' + key);",
+    "      if(!editRow) return 'none';",
+    "      return (this._formState(key) === editRow._formAtOpen) ? 'untouched' : 'changed';",
+    "    },",
+
+    // Serialize a channel's edit form as its controls would submit it. A hidden input's default value follows its value, so the form's own defaults cannot tell
+    // a typed change from the render's values, and editorState compares this serialization against the one recorded when the form opened.
+    "    _formState(key) {",
+    "      const form = document.getElementById('edit-channel-form-' + key);",
+    "      return form ? new URLSearchParams(new FormData(form)).toString() : '';",
+    "    },",
+
+    // Record a channel's edit form serialization as the form opens, the baseline editorState compares the open form against. showEditForm calls this on every
+    // form it places, so a form loaded again on a new render compares against that render.
+    "    recordEditForm(key) {",
+    "      const editRow = document.getElementById('edit-row-' + key);",
+    "      if(editRow) editRow._formAtOpen = this._formState(key);",
+    "    },",
 
     // Read the server-stamped sort value from a row's cell for a given field. Private helper used by sort() and insertRow() to compute insertion order.
     "    _getSortValue(row, field) {",
@@ -586,17 +632,29 @@ export function generateSharedUtilitiesScript(): string {
     "      return cell?.getAttribute('data-sort-value') || '';",
     "    },",
 
-    // Apply a channel table patch from a mutation response or SSE event. Handles whichever fields are present: rows (insert/remove), counts (summary header),
-    // scopeCounts (Quick Actions toggles), hdhrCounts, tagCounts, logos. This is the single entry point for all channel table updates.
+    /* Apply a channel table patch from a mutation response or SSE event. Handles whichever fields are present: rows (insert/remove), counts (summary header),
+     * scopeCounts (Quick Actions toggles), hdhrCounts, tagCounts, logos. This is the single entry point for all channel table updates, so it is where an update
+     * for a row whose editor holds the user's changes waits: the row's entry is held, the newest replacing an older one, until releaseRow applies it as the
+     * editor closes. An update for a row whose edit form is open and untouched applies its display row behind the open form and has showEditForm load the form
+     * again on the new render, the open form staying in place, its advanced section and its focus as the user leaves them, until the new one lands. A remove
+     * applies at once, taking any open editor with the row and dropping a held entry, because a save from an editor left open would write the removed channel
+     * back. The other fields apply on arrival, each a snapshot of the whole table rather than of one row.
+     */
     "    applyPatch(patch) {",
     "      if(!patch) return;",
 
-    // Apply row updates (insert, replace, or remove).
+    // Apply row updates (insert, replace, or remove), holding an update for a row whose editor holds the user's changes.
     "      if(patch.rows) {",
     "        for(const row of patch.rows) {",
-    "          if(row.action === 'remove') this.removeRow(row.key);",
-    "          else if((row.action === 'update') && row.displayRow) {",
-    "            this.insertRow({ displayRow: row.displayRow, editRow: row.editRow || '' }, row.key);",
+    "          if(row.action === 'remove') {",
+    "            this._heldRows.delete(row.key);",
+    "            this.removeRow(row.key);",
+    "          } else if((row.action === 'update') && row.displayRow) {",
+    "            const state = this.editorState(row.key);",
+    "            if(state === 'changed') { this._heldRows.set(row.key, { logo: null, row }); continue; }",
+    "            this._heldRows.delete(row.key);",
+    "            this.insertRow(row.displayRow, row.key);",
+    "            if(state === 'untouched') void showEditForm(row.key);",
     "          }",
     "        }",
     "      }",
@@ -654,51 +712,59 @@ export function generateSharedUtilitiesScript(): string {
     "        }",
     "      }",
 
-    // Apply channel logos from a logo map (key -> URL). Sets data-logo attributes on matching rows so processLogos() can render the images.
+    // Apply channel logos from a logo map (key -> URL). Sets data-logo attributes on matching rows so processLogos() can render the images. A row whose entry
+    // is held keeps the URL on its record as well, because the held render may predate the logo, and the release stamps it again.
     "      if(patch.logos) {",
     "        for(const [ key, logoUrl ] of Object.entries(patch.logos)) {",
+    "          const held = this._heldRows.get(key);",
+    "          if(held) held.logo = logoUrl;",
     "          const logoRow = document.getElementById('display-row-' + key);",
     "          const nameCell = logoRow?.querySelector('.channel-name-cell');",
     "          nameCell?.parentElement?.setAttribute('data-logo', logoUrl);",
     "        }",
     "      }",
 
-    // Post-update: refilter rows for the service filter and render any new logos. Row insertions reset the select options (Safari ignores hidden), so the
-    // filter must be re-applied. Logo rendering handles both logo-only patches and newly-inserted rows.
+    // Post-update: re-apply the service and tag column filters and render any new logos. Row insertions reset the select options (Safari ignores hidden) and
+    // arrive without the tag column filter's class, so each filter must be re-applied. Logo rendering handles both logo-only patches and newly-inserted rows.
     "      if(patch.rows && (patch.rows.length > 0)) this.refilter();",
     "      if(patch.logos || (patch.rows && (patch.rows.length > 0))) this.processLogos();",
     "    },",
 
-    // Insert or replace a channel row in the table. Always removes existing rows with the same key first (handles edits and overrides of builtin channels).
-    // Uses the current table sort field and direction for correct insertion order.
-    "    insertRow(html, key) {",
+    // Insert or replace a channel's display row in the table, removing the existing display row with the same key first (handles edits and overrides of builtin
+    // channels). Uses the current table sort field and direction for correct insertion order. An open edit form stays: the new display row arrives hidden behind
+    // it, as the row it replaces was, and the form follows it.
+    "    insertRow(displayRow, key) {",
     "      const table = document.querySelector('.channel-table');",
     "      const tbody = table?.querySelector('tbody');",
-    "      if(!table || !tbody || !html) return;",
-    "      document.getElementById('edit-row-' + key)?.remove();",
+    "      if(!table || !tbody || !displayRow) return;",
+    "      const editRow = document.getElementById('edit-row-' + key);",
     "      document.getElementById('display-row-' + key)?.remove();",
     "      const temp = document.createElement('tbody');",
-    "      temp.innerHTML = html.displayRow + (html.editRow || '');",
+    "      temp.innerHTML = displayRow;",
     "      const newDisplayRow = temp.firstElementChild;",
-    "      const newEditRow = temp.children[1] || null;",
+    "      if(editRow) newDisplayRow.style.display = 'none';",
     "      const sortField = table.getAttribute('data-sort-field') || 'name';",
     "      const sortDir = table.getAttribute('data-sort-dir') || 'asc';",
     "      const newVal = this._getSortValue(newDisplayRow, sortField);",
     "      const rows = tbody.querySelectorAll('tr[id^=\"display-row-\"]');",
-    "      let inserted = false;",
+    "      let next = null;",
     "      for(const row of rows) {",
     "        const rowVal = this._getSortValue(row, sortField);",
     "        const cmp = (sortDir === 'asc') ? (newVal < rowVal) : (newVal > rowVal);",
     "        if(cmp) {",
-    "          tbody.insertBefore(newDisplayRow, row);",
-    "          if(newEditRow) tbody.insertBefore(newEditRow, row);",
-    "          inserted = true;",
+    "          next = row;",
     "          break;",
     "        }",
     "      }",
-    "      if(!inserted) {",
-    "        tbody.appendChild(newDisplayRow);",
-    "        if(newEditRow) tbody.appendChild(newEditRow);",
+
+    // An open edit form already in the new row's place stays where it is, the new display row going in ahead of it, because moving a node takes the focus out of
+    // it. A form whose row sorts elsewhere moves to follow it and gives the focus back to the control that held it.
+    "      if(editRow && ((next ? next.previousElementSibling : tbody.lastElementChild) === editRow)) next = editRow;",
+    "      tbody.insertBefore(newDisplayRow, next);",
+    "      if(editRow && (newDisplayRow.nextElementSibling !== editRow)) {",
+    "        const focused = editRow.contains(document.activeElement) ? document.activeElement : null;",
+    "        newDisplayRow.after(editRow);",
+    "        focused?.focus();",
     "      }",
     "      this.processLogos();",
     "    },",
@@ -707,6 +773,32 @@ export function generateSharedUtilitiesScript(): string {
     "    removeRow(key) {",
     "      document.getElementById('display-row-' + key)?.remove();",
     "      document.getElementById('edit-row-' + key)?.remove();",
+    "    },",
+
+    // Place the edit form row the server built for a channel right after its display row, replacing any form of the key already open, and re-apply the column
+    // filters, because the server renders no row with the tag-filtered class and the form takes its display row's.
+    "    placeEditRow(key, html) {",
+    "      const displayRow = document.getElementById('display-row-' + key);",
+    "      if(!displayRow || !html) return;",
+    "      this.removeEditRow(key);",
+    "      const temp = document.createElement('tbody');",
+    "      temp.innerHTML = html;",
+    "      displayRow.after(temp.firstElementChild);",
+    "      this.refilter();",
+    "    },",
+
+    // Remove a channel's edit form row as its editor closes.
+    "    removeEditRow(key) {",
+    "      document.getElementById('edit-row-' + key)?.remove();",
+    "    },",
+
+    // Apply the entry held for a row once its editors have closed, with the logo stamped while it waited. Each editor's close calls this, and while any editor
+    // of the row is still open it changes nothing, so the entry waits for the last of them to close.
+    "    releaseRow(key) {",
+    "      const held = this._heldRows.get(key);",
+    "      if(!held || (this.editorState(key) !== 'none')) return;",
+    "      this._heldRows.delete(key);",
+    "      this.applyPatch((held.logo === null) ? { rows: [held.row] } : { logos: { [key]: held.logo }, rows: [held.row] });",
     "    },",
 
     /* Rebuild a service select with only the options whose service the filter enables, the one option filter every service select shares: the row selects of
@@ -777,11 +869,48 @@ export function generateSharedUtilitiesScript(): string {
     "      return allChecked ? [] : enabledTags;",
     "    },",
 
-    // Re-apply the service filter using the current checkbox state from the filter dropdown menu. Called after row insertions because fresh server HTML contains
-    // all options with hidden attributes (which Safari ignores), so the filter must be re-established.
+    // Re-apply the service and tag column filters using the current checkbox state of their dropdown menus, each only while it is active. Called after row
+    // insertions because fresh server HTML contains all service options with hidden attributes (which Safari ignores), so the service filter must be
+    // re-established, and carries no tag-filtered class, which the server never renders, so a rebuilt row the tag column filter hides would show. While every
+    // tag checkbox is checked a rebuilt row is already right, so the tag column filter is not run.
     "    refilter() {",
     "      const tags = this.getEnabledFilterTags();",
     "      if(tags.length > 0) this.filter(tags);",
+    "      if(document.querySelector('.tag-filter-checkbox:not(:checked)')) this.applyTagColumnFilter();",
+    "    },",
+
+    // Tag Column Filter - client-side view filter that shows/hides rows based on their data-channel-tags attribute. Transient (not persisted, resets on page load).
+    // All tag checkboxes start checked (show all). Unchecking a tag hides rows that don't have ANY of the remaining checked tags.
+    "    applyTagColumnFilter() {",
+    "      const checkboxes = document.querySelectorAll('.tag-filter-checkbox');",
+    "      const checkedTags = [];",
+    "      let allChecked = true;",
+    "      for(const checkbox of checkboxes) {",
+    "        if(checkbox.checked) { checkedTags.push(checkbox.getAttribute('data-tag')); }",
+    "        else { allChecked = false; }",
+    "      }",
+    "      const rows = document.querySelectorAll('tr[id^=\"display-row-\"]');",
+    "      for(const row of rows) {",
+    "        const editRow = document.getElementById(row.id.replace('display-row-', 'edit-row-'));",
+    "        if(allChecked) {",
+    "          row.classList.remove('tag-filtered');",
+    "          if(editRow) editRow.classList.remove('tag-filtered');",
+    "          continue;",
+    "        }",
+    "        const tags = row.getAttribute('data-channel-tags');",
+    "        const channelTags = tags ? tags.split(',') : [];",
+    "        const visible = channelTags.some((ct) => checkedTags.includes(ct));",
+    "        row.classList.toggle('tag-filtered', !visible);",
+    "        if(editRow) editRow.classList.toggle('tag-filtered', !visible);",
+    "      }",
+
+    // Show or hide the playlist hint icon based on filter state. When the filter is active, users can click the icon to see the corresponding playlist URL.
+    "      const hintBtn = document.getElementById('playlist-hint-btn');",
+    "      if(hintBtn) { hintBtn.style.display = allChecked ? 'none' : ''; }",
+
+    // Update the toggle label to reflect the current state: "Show All" when some are unchecked, "Show None" when all are checked.
+    "      const toggle = document.getElementById('tag-filter-toggle');",
+    "      if(toggle) { toggle.textContent = allChecked ? 'Show None' : 'Show All'; }",
     "    },",
 
     // Sort the channel table by the specified field. Toggles direction if the same field is clicked again. Persists the sort preference to the server.
@@ -841,10 +970,11 @@ export function generateSharedUtilitiesScript(): string {
     "    }",
     "  };",
 
-    /* Action registrations. The cross-cutting actions bound to functions defined in this same script (toggleDropdown, channelTable.sort). Each subsystem
-     * registers its own actions in its corresponding script file; this block keeps shared-utility actions colocated with their definitions. Event mechanics
-     * (data-<event>-prevent-default and data-<event>-close-dropdown) live declaratively on the trigger element, not in these handler bodies.
+    /* Action registrations. The cross-cutting actions bound to functions defined in this same script, such as toggleDropdown and the channelTable methods. Each
+     * subsystem registers its own actions in its corresponding script file; this block keeps shared-utility actions colocated with their definitions. Event
+     * mechanics (data-<event>-prevent-default and data-<event>-close-dropdown) live declaratively on the trigger element, not in these handler bodies.
      */
+    "  window.registerAction('" + ACTIONS.applyTagColumnFilter + "', () => channelTable.applyTagColumnFilter());",
     "  window.registerAction('" + ACTIONS.channelTableSort + "', (target) => channelTable.sort(target.dataset.field));",
     "  window.registerAction('" + ACTIONS.toggleDropdown + "', (target) => toggleDropdown(target));",
 

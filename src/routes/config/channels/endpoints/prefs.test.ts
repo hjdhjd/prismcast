@@ -123,7 +123,7 @@ describe("POST /config/channels/display-prefs", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /Unknown sort field/);
+    assert.equal(body["error"], "The sort field must be one of the channel table's sortable columns.");
   });
 
   test("rejects when sortDirection is neither 'asc' nor 'desc'", async () => {

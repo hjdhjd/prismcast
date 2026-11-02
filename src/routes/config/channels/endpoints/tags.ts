@@ -7,20 +7,15 @@
  * in sync.
  */
 import type { Express, Request, Response } from "express";
-import { getActiveTagVocabulary, getPredefinedChannel, getTagRegistry, isInVocabulary, setTagRegistry, tagsMatch,
+import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, getActiveTagVocabulary, getPredefinedChannel, getTagRegistry, isInVocabulary, setTagRegistry, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
 import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { LOG } from "../../../../utils/index.ts";
 import { PREDEFINED_TAGS } from "../../../../channels/index.ts";
 import { route } from "../http/handler.ts";
 
-// Pattern for valid tag names: must start and end with alphanumeric, may contain letters, numbers, spaces, and hyphens in between. Enforced by validateTagName,
-// the single source of truth for tag-name rules.
-const TAG_NAME_PATTERN = /^[a-zA-Z0-9]([a-zA-Z0-9 -]*[a-zA-Z0-9])?$/;
-
-// Maximum tag name length, enforced by validateTagName, the single source of truth for tag-name rules. Keep this in sync with the maxlength attribute on the
-// tag-manager input in table.ts, which duplicates this value as a literal.
-const TAG_NAME_MAX_LENGTH = 30;
+// The tag-name rule TAG_NAME_PATTERN states, anchored so a name matches it whole. Enforced by validateTagName, the single source of truth for tag-name rules.
+const TAG_NAME_EXPRESSION = new RegExp("^" + TAG_NAME_PATTERN + "$");
 
 /**
  * Validates a submitted tag name against the project's tag-name rules (required, length cap, character pattern). Returns an error message on failure or
@@ -40,7 +35,7 @@ function validateTagName(tag: string): string | undefined {
     return "Tag name must be " + String(TAG_NAME_MAX_LENGTH) + " characters or less.";
   }
 
-  if(!TAG_NAME_PATTERN.test(tag)) {
+  if(!TAG_NAME_EXPRESSION.test(tag)) {
 
     return "Tag name must start and end with a letter or number, and contain only letters, numbers, spaces, and hyphens.";
   }

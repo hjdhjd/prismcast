@@ -163,13 +163,21 @@ describe("generateConfigSubtabScript", () => {
     assert.match(script, /window\.updateTagsHidden\s*=/);
   });
 
-  test("exposes the channel login flow on window", () => {
+  test("exposes the login client on window as one namespace", () => {
 
-    // startChannelLogin opens login mode for a channel key, endLogin closes login mode and the modal.
+    /* window.login holds the page's login client: a login started for a channel key or for a service, a service's login alert dismissed, and login mode ended
+     * from the login box with the box hidden. Each public method is read as the namespace's own method, and none of the client's names stands on window alone.
+     */
     const script = generateConfigSubtabScript();
 
-    assert.match(script, /window\.startChannelLogin\s*=/);
-    assert.match(script, /window\.endLogin\s*=/);
+    assert.match(script, /window\.login\s*=\s*\{/);
+
+    for(const method of [ "startForChannel(channel)", "startForService(service)", "async dismiss(service)", "async end()" ]) {
+
+      assert.ok(script.includes("\n    " + method + " {"), "the namespace holds " + method);
+    }
+
+    assert.doesNotMatch(script, /window\.(startChannelLogin|startServiceLogin|dismissServiceLogin|endLogin)\b/, "no login method stands on window alone");
   });
 
   test("exposes the column-toggle and visibility handlers for the channel table", () => {

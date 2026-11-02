@@ -103,8 +103,13 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/:key/revert",
     requestPath: "/config/channels/test-key/revert" },
 
-  /* Channel bulk - bulk.ts. start=0 is a valid "clear mode" sentinel (bulk.ts:29), so we use sortField="invalid-sort-field" to trip the VALID_SORT_FIELDS check at
-   * line 40. */
+  // A key the channel list lacks has no edit form, which trips sendNotFoundError.
+  { expectedField: "error", expectedStatus: 404, method: "GET", registeredPath: "/config/channels/:key/edit-form",
+    requestPath: "/config/channels/no-such-channel/edit-form" },
+
+  /* Channel bulk - bulk.ts. start=0 is a valid "clear mode" sentinel, which the handler's clearMode branch accepts, so we use sortField="invalid-sort-field" to
+   * trip the sort-field guard, isChannelSortField.
+   */
   { body: { sortField: "invalid-sort-field", start: 1 }, expectedField: "error", expectedStatus: 400, method: "POST",
     registeredPath: "/config/channels/auto-number", requestPath: "/config/channels/auto-number" },
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/bulk-tags", requestPath: "/config/channels/bulk-tags" },

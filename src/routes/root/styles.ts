@@ -251,13 +251,29 @@ export function generateLandingPageStyles(): string {
     // Channel table styles. The wrapper uses fit-content so it shrinks when columns are hidden, with max-width: 100% to prevent viewport overflow. We use
     // border-collapse: separate so that border-radius works on the header cells. Overflow is auto so the table scrolls on narrow screens; dropdown menus escape
     // the container via portal to <body>.
-    ".channel-table-wrapper { width: fit-content; max-width: 100%; margin: 0 auto 20px; border: 1px solid var(--border-default); " +
+    //
+    // The frame around the wrapper is an inline-size query container, so an open edit form can bound its width by the frame's, which is the wrapper's visible
+    // width when the table is wider than the wrapper: the wrapper is content-box with no inline padding, so its max-width: 100% caps its scrollport at the frame's
+    // width and its border sits outside. The wrapper cannot be the container itself, because inline-size containment would collapse its fit-content width. The
+    // frame carries the space under the table, so that space is the same whether or not its containment makes the frame a formatting context of its own, which
+    // would stop a margin inside it from collapsing into the section's.
+    ".channel-table-frame { container-type: inline-size; margin-bottom: 20px; }",
+    ".channel-table-wrapper { width: fit-content; max-width: 100%; margin: 0 auto; border: 1px solid var(--border-default); " +
       "border-radius: var(--radius-lg); overflow: auto; }",
-    ".channel-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; min-width: 650px; margin: 0; }",
-    ".channel-table th, .channel-table td { padding: 10px 12px; text-align: left; border: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
+
+    // The cells' inline padding is one custom property, so the edit form's sticky inset and its width bound read the length the cells are padded by. It is set on
+    // the table class, which the profiles table carries as well, so the padding there is the same.
+    ".channel-table { --channel-table-cell-padding-inline: 12px; width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; " +
+      "min-width: 650px; margin: 0; }",
+    ".channel-table th, .channel-table td { padding: 10px var(--channel-table-cell-padding-inline); text-align: left; border: none; overflow: hidden; " +
+      "text-overflow: ellipsis; white-space: nowrap; }",
     ".channel-table th { padding-top: 2px; padding-bottom: 2px; background: var(--table-header-bg); font-weight: 600; font-size: 13px; " +
       "border-bottom: 1px solid var(--border-default); }",
-    ".channel-table tbody tr:nth-child(even):not(.user-channel) { background: var(--table-row-even); }",
+
+    // The channel table's rows take no stripe from the base sheet's even-row rule, because a placed edit form shifts the parity of every row below it. The reset
+    // is scoped to the wrapper, so the profiles table, which shares the channel-table class outside it, keeps its stripe. At the base rule's specificity and
+    // after it in the page, it wins over the stripe and loses to the user-channel tint and the hover background, which are more specific.
+    ".channel-table-wrapper tr { background: none; }",
     ".channel-table tr:hover { background: var(--table-row-hover); }",
     ".channel-table .col-key { min-width: 170px; }",
     ".channel-table .col-name { min-width: 200px; }",
@@ -290,8 +306,9 @@ export function generateLandingPageStyles(): string {
     // Key column styling: monospace at a slightly smaller size with secondary color to reduce visual weight.
     ".ch-key { color: var(--text-secondary); font-family: var(--font-mono); font-size: 13px; }",
 
-    // Responsive: hide Key and all optional columns on phones.
-    "@media (max-width: 768px) { .channel-table .col-key, .channel-table td:nth-child(1), .channel-table th:nth-child(1) { display: none; } " +
+    // Responsive: hide Key and all optional columns on phones. The first-cell hide passes over a colspan cell, the one cell of an open edit form's row, so Edit
+    // shows its form at phone width.
+    "@media (max-width: 768px) { .channel-table .col-key, .channel-table td:nth-child(1):not([colspan]), .channel-table th:nth-child(1) { display: none; } " +
       OPTIONAL_COLUMNS.map((col) => ".channel-table ." + col.cssClass).join(", ") + " { display: none; } }",
 
     // User-created channel row tinting. Applies only to pure user-created channels (no predefined baseline). Overrides of predefined channels use the
@@ -467,7 +484,9 @@ export function generateLandingPageStyles(): string {
 
     // Channel form styles. The colspan cell override restores normal white-space wrapping inside edit forms. Without this, the table-wide white-space: nowrap
     // (needed for data cells to truncate with ellipsis) forces form hint text onto a single line, expanding the fit-content table wrapper to the full text width.
-    ".channel-table td[colspan] { white-space: normal; width: 1px; }",
+    // The cell also leaves its content unclipped, which the sticky edit form below depends on. This rule states that itself rather than leaving it to the
+    // actions-cell rule, which the edit cell matches only as its row's last cell, so a change to that rule cannot clip the form.
+    ".channel-table td[colspan] { white-space: normal; width: 1px; overflow: visible; }",
     ".channel-form { background: var(--form-bg); border: 1px solid var(--border-default); border-radius: var(--radius-lg); padding: 20px; margin-bottom: 20px; }",
     ".channel-form h3 { margin-top: 0; margin-bottom: 15px; color: var(--text-heading-secondary); }",
     ".channel-form .form-row { margin-bottom: 4px; }",
@@ -476,6 +495,21 @@ export function generateLandingPageStyles(): string {
     ".channel-form .form-row-checkbox { display: flex; align-items: center; gap: 8px; margin-top: 12px; }",
     ".channel-form .form-row-checkbox label { margin: 0; cursor: pointer; }",
     ".channel-form .form-row-checkbox input[type=\"checkbox\"] { margin: 0; cursor: pointer; }",
+
+    // An open edit form stays inside the wrapper's visible area while the table scrolls sideways. It is sticky at the cell's inline padding from the visible left
+    // edge, and the wrapper is the scroll container it sticks to only while the cell does not clip: a clipping cell would be the sticky box's scroll container,
+    // and the form would scroll away with the table. Its width is bounded by the frame's inline size less the cell padding on each side, border-box sized so the
+    // bound is its outer width, which keeps the whole form inside the visible area at every scroll position. Where the table fits the wrapper, the cell is no
+    // wider than the bound and the form keeps the cell's width.
+    ".channel-table td[colspan] > .channel-form { position: sticky; left: var(--channel-table-cell-padding-inline); box-sizing: border-box; " +
+      "max-width: calc(100cqi - 2 * var(--channel-table-cell-padding-inline)); }",
+
+    // A bounded edit form can be narrower than a customized row at any width the table scrolls, its profile select at its widest option beside the label, dot
+    // and reset button, and narrower than an override's buttons in one row. So at every width a channel form's select may shrink below its widest option, the
+    // automatic flex minimum that min-width: 0 lifts, to the room its row leaves, and its button row wraps. Where the row fits, neither rule moves anything. The
+    // add form carries the channel-form class and the same field generators, so it fits the same way.
+    ".channel-form .form-select { flex-shrink: 1; min-width: 0; }",
+    ".channel-form .form-buttons { flex-wrap: wrap; }",
 
     // Advanced toggle styles.
     ".advanced-toggle { color: var(--interactive-primary); cursor: pointer; font-size: 13px; margin-top: 5px; margin-bottom: 15px; }",

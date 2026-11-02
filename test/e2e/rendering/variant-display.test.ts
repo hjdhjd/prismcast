@@ -19,7 +19,6 @@ import { createIntegrationContext, initializePersistence } from "../../helpers/i
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { generateChannelRowHtml } from "../../../src/routes/config/channels/table.ts";
-import { getProfiles } from "../../../src/config/profiles.ts";
 import { mutateEnabledServices } from "../../../src/config/services.ts";
 import { setServiceSelection } from "../../../src/config/userChannels.ts";
 
@@ -82,7 +81,7 @@ describe("variant dropdown rendering under the service filter", () => {
 
     await mutateEnabledServices([ "hulu", "sling" ]);
 
-    const { displayRow } = generateChannelRowHtml("abcnews", getProfiles());
+    const displayRow = generateChannelRowHtml("abcnews");
     const options = parseDropdownOptions(displayRow);
 
     assert.ok(options.length > 0, "abcnews must render a variant dropdown - it has multiple service variants");
@@ -117,7 +116,7 @@ describe("variant dropdown rendering under the service filter", () => {
 
     await mutateEnabledServices([]);
 
-    const { displayRow } = generateChannelRowHtml("abcnews", getProfiles());
+    const displayRow = generateChannelRowHtml("abcnews");
     const options = parseDropdownOptions(displayRow);
 
     assert.ok(options.length > 0, "abcnews must render a variant dropdown");
@@ -144,7 +143,7 @@ describe("variant dropdown rendering under the service filter", () => {
 
     await mutateEnabledServices(["hulu"]);
 
-    const { displayRow } = generateChannelRowHtml("abc", getProfiles());
+    const displayRow = generateChannelRowHtml("abc");
     const options = parseDropdownOptions(displayRow);
 
     const directOption = options.find((option) => option.tag === "direct");
@@ -179,7 +178,7 @@ describe("variant dropdown rendering under the service filter", () => {
     await setServiceSelection("abcnews", "abcnews-yttv");
     await mutateEnabledServices(["hulu"]);
 
-    const { displayRow } = generateChannelRowHtml("abcnews", getProfiles());
+    const displayRow = generateChannelRowHtml("abcnews");
     const options = parseDropdownOptions(displayRow);
 
     const selectedOption = options.find((option) => option.selected);
@@ -237,7 +236,7 @@ describe("variant fallback contract under service filter", () => {
     await setServiceSelection("abcnews", "abcnews-yttv");
     await mutateEnabledServices(["hulu"]);
 
-    const { displayRow } = generateChannelRowHtml("abcnews", getProfiles());
+    const displayRow = generateChannelRowHtml("abcnews");
 
     /* Slice out the service column from the row. We locate the <td> that contains the provider-select element, using the select's class="provider-select" as
      * the structural landmark. The tempered pattern - (?:[^<]|<(?!\/td>))*? on each side - matches anything except a closing </td>, ensuring the slice stays
@@ -286,7 +285,7 @@ describe("variant fallback contract under service filter", () => {
     await setServiceSelection("abcnews", "abcnews-hulu");
     await mutateEnabledServices(["hulu"]);
 
-    const { displayRow } = generateChannelRowHtml("abcnews", getProfiles());
+    const displayRow = generateChannelRowHtml("abcnews");
     const options = parseDropdownOptions(displayRow);
     const selected = options.find((o) => o.selected);
 
@@ -315,7 +314,7 @@ describe("variant fallback contract under service filter", () => {
 
     await mutateEnabledServices(["hulu"]);
 
-    const { displayRow } = generateChannelRowHtml("abcnews", getProfiles());
+    const displayRow = generateChannelRowHtml("abcnews");
     const options = parseDropdownOptions(displayRow);
     const selected = options.find((o) => o.selected);
 
@@ -343,7 +342,7 @@ describe("variant fallback contract under service filter", () => {
     await setServiceSelection("abc", "abc-yttv");
     await mutateEnabledServices(["paramountplus"]);
 
-    const { displayRow } = generateChannelRowHtml("abc", getProfiles());
+    const displayRow = generateChannelRowHtml("abc");
     const options = parseDropdownOptions(displayRow);
     const selected = options.find((o) => o.selected);
 

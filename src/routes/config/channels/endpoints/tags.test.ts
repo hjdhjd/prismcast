@@ -4,12 +4,12 @@
  * conflicts) and the response shape; the cascading channel updates run inside transformChannelTags which is tested in its own file.
  */
 import type { Express, RequestHandler } from "express";
+import { TAG_NAME_PATTERN, initializeUserChannels } from "../../../../config/userChannels.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { PLAYLIST_HINT } from "../http/playlistHint.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { initializeUserChannels } from "../../../../config/userChannels.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
@@ -180,6 +180,30 @@ describe("POST /config/tags", () => {
     await createTag(req, res, () => undefined);
 
     assert.equal(status.mock.calls[0]?.arguments[0], 400);
+  });
+
+  test("the tag-name rule compiles under the v flag a pattern attribute takes and agrees with the server on every name", async () => {
+
+    /* A browser anchors a pattern attribute and compiles it under the v flag, so the rule is compiled that way here, and each name's answer is held against the
+     * answer the endpoint gives the same name: a name the field marks is exactly a name the server refuses.
+     */
+    const browserRule = new RegExp("^(?:" + TAG_NAME_PATTERN + ")$", "v");
+    const names = [ "Custom Tag", "Q", "Kids-Mix", "8K", "News 24 Now", "-Leading", "Trailing-", "Under_score", "Café", "Bang!" ];
+
+    // Every name is distinct and none is in the vocabulary, so the endpoint answers each on the rule alone, and the store serializes the writes the accepted
+    // names make.
+    const serverAccepts = await Promise.all(names.map(async (name) => {
+
+      const { req, res, status } = makeReqRes({ body: { tag: name } });
+
+      await createTag(req, res, () => undefined);
+
+      return status.mock.calls[0]?.arguments[0] !== 400;
+    }));
+
+    assert.deepEqual(serverAccepts, names.map((name) => browserRule.test(name)), "the field and the server agree on every name");
+
+    assert.deepEqual(names.filter((name) => browserRule.test(name)), [ "Custom Tag", "Q", "Kids-Mix", "8K", "News 24 Now" ], "the rule accepts and refuses as stated");
   });
 
   test("rejects a duplicate tag (already in active vocabulary)", async () => {

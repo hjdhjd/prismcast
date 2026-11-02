@@ -30,10 +30,15 @@
  */
 import type { DisposableDomTestContext, DomTestContextOptions } from "../../helpers/dom.helpers.ts";
 import { describe, test } from "node:test";
-import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import assert from "node:assert/strict";
-import { createDomTestContext } from "../../helpers/dom.helpers.ts";
-import { generateBadge } from "../../../src/routes/components.ts";
+import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
+
+// The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
+usePageTestCatalog();
+
+const { ACTIONS } = await import("../../../src/routes/clientActions.ts");
+const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { generateBadge } = await import("../../../src/routes/components.ts");
 
 /**
  * Shared bootstrap for the suite. Boots a DOM context, flips the setup-modal's data-setup-completed attribute to 'true' so the channels.ts IIFE does not auto-open
@@ -258,6 +263,19 @@ async function openSetupLoginStep(ctx: DisposableDomTestContext, responseBody: R
 function clickSetupAction(ctx: DisposableDomTestContext, action: string): void {
 
   ctx.evaluate("document.querySelector('#setup-content [data-click-action=\"" + action + "\"]').click();");
+}
+
+/**
+ * Renders the tag filter menu content a tag response carries, in the markup the server's generateTagFilterContent renders for a vocabulary: every tag checked,
+ * each checkbox carrying the filter's change action, and the Show None toggle after them.
+ * @param tags - The tags the menu offers.
+ * @returns The menu content.
+ */
+function tagFilterContent(tags: readonly string[]): string {
+
+  return tags.map((tag) => "<label class=\"provider-option\"><input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"" + tag + "\" checked " +
+    "data-change-action=\"" + ACTIONS.applyTagColumnFilter + "\"> " + tag + "</label>").join("") + "<div class=\"dropdown-divider\"></div>" +
+    "<div class=\"dropdown-item\" id=\"tag-filter-toggle\" data-click-action=\"" + ACTIONS.toggleTagColumnFilter + "\">Show None</div>";
 }
 
 describe("channels.ts: subtab initialization", () => {
@@ -1604,61 +1622,7 @@ describe("channels.ts: window.startTagRename", () => {
   });
 });
 
-describe("channels.ts: window.applyTagColumnFilter", () => {
-
-  test("when all checkboxes are checked, every display row clears its tag-filtered class", async () => {
-
-    /* The "all checked" state means "no client-side filter applied". Every existing row, regardless of its tags, must have tag-filtered removed. We seed two
-     * rows in a body-level table (avoiding the happy-dom tbody.insertAdjacentHTML parser-context drop), check both filter checkboxes, run the filter, and assert
-     * neither row is filtered.
-     */
-    await using ctx = await setupChannelsRuntime();
-
-    /* Replace any production tag-filter-checkboxes the page may already render so we control the input set. The handler queries by class without a scope, so
-     * we strip the existing checkboxes first.
-     */
-    ctx.evaluate("document.querySelectorAll('.tag-filter-checkbox').forEach((el) => el.remove());");
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"a\" checked>' + " +
-      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"b\" checked>' + " +
-      "'<table><tbody>' + " +
-      "'<tr id=\"display-row-tcr1\" data-channel-tags=\"a\" class=\"tag-filtered\"><td></td></tr>' + " +
-      "'<tr id=\"display-row-tcr2\" data-channel-tags=\"b\" class=\"tag-filtered\"><td></td></tr>' + " +
-      "'</tbody></table>');"
-    );
-
-    ctx.evaluate("window.applyTagColumnFilter()");
-
-    assert.equal(ctx.document.getElementById("display-row-tcr1")?.classList.contains("tag-filtered"), false);
-    assert.equal(ctx.document.getElementById("display-row-tcr2")?.classList.contains("tag-filtered"), false);
-  });
-
-  test("when only some are checked, rows lacking any of the checked tags get tag-filtered; rows with at least one checked tag do not", async () => {
-
-    /* The filter intersection: a row is visible iff at least one of its data-channel-tags appears in the checked set. We seed three rows with different tag sets
-     * and check 'a' only.
-     */
-    await using ctx = await setupChannelsRuntime();
-
-    ctx.evaluate("document.querySelectorAll('.tag-filter-checkbox').forEach((el) => el.remove());");
-    ctx.evaluate(
-      "document.body.insertAdjacentHTML('beforeend', " +
-      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"a\" checked>' + " +
-      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"b\">' + " +
-      "'<table><tbody>' + " +
-      "'<tr id=\"display-row-mix1\" data-channel-tags=\"a\"><td></td></tr>' + " +
-      "'<tr id=\"display-row-mix2\" data-channel-tags=\"b\"><td></td></tr>' + " +
-      "'<tr id=\"display-row-mix3\" data-channel-tags=\"a,b\"><td></td></tr>' + " +
-      "'</tbody></table>');"
-    );
-
-    ctx.evaluate("window.applyTagColumnFilter()");
-
-    assert.equal(ctx.document.getElementById("display-row-mix1")?.classList.contains("tag-filtered"), false, "row with 'a' is visible");
-    assert.equal(ctx.document.getElementById("display-row-mix2")?.classList.contains("tag-filtered"), true, "row with only 'b' (unchecked) is filtered out");
-    assert.equal(ctx.document.getElementById("display-row-mix3")?.classList.contains("tag-filtered"), false, "row with 'a,b' is visible because 'a' is checked");
-  });
+describe("channels.ts: window.toggleTagColumnFilter", () => {
 
   test("toggleTagColumnFilter inverts the all-checked state to all-unchecked and vice versa", async () => {
 
@@ -2015,9 +1979,9 @@ describe("channels.ts: window.applyTagResponse", () => {
   test("updates the tag-manager-modal-content innerHTML and the tag-filter-menu innerHTML, then applies the patch", async () => {
 
     /* applyTagResponse is the cross-script helper used by both channels.ts (createTag, deleteTag, restoreTag, startTagRename) and config.ts (bulkToggleTag). It
-     * has these side effects: modalBody -> #tag-manager-modal-content innerHTML; filterContent -> #tag-filter-menu innerHTML, followed by a re-run of
-     * applyTagColumnFilter; patch -> channelTable.applyPatch; and a toast carrying the server's message or the caller's fallback. We assert the modal body, the
-     * filter menu, the patch and the toast.
+     * has these side effects: modalBody -> #tag-manager-modal-content innerHTML; filterContent -> #tag-filter-menu innerHTML, the user's unchecked tags
+     * unchecked again, followed by channelTable.applyTagColumnFilter; patch -> channelTable.applyPatch; and a toast carrying the server's message or the
+     * caller's fallback. We assert the modal body, the filter menu, the patch and the toast.
      */
     await using ctx = await setupChannelsRuntime();
 
@@ -2037,6 +2001,63 @@ describe("channels.ts: window.applyTagResponse", () => {
 
     assert.ok(toast, "toast message must surface");
     assert.match(toast.textContent, /Tag updated\./);
+  });
+
+  test("a response's menu keeps the tags the user unchecked, starts a new tag checked, drops a deleted one and filters by the kept selection", async () => {
+
+    /* The menu content a response carries renders every tag checked, so the tags unchecked in the menu it replaces are unchecked again in the new one. The menu is
+     * seeded with Kept and Gone unchecked, Gone being the tag the response deletes, and the response's menu renders Kept and the new Fresh checked. The rows
+     * carry the tags the response leaves, so the one holding only Kept is filtered and the one holding Fresh is not.
+     */
+    await using ctx = await setupChannelsRuntime();
+
+    ctx.evaluate(
+      "document.getElementById('tag-filter-menu').innerHTML = " +
+      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"Kept\">' + " +
+      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"Gone\">';" +
+      "document.body.insertAdjacentHTML('beforeend', " +
+      "'<table><tbody>' + " +
+      "'<tr id=\"display-row-tgr1\" data-channel-tags=\"Kept\"><td></td></tr>' + " +
+      "'<tr id=\"display-row-tgr2\" data-channel-tags=\"Fresh\"><td></td></tr>' + " +
+      "'</tbody></table>');"
+    );
+    ctx.evaluate("window.applyTagResponse({ filterContent: " + JSON.stringify(tagFilterContent([ "Fresh", "Kept" ])) + " }, 'Tag deleted: Gone');");
+
+    assert.equal(ctx.evaluate("document.querySelector('.tag-filter-checkbox[data-tag=\"Kept\"]').checked"), false, "the tag the user unchecked should stay unchecked");
+    assert.equal(ctx.evaluate("document.querySelector('.tag-filter-checkbox[data-tag=\"Fresh\"]').checked"), true, "a new tag should start checked");
+    assert.ok(!ctx.document.querySelector(".tag-filter-checkbox[data-tag=\"Gone\"]"), "the deleted tag should drop out of the menu");
+    assert.equal(ctx.document.getElementById("display-row-tgr1")?.classList.contains("tag-filtered"), true, "a row holding only the unchecked tag should be filtered");
+    assert.equal(ctx.document.getElementById("display-row-tgr2")?.classList.contains("tag-filtered"), false, "a row holding the new checked tag should show");
+  });
+
+  test("a rename keeps an unchecked tag unchecked under its new name, and its rows filtered", async () => {
+
+    /* startTagRename hands its old and new names to applyTagResponse, whose menu content renders the new name checked. The menu is seeded with Old unchecked
+     * beside Other checked, and the row carries the new name as the rename's patch would render it, so the row is filtered once the response lands.
+     */
+    await using ctx = await setupChannelsRuntime();
+
+    ctx.evaluate(
+      "document.getElementById('tag-filter-menu').innerHTML = " +
+      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"Old\">' + " +
+      "'<input type=\"checkbox\" class=\"tag-filter-checkbox\" data-tag=\"Other\" checked>';" +
+      "document.body.insertAdjacentHTML('beforeend', " +
+      "'<span id=\"trf-host\"><span id=\"trf-pill\">Old</span></span>' + " +
+      "'<table><tbody><tr id=\"display-row-trf1\" data-channel-tags=\"Renamed\"><td></td></tr></tbody></table>');"
+    );
+    installFetchSpy(ctx, { filterContent: tagFilterContent([ "Other", "Renamed" ]), success: true });
+    ctx.evaluate("window.startTagRename(document.getElementById('trf-pill'), 'Old')");
+    ctx.evaluate(
+      "const trfInput = document.querySelector('#trf-host input.tag-rename-input');" +
+      "trfInput.value = 'Renamed';" +
+      "trfInput.onkeydown({ key: 'Enter', preventDefault: () => {} });"
+    );
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.querySelector('.tag-filter-checkbox[data-tag=\"Renamed\"]').checked"), false,
+      "the renamed tag should stay unchecked under its new name");
+    assert.equal(ctx.evaluate("document.querySelector('.tag-filter-checkbox[data-tag=\"Other\"]').checked"), true, "a tag the user left checked should stay checked");
+    assert.equal(ctx.document.getElementById("display-row-trf1")?.classList.contains("tag-filtered"), true, "a row holding only the renamed tag should be filtered");
   });
 });
 

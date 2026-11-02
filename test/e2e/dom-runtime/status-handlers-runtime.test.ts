@@ -31,16 +31,21 @@
  *   - When a runtime rule reveals a real bug, assert current (buggy) behavior with a FIX-PENDING comment showing exactly which assertion to flip post-fix.
  *     Do NOT fix the production module in this suite - fixes are a separate authorized arc.
  */
-import * as handlers from "../../../src/routes/root/scripts/status.handlers.ts";
 import type { ClientExternals, ClientState, HandlerContext, SnapshotPayload, StreamSummary } from "../../../src/routes/root/scripts/status.handlers.ts";
 import { after, before, describe, test } from "node:test";
-import { renderLoginAlert, renderLoginCheck } from "../../../src/routes/root/loginAlert.ts";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
 import type { LoginAlertView } from "../../../src/routes/root/loginAlert.ts";
 import assert from "node:assert/strict";
-import { clientEscapeHtml } from "../../../src/routes/root/scripts/clientEscape.ts";
-import { createDomTestContext } from "../../helpers/dom.helpers.ts";
-import { generateBadge } from "../../../src/routes/components.ts";
+import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
+
+// The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
+usePageTestCatalog();
+
+const handlers = await import("../../../src/routes/root/scripts/status.handlers.ts");
+const { renderLoginAlert, renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
+const { clientEscapeHtml } = await import("../../../src/routes/root/scripts/clientEscape.ts");
+const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { generateBadge } = await import("../../../src/routes/components.ts");
 
 // The bits-per-second a native stream reports in the rows that assert how the codec detail line renders a native bitrate.
 const NATIVE_BANDWIDTH = 5000000;

@@ -14,7 +14,6 @@ import { readRequestBody, sendSuccess, sendValidationError } from "../../http/en
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { getBuiltinProfile } from "../../../../config/sites.ts";
-import { getProfiles } from "../../../../config/profiles.ts";
 import { getUserProfiles } from "../../../../config/userProfiles.ts";
 import { route } from "../http/handler.ts";
 
@@ -227,7 +226,7 @@ export function registerImportExportRoutes(app: Express): void {
 
     LOG.info("M3U import completed: %d imported, %d replaced, %d skipped.", imported, replaced, skipped);
 
-    const patch = ((imported > 0) || (replaced > 0)) ? buildChannelTablePatch(affectedKeys, getProfiles()) : undefined;
+    const patch = ((imported > 0) || (replaced > 0)) ? buildChannelTablePatch(affectedKeys) : undefined;
 
     sendSuccess(res, {
 

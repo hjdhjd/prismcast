@@ -11,9 +11,14 @@
 import { access, readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { createDomTestContext } from "./dom.helpers.ts";
-import { mutateChannels } from "../../src/config/userChannels.ts";
 import path from "node:path";
+import { usePageTestCatalog } from "./catalog.helpers.ts";
+
+// The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
+usePageTestCatalog();
+
+const { createDomTestContext } = await import("./dom.helpers.ts");
+const { mutateChannels } = await import("../../src/config/userChannels.ts");
 
 describe("createDomTestContext - lifecycle and disposal", () => {
 

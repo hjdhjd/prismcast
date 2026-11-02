@@ -23,31 +23,67 @@
  * the rendered page - and deliver status events through the stub.
  */
 import { describe, test } from "node:test";
-import { renderLoginAlert, renderLoginCheck } from "../../../src/routes/root/loginAlert.ts";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
+import type { StreamSummary } from "../../../src/routes/root/scripts/status.handlers.ts";
 import assert from "node:assert/strict";
-import { createDomTestContext } from "../../helpers/dom.helpers.ts";
-import { generateBadge } from "../../../src/routes/components.ts";
+import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 
-/* The EventSource stub. The IIFE calls new EventSource('/streams/status') inside connectStatusSSE, and happy-dom does not implement the class. The stub
- * satisfies the surface the IIFE exercises - addEventListener registration, close on reconnect, onerror assignment - and records each listener the IIFE
- * registers, so a row can deliver an event through window.harnessDispatch(type, payload), the only route into the IIFE's private state.
+// The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
+usePageTestCatalog();
+
+const { renderLoginAlert, renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
+const { HANDLER_FUNCTIONS } = await import("../../../src/routes/root/scripts/status.handlers.ts");
+const { clientEscapeHtml } = await import("../../../src/routes/root/scripts/clientEscape.ts");
+const { EVENT_SOURCE_STUB, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { generateBadge } = await import("../../../src/routes/components.ts");
+
+/**
+ * The global the shipped renderers read the client escaper through. The browser holds it on window, and the row that calls a renderer's TypeScript source in
+ * Node lends it the same function for the length of that call.
  */
-const EVENT_SOURCE_STUB = [
+interface EscapeHtmlGlobal {
 
-  "window.harnessSseListeners = {};",
-  "window.EventSource = function() {",
-  "  this.addEventListener = function(type, handler) {",
-  "    (window.harnessSseListeners[type] = window.harnessSseListeners[type] || []).push(handler);",
-  "  };",
-  "  this.close = function() {};",
-  "  this.onerror = null;",
-  "};",
-  "window.harnessDispatch = function(type, payload) {",
-  "  var handlers = window.harnessSseListeners[type] || [];",
-  "  for(var i = 0; i < handlers.length; i++) { handlers[i]({ data: JSON.stringify(payload) }); }",
-  "};"
-].join("\n");
+  escapeHtml?: (value: string) => string;
+}
+
+/* The stream the renderer row draws: a hardware-accelerated capture whose rate, frame rate, source and capture sizes and size reason are known, recovering with
+ * clients attached, so each renderer runs its fullest branch, the codec line's reason label among them.
+ */
+const RENDERER_STREAM: StreamSummary = {
+
+  captureBitrate: 8000000,
+  captureBitrateMode: "variable",
+  captureCodec: "H264",
+  captureFrameRate: 30,
+  captureResolution: "1280x720",
+  captureSurfaceReason: "fitted",
+  channel: "NBC",
+  clientCount: 2,
+  clients: [ { count: 1, type: "hls" }, { count: 1, type: "mpegts" } ],
+  duration: 125,
+  escalationLevel: 1,
+  hardwareAccelerated: true,
+  health: "recovering",
+  id: "r1",
+  lastIssueTime: "2026-10-23T12:00:00.000Z",
+  lastIssueType: "stall",
+  memoryBytes: 2048,
+  pageReloadsInWindow: 0,
+  recoveryAttempts: 1,
+  sourceFrameRate: 60,
+  sourceResolution: "1920x1080",
+  startTime: "2026-10-23T12:00:00.000Z",
+  streamingMode: "capture",
+  url: "https://example.test/watch"
+};
+
+// The fixture each string renderer HANDLER_FUNCTIONS ships is called with, by the renderer's name. A renderer the registry ships with no entry here fails the row.
+const STRING_RENDERER_FIXTURES: Readonly<Record<string, StreamSummary>> = {
+
+  renderDetailCodec: RENDERER_STREAM,
+  renderDetailStarted: RENDERER_STREAM,
+  renderHealthCellContent: RENDERER_STREAM
+};
 
 /**
  * Boot a DOM context, stub EventSource, run the shared utilities script, then run the status script. Returns the context with window.toggleStreamPopover,
@@ -370,5 +406,54 @@ describe("status.ts: the shipped badge builder (script-tag runtime)", () => {
 
     assert.ok(cell, "the native stream's row renders");
     assert.ok(cell.innerHTML.includes(generateBadge("Native", { title: "Native HLS", variant: "flag" })), "the stream-info cell carries the builder's native badge");
+  });
+});
+
+describe("status.ts: the shipped renderers (script-tag runtime)", () => {
+
+  test("each renderer the registry ships runs in the page's realm and renders what its TypeScript source renders", async () => {
+
+    /* The handler suite calls each renderer as TypeScript, where every module binding exists, so a body reading a binding the script never emits passes there
+     * and throws at the browser's first render. This row calls each renderer HANDLER_FUNCTIONS ships, by the name the script declares it under, in the
+     * classic-script realm the page runs it in. Its list is the registry's render names, so a renderer added to the registry fails the row until it has a
+     * fixture above. A string renderer runs through window with its fixture and must equal its TypeScript source's result for the same fixture.
+     * renderStreamsTable writes the table rather than returning a string, so it runs through the script's own render path, as the badge builder's row reaches
+     * it: the stream added over the status stream, then its details expanded through the trampoline.
+     *
+     * The positive control shows the realm refuses what this row exists to catch: a body reading a binding the TypeScript module holds and the script does
+     * not emit, HANDLER_FUNCTIONS itself, throws a ReferenceError there.
+     */
+    await using ctx = await setupStatusIifeRuntime();
+    const renderers = HANDLER_FUNCTIONS.map(({ name }) => name).filter((name) => name.startsWith("render"));
+
+    assert.ok(renderers.includes("renderStreamsTable"), "the registry ships the table renderer");
+
+    (globalThis as EscapeHtmlGlobal).escapeHtml = clientEscapeHtml;
+
+    try {
+
+      for(const name of renderers.filter((candidate) => candidate !== "renderStreamsTable")) {
+
+        const fixture = STRING_RENDERER_FIXTURES[name];
+        const source = HANDLER_FUNCTIONS.find((candidate) => candidate.name === name) as ((stream: StreamSummary) => string) | undefined;
+
+        assert.ok(fixture, "the renderer " + name + " has a fixture");
+        assert.ok(source, "the registry ships " + name);
+        assert.equal(ctx.evaluate("window." + name + "(" + JSON.stringify(fixture) + ")"), source(fixture), "the shipped " + name + " renders as its source does");
+      }
+    } finally {
+
+      delete (globalThis as EscapeHtmlGlobal).escapeHtml;
+    }
+
+    ctx.evaluate("window.harnessDispatch('streamAdded', " + JSON.stringify(RENDERER_STREAM) + ")");
+    ctx.evaluate("window.toggleStreamDetails(" + JSON.stringify(RENDERER_STREAM.id) + ")");
+
+    assert.ok(ctx.document.querySelector(".stream-row[data-id=\"r1\"]"), "the shipped table renders the stream's row");
+    assert.ok(ctx.document.querySelector(".stream-details[data-id=\"r1\"] .details-codec"), "and its expanded details");
+
+    assert.equal(ctx.evaluate("typeof HANDLER_FUNCTIONS"), "undefined", "the script declares no HANDLER_FUNCTIONS binding");
+    assert.throws(() => ctx.evaluate("(function readsUnshippedBinding() { return HANDLER_FUNCTIONS.length; })()"), { name: "ReferenceError" },
+      "a body reading a binding the script does not emit throws in the realm");
   });
 });

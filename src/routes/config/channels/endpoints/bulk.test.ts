@@ -124,7 +124,18 @@ describe("POST /config/channels/auto-number", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /Invalid sort field/);
+    assert.equal(body["error"], "The sort field must be one of the channel table's sortable columns.");
+  });
+
+  test("accepts a sortField the channel table sorts by", async () => {
+
+    const { json, req, res } = makeReqRes({ body: { sortField: "service", start: 1 } });
+
+    await autoNumber(req, res, () => undefined);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(body["success"], true);
   });
 
   test("accepts start=0 (clear-mode boundary), bypassing the [1, 99999] range check", async () => {

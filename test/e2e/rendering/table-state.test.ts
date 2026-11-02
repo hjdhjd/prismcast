@@ -19,13 +19,19 @@ import { buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml,
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, mutateChannels } from "../../../src/config/userChannels.ts";
 import { getServiceTagForChannel, setEnabledServices } from "../../../src/config/services.ts";
+import type { ChannelTablePatch } from "../../../src/routes/config/channels/table.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../src/testing.helpers.ts";
-import { getProfiles } from "../../../src/config/profiles.ts";
 
 // PREDEFINED_KEY is a multi-service predefined channel with variants, which makes it suitable for predefined-state assertions: it exists in the catalog by
 // default, carries a service tag, and supports user overrides.
 const PREDEFINED_KEY = "abc";
+
+// A patch row's display row HTML, the empty string for a remove row, which carries only its key.
+function displayRowOf(row: ChannelTablePatch["rows"][number]): string {
+
+  return (row.action === "update") ? row.displayRow : "";
+}
 
 describe("buildChannelTablePatch - composition against real channel state", () => {
 
@@ -53,7 +59,7 @@ describe("buildChannelTablePatch - composition against real channel state", () =
       data.channels[PREDEFINED_KEY] = { channelNumber: 99 };
     });
 
-    const patch = buildChannelTablePatch([PREDEFINED_KEY], getProfiles());
+    const patch = buildChannelTablePatch([PREDEFINED_KEY]);
 
     assert.equal(patch.rows.length, 1, "exactly one row when one key is requested");
 
@@ -79,13 +85,11 @@ describe("buildChannelTablePatch - composition against real channel state", () =
       data.channels[PREDEFINED_KEY] = { channelNumber: 7 };
     });
 
-    const profiles = getProfiles();
-    const patchRow = firstOf(buildChannelTablePatch([PREDEFINED_KEY], profiles).rows, "patch row");
-    const directRow = generateChannelRowHtml(PREDEFINED_KEY, profiles);
+    const patchRow = firstOf(buildChannelTablePatch([PREDEFINED_KEY]).rows, "patch row");
+    const directRow = generateChannelRowHtml(PREDEFINED_KEY);
 
     assert.equal(patchRow.action, "update");
-    assert.equal(patchRow.displayRow, directRow.displayRow, "patch displayRow must equal generateChannelRowHtml.displayRow");
-    assert.equal(patchRow.editRow, directRow.editRow, "patch editRow must equal generateChannelRowHtml.editRow");
+    assert.equal(displayRowOf(patchRow), directRow, "patch displayRow must equal generateChannelRowHtml's display row");
   });
 
   test("a disabled predefined channel renders with the channel-disabled class in the patch row HTML", async () => {
@@ -99,18 +103,18 @@ describe("buildChannelTablePatch - composition against real channel state", () =
     await initializePersistence(ctx);
 
     // Verify the baseline: the row is NOT marked disabled before we disable it. This is the matched-pair check.
-    const beforeRow = firstOf(buildChannelTablePatch([PREDEFINED_KEY], getProfiles()).rows, "row before disable");
+    const beforeRow = firstOf(buildChannelTablePatch([PREDEFINED_KEY]).rows, "row before disable");
 
     assert.equal(beforeRow.action, "update");
-    assert.doesNotMatch(beforeRow.displayRow ?? "", /\bclass="[^"]*\bchannel-disabled\b/, "enabled rows must NOT carry channel-disabled");
+    assert.doesNotMatch(displayRowOf(beforeRow), /\bclass="[^"]*\bchannel-disabled\b/, "enabled rows must NOT carry channel-disabled");
 
     // Disable, request a fresh patch, assert the class appears.
     await disablePredefinedChannels([PREDEFINED_KEY]);
 
-    const afterRow = firstOf(buildChannelTablePatch([PREDEFINED_KEY], getProfiles()).rows, "row after disable");
+    const afterRow = firstOf(buildChannelTablePatch([PREDEFINED_KEY]).rows, "row after disable");
 
     assert.equal(afterRow.action, "update", "the row stays in the patch as an update (not removed) because the channel is hidden, not deleted");
-    assert.match(afterRow.displayRow ?? "", /\bclass="[^"]*\bchannel-disabled\b/, "disabled predefined rows MUST carry the channel-disabled class");
+    assert.match(displayRowOf(afterRow), /\bclass="[^"]*\bchannel-disabled\b/, "disabled predefined rows MUST carry the channel-disabled class");
 
     // Re-enable the predefined channel before exiting. The disabledPredefined list is process-wide in-memory state, and the suite-level afterEach intentionally
     // resets only the service filter, not this list, so leaving the channel disabled would leak into later tests.
@@ -137,16 +141,16 @@ describe("buildChannelTablePatch - composition against real channel state", () =
     assert.notEqual(tag, "direct", "the channel must NOT have a direct tag - direct is always enabled, defeating the test");
 
     // Baseline assertion before applying the filter.
-    const beforeRow = firstOf(buildChannelTablePatch([FILTERABLE_KEY], getProfiles()).rows, "row before filter");
+    const beforeRow = firstOf(buildChannelTablePatch([FILTERABLE_KEY]).rows, "row before filter");
 
-    assert.doesNotMatch(beforeRow.displayRow ?? "", /\bclass="[^"]*\bchannel-unavailable\b/, "rows with no filter applied must NOT carry channel-unavailable");
+    assert.doesNotMatch(displayRowOf(beforeRow), /\bclass="[^"]*\bchannel-unavailable\b/, "rows with no filter applied must NOT carry channel-unavailable");
 
     // Apply a filter that includes a deliberately unmatching tag - none of amcthrillers' service tags match "this-tag-matches-nothing".
     setEnabledServices(["this-tag-matches-nothing"]);
 
-    const afterRow = firstOf(buildChannelTablePatch([FILTERABLE_KEY], getProfiles()).rows, "row after filter");
+    const afterRow = firstOf(buildChannelTablePatch([FILTERABLE_KEY]).rows, "row after filter");
 
-    assert.match(afterRow.displayRow ?? "", /\bclass="[^"]*\bchannel-unavailable\b/, "service-filtered rows MUST carry the channel-unavailable class");
+    assert.match(displayRowOf(afterRow), /\bclass="[^"]*\bchannel-unavailable\b/, "service-filtered rows MUST carry the channel-unavailable class");
   });
 });
 

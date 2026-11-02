@@ -6,10 +6,10 @@
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { initializeUserChannels, mutateChannels } from "../../../../config/userChannels.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { initializeUserChannels } from "../../../../config/userChannels.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
@@ -21,12 +21,12 @@ import { registerCrudRoutes } from "./crud.ts";
 interface CapturedRoute {
 
   handler: RequestHandler;
-  method: "delete" | "patch" | "post" | "put";
+  method: "delete" | "get" | "patch" | "post" | "put";
   path: string;
 }
 
-/* Minimal Express stub. The crud endpoints register via app.post / app.put / app.delete / app.patch with a string path and a single RequestHandler. We capture
- * each registration in order so tests can dispatch by method+path. Other Express surface area is unused by these endpoints, so we don't model it.
+/* Minimal Express stub. The crud endpoints register via app.get / app.post / app.put / app.delete / app.patch with a string path and a single RequestHandler.
+ * We capture each registration in order so tests can dispatch by method+path. Other Express surface area is unused by these endpoints, so we don't model it.
  */
 function makeMockApp(): { app: Express; routes: CapturedRoute[] } {
 
@@ -45,6 +45,7 @@ function makeMockApp(): { app: Express; routes: CapturedRoute[] } {
   const app = {
 
     delete: capture("delete"),
+    get: capture("get"),
     patch: capture("patch"),
     post: capture("post"),
     put: capture("put")
@@ -146,13 +147,14 @@ async function readServiceSelections(dir: string): Promise<Record<string, string
 
 describe("registerCrudRoutes", () => {
 
-  test("registers all five RESTful endpoints with the expected verb+path combinations", () => {
+  test("registers each RESTful endpoint with the expected verb+path combinations", () => {
 
     const { app, routes } = makeMockApp();
 
     registerCrudRoutes(app);
 
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/channels")), "POST /config/channels");
+    assert.ok(routes.find((r) => (r.method === "get") && (r.path === "/config/channels/:key/edit-form")), "GET /config/channels/:key/edit-form");
     assert.ok(routes.find((r) => (r.method === "put") && (r.path === "/config/channels/:key")), "PUT /config/channels/:key");
     assert.ok(routes.find((r) => (r.method === "delete") && (r.path === "/config/channels/:key")), "DELETE /config/channels/:key");
     assert.ok(routes.find((r) => (r.method === "post") && (r.path === "/config/channels/:key/revert")), "POST /config/channels/:key/revert");
@@ -710,6 +712,94 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
     const selections = await readServiceSelections(dir);
 
     assert.equal(selections["abc"], "abc-hulu", "the selection lands on the full-value match, not the alphabetically-first domain match");
+  });
+});
+
+describe("GET /config/channels/:key/edit-form", () => {
+
+  /* The page carries no edit form, so the channel table fetches a channel's form from this route when the user opens Edit. Each row reads the form the route
+   * answers in the envelope's data, for each kind of channel the listing holds, and the not-found answer for a key it lacks.
+   */
+  let dir: string;
+  let editForm: RequestHandler;
+
+  beforeEach(async () => {
+
+    dir = await setupTempDataDir();
+
+    const { app, routes } = makeMockApp();
+
+    registerCrudRoutes(app);
+
+    editForm = findRoute(routes, "get", "/config/channels/:key/edit-form");
+  });
+
+  afterEach(async () => {
+
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  // Dispatches the route for a key and answers the status it set, 200 when it set none, beside the body it sent and the headers it set.
+  async function requestEditForm(key: string): Promise<{ body: Record<string, unknown>; headers: unknown[][]; status: unknown }> {
+
+    const { json, req, res, setHeader, status } = makeReqRes({ params: { key } });
+
+    await editForm(req, res, () => undefined);
+
+    return { body: json.mock.calls[0]?.arguments[0] as Record<string, unknown>, headers: setHeader.mock.calls.map((call) => [...call.arguments]),
+      status: status.mock.calls[0]?.arguments[0] ?? 200 };
+  }
+
+  test("answers a predefined channel's edit form, with no Revert button, in the envelope's data", async () => {
+
+    const { body, headers, status } = await requestEditForm("abc");
+    const editRow = body["editRow"] as string;
+
+    assert.equal(status, 200);
+    assert.equal(body["success"], true);
+    assert.deepEqual(headers, [[ "Cache-Control", "no-store" ]], "the answer is the channel as it stands, so no cache keeps it");
+    assert.ok(editRow.startsWith("<tr id=\"edit-row-abc\">"), "the answer is abc's edit row, shown as placed");
+    assert.ok(editRow.includes("id=\"edit-channel-form-abc\""), "the row holds abc's form");
+    assert.equal(editRow.includes("Revert to Defaults"), false, "a channel with no override has no Revert button");
+  });
+
+  test("answers an override's edit form with its customized value and its Revert button", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { channelNumber: 7 };
+    });
+
+    const { body, status } = await requestEditForm("abc");
+    const editRow = body["editRow"] as string;
+
+    assert.equal(status, 200);
+    assert.match(editRow, /id="edit-abc-channelNumber"[^>]*value="7"/, "the form carries the override's channel number");
+    assert.ok(editRow.includes("Revert to Defaults"), "an override's form has its Revert button");
+  });
+
+  test("answers a user channel's edit form", async () => {
+
+    await mutateChannels((data) => {
+
+      data.channels["crud-user-channel"] = { name: "Crud User", url: "https://example.test/crud-user" };
+    });
+
+    const { body, status } = await requestEditForm("crud-user-channel");
+    const editRow = body["editRow"] as string;
+
+    assert.equal(status, 200);
+    assert.ok(editRow.startsWith("<tr id=\"edit-row-crud-user-channel\">"), "the answer is the user channel's edit row");
+    assert.match(editRow, /id="edit-url-crud-user-channel"[^>]*value="https:\/\/example\.test\/crud-user"/, "the form carries the user channel's URL");
+  });
+
+  test("answers 404 with the rule for a key the channel list lacks", async () => {
+
+    const { body, status } = await requestEditForm("definitely-not-a-real-channel");
+
+    assert.equal(status, 404);
+    assert.equal(body["editRow"], undefined, "no form is answered");
+    assert.match(body["error"] as string, /Only a channel in the channel list has an edit form/);
   });
 });
 

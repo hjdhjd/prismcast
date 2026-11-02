@@ -8,11 +8,13 @@
  * Two limits are worth stating, because they bound what a green row means. Shorthands are compared as the longhands happy-dom expands them, so a `padding`
  * shorthand is judged as its four sides and a rule that restates one side of an inherited shorthand reads as four declarations rather than one. And a rule
  * that matches nothing the two pages render is not judged at all - it is unobserved, not alive - so a rule whose markup appears only behind an interaction
- * this tier does not drive falls outside the row's reach.
+ * this tier does not drive falls outside the row's reach. A channel's edit form is markup of that kind the audit places itself: the server builds it when the
+ * user opens Edit, so the audit fetches one channel's form from that route and places it on the landing page before it judges the page.
  */
 import { CSSMediaRule, CSSStyleRule } from "happy-dom";
 import type { CSSRule, Document, Element } from "happy-dom";
 import { describe, test } from "node:test";
+import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";
 import { createDomTestContext } from "../../helpers/dom.helpers.ts";
 
@@ -422,10 +424,34 @@ function mergeByRule(declarations: Declaration[]): Declaration[] {
 }
 
 /**
- * Renders the pages and reports every declaration that matched at least one element and lost the cascade on all of them.
- * @returns The dead declarations, each rendered as a line naming the rule, the property, the value, and what beat it.
+ * Places one channel's edit form on the landing page: the form the booted server builds for abc, fetched from the route the channel table fetches it from when
+ * the user opens Edit, after abc's display row. The page carries no edit form until then, so without it the audit would leave the form's rules unjudged, and
+ * one channel's form matches every rule the forms of the whole catalog match.
+ * @param ctx - The DOM test context rendering the landing page.
  */
-async function findDeadDeclarations(): Promise<{ lines: string[]; selectors: string[] }> {
+async function placeEditForm(ctx: DisposableDomTestContext): Promise<void> {
+
+  const response = await fetch(ctx.urlFor("/config/channels/abc/edit-form"));
+  const { editRow } = await response.json() as { editRow?: string };
+
+  assert.ok(editRow, "the route should answer abc's edit form");
+
+  // The row is parsed inside a table body, as channelTable.placeEditRow parses it, because a row parsed in any other context loses its table structure.
+  const body = ctx.document.createElement("tbody");
+
+  body.innerHTML = editRow;
+
+  const row = body.firstElementChild;
+
+  assert.ok(row, "the answer should parse as a row");
+  ctx.document.getElementById("display-row-abc")?.after(row);
+}
+
+/**
+ * Renders the pages, with abc's edit form placed on the landing page, and judges every declaration their sheets ship against every element they render.
+ * @returns Every declaration, merged by rule.
+ */
+async function judgePages(): Promise<Declaration[]> {
 
   const collected: Declaration[] = [];
 
@@ -434,6 +460,12 @@ async function findDeadDeclarations(): Promise<{ lines: string[]; selectors: str
     // eslint-disable-next-line no-await-in-loop -- sequential by design: each page boots its own listener, and the binding disposes it before the next starts.
     await using ctx = await createDomTestContext({ path: page });
 
+    if(page === "/") {
+
+      // eslint-disable-next-line no-await-in-loop -- the form is placed on this page before its elements are judged.
+      await placeEditForm(ctx);
+    }
+
     const document = ctx.document;
     const declarations = collectDeclarations(document);
 
@@ -441,7 +473,20 @@ async function findDeadDeclarations(): Promise<{ lines: string[]; selectors: str
     collected.push(...declarations);
   }
 
-  const dead = mergeByRule(collected).filter((declaration) => (declaration.matched.size > 0) && (declaration.deadFor.size === declaration.matched.size));
+  return mergeByRule(collected);
+}
+
+// The rows read one judgment of the pages, because each render parses the whole channel catalog.
+let judged: Promise<Declaration[]> | undefined;
+
+/**
+ * Reports every declaration that matched at least one element and lost the cascade on all of them.
+ * @returns The dead declarations, each rendered as a line naming the rule, the property, the value, and what beat it.
+ */
+async function findDeadDeclarations(): Promise<{ lines: string[]; selectors: string[] }> {
+
+  const dead = (await (judged ??= judgePages())).filter((declaration) => (declaration.matched.size > 0) &&
+    (declaration.deadFor.size === declaration.matched.size));
 
   return {
 
@@ -452,6 +497,25 @@ async function findDeadDeclarations(): Promise<{ lines: string[]; selectors: str
 }
 
 describe("the served stylesheets against the cascade", () => {
+
+  test("judges the rules of the edit form placed on the landing page", async () => {
+
+    /* The edit form's cell is the channel table's one colspan cell, so its rule matching an element under the placed form shows the form was judged. The rule
+     * that keeps the form in view matching there too shows its selector reaches the form it is written for, because a rule that matches nothing passes this
+     * audit unjudged.
+     */
+    const declarations = await (judged ??= judgePages());
+    const formRules = [ { label: "cell", rule: ".channel-table td[colspan]" }, { label: "sticky form", rule: ".channel-table td[colspan] > .channel-form" } ];
+
+    for(const { label, rule } of formRules) {
+
+      const declaration = declarations.find((entry) => entry.rule === rule);
+
+      assert.ok(declaration, "precondition: the landing sheet carries the edit form's " + label + " rule");
+      assert.ok(Array.from(declaration.matched).some((key) => key.startsWith("/ ") && key.includes(">tr#edit-row-abc@")),
+        "the edit form's " + label + " rule should match an element under the placed form");
+    }
+  });
 
   test("ships no declaration that a rule applying whenever it applies always overrides", async () => {
 

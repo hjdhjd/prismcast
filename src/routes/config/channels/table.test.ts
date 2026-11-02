@@ -2,19 +2,21 @@
  *
  * table.test.ts: Tests for the channel-table rendering helpers. Coverage focuses on the public surface that other modules consume - the column-definition
  * constants, the buildChannelTableState aggregator, and the buildChannelTablePatch builder. The HTML-generating helpers (generateChannelRowHtml,
- * generateChannelsPanel, generateServiceFilterToolbar, generateTagFilterContent, generateTagManagerBody) emit large strings that are exercised end-to-end by
- * the panel route handlers; we test only that they return non-empty strings and include the expected key fragments rather than diffing the full markup.
+ * generateChannelEditRow, generateChannelsPanel, generateServiceFilterToolbar, generateTagFilterContent, generateTagManagerBody) emit large strings that are
+ * exercised end-to-end by the panel route handlers; we test only that they return non-empty strings and include the expected key fragments rather than diffing
+ * the full markup.
  */
-import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelRowHtml, generateServiceFilterToolbar,
-  generateTagFilterContent, generateTagManagerBody } from "./table.ts";
-import { afterEach, beforeEach, describe, test } from "node:test";
-import { getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing, initializeUserChannels, setTagRegistry,
+import { CHANNEL_KEY_PATTERN, TAG_NAME_PATTERN, getActiveTagVocabulary, getChannelEffectiveTags, getChannelListing, initializeUserChannels, setTagRegistry,
   transformChannelTags } from "../../../config/userChannels.ts";
+import { OPTIONAL_COLUMNS, VALID_OPTIONAL_COLUMNS, buildChannelTablePatch, buildChannelTableState, generateChannelEditRow, generateChannelRowHtml,
+  generateChannelsPanel, generateServiceFilterToolbar, generateTagFilterContent, generateTagManagerBody } from "./table.ts";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { loadHealthState, markDomainAuth, markDomainAuthRequired } from "../../../config/health.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { ACTIONS } from "../../clientActions.ts";
 import { CONFIG } from "../../../config/index.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
+import { VALID_SORT_FIELDS } from "../../../config/channelSort.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../testing.helpers.ts";
 import { generateBadge } from "../../components.ts";
@@ -150,7 +152,7 @@ describe("buildChannelTablePatch", () => {
 
   test("returns a patch shape with counts, hdhrCounts, rows, and scopeCounts for an empty affected-keys list", () => {
 
-    const patch = buildChannelTablePatch([], []);
+    const patch = buildChannelTablePatch([]);
 
     assert.ok(patch.counts, "channel-table patch should carry a counts object");
     assert.ok(patch.hdhrCounts, "channel-table patch should carry an hdhrCounts object");
@@ -160,7 +162,7 @@ describe("buildChannelTablePatch", () => {
 
   test("emits a 'remove' row entry for a key that does not exist in the listing", () => {
 
-    const patch = buildChannelTablePatch(["definitely-not-a-real-key"], []);
+    const patch = buildChannelTablePatch(["definitely-not-a-real-key"]);
 
     assert.equal(patch.rows.length, 1);
 
@@ -173,15 +175,26 @@ describe("buildChannelTablePatch", () => {
   test("emits an 'update' row entry with rendered HTML for a real predefined key", () => {
 
     // 'abc' is a documented predefined channel and is in the listing by default.
-    const patch = buildChannelTablePatch(["abc"], []);
+    const patch = buildChannelTablePatch(["abc"]);
 
     assert.equal(patch.rows.length, 1);
 
     const row = firstOf(patch.rows, "patch row");
 
-    assert.equal(row.action, "update");
+    assert.ok(row.action === "update", "the row is an update");
     assert.equal(row.key, "abc");
     assert.equal(typeof row.displayRow, "string", "displayRow HTML present");
+  });
+
+  test("an update row carries the channel's display row and no edit form", () => {
+
+    // A patch reaches every open page alike, so it carries display rows only, and the server builds a channel's edit form when the user opens Edit.
+    const row = firstOf(buildChannelTablePatch(["abc"]).rows, "patch row");
+
+    assert.deepEqual(Object.keys(row).toSorted(), [ "action", "displayRow", "key" ], "the row carries no field beside its action, key and display row");
+    assert.ok(row.action === "update", "the row is an update");
+    assert.ok(row.displayRow.includes("id=\"display-row-abc\""), "the row's HTML is abc's display row");
+    assert.equal(row.displayRow.includes("edit-row-"), false, "the row's HTML holds no edit form");
   });
 });
 
@@ -216,13 +229,13 @@ describe("login icon tri-state rendering", () => {
   // Extracts the rendered display-row HTML for the predefined "abc" channel.
   function renderAbcRow(): string {
 
-    const patch = buildChannelTablePatch(["abc"], []);
+    const patch = buildChannelTablePatch(["abc"]);
     const row = firstOf(patch.rows, "patch row");
 
-    assert.equal(row.action, "update", "abc renders as an update row");
+    assert.ok(row.action === "update", "abc renders as an update row");
     assert.equal(typeof row.displayRow, "string", "displayRow HTML present");
 
-    return row.displayRow ?? "";
+    return row.displayRow;
   }
 
   test("renders the neutral state (no color class, 'not yet verified' title) when the domain is unknown", () => {
@@ -352,6 +365,51 @@ describe("generateTagManagerBody", () => {
     assert.match(html, /tag-manager-input/, "contains the new-tag input id");
     assert.match(html, /data-click-action="create-tag"/, "contains the create-tag action reference");
   });
+
+  test("the new-tag input's pattern attribute is the tag-name rule the server enforces", () => {
+
+    const html = generateTagManagerBody();
+    const pattern = /<input type="text" id="tag-manager-input"[^>]* pattern="([^"]*)"/u.exec(html)?.[1];
+
+    assert.equal(pattern, TAG_NAME_PATTERN, "the attribute reads the one rule rather than a copy of it");
+  });
+});
+
+describe("generateChannelsPanel", () => {
+
+  let dir: string;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-panel-test-"));
+    initializeDataDir(dir);
+    await initializeUserChannels();
+  });
+
+  afterEach(async () => {
+
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  test("the add form's Channel Key field's pattern attribute is the channel-key rule the server enforces", () => {
+
+    const html = generateChannelsPanel(undefined, undefined, true);
+    const pattern = /<input class="form-input" type="text" id="add-key"[^>]* pattern="([^"]*)"/u.exec(html)?.[1];
+
+    assert.equal(pattern, CHANNEL_KEY_PATTERN, "the attribute reads the one rule rather than a copy of it");
+  });
+
+  test("every sortable header names a field the server sorts by", () => {
+
+    // A header's field is the sort preference its click saves, and the display-prefs endpoint refuses a field outside the server's sort fields, so a header naming
+    // any other field would sort the page without its sort ever being saved.
+    const html = generateChannelsPanel();
+    const fields = Array.from(html.matchAll(/<th class="[^"]*\bsortable\b[^"]*" data-sort-field="([^"]*)"/gu), (match) => match[1] ?? "");
+    const sortFields: ReadonlySet<string> = VALID_SORT_FIELDS;
+
+    assert.ok(fields.length > 0, "precondition: the panel renders sortable headers");
+    assert.deepEqual(fields.filter((field) => !sortFields.has(field)), [], "every sortable header's field is one of the server's sort fields");
+  });
 });
 
 describe("tag pills draw through the badge builder", () => {
@@ -379,7 +437,8 @@ describe("tag pills draw through the badge builder", () => {
 
   test("a row's tags column and the edit form's checkbox labels carry the builder's tag badge, escaped", () => {
 
-    const { displayRow, editRow } = generateChannelRowHtml("abc", []);
+    const displayRow = generateChannelRowHtml("abc");
+    const editRow = generateChannelEditRow("abc", []);
     const badge = generateBadge(MARKUP_TAG, { variant: "tag" });
 
     assert.ok(badge.includes(">news &lt;b&gt; &amp; &quot;hot&quot;<"), "precondition: the builder escapes the tag");
@@ -434,7 +493,7 @@ describe("getTagCounts (via buildChannelTablePatch tagCounts)", () => {
     // tag-toggle refresh entirely rather than rendering counts for controls that are not on the page.
     CONFIG.channels.visibleColumns = [];
 
-    const patch = buildChannelTablePatch([], []);
+    const patch = buildChannelTablePatch([]);
 
     assert.equal(patch.tagCounts, undefined);
   });
@@ -443,7 +502,7 @@ describe("getTagCounts (via buildChannelTablePatch tagCounts)", () => {
 
     CONFIG.channels.visibleColumns = ["tags"];
 
-    const patch = buildChannelTablePatch([], []);
+    const patch = buildChannelTablePatch([]);
     const tagCounts = patch.tagCounts;
 
     assert.ok(tagCounts, "tagCounts must be present when the tags column is visible and the vocabulary is non-empty");
@@ -475,7 +534,7 @@ describe("getTagCounts (via buildChannelTablePatch tagCounts)", () => {
 
     CONFIG.channels.visibleColumns = ["tags"];
 
-    const patch = buildChannelTablePatch([], []);
+    const patch = buildChannelTablePatch([]);
     const tagCounts = patch.tagCounts;
 
     assert.ok(tagCounts, "tagCounts must be present");

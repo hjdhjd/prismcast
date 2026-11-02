@@ -158,13 +158,15 @@ describe("generateSharedUtilitiesScript", () => {
 
   test("exposes window.channelTable with the documented method surface", () => {
 
-    // channelTable is the SSOT namespace for client-side channel table DOM operations. The methods are: applyPatch, insertRow, removeRow, filter, refilter,
-    // sort, processLogos, getEnabledFilterTags. Each must be defined on the namespace so external callers can invoke channelTable.<method>().
+    // channelTable is the SSOT namespace for client-side channel table DOM operations. Each method the list below names must be defined on the namespace so
+    // external callers can invoke channelTable.<method>().
     const script = generateSharedUtilitiesScript();
+    const methods = [ "applyPatch", "insertRow", "removeRow", "placeEditRow", "removeEditRow", "editorState", "releaseRow", "recordEditForm", "filter", "refilter",
+      "applyTagColumnFilter", "sort", "processLogos", "getEnabledFilterTags" ];
 
     assert.match(script, /window\.channelTable\s*=\s*\{/);
 
-    for(const method of [ "applyPatch", "insertRow", "removeRow", "filter", "refilter", "sort", "processLogos", "getEnabledFilterTags" ]) {
+    for(const method of methods) {
 
       const re = new RegExp("^\\s*" + method + "\\s*\\(", "m");
 

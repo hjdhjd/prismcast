@@ -1,0 +1,493 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * config-runtime.helpers.ts: The shared harness of the config-runtime suites in this folder, one suite per subject, which together are the DOM-runtime
+ * coverage for the configuration-tab client-side script (src/routes/root/scripts/config.ts). The unit suite next to the generator asserts the SHAPE of the
+ * emitted string ("the script defines window.submitSettingsForm"); these suites assert the RUNTIME BEHAVIOR of that emitted string when a synthetic browser
+ * parses and executes it ("when window.submitSettingsForm runs against a real DOM, it POSTs the right body and toggles the right controls").
+ *
+ * The bug class this tier catches is the one most likely to bite the operator-facing UI: a typo in a fetch URL, a stale closure capturing the wrong field key,
+ * a wrong dot-path-to-id substitution in field-error rendering, a missed branch in willRestart vs deferred restart routing. These regressions ship past the unit
+ * suite (the string shape is still right) and past the rendering suite (the static HTML is still right) but blow up the moment a user clicks Save Settings or
+ * imports a config file. config.ts owns the entire configuration tab - settings form, presets, import/export, channel CRUD, service filter, restart dialog,
+ * changelog modal, login mode - so these suites' coverage is the structural complement to channels.ts: between the two, almost every interactive control on the
+ * page is exercised end-to-end at the runtime layer.
+ *
+ * The harness loads the full landing page through the production bootApp listener, then selectively executes shared.ts (because config.ts depends on its
+ * window.* utilities like channelTable, showToast, dropdowns, createSubtabSwitcher, copyToClipboard, persistDisplayPrefs), the channelSelectorsByDomain data
+ * script (so updateSelectorSuggestions resolves real provider entries instead of degrading to its no-suggestions fallback; the lookup is typeof-guarded, so this
+ * block aids fidelity rather than averting a throw), and config.ts itself. status.ts is NOT executed because happy-dom
+ * does not implement EventSource; channels.ts is also skipped to keep the namespace under test focused on config.ts. config.ts's restart dialog and upgrade flow
+ * read the active stream count from `activeStreamCount`, the channel status.ts publishes onto window over its own live stream state, so we seed
+ * window.activeStreamCount BEFORE running scripts to stand in for the absent producer. Both reads are guarded, so the seed establishes a known count rather
+ * than averting a throw, and a test that wants the unavailable case deletes the property instead.
+ *
+ * Pattern guidance for adding tests:
+ *
+ *   - Assert the guarantee the test enforces, not the historical incident that motivated it. "submitSettingsForm builds the dot-path config object" is the
+ *     contract; "the d2ee7be Save flow regression doesn't recur" is a symptom to derive coverage from but not the test name.
+ *   - Use evaluate(...) for one-shot expressions and DOM seeding; for complex setup, set ctx.document.body.innerHTML or insertAdjacentHTML in a single block.
+ *   - For fetch-shape verification (POST bodies, URL paths, methods), override window.fetch with a spy before triggering the operation. Asserting on persisted
+ *     state via the bootApp listener is also acceptable but couples the test to the server response shape - the spy is preferred when only the call shape matters.
+ *   - When a runtime guarantee one of these suites asserts reveals a real bug, assert current (buggy) behavior with a FIX-PENDING comment showing exactly which
+ *     assertion to flip post-fix.
+ *     Do NOT fix the production script in these suites - fixes are a separate authorized arc.
+ */
+import type { DisposableDomTestContext, DomTestContextOptions } from "../../../helpers/dom.helpers.ts";
+import type { SettingsSaveData } from "../../../../src/routes/config/settings.ts";
+import { createDomTestContext } from "../../../helpers/dom.helpers.ts";
+
+/**
+ * Shared bootstrap for the config-runtime suites in this folder. Boots a DOM context, seeds the active stream count (config.ts reads it as a free identifier
+ * expecting status.ts to have published it), runs shared.ts (config.ts depends on its window.* utilities), the channelSelectorsByDomain data script (so
+ * updateSelectorSuggestions resolves real provider entries instead of degrading to its no-suggestions fallback; the lookup is typeof-guarded, so this block aids
+ * fidelity rather than averting a throw), and config.ts. Tests differ only in what they seed and assert post-init.
+ */
+export async function setupConfigRuntime(options?: DomTestContextOptions): Promise<DisposableDomTestContext> {
+
+  const ctx = await createDomTestContext(options);
+
+  // status.ts publishes activeStreamCount in production and is not executed here, so the suite plays that part. Seeding at window level before scripts run means
+  // the unqualified read inside config.ts resolves up the scope chain to the global object exactly as it does on a real page. Tests drive restart and upgrade
+  // counts by re-seeding this value rather than through the SSE stream-add handler.
+  ctx.evaluate("window.activeStreamCount = 0;");
+
+  /* Three scripts are loaded together:
+   *   1. shared.ts (marker: "window.channelTable = {") - the namespace and utilities config.ts depends on (channelTable, showToast, dropdowns, etc.).
+   *   2. The provider data block (marker: "var channelSelectorsByDomain") - planted by generateChannelSelectorData so updateSelectorSuggestions resolves real
+   *      provider entries instead of degrading to its no-suggestions fallback. The lookup is typeof-guarded, so the script does not throw without it; like the
+   *      stream-count seed above, this block is loaded for behavioral fidelity rather than to avert an exception.
+   *   3. config.ts (marker: "window.submitSettingsForm") - the script under test.
+   *
+   * The runScripts harness executes selected scripts in their source order regardless of predicate iteration, so shared.ts -> provider-data -> config.ts is the
+   * established document order.
+   */
+  const ran = ctx.runScripts((s) => s.content.includes("window.channelTable = {") ||
+    s.content.includes("var channelSelectorsByDomain") || s.content.includes("window.submitSettingsForm"));
+
+  if(ran.length !== 3) {
+
+    throw new Error("setupConfigRuntime: expected exactly three scripts (shared.ts + provider-data + config.ts); got " + String(ran.length));
+  }
+
+  return ctx;
+}
+
+/**
+ * Installs a fetch spy on the Window. Captured calls are JSON-introspectable via ctx.evaluateJson("window.harnessFetchCalls"). The default response is the
+ * supplied responseBody serialized as JSON. Use the spy whenever a test cares only about the call shape (URL, method, body) and not about the server response.
+ */
+export function installFetchSpy(ctx: DisposableDomTestContext, responseBody: Record<string, unknown> = { success: true }): void {
+
+  ctx.evaluate(
+    "window.harnessFetchCalls = []; " +
+    "window.fetch = (url, opts) => { " +
+    "  window.harnessFetchCalls.push({ url, method: (opts && opts.method) || 'GET', body: opts && opts.body, " +
+    "    contentType: opts && opts.headers && opts.headers['Content-Type'] }); " +
+    "  return Promise.resolve({ ok: true, json: () => Promise.resolve(" + JSON.stringify(responseBody) + ") }); " +
+    "};"
+  );
+}
+
+/**
+ * Captured fetch call shape used by tests reading window.harnessFetchCalls back through evaluateJson.
+ */
+export interface CapturedFetchCall {
+
+  body?: string;
+  contentType?: string;
+  method: string;
+  url: string;
+}
+
+/**
+ * Reads style.display from a synthetic-DOM element by id. happy-dom's Element type does not surface .style on the Node side (only HTMLElement does), so direct
+ * property access via ctx.document.getElementById(id)?.style.display fails TypeScript on Element. Evaluating the expression inside the sandbox sidesteps the
+ * cross-realm type lift - happy-dom's getElementById returns its own HTMLElement, on which .style.display is a string. Returns the literal value (e.g., "none",
+ * "flex", "") - empty string when the element is missing or carries no inline display value.
+ */
+export function getDisplay(ctx: DisposableDomTestContext, id: string): string {
+
+  return ctx.evaluate("(document.getElementById('" + id + "') && document.getElementById('" + id + "').style.display) || ''") as string;
+}
+
+/**
+ * Turns a channel's HDHomeRun inclusion off through its row's own checkbox, which PATCHes the booted server and applies the answered patch through
+ * channelTable.applyPatch: an update for the row from outside its editors, as a bulk action or an SSE update delivers one. The server's render after it carries
+ * the HDHomeRun box unchecked, on the display row and in the edit form built from it, which tells that render from the one before it.
+ * @param ctx - The DOM test context.
+ * @param key - The channel key to exclude.
+ */
+export function excludeFromHdhr(ctx: DisposableDomTestContext, key: string): void {
+
+  ctx.evaluate("(() => { const cb = document.querySelector('#display-row-" + key + " .col-hdhr input'); cb.checked = false; window.toggleHdhr(cb); })();");
+}
+
+/**
+ * Reads whether a channel's edit form shows its HDHomeRun box checked, the field excludeFromHdhr changes.
+ * @param ctx - The DOM test context.
+ * @param key - The channel key.
+ * @returns Whether the box is checked.
+ */
+export function hdhrBoxChecked(ctx: DisposableDomTestContext, key: string): boolean {
+
+  return ctx.evaluate("document.getElementById('edit-" + key + "-hdhrEnabled').checked") as boolean;
+}
+
+/**
+ * Reads whether a channel's display row renders its HDHomeRun box checked: the box's default state, which the server's render sets and a click on the box
+ * leaves alone, so it tells the render a patch applied from the row excludeFromHdhr clicked.
+ * @param ctx - The DOM test context.
+ * @param key - The channel key.
+ * @returns Whether the row's render carries the box checked.
+ */
+export function rowHdhrRendered(ctx: DisposableDomTestContext, key: string): boolean {
+
+  return ctx.evaluate("document.querySelector('#display-row-" + key + " .col-hdhr input').defaultChecked") as boolean;
+}
+
+/**
+ * Opens a channel's edit form through the page's own showEditForm and settles, so the form the server built for the channel is placed when this returns.
+ * @param ctx - The DOM test context.
+ * @param key - The channel key.
+ */
+export async function openEditForm(ctx: DisposableDomTestContext, key: string): Promise<void> {
+
+  ctx.evaluate("window.showEditForm('" + key + "');");
+  await ctx.flushAsync();
+}
+
+/**
+ * A request the held-answer harness holds, named by its method and the end of its URL.
+ */
+export interface HeldRequest {
+
+  // The request's method.
+  readonly method: string;
+
+  // The end of the request's URL.
+  readonly urlEnd: string;
+}
+
+/**
+ * The request showEditForm makes for a channel's edit form.
+ */
+export const EDIT_FORM_REQUEST: HeldRequest = { method: "GET", urlEnd: "/edit-form" };
+
+/**
+ * Installs the held-answer harness: every request a hold names goes through the page's own fetch at once, so the server answers it from the state it holds when
+ * it is made, and its answer waits until the row releases it; every other request passes through. With the real fetch an answer lands at the first event-loop
+ * turn the row yields, so a row reading the page during a wait holds the answer to read it. The harness counts the requests each hold names.
+ * @param ctx - The DOM test context.
+ * @param holds - The requests to hold.
+ */
+export function holdRequests(ctx: DisposableDomTestContext, holds: readonly HeldRequest[]): void {
+
+  ctx.evaluate(
+    "(() => {" +
+    "  const passThrough = window.fetch;" +
+    "  window.harnessHolds = " + JSON.stringify(holds) + ";" +
+    "  window.harnessHeld = [];" +
+    "  window.harnessHeldCounts = {};" +
+    "  window.fetch = (url, opts) => {" +
+    "    const method = (opts && opts.method) || 'GET';" +
+    "    const hold = window.harnessHolds.find((h) => (h.method === method) && String(url).endsWith(h.urlEnd));" +
+    "    if(!hold) return passThrough(url, opts);" +
+    "    const id = hold.method + ' ' + hold.urlEnd;" +
+    "    window.harnessHeldCounts[id] = (window.harnessHeldCounts[id] || 0) + 1;" +
+    "    const answer = passThrough(url, opts);" +
+    "    return new Promise((resolve, reject) => {" +
+    "      window.harnessHeld.push({ id, release: (refusal) => refusal ?" +
+    "        resolve({ json: () => Promise.resolve({ error: refusal, success: false }), ok: false }) : answer.then(resolve, reject) });" +
+    "    });" +
+    "  };" +
+    "})();"
+  );
+}
+
+/**
+ * Releases every answer the harness holds for a hold, each as the server answered it, or each as a refusal carrying the sentence given, and settles.
+ * @param ctx - The DOM test context.
+ * @param hold - The hold whose answers to release.
+ * @param refusal - The error sentence a refusal answers with, or undefined to release the server's own answers.
+ */
+export async function releaseHeld(ctx: DisposableDomTestContext, hold: HeldRequest, refusal?: string): Promise<void> {
+
+  ctx.evaluate(
+    "(() => {" +
+    "  const id = " + JSON.stringify(hold.method + " " + hold.urlEnd) + ";" +
+    "  const released = window.harnessHeld.filter((held) => held.id === id);" +
+    "  window.harnessHeld = window.harnessHeld.filter((held) => held.id !== id);" +
+    "  for(const held of released) held.release(" + JSON.stringify(refusal ?? null) + ");" +
+    "})();"
+  );
+  await ctx.flushAsync();
+}
+
+/**
+ * Reads how many requests a hold has named since the harness was installed.
+ * @param ctx - The DOM test context.
+ * @param hold - The hold.
+ * @returns The request count.
+ */
+export function heldRequestCount(ctx: DisposableDomTestContext, hold: HeldRequest): number {
+
+  return ctx.evaluate("window.harnessHeldCounts[" + JSON.stringify(hold.method + " " + hold.urlEnd) + "] || 0") as number;
+}
+
+/**
+ * Reads the value of a form control by id.
+ * @param ctx - The DOM test context.
+ * @param id - The control's id.
+ * @returns The control's value.
+ */
+export function valueOf(ctx: DisposableDomTestContext, id: string): string {
+
+  return ctx.evaluate("document.getElementById('" + id + "').value") as string;
+}
+
+/**
+ * Clicks the control a row carries for an action, through the page's delegated dispatcher.
+ * @param ctx - The DOM test context.
+ * @param rowId - The id of the row holding the control.
+ * @param action - The control's click action.
+ */
+export function clickRowAction(ctx: DisposableDomTestContext, rowId: string, action: string): void {
+
+  ctx.evaluate("document.querySelector('#" + rowId + " [data-click-action=\"" + action + "\"]').click();");
+}
+
+/**
+ * Types a value into a channel's open cell editor and presses Enter, which starts the editor's save.
+ * @param ctx - The DOM test context.
+ * @param key - The channel key whose display row holds the cell editor.
+ * @param value - The value to type.
+ */
+export function saveCellEditor(ctx: DisposableDomTestContext, key: string, value: string): void {
+
+  ctx.evaluate(
+    "(() => { const input = document.querySelector('#display-row-" + key + " input.inline-edit'); input.value = '" + value + "';" +
+    " input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })();"
+  );
+}
+
+/**
+ * Reads whether a channel's edit form shows its Show Advanced Options section open.
+ * @param ctx - The DOM test context.
+ * @param key - The channel key.
+ * @returns Whether the section carries its open class.
+ */
+export function advancedOpen(ctx: DisposableDomTestContext, key: string): boolean {
+
+  return ctx.evaluate("document.getElementById('edit-" + key + "-advanced').classList.contains('show')") as boolean;
+}
+
+/**
+ * Reads the label of a channel's Show Advanced Options toggle.
+ * @param ctx - The DOM test context.
+ * @param key - The channel key.
+ * @returns The toggle's text.
+ */
+export function advancedLabel(ctx: DisposableDomTestContext, key: string): string {
+
+  return ctx.evaluate("document.querySelector('#edit-row-" + key + " .advanced-toggle').textContent") as string;
+}
+
+/**
+ * Reads whether the element an id names in the document holds the focus, so a focused element the page has since detached reads false.
+ * @param ctx - The DOM test context.
+ * @param id - The element's id.
+ * @returns Whether the document's focused element is the one the id names.
+ */
+export function isFocused(ctx: DisposableDomTestContext, id: string): boolean {
+
+  return ctx.evaluate("document.activeElement === document.getElementById('" + id + "')") as boolean;
+}
+
+/**
+ * Seeds the settings form with a single synthetic input that participates in submitSettingsForm's dot-path collection. The helper inserts one field at the end
+ * of the production-rendered #settings-form element and leaves every production-rendered input in place, so FormData still collects those inputs. A caller
+ * that wants a controlled FormData set clears the form's innerHTML first; a caller that appends beside the production inputs gets both.
+ */
+export function appendFormField(ctx: DisposableDomTestContext, html: string): void {
+
+  ctx.evaluate(
+    "const f = document.getElementById('settings-form');" +
+    "if(f) f.insertAdjacentHTML('beforeend', " + JSON.stringify(html) + ");"
+  );
+}
+
+/**
+ * Builds the body a settings save or import answers on success: every member the client reads, at the value a save that changed nothing carries, with the
+ * row's own members laid over them. A member a row sets to undefined is dropped by JSON, which is how a row answers a body without a message.
+ * @param members - The members the row answers with.
+ * @returns The complete response body.
+ */
+export function saveResponse(members: Partial<SettingsSaveData & { message: string }> = {}): Record<string, unknown> {
+
+  const complete: SettingsSaveData & { message: string; success: boolean } = {
+
+    activeStreams: 0,
+    changes: { applied: [], deferred: [], nextStream: [], rejected: [] },
+    deferred: false,
+    message: "Configuration saved.",
+    pending: [],
+    success: true,
+    willRestart: false
+  };
+
+  return { ...complete, ...members };
+}
+
+/**
+ * One URL's answer in a routed fetch stub.
+ */
+interface FetchRoute {
+
+  // The JSON body the answer carries.
+  readonly body?: unknown;
+
+  // False for a refused answer.
+  readonly ok?: boolean;
+
+  // True for a request that fails rather than answers.
+  readonly throws?: boolean;
+}
+
+/**
+ * What a row's page left behind once an outcome settled.
+ */
+interface SettledPage {
+
+  // The number of page reloads the row requested.
+  readonly reloads: number;
+
+  // The toast stored for the page after a reload, or null when none was stored.
+  readonly stored: { readonly message: string; readonly type: string } | null;
+
+  // Every toast showing in place, as its message text, read apart from its buttons, and its type.
+  readonly toasts: readonly { readonly text: string; readonly type: string }[];
+}
+
+/**
+ * Installs a fetch stub that answers by URL. Each route answers its body, a refused answer when ok is false, or a failed request when throws is set; a URL no
+ * route names fails the request, so a row sees every request it did not plan for.
+ * @param ctx - The DOM context.
+ * @param routes - The answers keyed by URL.
+ */
+export function routeFetch(ctx: DisposableDomTestContext, routes: Readonly<Record<string, FetchRoute>>): void {
+
+  ctx.evaluate(
+    "window.harnessRoutes = " + JSON.stringify(routes) + ";" +
+    "window.fetch = (url) => {" +
+    "  const route = window.harnessRoutes[url];" +
+    "  if(!route || route.throws) return Promise.reject(new Error('The request failed.'));" +
+    "  return Promise.resolve({ ok: route.ok !== false, json: () => Promise.resolve(route.body || {}) });" +
+    "};"
+  );
+}
+
+/**
+ * Replaces location.reload with a counter and setInterval with a stub that keeps the poll callback, so a row observes a requested reload without leaving the
+ * page and drives the restart wait one poll at a time.
+ * @param ctx - The DOM context.
+ */
+export function stubReloadAndPoll(ctx: DisposableDomTestContext): void {
+
+  ctx.evaluate(
+    "window.harnessReloads = 0;" +
+    "Object.defineProperty(window.location, 'reload', { configurable: true, value: () => { window.harnessReloads++; } });" +
+    "window.harnessPoll = null;" +
+    "window.setInterval = (callback) => { window.harnessPoll = callback; return 1; };" +
+    "window.clearInterval = () => {};"
+  );
+}
+
+/**
+ * Runs the restart wait's poll callback a number of times, letting each run settle before the next.
+ * @param ctx - The DOM context.
+ * @param times - How many polls to drive.
+ */
+export async function drivePolls(ctx: DisposableDomTestContext, times: number): Promise<void> {
+
+  for(let poll = 0; poll < times; poll++) {
+
+    ctx.evaluate("window.harnessPoll()");
+
+    // eslint-disable-next-line no-await-in-loop -- each poll settles before the next one runs, as the browser's one-second interval would have it.
+    await ctx.flushAsync();
+  }
+}
+
+/**
+ * Reads what a row's page left behind: the toast stored for after a reload, the reloads requested, and every toast showing, as text and type.
+ * @param ctx - The DOM context.
+ * @returns The stored toast or null, the reload count, and the toasts in place.
+ */
+export function settled(ctx: DisposableDomTestContext): SettledPage {
+
+  return {
+
+    reloads: ctx.evaluate("window.harnessReloads") as number,
+    stored: JSON.parse((ctx.evaluate("sessionStorage.getItem('pendingToast')") as string | null) ?? "null") as SettledPage["stored"],
+    toasts: ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast')).map((toast) => ({ text: toast.firstChild.textContent, " +
+      "type: ['error', 'info', 'success', 'warning'].find((type) => toast.classList.contains(type)) || '' }))") as SettledPage["toasts"]
+  };
+}
+
+/**
+ * Sends a settings save or a settings import through the page's own handler, the response answered by the routes the row installed.
+ * @param ctx - The DOM context.
+ * @param flow - Which flow to drive.
+ */
+export async function sendThrough(ctx: DisposableDomTestContext, flow: "import" | "save"): Promise<void> {
+
+  if(flow === "save") {
+
+    ctx.evaluate("document.getElementById('settings-form').innerHTML = '';");
+    appendFormField(ctx, "<input name=\"x\" type=\"text\" value=\"1\">");
+    ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
+  } else {
+
+    ctx.evaluate("window.confirm = () => true;");
+    ctx.evaluate("window.importConfig({ files: [ new File(['{}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' });");
+  }
+
+  await ctx.flushAsync();
+}
+
+/**
+ * Renders the page with the service flag set to a value, or unset, then runs resetAllToDefaults with a confirm stub that records its question and agrees. The
+ * caller's flag is restored once the page is disposed, so no later row inherits it.
+ * @param service - The PRISMCAST_SERVICE value to render with, or undefined to render with the flag unset.
+ * @returns The questions the reset asked and the toasts it left showing.
+ */
+export async function resetAllWithService(service: string | undefined): Promise<{ asked: readonly string[]; toasts: SettledPage["toasts"] }> {
+
+  const original = process.env["PRISMCAST_SERVICE"];
+  const assign = (value: string | undefined): void => {
+
+    if(value === undefined) {
+
+      Reflect.deleteProperty(process.env, "PRISMCAST_SERVICE");
+
+      return;
+    }
+
+    process.env["PRISMCAST_SERVICE"] = value;
+  };
+
+  assign(service);
+
+  try {
+
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("window.harnessAsked = []; window.confirm = (question) => { window.harnessAsked.push(question); return true; };");
+    ctx.evaluate("window.resetAllToDefaults()");
+
+    return { asked: ctx.evaluateJson("window.harnessAsked") as string[], toasts: settled(ctx).toasts };
+  } finally {
+
+    assign(original);
+  }
+}

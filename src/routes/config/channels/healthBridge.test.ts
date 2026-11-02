@@ -222,6 +222,19 @@ describe("buildSnapshotChannelPatch", () => {
     assert.ok(patch.rows.length >= 1, "snapshot patch covers at least the explicitly-recorded channel");
     assert.ok(patch.rows.some((r) => r.key === "nbc"), "snapshot patch covers the recorded channelKey");
   });
+
+  test("the snapshot patch carries display rows and no edit form", () => {
+
+    // The snapshot reaches every page that connects, so its rows carry display rows only, and the server builds a channel's edit form when the user opens Edit.
+    markChannelSuccess("nbc", "nbc.com");
+
+    const row = buildSnapshotChannelPatch().rows.find((r) => r.key === "nbc");
+
+    assert.ok(row?.action === "update", "the snapshot carries an update row for the recorded channel");
+    assert.deepEqual(Object.keys(row).toSorted(), [ "action", "displayRow", "key" ], "the row carries no field beside its action, key and display row");
+    assert.ok(row.displayRow.includes("id=\"display-row-nbc\""), "the row's HTML is nbc's display row");
+    assert.equal(row.displayRow.includes("edit-row-"), false, "the row's HTML holds no edit form");
+  });
 });
 
 describe("domain fan-out across rows the listing hides", () => {

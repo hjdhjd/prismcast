@@ -37,6 +37,7 @@ export const ACTIONS = {
   checkForUpdates: "check-for-updates",
   checkSelectors: "check-selectors",
   closeChangelogModal: "close-changelog-modal",
+  closeChannelFormOnEscape: "close-channel-form-on-escape",
   closeExportModal: "close-export-modal",
   closeImportModal: "close-import-modal",
   closeTagManager: "close-tag-manager",

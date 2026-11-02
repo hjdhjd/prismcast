@@ -9,9 +9,9 @@
  * unit-tier coverage is exercising the generator against the REAL resolved listing produced by getChannelListing() against a populated channel store -
  * regressions that only manifest when the listing pipeline disagrees with the renderer's expectations show up here.
  */
-import { createIntegrationContext, initializePersistence, pathInDataDir } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
-import { generateChannelRowHtml, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
+import { generateChannelEditRow, generateChannelRowHtml, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
 import { getChannelsParseErrorMessage, getUserChannelsFilePath, mutateChannels } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
 import { escapeHtml } from "../../../src/utils/index.ts";
@@ -30,7 +30,7 @@ describe("generateChannelRowHtml - canonical / variant / override visual classes
 
     await initializePersistence(ctx);
 
-    const { displayRow } = generateChannelRowHtml("abc", getProfiles());
+    const displayRow = generateChannelRowHtml("abc");
 
     assert.ok(displayRow.length > 0, "displayRow should be generated for a real predefined channel");
     assert.doesNotMatch(displayRow, /\bclass="[^"]*\bchannel-override\b/, "no override class without a user override");
@@ -51,7 +51,7 @@ describe("generateChannelRowHtml - canonical / variant / override visual classes
       data.channels["abc"] = { channelNumber: 7 };
     });
 
-    const { displayRow } = generateChannelRowHtml("abc", getProfiles());
+    const displayRow = generateChannelRowHtml("abc");
 
     assert.match(displayRow, /\bclass="[^"]*\bchannel-override\b/, "override delta on a predefined channel produces the channel-override class");
     assert.doesNotMatch(displayRow, /\bclass="[^"]*\buser-channel\b/, "an override on a predefined is NOT a user-only channel");
@@ -70,7 +70,7 @@ describe("generateChannelRowHtml - canonical / variant / override visual classes
       data.channels["custom-user-channel"] = { name: "Custom", url: "https://example.test/custom" };
     });
 
-    const { displayRow } = generateChannelRowHtml("custom-user-channel", getProfiles());
+    const displayRow = generateChannelRowHtml("custom-user-channel");
 
     assert.ok(displayRow.length > 0, "displayRow should be generated for a user channel");
     assert.match(displayRow, /\bclass="[^"]*\buser-channel\b/, "a fully-user channel carries the user-channel class");
@@ -91,7 +91,7 @@ describe("generateChannelRowHtml - canonical / variant / override visual classes
       data.channels["abc"] = { channelNumber: 7 };
     });
 
-    const { displayRow } = generateChannelRowHtml("abc", getProfiles());
+    const displayRow = generateChannelRowHtml("abc");
 
     /* Look for the channelNumber 7 in the row. The cell wraps it in HTML so the literal "7" appears between tags - we just need the digit somewhere in the
      * output. We avoid asserting the exact cell wrapper because that's a UI detail; what matters is that the data is present.
@@ -108,14 +108,12 @@ describe("generateChannelRowHtml - canonical / variant / override visual classes
 
     await initializePersistence(ctx);
 
-    const result = generateChannelRowHtml("definitely-not-a-channel-x9z2", getProfiles());
-
-    assert.equal(result.displayRow, "", "displayRow should be empty for a missing key");
-    assert.equal(result.editRow, "", "editRow should be empty for a missing key");
+    assert.equal(generateChannelRowHtml("definitely-not-a-channel-x9z2"), "", "displayRow should be empty for a missing key");
+    assert.equal(generateChannelEditRow("definitely-not-a-channel-x9z2", getProfiles()), "", "editRow should be empty for a missing key");
   });
 });
 
-describe("generateChannelRowHtml - data-default reset-button contract for customized override fields", () => {
+describe("generateChannelEditRow - data-default reset-button contract for customized override fields", () => {
 
   /* The channel edit form emits per-field `data-default` attributes that the client-side resetSetting / resetAllToDefaults handlers read to restore the
    * predefined value when the operator clicks the per-field reset button. The wire format is:
@@ -125,8 +123,9 @@ describe("generateChannelRowHtml - data-default reset-button contract for custom
    *   - hdhrEnabled boolean: data-default="true" or data-default="false" (pre-stringified strings, NOT JS booleans).
    *
    * The DOM-runtime suite covers the CLIENT side of the contract via synthesized fixture inputs. The accessor tier covers `getChannelCustomizations` /
-   * `computeResetValue` directly. Neither tier covers the channel-edit-form output END-TO-END: this test fills that gap by rendering the actual edit form via
-   * generateChannelRowHtml against a customized override and asserting the literal data-default attribute values appear on the right inputs.
+   * `computeResetValue` directly. Neither tier covers the channel-edit-form output END-TO-END: the first test fills that gap by fetching the edit form the
+   * route serves for a customized override, the form the channel table places when the user opens Edit, and asserting the literal data-default attribute
+   * values appear on the right inputs. The rows after it read generateChannelEditRow, the builder the route answers through.
    */
 
   test("emits data-default with the predefined defaults for every customized field on an override channel", async () => {
@@ -150,7 +149,12 @@ describe("generateChannelRowHtml - data-default reset-button contract for custom
       };
     });
 
-    const { editRow } = generateChannelRowHtml("abc", getProfiles());
+    const app = await bootApp(ctx);
+    const response = await fetch(app.urlFor("/config/channels/abc/edit-form"));
+    const body = await response.json() as Record<string, unknown>;
+    const editRow = body["editRow"] as string;
+
+    assert.equal(response.status, 200, "the route answers abc's edit form");
 
     // Tags hidden input carries data-default="Local" because the predefined default ["Local"] is joined by ", ". Verify the comma-join contract.
     assert.match(editRow, /name="tags"[^>]*data-default="Local"/,
@@ -177,13 +181,13 @@ describe("generateChannelRowHtml - data-default reset-button contract for custom
 
   test("does NOT emit data-default attributes on a non-customized predefined channel (predefined-only path skips defaults)", async () => {
 
-    // Negative test: when the channel has no override (predefined-only), generateChannelRowHtml passes defaults: undefined to generateAdvancedFields, and the
+    // Negative test: when the channel has no override (predefined-only), generateChannelEditRow passes defaults: undefined to generateAdvancedFields, and the
     // helpers skip the data-default attribute entirely (the defaultAttr ternary in generateTextField: `(options.defaultValue !== undefined) ? ... : ""`).
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
-    const { editRow } = generateChannelRowHtml("abc", getProfiles());
+    const editRow = generateChannelEditRow("abc", getProfiles());
 
     // The hdhr checkbox row should not carry data-default when the channel is not an override.
     const hdhrLine = editRow.split("\n").find((line) => line.includes("id=\"edit-abc-hdhrEnabled\""));
@@ -207,11 +211,41 @@ describe("generateChannelRowHtml - data-default reset-button contract for custom
       data.channels["abc"] = { logoUrl: "https://example.test/logo.png?id=1&type=logo" };
     });
 
-    const { editRow } = generateChannelRowHtml("abc", getProfiles());
+    const editRow = generateChannelEditRow("abc", getProfiles());
 
     // The current value (the customization) is in the value attribute, and a literal & must appear as &amp; in the rendered HTML.
     assert.match(editRow, /value="https:\/\/example\.test\/logo\.png\?id=1&amp;type=logo"/,
       "ampersand in customized logoUrl is HTML-escaped to &amp; in the value attribute");
+  });
+});
+
+describe("generateChannelEditRow - the modified dot inside each customized row's label", () => {
+
+  test("a customized override's text, profile, tags and checkbox rows each carry the modified dot as their label's first child", async () => {
+
+    /* The dot opens the label in every channel-form row that carries it, as the settings form places it, so a field that shrinks beside the label never squeezes
+     * the dot. The "abc" override customizes its display name, its profile, its tags from the predefined vocabulary and each of its checkboxes, so every kind of
+     * row that carries a dot renders one, and each assertion reads that row's whole label.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { forceCapture: true, hdhrEnabled: false, name: "Custom ABC", profile: "fullscreenApi", tags: [ "News", "Sports" ] };
+    });
+
+    const editRow = generateChannelEditRow("abc", getProfiles());
+    const dot = "<span class=\"modified-dot\" title=\"Modified from predefined default\"></span>";
+
+    assert.ok(editRow.includes("<label for=\"edit-name-abc\">" + dot + "Display Name</label>"), "the text row's label opens with the dot");
+    assert.ok(editRow.includes("<label for=\"edit-profile-abc\">" + dot + "Profile</label>"), "the profile row's label opens with the dot");
+    assert.ok(editRow.includes("<label>" + dot + "Tags</label>"), "the tags row's label opens with the dot");
+    assert.ok(editRow.includes("<label for=\"edit-abc-hdhrEnabled\">" + dot + "Include in HDHomeRun/Plex Lineup</label>"),
+      "the HDHomeRun checkbox row's label opens with the dot");
+    assert.ok(editRow.includes("<label for=\"edit-abc-forceCapture\">" + dot + "Force capture</label>"), "the force-capture checkbox row's label opens with the dot");
+    assert.equal(editRow.includes(dot + "<label"), false, "no dot sits beside a label as the row's own child");
   });
 });
 
@@ -235,7 +269,7 @@ describe("generateChannelRowHtml - Profile column explicit vs auto-resolved bran
       data.channels["explicit-profile-channel"] = { name: "Explicit", profile: "fullscreenApi", url: "https://example.test/explicit" };
     });
 
-    const { displayRow } = generateChannelRowHtml("explicit-profile-channel", getProfiles());
+    const displayRow = generateChannelRowHtml("explicit-profile-channel");
 
     // Isolate the Profile column cell (col-profile). The explicit branch emits a single-line <td> with the escaped profile name and no child <span>.
     const profileCell = displayRow.split("\n").find((line) => line.includes("class=\"col-profile\""));
@@ -255,10 +289,10 @@ describe("generateChannelsPanel - validation errors block", () => {
 
   test("a non-empty formErrors map renders a Validation Errors block with one HTML-escaped <li> per field", async () => {
 
-    /* formErrors is the fifth positional parameter of generateChannelsPanel (channelMessage, channelError, editingChannelKey, showAddForm, formErrors,
-     * formValues). When it is non-empty the panel emits a "Validation Errors" block with a <ul> carrying one <li> per entry, each rendering the field name in a
-     * <strong> and the message after it - both through escapeHtml. This asserts the count-per-field rule and the escaping of BOTH positions, so a regression
-     * that dropped escaping on either the field name or the message (an XSS vector, since messages can echo user input) surfaces.
+    /* formErrors is the map generateChannelsPanel renders as its Validation Errors block. When it is non-empty the panel emits the block with a <ul> carrying
+     * one <li> per entry, each rendering the field name in a <strong> and the message after it - both through escapeHtml. This asserts the count-per-field rule
+     * and the escaping of BOTH positions, so a regression that dropped escaping on either the field name or the message (an XSS vector, since messages can echo
+     * user input) surfaces.
      */
     await using ctx = await createIntegrationContext();
 
@@ -271,7 +305,7 @@ describe("generateChannelsPanel - validation errors block", () => {
     formErrors.set("na<me>&", "Value has <script> & \"quotes\"");
     formErrors.set("url", "Must be a valid URL");
 
-    const panel = generateChannelsPanel(undefined, undefined, undefined, undefined, formErrors);
+    const panel = generateChannelsPanel(undefined, undefined, undefined, formErrors);
 
     assert.match(panel, /<div class="error-title">Validation Errors<\/div>/, "the Validation Errors block header must be present");
 
@@ -393,5 +427,27 @@ describe("generateChannelsPanel - prose elements render as single lines", () => 
     const broken = elements.filter((element) => element.includes("\n")).map((element) => element.slice(0, 80));
 
     assert.deepEqual(broken, [], "no <p> or <dd> may carry a newline inside its text; offenders: " + JSON.stringify(broken));
+  });
+});
+
+describe("generateChannelsPanel - the frame around the table's wrapper", () => {
+
+  test("opens the frame directly around the scrolling wrapper and closes it right after the wrapper's close", async () => {
+
+    /* An open edit form bounds its width by the frame's, which is the wrapper's widest visible width only while the wrapper opens directly inside the frame,
+     * and the frame carries the space under the table, so it closes right after the wrapper closes behind the table. The panel joins its lines with "\n", so
+     * each of these tags sits on a line of its own.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const panel = generateChannelsPanel();
+    const frameOpen = panel.indexOf("<div class=\"channel-table-frame\">");
+
+    assert.ok(frameOpen >= 0, "the panel renders the frame");
+    assert.ok(panel.startsWith("<div class=\"channel-table-frame\">\n<div class=\"channel-table-wrapper\">\n<table ", frameOpen),
+      "the wrapper, and the table inside it, open directly inside the frame");
+    assert.ok(panel.startsWith("</table>\n</div>\n</div>", panel.indexOf("</table>", frameOpen)), "the frame closes right after the wrapper's close behind the table");
   });
 });
