@@ -11,11 +11,15 @@
  * entries read them back through the provider's tune validator, which reads the live cache entry by entry. The lookup row resolves one name on a tune's page
  * before and after the guide captures the exact name, reading which channel each resolution chose from the playback info request it makes, whose path carries
  * the channel's GUID. Every channel name and identifier here is invented.
+ *
+ * A walk and a tune that meet the profile screen pause on the system clock - each press's settle, the pass's polls - and the provider takes no clock, so a row
+ * that meets the screen puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider through the settle it returns, which steps
+ * the mocked clock until the provider answers.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
-import { makeFakePage, nthOf } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf } from "../../testing.helpers.ts";
 import type { FakePage } from "../../testing.helpers.ts";
 import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
@@ -108,8 +112,8 @@ async function networkIdleWait(fake: FakePage, index = 0): Promise<FakePage["net
 
   for(let turn = 0; (turn < 500) && !fake.networkIdleWaits[index]; turn++) {
 
-    // Sequential by definition: each turn lets the walk run up to its next wait before the double is read again. A walk that passes a profile screen first runs
-    // the pass's polls and settles on real timers, so a turn here is a short sleep rather than a single event loop turn.
+    // Sequential by definition: each turn lets the walk run up to its next wait before the double is read again. The turns sleep on real timers, which the
+    // runner's mock timers never reach, so a row whose walk pauses on the mocked clock reaches its wait through its double instead.
     // eslint-disable-next-line no-await-in-loop
     await delay(10);
   }
@@ -372,11 +376,12 @@ const SLING_CHOSE = "Automatically chose the first profile on Sling TV's profile
 const SLING_STAYED_OPEN = "Sling TV's profile selection screen stayed open after its first profile was chosen. If that profile is locked, make an unlocked " +
   "profile the first one in your Sling TV account, or click any Sling TV channel's login icon in the channel table and choose another profile.";
 
-// A Sling screen double and the selectors the pass pressed on it.
+// A Sling screen double, the selectors the pass pressed on it, and the walk's first network-idle wait, handed to the row unanswered once the walk issues it.
 interface SlingScreenPage {
 
   readonly clicks: string[];
   readonly fake: FakePage;
+  readonly idle: Promise<FakePage["networkIdleWaits"][number]>;
 }
 
 /**
@@ -396,12 +401,13 @@ function slingScreen(): { confirm: string; control: string; path: string; tile: 
  * Builds a page double that plays Sling's profile screen. The page starts on the screen, as a tune's guide load leaves it, or on the guide for a walk to load,
  * whose first guide load routes to the screen.
  * @param options - Where the page starts, and whether the first profile is locked, which sends its press to /modal.
- * @returns The double and its record of presses.
+ * @returns The double, its record of presses and the walk's first network-idle wait.
  */
 function makeSlingScreenPage(options: { profileLocked?: boolean; startOnScreen: boolean }): SlingScreenPage {
 
   const { confirm, control, path, tile } = slingScreen();
   const clicks: string[] = [];
+  const idle = Promise.withResolvers<FakePage["networkIdleWaits"][number]>();
 
   let asked = !options.startOnScreen;
   let confirmOpen = false;
@@ -492,7 +498,11 @@ function makeSlingScreenPage(options: { profileLocked?: boolean; startOnScreen: 
       if(index > 0) {
 
         call.resolve(undefined);
+
+        return;
       }
+
+      idle.resolve(call);
     },
     onWaitForSelector: (call) => {
 
@@ -505,7 +515,7 @@ function makeSlingScreenPage(options: { profileLocked?: boolean; startOnScreen: 
     url: options.startOnScreen ? SLING_PICKER_URL : SLING_GUIDE_URL
   });
 
-  return { clicks, fake };
+  return { clicks, fake, idle: idle.promise };
 }
 
 /**
@@ -534,12 +544,15 @@ describe("Sling's profile screen", () => {
     unsubscribe = null;
   });
 
-  test("a walk presses \"Don't Ask Again\", chooses the first profile, loads the guide back and reads it", async () => {
+  test("a walk presses \"Don't Ask Again\", chooses the first profile, loads the guide back and reads it", async (t) => {
 
+    // The walk issues its network-idle wait only after the screen's presses settle on the mocked clock, so the row steps that clock until the double hands the
+    // wait over.
+    const settle = mockPagePauses(t);
     const { confirm, control, tile } = slingScreen();
     const screen = makeSlingScreenPage({ startOnScreen: false });
     const walk = slingProvider.discoverChannels(screen.fake.page);
-    const idle = await networkIdleWait(screen.fake);
+    const idle = await settle(screen.idle);
 
     screen.fake.emit("response", gridResponse(FIRST_LINEUP));
 
@@ -547,34 +560,37 @@ describe("Sling's profile screen", () => {
 
     idle.resolve(undefined);
 
-    assert.deepEqual(namesOf(await walk), FIRST_LINEUP, "the walk reads the guide past the screen");
+    assert.deepEqual(namesOf(await settle(walk)), FIRST_LINEUP, "the walk reads the guide past the screen");
     assert.deepEqual(screen.clicks, [ control, confirm, tile ], "the setting, its confirmation, then the first profile");
-    assert.deepEqual(screen.fake.navigations.map((call) => call.args[0]), [ SLING_GUIDE_URL, SLING_GUIDE_URL ], "the guide load, then the load back");
+    assert.deepEqual(loadedUrlsOf(screen.fake), [ SLING_GUIDE_URL, SLING_GUIDE_URL ], "the guide load, then the load back");
     assert.ok(lines.includes(SLING_DONT_ASK) && lines.includes(SLING_CHOSE), "both choices are logged");
   });
 
-  test("a tune presses \"Don't Ask Again\", chooses the first profile, loads the guide back and selects from it", async () => {
+  test("a tune presses \"Don't Ask Again\", chooses the first profile, loads the guide back and selects from it", async (t) => {
 
     // A tune's live cache whose alphabetically last channel sorts after the requested one ends the strategy's lineup poll at its first read, so the row reaches
     // the guide read the strategy makes after its row wait without waiting out the poll's ceiling.
+    const settle = mockPagePauses(t);
+
     await tuneDelivers(["Zulu Channel"]);
 
     const { confirm, control, tile } = slingScreen();
     const screen = makeSlingScreenPage({ startOnScreen: true });
-    const result = await slingProvider.strategy.execute(screen.fake.page, alphaProfile());
+    const result = await settle(slingProvider.strategy.execute(screen.fake.page, alphaProfile()));
 
     assert.deepEqual(result, { reason: "Could not locate Sling TV guide grid scroll container.", success: false },
       "the strategy got past its row wait to the guide read this double leaves empty");
     assert.deepEqual(screen.clicks, [ control, confirm, tile ], "the setting, its confirmation, then the first profile");
-    assert.deepEqual(screen.fake.navigations.map((call) => call.args[0]), [SLING_GUIDE_URL], "the guide was loaded back from the dashboard home");
+    assert.deepEqual(loadedUrlsOf(screen.fake), [SLING_GUIDE_URL], "the guide was loaded back from the dashboard home");
     assert.ok(lines.includes(SLING_DONT_ASK) && lines.includes(SLING_CHOSE), "both choices are logged");
   });
 
-  test("a tune whose first profile is locked ends on the pass's own error rather than a guide that did not load", async () => {
+  test("a tune whose first profile is locked ends on the pass's own error rather than a guide that did not load", async (t) => {
 
+    const settle = mockPagePauses(t);
     const screen = makeSlingScreenPage({ profileLocked: true, startOnScreen: true });
 
-    await assert.rejects(slingProvider.strategy.execute(screen.fake.page, alphaProfile()), (error: unknown) => (error instanceof ProfilePickerError) &&
+    await assert.rejects(settle(slingProvider.strategy.execute(screen.fake.page, alphaProfile())), (error: unknown) => (error instanceof ProfilePickerError) &&
       (error.message === SLING_STAYED_OPEN), "the pass's own error leaves the strategy");
     assert.ok(lines.includes(SLING_STAYED_OPEN), "the pass's warning is logged");
     assert.deepEqual(screen.fake.navigations, [], "and nothing was loaded back");

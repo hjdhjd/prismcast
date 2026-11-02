@@ -36,16 +36,28 @@
  * registry would be referenced from both the route setup and this test), but extracting it is a production refactor; the test
  * runs without it and remains correct.
  *
+ * The suite also holds the request pipeline's own answers: a request the router or the body parsers refuse is answered in the envelope at its own client
+ * error status, on the harness and on the production app the boot builds, and a body up to the pipeline's limit is read. And every route that reads a body
+ * answers a request carrying none with 400 and the reader's sentence: BODY_ROUTES lists those routes and READS_NO_BODY the rest, and a drift check of their
+ * own holds every registered POST, PUT and PATCH route in exactly one of the two.
+ *
  * What this suite does NOT assert: GET endpoints with no validation rejection path (read-only data responses, streaming endpoints, server-rendered HTML pages,
  * static assets - all of these are listed in EXCLUDED_ENDPOINTS with a one-line rationale per entry), and exception-only error envelopes whose 500 path
  * requires environmental fault injection (e.g., GET /logs whose 500 catch fires only on filesystem read failure - the envelope shape is asserted by the
  * sendErrorResponse rich-payload unit tests at src/routes/config/http/envelope.test.ts; integration coverage would require a production refactor to inject
  * the failure deterministically).
  */
-import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, postJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
+import type { AddressInfo } from "node:net";
 import type { Express } from "express";
+import type { IncomingMessage } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../../../src/testing.helpers.ts";
+import { defaultBootServicesDeps } from "../../../src/app.ts";
+import { once } from "node:events";
+import { request } from "node:http";
+import { text as streamToText } from "node:stream/consumers";
 
 /**
  * One registered endpoint specification. The body is what triggers a 4xx response from the handler; expectedStatus and expectedField document the response shape
@@ -97,6 +109,9 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
     registeredPath: "/config/channels/auto-number", requestPath: "/config/channels/auto-number" },
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/bulk-tags", requestPath: "/config/channels/bulk-tags" },
 
+  // hdhr-bulk requires its enabled state as a boolean, so an empty body trips "Enabled state (true/false) is required." before any channel is read.
+  { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/hdhr-bulk", requestPath: "/config/channels/hdhr-bulk" },
+
   // Channel browse - browse.ts.
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/channels/modify", requestPath: "/config/channels/modify" },
 
@@ -143,8 +158,8 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
   // Settings - settings.ts. Settings POST validates per-field via CONFIG_METADATA; an out-of-range port produces a `{ errors }` response.
   { body: { server: { port: 0 } }, expectedField: "errors", expectedStatus: 400, method: "POST", registeredPath: "/config", requestPath: "/config" },
 
-  // Settings import - an array body trips the "expected an object" rejection at the entry of the import handler. Empty `{}` would survive the type check and
-  // proceed to schema validation, whose surface is dependent on CONFIG_METADATA evolution; an array stays rejected by the entry guard regardless.
+  // Settings import - an array body trips the request body reader's object check at the entry of the import handler. An empty `{}` is refused as well, as a
+  // file holding no settings, ahead of the schema validation whose surface follows CONFIG_METADATA.
   { body: [], expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/import", requestPath: "/config/import" },
 
   // Restart-now - the validation error fires when the process is not running under a service manager; the integration harness runs the app under node directly,
@@ -205,9 +220,6 @@ interface ExclusionSpec {
 }
 
 const EXCLUDED_ENDPOINTS: readonly ExclusionSpec[] = [
-
-  // No validation rejection path: empty body succeeds as "No changes needed."
-  { method: "POST", reason: "Empty body succeeds (No changes needed). No 4xx envelope to assert.", registeredPath: "/config/channels/hdhr-bulk" },
 
   // No validation: just sets a boolean flag, accepts any body.
   { method: "POST", reason: "No body validation. Always succeeds with { success: true }.", registeredPath: "/config/channels/setup-completed" },
@@ -452,5 +464,333 @@ describe("HTTP success envelope - representative success response", () => {
     assert.equal(body["success"], true, "success envelope: success must be true on successful responses");
     assert.equal(body["error"], undefined, "success envelope: error field must be absent on success");
     assert.equal(body["errors"], undefined, "success envelope: errors field must be absent on success");
+  });
+});
+
+/**
+ * Reads a response a row sent raw as its status beside its parsed body. The body is read as text before it is parsed, so an answer that is not JSON fails
+ * naming the status and the body's opening rather than with a bare parse error that hides the status the row would have asserted.
+ * @param response - The response to read.
+ * @returns The status and the parsed body.
+ */
+async function readEnvelope(response: Response): Promise<{ body: Record<string, unknown>; status: number }> {
+
+  const text = await response.text();
+
+  try {
+
+    return { body: JSON.parse(text) as Record<string, unknown>, status: response.status };
+  } catch {
+
+    throw new Error("The answer with status " + String(response.status) + " is not JSON, opening \"" + text.slice(0, 200) + "\".");
+  }
+}
+
+/* A request the router or the body parsers refuse never reaches a route, so the error handling the request pipeline closes with answers it, at the client
+ * error's own status in the error envelope. The harness boots through the production pipeline, so these rows read the pipeline's own answers, and the last
+ * row builds the production app through the boot's own step, so an app that stopped taking requests through the pipeline fails there.
+ */
+describe("HTTP error envelope - a request the router or the body parsers refuse", () => {
+
+  test("a body that is not valid JSON answers 400 with its sentence", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const answer = await readEnvelope(await fetch(urlFor("/config/tags"), { body: "{ \"tag\": ", headers: { "Content-Type": "application/json" }, method: "POST" }));
+
+    assert.equal(answer.status, 400, "broken JSON is the client's error");
+    assert.deepEqual(answer.body, { error: "The request body is not valid JSON.", success: false });
+  });
+
+  test("a body just over 10 MB answers 413 with its sentence", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    // The parsers read 10 MB as 10 times 1024 times 1024 bytes, so one byte more is the smallest body they refuse for its size. The body is valid JSON, so the
+    // size alone refuses it.
+    const size = (10 * 1024 * 1024) + 1;
+    const opening = "{\"padding\":\"";
+    const closing = "\"}";
+    const payload = opening + "x".repeat(size - opening.length - closing.length) + closing;
+
+    assert.equal(Buffer.byteLength(payload), size, "precondition: the body is one byte over the limit");
+
+    const answer = await readEnvelope(await fetch(urlFor("/config/channels/import"), { body: payload, headers: { "Content-Type": "application/json" },
+      method: "POST" }));
+
+    assert.equal(answer.status, 413, "a body over the limit is too large");
+    assert.deepEqual(answer.body, { error: "The request body is too large.", success: false });
+  });
+
+  test("a route parameter that cannot be decoded answers 400 with the could-not-read sentence", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    // %E0%A4%A is a truncated percent-encoding, so the router's decode of the :key parameter throws a URIError it marks with status 400.
+    const answer = await readEnvelope(await fetch(urlFor("/config/channels/%E0%A4%A"), { body: "{}", headers: { "Content-Type": "application/json" },
+      method: "PUT" }));
+
+    assert.equal(answer.status, 400, "an undecodable parameter is the client's error");
+    assert.deepEqual(answer.body, { error: "The request could not be read.", success: false });
+  });
+
+  test("the production app answers a body that is not valid JSON with 400 and its sentence", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    // The production app as the boot builds it, listening on an OS-assigned port and closed through the context's cleanup.
+    const server = defaultBootServicesDeps.buildApp().listen(0, "127.0.0.1");
+
+    await once(server, "listening");
+
+    ctx.registerCleanup(async () => {
+
+      await closeServer(server);
+    });
+
+    const { port } = server.address() as AddressInfo;
+    const answer = await readEnvelope(await fetch("http://127.0.0.1:" + String(port) + "/config/tags", { body: "{ \"tag\": ",
+      headers: { "Content-Type": "application/json" }, method: "POST" }));
+
+    assert.equal(answer.status, 400, "broken JSON is the client's error in production as in the harness");
+    assert.deepEqual(answer.body, { error: "The request body is not valid JSON.", success: false });
+  });
+});
+
+describe("HTTP request bodies - a body up to the limit is read", () => {
+
+  test("an M3U import over 100 KB is read and handled", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const booted = await bootApp(ctx);
+
+    // The parsers' own default refuses a body over 100 KB, so the playlist is built past that size from entries that each import as a channel of its own, and
+    // the answer's imported count reads that the route handled the whole of it.
+    const entryCount = 600;
+    const entries = Array.from({ length: entryCount }, (_entry, index) => "#EXTINF:-1,Large Import " + String(index + 1) + "\nhttps://example.com/large-import/" +
+      String(index + 1) + "/" + "x".repeat(150) + "/index.m3u8");
+    const body = { content: [ "#EXTM3U", ...entries ].join("\n") };
+
+    assert.ok(Buffer.byteLength(JSON.stringify(body)) > (100 * 1024), "precondition: the body is over the parsers' default limit");
+
+    const answer = await postJson(booted, "/config/channels/import-m3u", body);
+
+    assert.equal(answer.status, 200, "the import is read; error: " + String(answer.body["error"]));
+    assert.equal(answer.body["imported"], entryCount, "every entry in the playlist is imported");
+  });
+});
+
+/**
+ * Sends a request chunked, so it declares no length, with the chunk given as its one chunk. With none given, no chunk is written and its body is zero bytes,
+ * a framing fetch does not send. It goes out through node:http with its Transfer-Encoding header set, and its answer comes back as a fetch Response, so
+ * readEnvelope reads it as it reads every other answer.
+ * @param options - The request's one chunk, when it carries one, its content type, its method and the URL it goes to.
+ * @returns The answer.
+ */
+async function sendChunked({ chunk, contentType, method, url }: { chunk?: string; contentType: string; method: string; url: string }): Promise<Response> {
+
+  const { promise, reject, resolve } = Promise.withResolvers<IncomingMessage>();
+  const sent = request(url, { headers: { "Content-Type": contentType, "Transfer-Encoding": "chunked" }, method }, resolve);
+
+  sent.on("error", reject);
+  sent.end(chunk);
+
+  const answer = await promise;
+
+  return new Response(await streamToText(answer), { status: answer.statusCode });
+}
+
+/**
+ * One registered route that reads a request body: its method, the path Express recorded for the drift check, and the concrete path the row requests.
+ */
+interface BodyRoute {
+
+  method: "PATCH" | "POST" | "PUT";
+  registeredPath: string;
+  requestPath: string;
+}
+
+/* Every registered route that reads a request body, each of which takes it through the request body reader as its handler's first statement. A request with
+ * no body must reach none of them as a command, because an empty object is a valid one to the imports and the bulk routes, so each is sent no body bare, with
+ * no content type, which leaves the body unparsed, and under the JSON content type, with a length of zero and again chunked with no chunk. The JSON parser
+ * makes an empty object of a zero-byte body however it is framed, and only the record the parsers keep of a zero-byte read tells it from an explicit one, so
+ * the sends under the JSON content type read that the record is kept whatever framing the request carries.
+ */
+const BODY_ROUTES: readonly BodyRoute[] = [
+
+  // Channel CRUD - crud.ts.
+  { method: "POST", registeredPath: "/config/channels", requestPath: "/config/channels" },
+  { method: "PUT", registeredPath: "/config/channels/:key", requestPath: "/config/channels/test-key" },
+  { method: "PATCH", registeredPath: "/config/channels/:key", requestPath: "/config/channels/test-key" },
+
+  // Channel bulk - bulk.ts.
+  { method: "POST", registeredPath: "/config/channels/auto-number", requestPath: "/config/channels/auto-number" },
+  { method: "POST", registeredPath: "/config/channels/hdhr-bulk", requestPath: "/config/channels/hdhr-bulk" },
+  { method: "POST", registeredPath: "/config/channels/bulk-tags", requestPath: "/config/channels/bulk-tags" },
+
+  // Channel prefs and predefined - prefs.ts and predefined.ts.
+  { method: "POST", registeredPath: "/config/channels/display-prefs", requestPath: "/config/channels/display-prefs" },
+  { method: "POST", registeredPath: "/config/channels/toggle-predefined", requestPath: "/config/channels/toggle-predefined" },
+  { method: "POST", registeredPath: "/config/channels/bulk-toggle-predefined", requestPath: "/config/channels/bulk-toggle-predefined" },
+
+  // Channel service - service.ts.
+  { method: "PUT", registeredPath: "/config/channels/:key/service", requestPath: "/config/channels/test-key/service" },
+  { method: "POST", registeredPath: "/config/service-filter", requestPath: "/config/service-filter" },
+  { method: "POST", registeredPath: "/config/service-bulk-assign", requestPath: "/config/service-bulk-assign" },
+  { method: "POST", registeredPath: "/config/service-bulk-restore", requestPath: "/config/service-bulk-restore" },
+
+  // Tags, browse and import - tags.ts, browse.ts and importExport.ts.
+  { method: "POST", registeredPath: "/config/tags", requestPath: "/config/tags" },
+  { method: "POST", registeredPath: "/config/tags/restore", requestPath: "/config/tags/restore" },
+  { method: "POST", registeredPath: "/config/tags/rename", requestPath: "/config/tags/rename" },
+  { method: "POST", registeredPath: "/config/channels/modify", requestPath: "/config/channels/modify" },
+  { method: "POST", registeredPath: "/config/channels/import-m3u", requestPath: "/config/channels/import-m3u" },
+  { method: "POST", registeredPath: "/config/channels/import", requestPath: "/config/channels/import" },
+
+  // Profiles - config/services.ts.
+  { method: "POST", registeredPath: "/config/profiles", requestPath: "/config/profiles" },
+  { method: "POST", registeredPath: "/config/profiles/import", requestPath: "/config/profiles/import" },
+  { method: "POST", registeredPath: "/config/profiles/test", requestPath: "/config/profiles/test" },
+  { method: "POST", registeredPath: "/config/profiles/test/check", requestPath: "/config/profiles/test/check" },
+
+  // Settings - settings.ts.
+  { method: "POST", registeredPath: "/config", requestPath: "/config" },
+  { method: "POST", registeredPath: "/config/import", requestPath: "/config/import" },
+
+  // Auth and debug - auth.ts and debug.ts.
+  { method: "POST", registeredPath: "/auth/login", requestPath: "/auth/login" },
+  { method: "POST", registeredPath: "/auth/dismiss", requestPath: "/auth/dismiss" },
+  { method: "POST", registeredPath: "/debug", requestPath: "/debug" }
+];
+
+// Every registered POST, PUT or PATCH route that reads no request body, so a request with none is no refusal there.
+const READS_NO_BODY: readonly Omit<BodyRoute, "requestPath">[] = [
+
+  { method: "POST", registeredPath: "/config/channels/:key/revert" },
+  { method: "POST", registeredPath: "/config/channels/setup-completed" },
+  { method: "POST", registeredPath: "/config/restart-now" },
+  { method: "POST", registeredPath: "/config/profiles/test/done" },
+  { method: "POST", registeredPath: "/auth/done" },
+  { method: "POST", registeredPath: "/version/check" },
+  { method: "POST", registeredPath: "/upgrade" }
+];
+
+describe("HTTP error envelope - a request with no body at a route that reads one", () => {
+
+  test("every registered POST, PUT and PATCH route is in exactly one of BODY_ROUTES and READS_NO_BODY", async () => {
+
+    // The router stack is authoritative for which routes exist, as in the drift check above, so a new route that reads a body cannot ship without a no-body row.
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { app } = await bootApp(ctx);
+
+    const registered = new Set(enumerateRoutes(app).filter((route) => [ "PATCH ", "POST ", "PUT " ].some((method) => route.startsWith(method))));
+    const reading = new Set(BODY_ROUTES.map((route) => route.method + " " + route.registeredPath));
+    const notReading = new Set(READS_NO_BODY.map((route) => route.method + " " + route.registeredPath));
+
+    assert.deepEqual([...registered].filter((route) => !reading.has(route) && !notReading.has(route)).toSorted(), [],
+      "every registered POST, PUT and PATCH route is listed as reading a body or as reading none");
+    assert.deepEqual([...reading].filter((route) => notReading.has(route)).toSorted(), [], "no route is listed as reading a body and as reading none");
+    assert.deepEqual([ ...reading, ...notReading ].filter((route) => !registered.has(route)).toSorted(), [], "every listed route is registered");
+  });
+
+  for(const route of BODY_ROUTES) {
+
+    test(route.method + " " + route.requestPath + " answers a request with no body, however it is sent, with 400 and the reader's sentence",
+      async () => {
+
+        await using ctx = await createIntegrationContext();
+
+        await initializePersistence(ctx);
+
+        const { urlFor } = await bootApp(ctx);
+
+        // The sends are independent refusals of one booted app, so they go out together and each answer is read once every send has settled.
+        const sent = await Promise.all([
+
+          fetch(urlFor(route.requestPath), { method: route.method }),
+          fetch(urlFor(route.requestPath), { headers: { "Content-Type": "application/json" }, method: route.method }),
+          sendChunked({ contentType: "application/json", method: route.method, url: urlFor(route.requestPath) })
+        ]);
+        const [ bare, underJson, chunked ] = await Promise.all(sent.map(readEnvelope));
+
+        for(const [ shape, answer ] of [ [ "with no content type", bare ], [ "under the JSON content type", underJson ],
+          [ "chunked with no chunk under the JSON content type", chunked ] ] as const) {
+
+          assert.deepEqual(answer, { body: { error: "A JSON request body is required.", success: false }, status: 400 },
+            "no body " + shape + " is refused with 400 and the reader's sentence");
+        }
+      });
+  }
+
+  test("POST /debug answers a body chunked with no chunk under the urlencoded content type with 400 and the reader's sentence", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    // The urlencoded parser, which reads the debug page's form post, makes an empty object of zero bytes as the JSON parser does, so it keeps the same record.
+    const answer = await readEnvelope(await sendChunked({ contentType: "application/x-www-form-urlencoded", method: "POST", url: urlFor("/debug") }));
+
+    assert.deepEqual(answer, { body: { error: "A JSON request body is required.", success: false }, status: 400 });
+  });
+
+  test("POST /config/channels/auto-number answers a zero-byte body under a content type no parser reads with 400 and the reader's sentence", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    // No parser reads text/plain, so the request reaches the reader with no parsed body at all, and the reader refuses it with no record to read.
+    const answer = await readEnvelope(await fetch(urlFor("/config/channels/auto-number"), { body: "", headers: { "Content-Type": "text/plain" },
+      method: "POST" }));
+
+    assert.deepEqual(answer, { body: { error: "A JSON request body is required.", success: false }, status: 400 });
+  });
+
+  test("PUT /config/channels/test-key answers an explicit empty object sent chunked as it answers one with its length declared", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    /* An explicit empty object is a body however it is framed, so it reaches the handler, which answers it with its own validation envelope, as the route's
+     * ENDPOINT_SPECS row reads it. No header tells it sent chunked from a chunked request with no chunk, so a record taken from the framing rather than from the
+     * bytes the parser read would refuse it here with the reader's sentence.
+     */
+    const declared = await readEnvelope(await fetch(urlFor("/config/channels/test-key"), { body: "{}", headers: { "Content-Type": "application/json" },
+      method: "PUT" }));
+    const chunked = await readEnvelope(await sendChunked({ chunk: "{}", contentType: "application/json", method: "PUT", url: urlFor("/config/channels/test-key") }));
+
+    assert.equal(declared.status, 400, "the handler refuses an empty object");
+    assert.equal(declared.body["success"], false, "the answer is the error envelope");
+    assert.equal(typeof declared.body["errors"], "object", "the answer carries the handler's field errors");
+    assert.notEqual(declared.body["errors"], null, "the answer carries the handler's field errors");
+    assert.equal(declared.body["error"], undefined, "the answer is the handler's own, not the reader's sentence");
+    assert.deepEqual(chunked, declared, "an explicit empty object sent chunked is answered as one with its length declared");
   });
 });

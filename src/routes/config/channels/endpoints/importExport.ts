@@ -10,7 +10,7 @@ import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, parseM3U, sanitizeString, stringifySorted } from "../../../../utils/index.ts";
 import { getDefinedChannelKeys, getUserChannels, mutateChannels, resolveStoredChannel, validateChannelName, validateChannelUrl,
   validateImportedChannels } from "../../../../config/userChannels.ts";
-import { sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildChannelTablePatch } from "../table.ts";
 import { getBuiltinProfile } from "../../../../config/sites.ts";
@@ -46,7 +46,12 @@ export function registerImportExportRoutes(app: Express): void {
   // POST /config/channels/import - Import channels from JSON, replacing all existing user channels.
   app.post("/config/channels/import", route("import channels", async (req: Request, res: Response) => {
 
-    const rawData: unknown = req.body;
+    const rawData = readRequestBody<Record<string, unknown>>(req, res);
+
+    if(!rawData) {
+
+      return;
+    }
 
     // A channel may name any profile that exists: a builtin from any source through the single lookup, or one of the user's own. Profile existence questions go
     // through that lookup rather than the UI profile catalog, which omits the provider profiles a channel may legitimately reference.
@@ -56,6 +61,17 @@ export function registerImportExportRoutes(app: Express): void {
     if(!validationResult.valid) {
 
       sendValidationError(res, "Validation errors:\n" + validationResult.errors.join("\n"));
+
+      return;
+    }
+
+    // The validator refuses every entry it cannot import, a wrong file's among them, so a valid result with no channels is an empty object. The import replaces
+    // every user channel, so such a file is refused before anything is removed.
+    const channelCount = Object.keys(validationResult.channels).length;
+
+    if(channelCount === 0) {
+
+      sendValidationError(res, "This file holds no channels.");
 
       return;
     }
@@ -71,8 +87,6 @@ export function registerImportExportRoutes(app: Express): void {
       data.channels = { ...validationResult.channels };
     });
 
-    const channelCount = Object.keys(validationResult.channels).length;
-
     // A bulk JSON import replaces every user channel, so the patch covers both key sets: the rows that stood before the replacement and the listing after it.
     const allKeys = Array.from(previousKeys.union(getDefinedChannelKeys()));
 
@@ -84,7 +98,13 @@ export function registerImportExportRoutes(app: Express): void {
   // POST /config/channels/import-m3u - Import channels from an M3U playlist file.
   app.post("/config/channels/import-m3u", route("import channels", async (req: Request, res: Response) => {
 
-    const body = req.body as { conflictMode?: string; content?: string };
+    const body = readRequestBody<{ conflictMode?: string; content?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const content = body.content;
     const conflictMode: ConflictMode = (body.conflictMode === "replace") ? "replace" : "skip";
 

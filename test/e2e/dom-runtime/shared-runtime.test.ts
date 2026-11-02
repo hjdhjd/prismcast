@@ -593,7 +593,7 @@ describe("shared.ts: copyToClipboard", () => {
     await ctx.flushAsync();
 
     assert.deepEqual(ctx.evaluateJson("window.harnessExecCalls"), ["copy"], "execCommand should be called with 'copy' once");
-    assert.equal(ctx.document.querySelector("textarea[style*=\"opacity: 0\"]"), null, "the temporary textarea should be removed after copying");
+    assert.ok(ctx.document.querySelector("textarea[style*=\"opacity: 0\"]") === null, "the temporary textarea should be removed after copying");
   });
 });
 
@@ -754,7 +754,7 @@ describe("shared.ts: processServiceDisplays", () => {
 
     assert.ok(elem, "pre-marked fixture element should exist");
     assert.equal(elem.textContent, "PRE-MARKED", "pre-marked element should be left untouched (no img injected)");
-    assert.equal(elem.querySelector("img"), null);
+    assert.ok(elem.querySelector("img") === null);
   });
 });
 
@@ -953,8 +953,8 @@ describe("shared.ts: window.channelTable namespace", () => {
 
     ctx.evaluate("window.channelTable.removeRow('abc');");
 
-    assert.equal(ctx.document.getElementById("display-row-abc"), null);
-    assert.equal(ctx.document.getElementById("edit-row-abc"), null);
+    assert.ok(ctx.document.getElementById("display-row-abc") === null);
+    assert.ok(ctx.document.getElementById("edit-row-abc") === null);
   });
 
   test("applyPatch dispatches to removeRow for action='remove' rows", async () => {
@@ -967,7 +967,7 @@ describe("shared.ts: window.channelTable namespace", () => {
 
     ctx.evaluate("window.channelTable.applyPatch({ rows: [ { action: 'remove', key: 'abc' } ] });");
 
-    assert.equal(ctx.document.getElementById("display-row-abc"), null, "row should be gone after applyPatch with remove action");
+    assert.ok(ctx.document.getElementById("display-row-abc") === null, "row should be gone after applyPatch with remove action");
   });
 
   test("applyPatch updates the summary count elements when patch.counts is supplied", async () => {
@@ -1599,7 +1599,7 @@ describe("shared.ts: window.safeUrl (URL-safety SSOT) and renderer URL handling"
     ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=\"cdh-q\">' + " +
       "window.channelDisplayHtml('https://logo.example/x.png?a=1\\\"><img id=pwned src=y>', 'NBC', 'lc', 'tc', 'both') + '</div>')");
 
-    assert.equal(ctx.evaluate("document.querySelector('#cdh-q #pwned')"), null, "no injected element may parse out of the escaped src");
+    assert.ok(ctx.evaluate("document.querySelector('#cdh-q #pwned')") === null, "no injected element may parse out of the escaped src");
     assert.equal(ctx.evaluate("document.querySelector('#cdh-q img').getAttribute('src')"), "https://logo.example/x.png?a=1\"><img id=pwned src=y>",
       "the src attribute must round-trip the raw URL, proving the double quote did not break out");
   });

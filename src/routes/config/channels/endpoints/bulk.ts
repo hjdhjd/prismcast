@@ -9,7 +9,7 @@ import type { Express, Request, Response } from "express";
 import { VALID_SORT_FIELDS, compareChannelSort } from "../../../../config/channelSort.ts";
 import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isInVocabulary, isVisibleChannel, mutateChannels, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
-import { sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { ChannelSortField } from "../../../../types/index.ts";
 import { LOG } from "../../../../utils/index.ts";
 import { route } from "../http/handler.ts";
@@ -24,7 +24,13 @@ export function registerBulkRoutes(app: Express): void {
   // start is 0. Overwrites existing channel numbers for affected channels.
   app.post("/config/channels/auto-number", route("auto-number channels", async (req: Request, res: Response) => {
 
-    const body = req.body as { sortDirection?: string; sortField?: string; start?: number };
+    const body = readRequestBody<{ sortDirection?: string; sortField?: string; start?: number }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const start = (typeof body.start === "number") ? body.start : 1;
     const clearMode = (start === 0);
     const sortField: ChannelSortField = (body.sortField as ChannelSortField | undefined) ?? "name";
@@ -94,11 +100,25 @@ export function registerBulkRoutes(app: Express): void {
     sendSuccess(res, { affectedKeys, message, playlistHint: affectedKeys.length > 0 });
   }));
 
-  // POST /config/channels/hdhr-bulk - Toggle HDHomeRun lineup inclusion for all visible channels.
+  // POST /config/channels/hdhr-bulk - Toggle HDHomeRun lineup inclusion for all visible channels. The requested state is required, as the predefined bulk
+  // toggle requires its own, because a missing one read as false would drop every visible channel from the lineup.
   app.post("/config/channels/hdhr-bulk", route("toggle HDHR settings", async (req: Request, res: Response) => {
 
-    const body = req.body as { enable?: boolean };
-    const enable = body.enable === true;
+    const body = readRequestBody<{ enable?: boolean }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
+    const enable = body.enable;
+
+    if(typeof enable !== "boolean") {
+
+      sendValidationError(res, "Enabled state (true/false) is required.");
+
+      return;
+    }
 
     const listing = getVisibleChannels();
 
@@ -148,7 +168,13 @@ export function registerBulkRoutes(app: Express): void {
   // filter dropdown and tag manager modal stay in sync.
   app.post("/config/channels/bulk-tags", route("update tags", async (req: Request, res: Response) => {
 
-    const body = req.body as { action?: string; tag?: string };
+    const body = readRequestBody<{ action?: string; tag?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const action = body.action;
     const tag = typeof body.tag === "string" ? body.tag.trim() : "";
 

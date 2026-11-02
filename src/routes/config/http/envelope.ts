@@ -1,21 +1,28 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * envelope.ts: Response envelope helpers for /config/* endpoints.
+ * envelope.ts: Response envelope helpers for PrismCast's HTTP routes.
  *
  * Every mutating /config/* endpoint returns the same shape: success/failure flag, optional message, optional channel table patch, plus endpoint-specific fields.
  * This module is the single source of truth for that envelope across the entire /config tree (settings, profiles, channels). Endpoint handlers construct a typed
  * SuccessPayload or call one of the sendXError helpers, and this module handles the JSON serialization, patch construction, and tag-bundle attachment. Keeping
  * this logic in one place ensures every endpoint agrees on the response shape and that future additions (new bundle fields, new patch variants) require a change
  * in one file.
+ *
+ * The envelope reaches beyond /config. The auth routes answer through it, and the request pipeline installs this module's client error handler for every route, so a
+ * request the router or the body parsers refuse is answered in the same envelope at its own status. The pipeline also hands the parsers this module's recorder, which
+ * keeps a record of each request whose body they read as zero bytes for as long as the request is held. Every route that reads a body, the auth and debug routes
+ * among them, takes it through this module's reader, which reads that record, so a request with no body to act on is answered here before any handler acts on it.
  */
 import type { ChannelTableCounts, ChannelTablePatch } from "../channels/table.ts";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { LOG, formatError } from "../../../utils/index.ts";
+import type { NextFunction, Request, Response } from "express";
 import { buildChannelTablePatch, generateTagFilterContent, generateTagManagerBody } from "../channels/table.ts";
 import { getActiveTagVocabulary, getTagRegistry } from "../../../config/userChannels.ts";
 import { ConfigurationRejectedError } from "../../../config/index.ts";
 import { FileStoreRefusalError } from "../../../config/persistence.ts";
+import type { Nullable } from "../../../types/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.ts";
-import type { Response } from "express";
 import { getProfiles } from "../../../config/profiles.ts";
 
 // Shape of a counts-only patch returned when a mutation affects summary counts but not specific rows. Used by service-filter and setup-completed where CSS-level
@@ -255,4 +262,120 @@ export function sendErrorResponse(res: Response, input: unknown, actionOrStatus:
 
   LOG.error("Failed to %s: %s.", actionOrStatus, formatError(input));
   sendError(res, 500, { error: "Failed to " + actionOrStatus + ": " + formatError(input) });
+}
+
+/* The requests whose body the body parsers read as zero bytes. A parser makes an empty object of zero bytes however the request was framed, with a declared
+ * length of zero or chunked with no chunk, and no header tells a chunked request with no chunk from an explicit empty object sent chunked, so the record is
+ * taken from the bytes the parser read. Those are the bytes after any decompression, so a compressed body that decodes to nothing counts as well. A WeakSet
+ * holds a request only while the request itself is held, so each record ends with its request.
+ */
+const emptyRequestBodies = new WeakSet<IncomingMessage>();
+
+/**
+ * Records a request whose body the body parsers read as zero bytes, so the body reader refuses it as a request with no body. The request pipeline hands this to
+ * each parser as its verify callback, which the parser calls with the bytes it read, an empty buffer included, after the read and before the parse; the parser
+ * passes the bytes third, so the unused response stays in the signature. It only records, and the reader stays the one place that answers the request.
+ * @param req - The request the parser read.
+ * @param _res - The response, unused.
+ * @param body - The bytes the parser read.
+ */
+export function recordEmptyRequestBody(req: IncomingMessage, _res: ServerResponse, body: Buffer): void {
+
+  if(body.length === 0) {
+
+    emptyRequestBodies.add(req);
+  }
+}
+
+/**
+ * Reads the body of a request to a route that takes one, answering 400 itself when there is no body to act on. A request no parser reads - one with no content
+ * type or another one, or one that declares neither a length nor chunking - reaches a route with no parsed body at all, and one whose body is zero bytes
+ * reaches it as the empty object the parsers make of zero bytes, however it was framed, so a request the parsers recorded as zero bytes counts as no body:
+ * neither may reach a handler as a command, because an empty object is a valid one to the imports and the bulk routes. An explicit empty object carries its two
+ * bytes, goes unrecorded and is read. A body of any shape other than an object - an array, a string, a number - is refused with its own sentence. Every route
+ * that reads a body calls this as its handler's first statement and returns when it answers null, and like sendValidationError it logs nothing.
+ * @param req - The request.
+ * @param res - The response a refusal is answered on.
+ * @returns The body, typed as the route reads it, or null when the request has been answered.
+ */
+export function readRequestBody<T>(req: Request, res: Response): Nullable<T> {
+
+  const body: unknown = req.body;
+
+  if((body === undefined) || (body === null) || emptyRequestBodies.has(req)) {
+
+    sendValidationError(res, "A JSON request body is required.");
+
+    return null;
+  }
+
+  if((typeof body !== "object") || Array.isArray(body)) {
+
+    sendValidationError(res, "The request body must be a JSON object.");
+
+    return null;
+  }
+
+  return body as T;
+}
+
+/**
+ * Names a client error in a sentence by the type the body parsers mark it with. A client error with no parser type, the router's undecodable route parameter
+ * among them, reads as a request that could not be read.
+ * @param type - The error's type, as the body parsers mark it.
+ * @returns The sentence the error answers with.
+ */
+function describeClientError(type: unknown): string {
+
+  switch(type) {
+
+    case "entity.parse.failed": {
+
+      return "The request body is not valid JSON.";
+    }
+
+    case "entity.too.large":
+    case "parameters.too.many": {
+
+      return "The request body is too large.";
+    }
+
+    case "charset.unsupported":
+    case "encoding.unsupported": {
+
+      return "The request body's encoding is not supported.";
+    }
+
+    default: {
+
+      return "The request could not be read.";
+    }
+  }
+}
+
+/**
+ * Answers a client error the router or the body parsers raise with its own status in the error envelope. The parsers mark each error they raise with its HTTP
+ * status and a type naming what failed, and the router marks a route parameter it cannot decode with a 400, so an error carrying a 4xx status is the client's
+ * and answers with the sentence for its type, while every other error goes on to the request error handler the pipeline installs after this one. A client
+ * error that arrives once the response has started goes on too, as the request error handler hands one on: a response already started cannot take the envelope,
+ * and the request error handler then logs the route's own error rather than the headers-sent error an answer would raise. It logs nothing, as
+ * sendValidationError does not, and the request logger records the request at its status. Express recognizes an error handler by its four declared
+ * parameters, so the unused request stays in the signature and no parameter takes a default, which would shorten the count Express reads.
+ * @param error - The error the router, a parser or a route raised.
+ * @param _req - The request, unused.
+ * @param res - The response to answer on.
+ * @param next - Express's next function, handed every error this handler does not answer.
+ */
+export function handleClientRequestError(error: unknown, _req: Request, res: Response, next: NextFunction): void {
+
+  const { status, type } = (error instanceof Error) ? (error as Error & { status?: unknown; type?: unknown }) : { status: undefined, type: undefined };
+
+  if(res.headersSent || (typeof status !== "number") || (status < 400) || (status > 499)) {
+
+    next(error);
+
+    return;
+  }
+
+  sendError(res, status, { error: describeClientError(type) });
 }

@@ -18,6 +18,7 @@ import type { Browser, Page } from "puppeteer-core";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { getPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
+import { mkdtemp, rm } from "node:fs/promises";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
@@ -30,9 +31,9 @@ import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
 
 // The HBO Max guide URL and the channel the persisted lineup names, the provider whose strategy publishes the direct-URL resolve and invalidate hooks, so the
 // hint is resolved and judged for real.
@@ -166,6 +167,7 @@ function watchSettlement(promise: Promise<unknown>): () => boolean {
   return (): boolean => settled;
 }
 
+let dir: string;
 let originalNavigationRetries: number;
 
 before(async () => {
@@ -176,12 +178,18 @@ before(async () => {
   CONFIG.streaming.maxNavigationRetries = 1;
 
   // Point the persisted lineup store at a temp directory so seeding a hint writes nothing into a real data directory.
-  initializeDataDir(await mkdtemp(path.join(os.tmpdir(), "prismcast-capture-end-")));
+  dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-capture-end-"));
+  initializeDataDir(dir);
 });
 
-after(() => {
+after(async () => {
 
   CONFIG.streaming.maxNavigationRetries = originalNavigationRetries;
+
+  // A row that evicts the persisted hint leaves the eviction's lineup write running unawaited, as the tune-failure path does, so it can still be in flight here.
+  // The removal follows the settle rather than racing that write, which could land inside the removal and leave the directory behind.
+  await settleProviderLineupWrites();
+  await rm(dir, { force: true, recursive: true });
 });
 
 beforeEach(async () => {

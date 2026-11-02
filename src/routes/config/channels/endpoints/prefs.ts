@@ -6,7 +6,7 @@
  * state mutation and persistence lives in the config layer.
  */
 import type { Express, Request, Response } from "express";
-import { UNSAVED_CHANGE_WARNING, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { VALID_OPTIONAL_COLUMNS, buildChannelTableState } from "../table.ts";
 import { markSetupCompleted, mutateChannelDisplayPrefs } from "../../../../config/userChannels.ts";
 import type { ChannelSortField } from "../../../../types/index.ts";
@@ -24,7 +24,12 @@ export function registerPrefsRoutes(app: Express): void {
   // the running configuration before the route answers, and the file too unless it refuses the write, which the answer's unsaved-change warning reports.
   app.post("/config/channels/display-prefs", route("update display preferences", async (req: Request, res: Response) => {
 
-    const body = req.body as { sortDirection?: string; sortField?: string; visibleColumns?: string[] };
+    const body = readRequestBody<{ sortDirection?: string; sortField?: string; visibleColumns?: string[] }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
 
     if(body.visibleColumns !== undefined) {
 

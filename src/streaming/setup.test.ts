@@ -193,7 +193,7 @@ describe("validateStreamUrl", () => {
     const result = validateStreamUrl("javascript:alert('x')");
 
     assert.equal(result.valid, false);
-    assert.match((result as { reason?: string }).reason ?? "", /Unsupported protocol/);
+    assert.equal((result as { reason?: string }).reason, "URL must be a web address.");
   });
 
   test("rejects data: URLs as unsupported protocols", () => {
@@ -209,24 +209,24 @@ describe("validateStreamUrl", () => {
     const result = validateStreamUrl("file:///etc/passwd");
 
     assert.equal(result.valid, false);
-    assert.match((result as { reason?: string }).reason ?? "", /Unsupported protocol/);
+    assert.equal((result as { reason?: string }).reason, "URL must be a web address.");
   });
 
-  test("rejects malformed URL strings with 'Invalid URL format.'", () => {
+  test("rejects malformed URL strings with the sentence the channel URL check shares", () => {
 
-    // Negative test: the URL constructor throws for unparseable input. The catch branch surfaces the documented message.
+    // Negative test: the URL constructor throws for unparseable input. The catch branch answers with the same sentence validateChannelUrl sends.
     const result = validateStreamUrl("not a url at all");
 
     assert.equal(result.valid, false);
-    assert.equal((result as { reason?: string }).reason, "Invalid URL format.");
+    assert.equal((result as { reason?: string }).reason, "URL must be a complete web address, such as https://example.com.");
   });
 
-  test("includes the protocol in the rejection reason for diagnostics", () => {
+  test("states the web address rule in the rejection reason without repeating the protocol that was sent", () => {
 
     const result = validateStreamUrl("ftp://example.test/file");
 
     assert.equal(result.valid, false);
-    assert.match((result as { reason?: string }).reason ?? "", /ftp:/, "rejected protocol surfaced in the reason");
+    assert.equal((result as { reason?: string }).reason, "URL must be a web address.", "the reason states the rule without the protocol that was sent");
   });
 });
 

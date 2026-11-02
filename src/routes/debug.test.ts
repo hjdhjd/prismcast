@@ -423,15 +423,15 @@ describe("setupDebugEndpoint - POST /debug (filter persistence)", () => {
 
   test("accepts an empty pattern (clears the filter)", async () => {
 
-    // Boundary: a POST with no pattern field sets the filter to "" (empty). The handler treats missing/non-string as empty. A pattern is saved first, so
-    // clearing it is a change the save has to commit.
+    // Boundary: a POST whose pattern field is empty, as the page's hidden input posts it when nothing is selected, sets the filter to "" (empty). A pattern is
+    // saved first, so clearing it is a change the save has to commit.
     await (await fetch(urlFor("/debug"), { body: new URLSearchParams({ pattern: "tuning:hulu" }), method: "POST", redirect: "manual" })).text();
 
     assert.equal(CONFIG.logging.debugFilter, "tuning:hulu", "precondition: a pattern is committed");
 
     const res = await fetch(urlFor("/debug"), {
 
-      body: new URLSearchParams(),
+      body: new URLSearchParams({ pattern: "" }),
       method: "POST",
       redirect: "manual"
     });

@@ -178,7 +178,7 @@ describe("scanForEmbedGate - embed-gate heuristic", () => {
       assert.deepEqual(acted, { label: "Accept" }, "the acting path returns the label alone");
       assert.equal(button.hasAttribute(EMBED_GATE_TAG), true, "the acting path tags the matched control");
       assert.equal(stale.hasAttribute(EMBED_GATE_TAG), false, "the earlier tag is cleared");
-      assert.equal(document.querySelector(EMBED_GATE_TARGET), button, "the pointer click's selector resolves the matched control");
+      assert.ok(Object.is(document.querySelector(EMBED_GATE_TARGET), button), "the pointer click's selector resolves the matched control");
       assert.deepEqual(scrolls, [], "neither path scrolls the control");
     });
   });

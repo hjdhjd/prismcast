@@ -1427,7 +1427,7 @@ describe("channels.ts: window.createTag", () => {
 
     assert.equal(errorDiv?.textContent, "Already exists.");
     assert.notEqual(getDisplay(ctx, "tag-manager-error"), "none", "error div must be visible after a server validation error");
-    assert.equal(ctx.document.querySelector("#toast-container .toast"), null, "a server validation error must not raise a toast");
+    assert.ok(ctx.document.querySelector("#toast-container .toast") === null, "a server validation error must not raise a toast");
   });
 });
 
@@ -1496,7 +1496,7 @@ describe("channels.ts: window.startTagRename", () => {
 
     assert.ok(input, "an input.tag-rename-input must replace the pill");
     assert.equal(input.value, "news", "input must be pre-populated with the old tag value");
-    assert.equal(ctx.document.getElementById("trn-pill"), null, "original pill should be removed from DOM");
+    assert.ok(ctx.document.getElementById("trn-pill") === null, "original pill should be removed from DOM");
   });
 
   test("Escape cancels the rename and restores the original span without firing fetch", async () => {
@@ -1937,7 +1937,7 @@ describe("channels.ts: the Setup Wizard's login step", () => {
 
     assert.ok(toast, "a failed start should toast");
     assert.match(toast.textContent, /Could not start login: Browser is not connected\./);
-    assert.equal(ctx.document.querySelector("#setup-content .wizard-spinner"), null, "a failed start should not render the waiting state");
+    assert.ok(ctx.document.querySelector("#setup-content .wizard-spinner") === null, "a failed start should not render the waiting state");
     assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Fios TV", "the step should stay on the same service");
     assert.ok(ctx.document.querySelector("#setup-content [data-click-action=\"" + ACTIONS.authStart + "\"]"), "the step should still offer Log in");
   });

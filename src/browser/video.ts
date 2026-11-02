@@ -1700,10 +1700,11 @@ async function readAncestorHold(frame: Frame, parent: Frame, options: EvaluateOp
 }
 
 /**
- * Exits a takeover in the ancestor's document that holds it. Exiting pops the other element from that document's fullscreen, which leaves the frame below it in
- * front, so the chain comes back without the video ever leaving its own document's fullscreen. The document is read at the call, and it exits only while its
- * fullscreen element is another element than that frame, so a takeover that ended before the call is left as it stands, the frame back in front or nothing
- * fullscreen there at all.
+ * Exits a takeover in the ancestor's document that holds it. Exiting pops the other element from that document's fullscreen, which, in an out-of-process frame (where
+ * it was observed), leaves the frame below it in front, so the chain comes back without the video ever leaving its own document's fullscreen. An exit that also takes
+ * the video out of its own document's fullscreen leaves the chain naming no takeover, and the correction's request step restores it. The document is read at the call,
+ * and it exits only while its fullscreen element is another element than that frame, so a takeover that ended before the call is left as it stands, the frame back in
+ * front or nothing fullscreen there at all.
  * @param takeover - The ancestor holding another element, beside the frame below it.
  * @param options - The clock the lookup and the evaluate are bounded on, and how long that bound is.
  * @throws What the lookup, the ancestor's evaluate or its exit rejects with, the bound's own lapse among it.
@@ -1850,16 +1851,16 @@ type CorrectionProgress = { readonly phase: "answered" } | { readonly cause: Exc
  * Otherwise it asks the caller whether it may take the tab hold, and with leave runs its steps inside a hold of the tab selection under
  * FULLSCREEN_SELECTION_CEILING_MS. Every evaluate carries a user gesture, so the tab selection is all an exit or a request needs beyond it.
  *
- * When the chain read found the video's own document holding the video under an ancestor holding another element, that ancestor's document exits its
- * fullscreen first, which pops the takeover and leaves the frame below it in front without the video ever leaving fullscreen. Otherwise, or when that exit
- * leaves the chain still broken, the request step acts on the page as it stands at the step's start. With no exit before it, a frame's chain is walked once
- * more and the correction answers restored when it holds the video, and in a page, whose one document is the whole chain, the request's evaluate does nothing
- * while the video is its document's fullscreen element, so a chain that healed while the correction waited for its hold is never exited and re-entered.
- * Otherwise one evaluate in the video's document makes the request: in a frame, that document exits its own fullscreen while the video holds it, because the
- * browser answers a request on a video that is already its document's fullscreen element by changing nothing, then the video's popover attribute is removed,
- * since the browser refuses a fullscreen request on a showing popover, and the video's fullscreen is requested, which per the Fullscreen standard fullscreens
- * every frame up to the top page. Each exit and each request reads its document at the call and acts only on what that document holds then, so a takeover
- * that ended while the correction waited for its hold, or a video that lost its document's fullscreen meanwhile, is never exited.
+ * When the chain read found the video's own document holding the video under an ancestor holding another element, that ancestor's document exits its fullscreen first,
+ * popping the takeover, which, in an out-of-process frame (where it was observed), leaves the frame below it in front without the video ever leaving fullscreen.
+ * Otherwise, or when that exit leaves the chain still broken, the request step acts on the page as it stands at the step's start. With no exit before it, a frame's chain
+ * is walked once more and the correction answers restored when it holds the video, and in a page, whose one document is the whole chain, the request's evaluate does
+ * nothing while the video is its document's fullscreen element, so a chain that healed while the correction waited for its hold is never exited and re-entered. Otherwise
+ * one evaluate in the video's document makes the request: in a frame, that document exits its own fullscreen while the video holds it, because the browser answers a
+ * request on a video that is already its document's fullscreen element by changing nothing, then the video's popover attribute is removed, since the browser refuses a
+ * fullscreen request on a showing popover, and the video's fullscreen is requested, which per the Fullscreen standard fullscreens every frame up to the top page. Each
+ * exit and each request reads its document at the call and acts only on what that document holds then, so a takeover that ended while the correction waited for its hold,
+ * or a video that lost its document's fullscreen meanwhile, is never exited.
  *
  * Each step then settles: the whole chain is read on the poll policy until it holds the video, for FULLSCREEN_CHAIN_SETTLE_MS in a frame, because an
  * out-of-process ancestor reflects a change later than the frame's own call resolves, and once in a page, whose one document is the whole chain. The correction
@@ -1873,15 +1874,15 @@ type CorrectionProgress = { readonly phase: "answered" } | { readonly cause: Exc
  * trap or cover it until a later correction lands; the raise puts it back where the native sequence's escalation leaves it. A fix needs no raise, because the
  * fullscreen video already sits in the top layer, and a tab hold that was refused, or a body that finds its entry answered, made no request to undo.
  *
- * The entry's work runs under FULLSCREEN_QUEUE_TIMEOUT, and the answer is given once, by whichever of the work's result, its error and the bound's lapse comes
- * first. Before the tab hold, an error, a failed chain read among them, or the bound's lapse answers not-needed and logs nothing, the way a read that answers
- * null does, and a read that finishes after the lapse takes no tab hold. Once the work asks for the tab hold, every answer but a
- * fix is a failure, a player that swaps its video or reloads its frame in answer to the request among them, so a lapse while the selection executor still
- * holds the request back fails too. An answer given from outside the tab hold's body - the bound's lapse, or an answer before the hold - aborts the signal the
- * hold carries, so a hold the executor grants after it takes nothing at its turn, a body that runs all the same, its select having begun before the abort,
- * finds its entry answered and only takes the selection and gives it back, and a step whose settle the abort ends, or whose read returns after the answer,
- * asks nothing more of the page, the body going straight to the raise. An answer the body gives leaves that signal alone, so the queue entry waits through the
- * body and the give-back. The stream's end answers not-needed wherever it lands, and once the entry has answered the work logs nothing more.
+ * The entry's work runs under FULLSCREEN_QUEUE_TIMEOUT, and the answer is given once, by whichever of the work's result, its error and the bound's lapse comes first.
+ * Before the tab hold, an error, a failed chain read among them, or the bound's lapse answers not-needed and logs nothing, the way a read that answers null does, and a
+ * read that finishes after the lapse takes no tab hold. Once the work asks for the tab hold, every answer but a fix is a failure, a player that swaps its video or
+ * reloads its frame in answer to the request among them, so a lapse while the selection executor still holds the request back fails too. An answer given from outside the
+ * tab hold's body - the bound's lapse, or an answer before the hold - aborts the signal the hold carries, so a hold the executor grants after it takes nothing at its
+ * turn, a body that runs all the same, its select having begun before the abort, finds its entry answered and only takes the selection and gives it back, and a step
+ * whose settle the abort ends, or whose read returns after the answer, asks nothing more of the page, the body going straight to the raise, unless that read found the
+ * chain holding the video, which needs none. An answer the body gives leaves that signal alone, so the queue entry waits through the body and the give-back. The stream's
+ * end answers not-needed wherever it lands, and once the entry has answered the work logs nothing more.
  * @param page - The page whose tab the hold selects.
  * @param context - The frame or page containing the video element.
  * @param selectorType - The video selector type for finding the element.

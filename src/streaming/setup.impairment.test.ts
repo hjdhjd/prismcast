@@ -14,6 +14,7 @@ import type { Browser, Page } from "puppeteer-core";
 import { BrowserCaptureImpairedError, BrowserUnavailableError } from "../browser/index.ts";
 import { StreamSetupError, setupStream } from "./setup.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
 import type { BrowserPurpose } from "../browser/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
@@ -27,7 +28,6 @@ import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
 import { isCaptureInfrastructureError } from "./recovery.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -119,15 +119,20 @@ function captureErrors(t: TestContext): { count: number } {
   return captured;
 }
 
+// The temp directory the data directory points at, removed once every row has run.
+let dir: string;
+
 before(async () => {
 
   // Point the data directory at a temp directory so nothing this suite touches writes into a real one.
-  initializeDataDir(await mkdtemp(path.join(os.tmpdir(), "prismcast-impairment-")));
+  dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-impairment-"));
+  initializeDataDir(dir);
 });
 
-after(() => {
+after(async () => {
 
   purposes = [];
+  await rm(dir, { force: true, recursive: true });
 });
 
 beforeEach(() => {

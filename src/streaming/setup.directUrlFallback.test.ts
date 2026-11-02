@@ -20,6 +20,7 @@ import { LOG, getAbortController, unregisterAbortController } from "../utils/ind
 import type { PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { evictPersistedWatchUrl, getPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
+import { mkdtemp, rm } from "node:fs/promises";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
@@ -32,9 +33,9 @@ import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
 
 // The HBO Max guide URL and the channel the persisted lineup names. HBO is incidental: it is simply a registered provider whose strategy publishes both a
 // resolveDirectUrl hook and an invalidateDirectUrl hook, so the coordinator's whole decision path is live rather than partially stubbed.
@@ -130,6 +131,7 @@ function makeOptions(overrides: { skipDirectUrl?: boolean } = {}): Parameters<ty
     surface: SURFACE, url: GUIDE_URL, ...overrides };
 }
 
+let dir: string;
 let originalNavigationRetries: number;
 
 before(async () => {
@@ -140,12 +142,18 @@ before(async () => {
   CONFIG.streaming.maxNavigationRetries = 1;
 
   // Point the persisted lineup store at a temp directory so seeding a hint writes nothing into a real data directory.
-  initializeDataDir(await mkdtemp(path.join(os.tmpdir(), "prismcast-direct-url-")));
+  dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-direct-url-"));
+  initializeDataDir(dir);
 });
 
-after(() => {
+after(async () => {
 
   CONFIG.streaming.maxNavigationRetries = originalNavigationRetries;
+
+  // A row that evicts the persisted hint leaves the eviction's lineup write running unawaited, as the tune-failure path does, so it can still be in flight here.
+  // The removal follows the settle rather than racing that write, which could land inside the removal and leave the directory behind.
+  await settleProviderLineupWrites();
+  await rm(dir, { force: true, recursive: true });
 });
 
 beforeEach(async () => {

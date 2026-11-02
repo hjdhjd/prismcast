@@ -14,8 +14,15 @@ import { crc32 } from "node:zlib";
 import { createSocket } from "node:dgram";
 
 /**
+ * The receive bound every row that expects no reply passes to sendAndReceive. The responder answers a datagram synchronously inside its socket's message
+ * handler (udp.ts § createUdpSurface), with no timer between reading the packet and sending the reply, so a reply it should not send reaches a loopback client
+ * well inside this window, and the row's wait stays a fraction of a second rather than the full round-trip budget a reply row allows.
+ */
+export const NO_REPLY_WINDOW_MS = 300;
+
+/**
  * Sends a request datagram to a responder bound on 127.0.0.1 and resolves with its first reply, or rejects once the bound passes with none. A row that expects no
- * reply passes a short bound, so its wait is a fraction of a second rather than the full round-trip budget.
+ * reply passes NO_REPLY_WINDOW_MS as the bound.
  * @param port - The responder's UDP port.
  * @param request - The wire-formatted request packet.
  * @param timeoutMs - How long to wait for a reply.

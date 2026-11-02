@@ -1309,11 +1309,17 @@ describe("restoreVideoFullscreen", () => {
 
       topLayer.fullscreenElement = container;
 
-      const restore = await restoreVideoFullscreen(makeTopPage(), frame.context, SELECTOR_TYPE, (): boolean => true, deps);
+      // The correction starts unawaited and the clock is drained before its answer is read, so a correction a regression leaves settling fails this row by name
+      // rather than holding the shared fullscreen queue against every row after it.
+      const restore = restoreVideoFullscreen(makeTopPage(), frame.context, SELECTOR_TYPE, (): boolean => true, deps);
+
+      await drainClock(clock);
+
+      const restored = await restore;
 
       await settleQueue();
 
-      assert.deepEqual(restore, { cause: "other", result: "restored" });
+      assert.deepEqual(restored, { cause: "other", result: "restored" });
       assert.equal(ceilings.length, 1, "the correction took its tab hold");
       assert.ok(Object.is(topLayer.fullscreenElement, video), "and the frame's video holds its document's fullscreen");
       assert.equal(frame.calls.length, 4, "the chain read, the walk before the request, the request and the read after it, with no raise behind the fix");
@@ -2082,21 +2088,37 @@ describe("restoreVideoFullscreen", () => {
         return result;
       });
 
+      let answer: FullscreenRestore | undefined = undefined;
+      let queuedAnswer: FullscreenRestore | undefined = undefined;
+
       topLayer.fullscreenElement = container;
 
-      const restore = restoreVideoFullscreen({} as Page, context, SELECTOR_TYPE, (): boolean => true, deps);
+      const restore = restoreVideoFullscreen({} as Page, context, SELECTOR_TYPE, (): boolean => true, deps).then((restored) => {
+
+        answer = restored;
+      });
       const queued = restoreVideoFullscreen({} as Page, behind.context, SELECTOR_TYPE, (): boolean => true, makeDeps(clock).deps);
 
-      assert.deepEqual(await restore, { cause: "other", result: "restored" }, "the fix is answered from inside the tab hold");
+      // The answer is read off a flag, and the give-back is released, the clock drained and each entry awaited in a finally, so a correction a regression
+      // leaves reading fails this row by name rather than holding the give-back and the queue against every row after it.
+      try {
 
-      await settleQueue();
+        await settleQueue();
 
-      assert.equal(signals[0]?.aborted, false, "the answer left the hold's signal alone");
-      assert.equal(behind.calls.length, 0, "and the entry behind it reads nothing while the give-back runs");
+        assert.deepEqual(answer, { cause: "other", result: "restored" }, "the fix is answered from inside the tab hold");
+        assert.equal(signals[0]?.aborted, false, "the answer left the hold's signal alone");
+        assert.equal(behind.calls.length, 0, "and the entry behind it reads nothing while the give-back runs");
+      } finally {
 
-      giveBack.resolve(undefined);
+        giveBack.resolve(undefined);
 
-      assert.deepEqual(await queued, { result: "not-needed" }, "the entry behind it runs once the give-back ends, and finds the fix in place");
+        await drainClock(clock);
+        await restore;
+
+        queuedAnswer = await queued;
+      }
+
+      assert.deepEqual(queuedAnswer, { result: "not-needed" }, "the entry behind it runs once the give-back ends, and finds the fix in place");
     });
   });
 

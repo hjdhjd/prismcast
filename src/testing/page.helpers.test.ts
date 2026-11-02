@@ -1,10 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * page.helpers.test.ts: Unit tests for the general Page double. The double's whole value is that calls stay open until the test settles them and that every
- * call is recorded with the clock value it was issued at, so those two properties plus the per-member handler contract are what these tests assert.
+ * call is recorded with the clock value it was issued at, so those two properties plus the per-member handler contract are what these tests assert, beside the
+ * reader that answers a double's loaded URLs.
  */
 import { describe, test } from "node:test";
-import { makeDocumentResponse, makeFakePage } from "./page.helpers.ts";
+import { loadedUrlsOf, makeDocumentResponse, makeFakePage } from "./page.helpers.ts";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "./fn.helpers.ts";
 
@@ -321,5 +322,20 @@ describe("makeFakePage", () => {
     assert.equal(makeDocumentResponse(300).ok(), false, "a status above the success range is not ok");
     assert.equal(makeDocumentResponse(500).ok(), false, "a server error is not ok");
     assert.equal(makeDocumentResponse(500).status(), 500, "and the status is reported verbatim");
+  });
+});
+
+describe("loadedUrlsOf", () => {
+
+  test("reads the URL of every goto a double received, in issue order, without the options beside it", async () => {
+
+    const fake = makeFakePage();
+
+    assert.deepEqual(loadedUrlsOf(fake), [], "a double that loaded nothing reads an empty list");
+
+    void fake.page.goto("https://first.test/", { waitUntil: "networkidle2" });
+    void fake.page.goto("https://second.test/live");
+
+    assert.deepEqual(loadedUrlsOf(fake), [ "https://first.test/", "https://second.test/live" ], "each load's URL, in the order the loads were issued");
   });
 });

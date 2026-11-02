@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * cdp.helpers.test.ts: Unit tests for the shared puppeteer CDP stubs. The fixtures themselves carry no production logic - their value rests on three contracts
- * we lock here: (1) FakeCdpSession records send/detach calls and the listener add/remove operations the observer issues, (2) FakeConnection's register/session
- * roundtrip behaves like puppeteer's flatten-mode session lookup, (3) makeFakeCdpPage returns a Page whose createCDPSession and isClosed methods reflect the
- * constructor arguments. Locking these contracts here prevents drift surfacing as inscrutable failures inside the observer test files that consume the stubs.
+ * cdp.helpers.test.ts: Unit tests for the shared puppeteer CDP stubs. The fixtures themselves carry no production logic - their value rests on the contracts
+ * we lock here: (1) FakeCdpSession records send/detach calls and the listener add/remove operations the observer issues, and answers each method its answer
+ * map names with that answer and every other method with undefined, (2) FakeConnection's register/session roundtrip behaves like puppeteer's flatten-mode
+ * session lookup, (3) makeFakeCdpPage returns a Page whose createCDPSession and isClosed methods reflect the constructor arguments. Locking these contracts here
+ * prevents drift surfacing as inscrutable failures inside the observer test files that consume the stubs.
  */
 import { FakeCdpSession, FakeConnection, driveProtocolTimeout, makeFakeCdpPage } from "./cdp.helpers.ts";
 import { ProtocolError, TimeoutError } from "puppeteer-core";
@@ -11,6 +12,7 @@ import { describe, test } from "node:test";
 import type { CDPSession } from "puppeteer-core";
 import type { CapturedCdpCommand } from "./cdp.helpers.ts";
 import assert from "node:assert/strict";
+import { setImmediate as immediate } from "node:timers/promises";
 
 describe("FakeCdpSession", () => {
 
@@ -38,12 +40,73 @@ describe("FakeCdpSession", () => {
 
   test("send() resolves with undefined", async () => {
 
-    // Contract: production observers await send() for completion, not for a return value. The stub matches by resolving undefined; tests that depend on a
-    // non-undefined return would be relying on something the production contract does not provide.
+    // Contract: a session built with no answer map answers every command with undefined, for the code under test that awaits send() for completion alone. A
+    // row whose code reads a command's reply gives the session an answer for that method.
     const session = new FakeCdpSession(null);
     const result = await session.send("Browser.getVersion");
 
     assert.equal(result, undefined, "send resolves with undefined");
+  });
+
+  test("send() answers a method its answer map names with that answer, given the call's params, after recording the call and yielding a microtask", async () => {
+
+    // Contract: the answer runs after the record and after the yield the session puts between a call and its reply, so a row reads the call as sent while the
+    // reply is still out, and the reply is whatever the row's answer makes of the params.
+    const answered: unknown[] = [];
+    const session = new FakeCdpSession(null, { "Storage.getCookies": async (params: unknown): Promise<unknown> => {
+
+      answered.push(params);
+
+      return { cookies: [], echoed: params };
+    } });
+    const sending = session.send("Storage.getCookies", { browserContextId: "context" });
+
+    assert.deepEqual(session.sent, [{ method: "Storage.getCookies", params: { browserContextId: "context" } }], "the call is recorded as it is sent");
+    assert.deepEqual(answered, [], "and its answer has not run within the caller's own turn");
+    assert.deepEqual(await sending, { cookies: [], echoed: { browserContextId: "context" } }, "the send resolves with the answer, which read the call's params");
+    assert.deepEqual(answered, [{ browserContextId: "context" }], "the answer ran once");
+  });
+
+  test("send() rejects with a rejecting answer's error, the call still recorded", async () => {
+
+    // Contract: a row stands in for a command Chrome refuses by giving it an answer that rejects, and the refusal reaches the caller as the send's rejection.
+    const session = new FakeCdpSession(null, { "Fetch.fulfillRequest": async (): Promise<never> => { throw new Error("The session refused Fetch.fulfillRequest."); } });
+
+    await assert.rejects(session.send("Fetch.fulfillRequest", { requestId: "paused" }), /The session refused Fetch\.fulfillRequest\./, "the send rejects");
+    assert.deepEqual(session.sent, [{ method: "Fetch.fulfillRequest", params: { requestId: "paused" } }], "and the refused call is recorded");
+  });
+
+  test("send() stays pending while its answer never settles, the call still recorded", async () => {
+
+    // Contract: a row stands in for a command Chrome never answers by giving it an answer that never settles, and the send adopts that answer rather than
+    // settling past it, so the caller's await holds while the call reads as sent. The row reads the send a full turn of the event loop after its answer was
+    // asked for, so a send that gave up on its answer within that turn reads as settled.
+    const asked = Promise.withResolvers<undefined>();
+    const session = new FakeCdpSession(null, { "Browser.close": async (): Promise<never> => {
+
+      asked.resolve(undefined);
+
+      return Promise.withResolvers<never>().promise;
+    } });
+
+    let settled = false;
+
+    void session.send("Browser.close").then(() => { settled = true; }, () => { settled = true; });
+
+    await asked.promise;
+    await immediate();
+
+    assert.deepEqual(session.sent, [{ method: "Browser.close", params: undefined }], "the call is recorded");
+    assert.equal(settled, false, "and the send is still pending a turn of the event loop after its answer was asked for");
+  });
+
+  test("send() resolves with undefined for a method its answer map does not name", async () => {
+
+    // Boundary: an answer map covers the methods it names and no others, so every other command answers as a session built with no map answers it.
+    const session = new FakeCdpSession(null, { "Browser.close": async (): Promise<unknown> => ({}) });
+
+    assert.equal(await session.send("Network.enable"), undefined, "an unnamed method resolves with undefined");
+    assert.deepEqual(await session.send("Browser.close"), {}, "while the named method answers as its answer decides");
   });
 
   test("detach() increments detachCalls", async () => {

@@ -48,7 +48,8 @@ export interface InvokeResult {
  * The stub Express app surface. `app` satisfies the methods used by route registrations (delete/get/patch/post/put). `calls` is a flat list of every
  * registration recorded in order, useful for shape-of-wiring assertions. `routes` mirrors `calls` but only includes registrations whose last argument
  * resolved to a function, with the handler reference attached. `invoke(method, path, req)` runs the captured handler for the matching route against a
- * synthetic res that records statusCode and JSON body.
+ * synthetic res that records statusCode and JSON body. The handler receives the caller's request fields over an empty headers object, because every Express
+ * request carries one and a handler reads a header without guarding its presence, so a caller's own headers win and a caller that names none reads an empty map.
  */
 export interface ExpressStub {
 
@@ -123,7 +124,7 @@ export function makeExpressStub(): ExpressStub {
       }
     };
 
-    await route.handler(req, res);
+    await route.handler({ headers: {}, ...req }, res);
 
     return { body, statusCode };
   }

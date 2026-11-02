@@ -446,6 +446,15 @@ describe("the capture extension handle", () => {
     } finally {
 
       double.disconnect();
+
+      /* The refused connection's server side arms ws's 30-second close timer, which only that socket's close clears. The server's close resolves before that
+       * socket's close event, which a later close phase of the event loop runs. After the server's close, the second immediate turn follows the close phase that
+       * runs the socket's close, whichever phase the cleanup starts in, so that close and its clear land in this row, before a later row's mock timers replace
+       * clearTimeout and leave the real timer holding the process open.
+       */
+      await capture.server.close();
+      await immediate();
+      await immediate();
     }
   });
 

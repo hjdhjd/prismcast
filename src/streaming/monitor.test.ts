@@ -29,9 +29,8 @@ import type { FullscreenOwner, FullscreenRestore } from "../browser/video.ts";
 import { LOG, formatError, getStreamId } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
+import { collectStreamStatuses, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
-import { emitStreamAdded, emitStreamRemoved, subscribeToStatus } from "./statusEmitter.ts";
-import { flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
@@ -42,7 +41,6 @@ import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
 import type { MonitorDeps } from "./monitor.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
-import type { StreamStatus } from "./statusEmitter.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { format } from "node:util";
@@ -334,17 +332,8 @@ describe("monitorPlaybackHealth", () => {
     const configured = CONFIG.streaming.qualityPreset;
 
     registerStream(entry);
-    emitStreamAdded({ id: numericStreamId } as unknown as StreamStatus);
 
-    const reported: Nullable<string>[] = [];
-
-    const unsubscribe = subscribeToStatus((event, data) => {
-
-      if((event === "streamHealthChanged") && ((data as StreamStatus).id === numericStreamId)) {
-
-        reported.push((data as StreamStatus).captureResolution);
-      }
-    });
+    const collector = collectStreamStatuses(numericStreamId);
 
     try {
 
@@ -368,15 +357,16 @@ describe("monitorPlaybackHealth", () => {
 
       handle.dispose();
 
+      const reported = collector.statuses.map((status) => status.captureResolution);
+
       assert.equal(fake.evaluations.length, 4, "four ticks issued four health reads");
       assert.ok(reported.length >= 4, "every tick emitted a status update");
       assert.deepEqual(new Set(reported), new Set(["1024x576"]), "every update reports the entry's surface and never the running preset");
     } finally {
 
       CONFIG.streaming.qualityPreset = configured;
-      unsubscribe();
+      collector[Symbol.dispose]();
       unregisterStream(numericStreamId);
-      emitStreamRemoved(numericStreamId);
     }
   });
 
@@ -388,30 +378,19 @@ describe("monitorPlaybackHealth", () => {
 
     const numericStreamId = 9002;
 
-    // The emitter reads only the id to register the stream, so an id-carrying literal is the whole fixture it needs.
-    emitStreamAdded({ id: numericStreamId } as unknown as StreamStatus);
-
-    let healthEvents = 0;
-
-    const unsubscribe = subscribeToStatus((event) => {
-
-      if(event === "streamHealthChanged") {
-
-        healthEvents++;
-      }
-    });
+    using collector = collectStreamStatuses(numericStreamId);
 
     const fake = makeFakePage({ clock });
     const handle = startMonitor(fake.page, "skip-status-1", numericStreamId, clock);
 
     await advance(clock, MONITOR_INTERVAL * 4);
 
+    const healthEvents = collector.statuses.length;
+
     assert.equal(fake.evaluations.length, 1, "the read is still outstanding");
     assert.ok(healthEvents >= 3, "the skipped firings emitted status, giving " + String(healthEvents) + " updates");
 
     handle.dispose();
-    unsubscribe();
-    emitStreamRemoved(numericStreamId);
   });
 
   test("reports the source's own size beside the surface capture encodes at and the reason it has that size", async () => {
@@ -427,17 +406,8 @@ describe("monitorPlaybackHealth", () => {
     // The emitter drops updates for streams it has never seen, and the surface is the registry's, so the stream is registered with the emitter and the registry
     // before the monitor starts.
     registerStream(makeRegistryEntry({ id: numericStreamId, surface: FITTED_SURFACE }));
-    emitStreamAdded({ id: numericStreamId } as unknown as StreamStatus);
 
-    const payloads: StreamStatus[] = [];
-
-    const unsubscribe = subscribeToStatus((event, data) => {
-
-      if(event === "streamHealthChanged") {
-
-        payloads.push(data as StreamStatus);
-      }
-    });
+    using collector = collectStreamStatuses(numericStreamId);
 
     const fake = makeFakePage({ clock });
     const handle = startMonitor(fake.page, "resolution-report-1", numericStreamId, clock);
@@ -446,7 +416,7 @@ describe("monitorPlaybackHealth", () => {
     fake.evaluations[0]?.resolve({ ...readableState(1), videoHeight: 1080, videoWidth: 1920 });
     await flushMicrotasks();
 
-    const reported = payloads.at(-1);
+    const reported = collector.statuses.at(-1);
 
     assert.ok(reported, "the tick emitted a status update");
     assert.equal(reported.sourceResolution, "1920x1080", "the source size is the reading the tick took");
@@ -454,9 +424,7 @@ describe("monitorPlaybackHealth", () => {
     assert.equal(reported.captureSurfaceReason, "fitted", "with the reason the entry's surface has that size");
 
     handle.dispose();
-    unsubscribe();
     unregisterStream(numericStreamId);
-    emitStreamRemoved(numericStreamId);
   });
 
   test("reports the frame rate the capture's encoder settled on beside the rate the page delivered", async () => {
@@ -485,17 +453,8 @@ describe("monitorPlaybackHealth", () => {
     // The emitter drops updates for streams it has never seen, and the rate is the registry's, so the stream is registered with the emitter and the registry
     // before the monitor starts.
     registerStream(makeRegistryEntry({ id: numericStreamId, identity: { ...makePendingCaptureIdentity(), captureSession } }));
-    emitStreamAdded({ id: numericStreamId } as unknown as StreamStatus);
 
-    const payloads: StreamStatus[] = [];
-
-    const unsubscribe = subscribeToStatus((event, data) => {
-
-      if((event === "streamHealthChanged") && ((data as StreamStatus).id === numericStreamId)) {
-
-        payloads.push(data as StreamStatus);
-      }
-    });
+    using collector = collectStreamStatuses(numericStreamId);
 
     const fake = makeFakePage({ clock });
     const handle = startMonitor(fake.page, "frame-rate-report-1", numericStreamId, clock);
@@ -504,16 +463,14 @@ describe("monitorPlaybackHealth", () => {
     fake.evaluations[0]?.resolve(readableState(1));
     await flushMicrotasks();
 
-    const reported = payloads.at(-1);
+    const reported = collector.statuses.at(-1);
 
     assert.ok(reported, "the tick emitted a status update");
     assert.equal(reported.captureFrameRate, 30, "the capture's frame rate is the one its encoder settled on");
     assert.equal(reported.sourceFrameRate, 29, "beside the rate the page delivered");
 
     handle.dispose();
-    unsubscribe();
     unregisterStream(numericStreamId);
-    emitStreamRemoved(numericStreamId);
   });
 
   test("never judges a source degraded for staying at the best it has ever delivered", async (t) => {
@@ -1663,19 +1620,7 @@ describe("monitorPlaybackHealth: the first-minute observation", () => {
     const numericStreamId = 9405;
     const events: DeliveredSizeEvent[] = [];
 
-    // The emitter drops updates for streams it has never seen, so the stream is registered with it before the monitor starts.
-    emitStreamAdded({ id: numericStreamId } as unknown as StreamStatus);
-
-    let healthEvents = 0;
-
-    const unsubscribe = subscribeToStatus((event, data) => {
-
-      if((event === "streamHealthChanged") && ((data as StreamStatus).id === numericStreamId)) {
-
-        healthEvents++;
-      }
-    });
-
+    const collector = collectStreamStatuses(numericStreamId);
     const fake = makeFakePage({ clock });
     const handle = startMonitor(fake.page, "observe-static-1", numericStreamId, clock, { onDeliveredSize: (event): void => { events.push(event); },
       profile: makeProfile({ staticCapture: true }) });
@@ -1684,14 +1629,15 @@ describe("monitorPlaybackHealth: the first-minute observation", () => {
 
       await advanceSettled({ clock, totalMs: 80000 });
 
+      const healthEvents = collector.statuses.length;
+
       assert.equal(healthEvents, 40, "precondition: every tick ran and emitted its status");
       assert.equal(fake.evaluations.length, 0, "without reading the page");
       assert.equal(events.length, 0, "nothing was reported");
     } finally {
 
       handle.dispose();
-      unsubscribe();
-      emitStreamRemoved(numericStreamId);
+      collector[Symbol.dispose]();
     }
   });
 

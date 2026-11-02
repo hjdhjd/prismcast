@@ -15,6 +15,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { LOG } from "../utils/index.ts";
 import assert from "node:assert/strict";
 import path from "node:path";
+import { settleProviderLineupWrites } from "./providerLineups.helpers.ts";
 import { withTempDir } from "../testing.helpers.ts";
 
 // The on-disk envelope, as the assertions below read it back.
@@ -31,17 +32,6 @@ interface OnDiskLineups {
 async function readLineupsFile(): Promise<OnDiskLineups> {
 
   return JSON.parse(await readFile(getProviderLineupsFilePath(), "utf8")) as OnDiskLineups;
-}
-
-/**
- * Waits for the store's serialized write queue to drain. The file store runs one mutation at a time, and persistProviderLineup awaits its own, so awaiting a write
- * issued after a fire-and-forget one is a positive signal that the earlier write has finished - which is what keeps a test's temp directory from being removed
- * out from under an eviction's in-flight write.
- * @returns A promise that resolves once every write issued before this call has settled.
- */
-async function settleStoreWrites(): Promise<void> {
-
-  await persistProviderLineup("queue-drain-marker", [{ channelSelector: "Marker", name: "Marker" }]);
 }
 
 /**
@@ -267,7 +257,7 @@ describe("evictPersistedWatchUrl", () => {
       assert.equal(getPersistedWatchUrl("hbomax", "HBO Hits"), "https://play.hbomax.test/channel/watch/hits", "the sibling channel keeps its URL");
       assert.deepEqual(getPersistedLineup("hbomax"), expected, "the evicted channel keeps its identity row");
 
-      await settleStoreWrites();
+      await settleProviderLineupWrites();
 
       assert.deepEqual((await readLineupsFile()).providers["hbomax"], expected,
         "the eviction reached the file, so the next boot does not resurrect the discredited URL");
@@ -311,7 +301,7 @@ describe("evictPersistedWatchUrl", () => {
       assert.equal(getPersistedWatchUrl("unwritable-evict", "HBO"), null, "the in-memory hint is gone regardless of the write's fate");
 
       // Drain the queue inside the test, so a rejection escaping the fire-and-forget write's internal catch surfaces here rather than after the suite has moved on.
-      await settleStoreWrites();
+      await settleProviderLineupWrites();
     });
   });
 });

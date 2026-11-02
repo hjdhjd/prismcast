@@ -176,6 +176,28 @@ export function getUserProfiles(): Record<string, SiteProfile> {
 }
 
 /**
+ * Checks if the user profile store holds a profile under a name. A name is user data, so membership is an own entry of the store: an inherited name such as
+ * toString names no custom profile. The answer reads the store itself, so asking costs no copy of it.
+ * @param name - The profile name to check.
+ * @returns True if the store holds a custom profile under the name.
+ */
+export function isUserProfile(name: string): boolean {
+
+  return Object.hasOwn(loadedUserProfiles, name);
+}
+
+/**
+ * Checks if a profile name names a profile PrismCast holds: a builtin from any source through the single builtin lookup, or a custom profile in the store. A caller
+ * whose site accepts further names, such as a profile being saved or the profiles of an import batch, adds those terms to this answer.
+ * @param name - The profile name to check.
+ * @returns True if the name resolves to a builtin or a custom profile.
+ */
+export function isKnownProfile(name: string): boolean {
+
+  return (getBuiltinProfile(name) !== undefined) || isUserProfile(name);
+}
+
+/**
  * Returns a copy of the loaded user domain mappings.
  * @returns Record of domain hostnames to DomainConfig entries.
  */
@@ -495,13 +517,13 @@ export function validateProfileKey(key: string, isNew: boolean): string | undefi
    * already exists, and rejecting the key here would leave that profile uneditable and undeletable behind a message asking for a name the user cannot change.
    * Deleting a grandfathered profile and later asking for the same name again is a create, so it is rejected.
    */
-  if(getBuiltinProfile(key) && !(key in loadedUserProfiles)) {
+  if(getBuiltinProfile(key) && !isUserProfile(key)) {
 
     return "A builtin profile already uses this key. Choose a different name.";
   }
 
   // Check for duplicates when adding a new profile.
-  if(isNew && (key in loadedUserProfiles)) {
+  if(isNew && isUserProfile(key)) {
 
     return "A user profile with this key already exists.";
   }
@@ -770,7 +792,7 @@ export function validateImportedProfiles(data: unknown): ProfilesValidationResul
    * existence questions go through the single builtin lookup rather than an enumerated table, so a mapping that points at a provider profile or at a profile a
    * provider module registered resolves as known instead of being rejected as a typo.
    */
-  const isKnownProfile = (name: string): boolean => Boolean(getBuiltinProfile(name)) || (name in validProfiles) || (name in loadedUserProfiles);
+  const isKnownToBatch = (name: string): boolean => isKnownProfile(name) || Object.hasOwn(validProfiles, name);
 
   // Validate domains.
   if(parsed.domains) {
@@ -782,7 +804,7 @@ export function validateImportedProfiles(data: unknown): ProfilesValidationResul
 
       for(const [ domain, config ] of Object.entries(parsed.domains)) {
 
-        const domainErrors = validateDomain(domain, config, isKnownProfile);
+        const domainErrors = validateDomain(domain, config, isKnownToBatch);
 
         if(domainErrors.length > 0) {
 

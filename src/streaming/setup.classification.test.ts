@@ -28,6 +28,7 @@ import { EvaluateTimeoutError, LOG, getAbortController } from "../utils/index.ts
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { assertNoUnhandledRejections, driveProtocolTimeout } from "../testing.helpers.ts";
+import { mkdtemp, rm } from "node:fs/promises";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
 import { CaptureLaunchError } from "../browser/index.ts";
@@ -41,10 +42,10 @@ import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
-import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { persistProviderLineup } from "../config/providerLineups.ts";
+import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
 
 // A URL whose domain the profile layer already maps, so profile resolution settles locally instead of following redirects to discover a destination domain.
 const STREAM_URL = "https://play.hbomax.com/channels";
@@ -230,6 +231,7 @@ async function runFailingTune(): Promise<StreamSetupError> {
   throw new Error("The tune was expected to fail and did not.");
 }
 
+let dir: string;
 let originalNavigationRetries: number;
 let restoreError: () => void;
 
@@ -246,13 +248,19 @@ before(async () => {
   LOG.error = (): void => { /* The failure line is expected on every path. */ };
   restoreError = (): void => { LOG.error = original; };
 
-  initializeDataDir(await mkdtemp(path.join(os.tmpdir(), "prismcast-classification-")));
+  dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-classification-"));
+  initializeDataDir(dir);
 });
 
-after(() => {
+after(async () => {
 
   CONFIG.streaming.maxNavigationRetries = originalNavigationRetries;
   restoreError();
+
+  // A row that evicts the persisted hint leaves the eviction's lineup write running unawaited, as the tune-failure path does, so it can still be in flight here.
+  // The removal follows the settle rather than racing that write, which could land inside the removal and leave the directory behind.
+  await settleProviderLineupWrites();
+  await rm(dir, { force: true, recursive: true });
 });
 
 beforeEach(async () => {

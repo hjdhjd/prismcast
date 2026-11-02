@@ -2,12 +2,18 @@
  *
  * requestPipeline.ts: The request pipeline PrismCast, its e2e harness and the unit apps whose routes read a body share.
  */
+import { handleClientRequestError, recordEmptyRequestBody } from "./config/http/envelope.ts";
 import type { Express } from "express";
 import express from "express";
 import { handleRequestError } from "../utils/index.ts";
 
+/* The largest request body the parsers read, in bytes. The largest body a user sends is an import file - a settings or channels export, or an M3U playlist
+ * carried in a JSON string - and the parsers' own default of 100 KB refuses a long channel list, so the one limit sits well above any import file a user keeps.
+ */
+const REQUEST_BODY_LIMIT_BYTES = 10 * 1024 * 1024;
+
 /**
- * Installs the request pipeline on an Express application: the body parsers, then the routes the setup function registers, then the request error handler. Every
+ * Installs the request pipeline on an Express application: the body parsers, then the routes the setup function registers, then the error handling. Every
  * application whose routes read a body takes requests through it - the main application with every route, the e2e harness the same way, and a unit suite's app
  * with only the routes it mounts - so each one parses, routes and answers its errors in one order. The pipeline closes with the error handling, so nothing may be
  * mounted on the application after it: a route or middleware mounted later would hand its errors to Express's own handler rather than PrismCast's.
@@ -16,12 +22,16 @@ import { handleRequestError } from "../utils/index.ts";
  */
 export function installRequestPipeline(app: Express, setup: (app: Express) => void): void {
 
-  // The urlencoded parser reads the debug page's form post, and the JSON parser reads every other body the routes take, the configuration page's included.
-  app.use(express.urlencoded({ extended: true }));
-  app.use(express.json());
+  // The urlencoded parser reads the debug page's form post, and the JSON parser reads every other body the routes take, the configuration page's included. Each
+  // reads up to the one limit and hands the bytes it read to recordEmptyRequestBody before it parses them, which records a read of zero bytes: a parser makes
+  // an empty object of zero bytes however the request was framed, and that record is how the body reader refuses such a request as carrying no body.
+  app.use(express.urlencoded({ extended: true, limit: REQUEST_BODY_LIMIT_BYTES, verify: recordEmptyRequestBody }));
+  app.use(express.json({ limit: REQUEST_BODY_LIMIT_BYTES, verify: recordEmptyRequestBody }));
 
   setup(app);
 
-  // The request error handler goes last, so it receives what every route above raises.
+  // A client error the router or the parsers raise is answered with its own status in the error envelope, and every other error goes on to the request error
+  // handler, which goes last so it receives what everything above raises.
+  app.use(handleClientRequestError);
   app.use(handleRequestError);
 }

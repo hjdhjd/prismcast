@@ -10,6 +10,7 @@ import { ConfigurationRejectedError } from "../config/index.ts";
 import type { DebugCategory } from "../utils/index.ts";
 import { FileStoreRefusalError } from "../config/persistence.ts";
 import { getDebugEnv } from "../config/paths.ts";
+import { readRequestBody } from "./config/http/envelope.ts";
 
 /* This module provides a hidden (undocumented) web page at /debug for runtime control of debug logging categories. Toggling a category enables or disables its
  * debug output immediately; the runtime filter is updated in place and the canonical form is persisted to config.json through the validated save every write to
@@ -569,7 +570,13 @@ export function setupDebugEndpoint(app: Express): void {
   // POST /debug - Applies a new debug filter pattern, saves it to config.json through the validated save, and redirects back to the page.
   app.post("/debug", async (req: Request, res: Response): Promise<void> => {
 
-    const body = req.body as Record<string, unknown>;
+    const body = readRequestBody<Record<string, unknown>>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const pattern = typeof body["pattern"] === "string" ? body["pattern"].trim() : "";
     const previousPattern = getCurrentPattern();
 

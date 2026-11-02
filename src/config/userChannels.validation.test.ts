@@ -7,8 +7,8 @@
  * Each validator returns undefined for "valid" and a sentence-cased error message for "invalid". The tests cover every branch: empty/whitespace input, format
  * rejections, length limits, valid happy paths, and trim/case quirks. The state-dependent duplicate-check branches in validateChannelKey and validateChannelNumber
  * read module state (loadedUserChannels, getChannelListing) populated by initializeUserChannels - that initialization is heavyweight (pulls in CONFIG, the
- * persistence framework, and service-group construction), so those duplicate-check branches are not exercised by any test today. The pure branches are
- * exhaustively covered here.
+ * persistence framework, and service-group construction), so the channel route tests in src/routes/config/channels/endpoints/crud.test.ts cover those
+ * duplicate-check branches on a temporary data directory. The pure branches are exhaustively covered here.
  */
 import { describe, test } from "node:test";
 import { validateChannelKey, validateChannelName, validateChannelNumber, validateChannelProfile, validateChannelUrl,
@@ -45,12 +45,12 @@ describe("validateChannelUrl", () => {
 
   test("rejects a malformed URL string with the parse-error message", () => {
 
-    assert.equal(validateChannelUrl("not a url"), "Invalid URL format.");
+    assert.equal(validateChannelUrl("not a url"), "URL must be a complete web address, such as https://example.com.");
   });
 
   test("rejects a URL missing a scheme", () => {
 
-    assert.equal(validateChannelUrl("example.com/stream"), "Invalid URL format.");
+    assert.equal(validateChannelUrl("example.com/stream"), "URL must be a complete web address, such as https://example.com.");
   });
 
   test("rejects a URL with the file:// scheme as a protocol violation, not a parse error", () => {
@@ -160,14 +160,15 @@ describe("validateChannelProfile", () => {
     assert.equal(validateChannelProfile("   ", isKnownProfile), undefined);
   });
 
-  test("returns an error naming the rejected value for an unknown profile", () => {
+  test("returns the rule a profile must meet for an unknown profile, naming no profile", () => {
 
-    /* The message names the value that was rejected and nothing else. The set of acceptable names includes the provider profiles, which the profile picker in
-     * the web UI deliberately omits, so spelling that set out here would offer names the picker never presents - the picker is the discovery surface.
+    /* The message states the rule and names no profile, the rejected one included. The set of acceptable names includes the provider profiles, which the
+     * profile picker in the web UI deliberately omits, so spelling that set out here would offer names the picker never presents - the picker is the discovery
+     * surface.
      */
     const result = validateChannelProfile("nonexistent", isKnownProfile);
 
-    assert.equal(result, "Unknown profile: nonexistent.");
+    assert.equal(result, "The profile must be a builtin or custom profile.");
   });
 
   test("is case-sensitive (HULU != hulu)", () => {
@@ -175,7 +176,7 @@ describe("validateChannelProfile", () => {
     // Profile names are case-sensitive in the storage layer; the validator mirrors that. Documented because the user-facing form may not communicate this clearly.
     const result = validateChannelProfile("HULU", isKnownProfile);
 
-    assert.match(result ?? "", /^Unknown profile: HULU/);
+    assert.equal(result, "The profile must be a builtin or custom profile.");
   });
 
   test("rejects every non-empty input when the predicate recognizes no name", () => {
@@ -184,7 +185,7 @@ describe("validateChannelProfile", () => {
     const knowsNothing = (): boolean => false;
 
     assert.equal(validateChannelProfile("", knowsNothing), undefined);
-    assert.equal(validateChannelProfile("anything", knowsNothing), "Unknown profile: anything.");
+    assert.equal(validateChannelProfile("anything", knowsNothing), "The profile must be a builtin or custom profile.");
   });
 });
 
@@ -194,7 +195,7 @@ describe("validateChannelProfile", () => {
  * checks) are tested here against representative inputs. For validateChannelKey we pass isNew=false, which structurally skips the duplicate check. For
  * validateChannelNumber we pass excludeKey="any-key"; the listing is still iterated, but the tested format-rejection inputs return before that loop, so only
  * the format-rejection paths are exercised. This is a deliberate split: the cheap pure paths are unit-tested here for fast localized failure messages, while
- * the duplicate-check branches are not exercised by any test today.
+ * the duplicate-check branches are exercised by the channel route tests in crud.test.ts, which bring that state up.
  */
 
 describe("validateChannelKey - pure branches (isNew=false short-circuits the duplicate check)", () => {
@@ -357,7 +358,7 @@ describe("validateImportedChannels", () => {
     const result = validateImportedChannels([], isKnownProfile);
 
     assert.equal(result.valid, false);
-    assert.deepEqual(result.errors, ["Invalid format: expected an object with channel definitions."]);
+    assert.deepEqual(result.errors, ["A channels file must be a JSON object."]);
     assert.deepEqual(result.channels, {});
   });
 
@@ -366,7 +367,7 @@ describe("validateImportedChannels", () => {
     const result = validateImportedChannels("not an object", isKnownProfile);
 
     assert.equal(result.valid, false);
-    assert.match(result.errors[0] ?? "", /Invalid format/);
+    assert.deepEqual(result.errors, ["A channels file must be a JSON object."]);
   });
 
   test("rejects a null input", () => {
@@ -374,7 +375,7 @@ describe("validateImportedChannels", () => {
     const result = validateImportedChannels(null, isKnownProfile);
 
     assert.equal(result.valid, false);
-    assert.match(result.errors[0] ?? "", /Invalid format/);
+    assert.deepEqual(result.errors, ["A channels file must be a JSON object."]);
   });
 
   test("accepts an empty object (no channels imported, valid)", () => {
@@ -402,7 +403,7 @@ describe("validateImportedChannels", () => {
     const result = validateImportedChannels({ "valid-key": "not an object" }, isKnownProfile);
 
     assert.equal(result.valid, false);
-    assert.match(result.errors[0] ?? "", /valid-key.*expected an object/);
+    assert.deepEqual(result.errors, ["Channel 'valid-key': A channel must be a JSON object."]);
   });
 
   test("rejects a channel whose value is an array", () => {
@@ -410,7 +411,7 @@ describe("validateImportedChannels", () => {
     const result = validateImportedChannels({ "valid-key": [] }, isKnownProfile);
 
     assert.equal(result.valid, false);
-    assert.match(result.errors[0] ?? "", /valid-key.*expected an object/);
+    assert.deepEqual(result.errors, ["Channel 'valid-key': A channel must be a JSON object."]);
   });
 
   test("rejects a channel without a name field", () => {
@@ -458,7 +459,7 @@ describe("validateImportedChannels", () => {
     const result = validateImportedChannels({ "valid-key": { name: "X", profile: "notreal", url: "https://example.com" } }, isKnownProfile);
 
     assert.equal(result.valid, false);
-    assert.match(result.errors[0] ?? "", /Unknown profile: notreal/);
+    assert.deepEqual(result.errors, ["Channel 'valid-key': The profile must be a builtin or custom profile."]);
   });
 
   test("accepts a channel with a known profile", () => {
@@ -554,8 +555,9 @@ describe("validateImportedChannels", () => {
       "second": { channelNumber: 7, name: "Second", url: "https://b.example.com" }
     }, isKnownProfile);
 
+    // Beside the duplicate's own locating prefix, the refusal names the channel already holding the number, which is the clash PrismCast found.
     assert.equal(result.valid, false);
-    assert.ok(result.errors.some((e) => e.includes("channelNumber 7 is already used")));
+    assert.deepEqual(result.errors, ["Channel 'second': Channel 'first' already uses this channelNumber."]);
   });
 
   test("reports each error per channel and continues validating subsequent entries", () => {

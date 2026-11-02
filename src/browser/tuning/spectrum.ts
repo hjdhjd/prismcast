@@ -140,16 +140,18 @@ async function discoverGuideChannels(page: Page): Promise<RawSpectrumChannel[]> 
 /**
  * Fills a draft of the unified channel cache from raw guide channel data. For each channel, builds a DiscoveredChannel with affiliate detection and pairs it with
  * the tmsid for watch URL construction. Creates multiple cache keys per channel: (a) lowercased callsign, (b) lowercased display name stripped of " HD"/" DT"
- * suffix, and (c) lowercased network name for affiliates (unless the key is already taken by a cable channel). When a channel's rowheader matches the "{Name}
- * ({CallSign})" pattern and the name is a known broadcast network, it is tagged as an affiliate with the network name as channelSelector. Other parenthetical
- * channels (subchannels) use the pre-parenthetical name as channelSelector. The caller commits the draft, which replaces the lineup whole, because every read
- * covers every streamable row of the guide.
+ * suffix, and (c) lowercased network name for affiliates. Every callsign key is filed in a first pass, and no stripped-name or network key takes one. A second
+ * pass then files each channel's stripped-name key and then its network key in guide order, each only where the key is still free, so when two of those keys
+ * collide, the channel earlier in the guide holds it. When a channel's rowheader matches the "{Name} ({CallSign})" pattern and the name is a known broadcast
+ * network, it is tagged as an affiliate with the network name as channelSelector. Other parenthetical channels (subchannels) use the pre-parenthetical name as
+ * channelSelector. The caller commits the draft, which replaces the lineup whole, because every read covers every streamable row of the guide.
  * @param rawChannels - Array of raw channel data from discoverGuideChannels().
  * @param target - The draft the guide read fills and marks complete.
  */
 function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[], target: ProviderChannelCacheTarget<SpectrumChannelEntry>): void {
 
-  // First pass: build all entries and store under callsign key. Track network name keys separately to avoid overwriting cable channels in the second pass.
+  // First pass: build all entries and store each under its callsign key. The stripped-name and network keys wait for the second pass, so none of them can take
+  // a callsign key.
   const entries: { entry: SpectrumChannelEntry; networkKey?: string; strippedKey: string }[] = [];
 
   for(const ch of rawChannels) {
@@ -164,7 +166,7 @@ function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[], target:
 
     if(preName) {
 
-      // Check if this is a broadcast affiliate (e.g., "NBC (WFLA) HD") or a subchannel (e.g., "Buzzr (WTVT)").
+      // Check if this is a broadcast affiliate (e.g., "NBC (WQQC) HD") or a subchannel (e.g., "Buzzr (WQQF)").
       if(BROADCAST_NETWORKS.has(preName.toLowerCase())) {
 
         channelSelector = preName;
@@ -197,17 +199,18 @@ function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[], target:
     entries.push({ entry: spectrumEntry, networkKey, strippedKey: stripped.toLowerCase() });
   }
 
-  // Second pass: add stripped display name keys and network name keys. Cable channel names take precedence over affiliate network names when keys collide (e.g.,
-  // a cable channel named "Fox" would keep its key over a "FOX (WTVT)" affiliate entry).
+  // Second pass: add each channel's stripped display name key and then its network name key, in guide order, each only where no key holds it yet. A callsign
+  // key from the first pass is never taken, and when this pass's keys collide, the channel earlier in the guide keeps the key, whatever kind of channel it is
+  // (e.g., a "FOX (WQQF)" affiliate ahead of a cable channel named "Fox" keeps the "fox" key, and the cable channel keeps it when it comes first).
   for(const { entry, networkKey, strippedKey } of entries) {
 
-    // Add stripped display name key if not already taken. First-write wins - if two channels strip to the same name, the first (lower channel number) keeps it.
+    // Add stripped display name key if not already taken. First-write wins - if two channels strip to the same name, the one earlier in the guide keeps it.
     if(!target.map.has(strippedKey)) {
 
       target.map.set(strippedKey, entry);
     }
 
-    // Add network name key for affiliates if not already taken by a cable channel or another affiliate.
+    // Add network name key for affiliates if no key holds it yet.
     if(networkKey && !target.map.has(networkKey)) {
 
       target.map.set(networkKey, entry);
@@ -257,7 +260,7 @@ function exportSpectrumLineup(): Nullable<PersistedLineupChannel[]> {
  * Looks up a channel in the unified cache using tiered matching logic:
  *
  * 1. Exact match: cache key equals the lowercased input (matches callsigns like "espnhd" and stripped names like "espn" and network names like "nbc").
- * 2. HD/DT suffix tolerance: input + "hd" or input + "dt" matches a cache key (e.g., "espn" -> "espnhd", "wfla" -> "wfladt").
+ * 2. HD/DT suffix tolerance: input + "hd" or input + "dt" matches a cache key (e.g., "espn" -> "espnhd", "wqqc" -> "wqqcdt").
  * 3. Display name iteration: iterate all cache entries, check if discovered.name (lowercased) equals input. Catches long display names like "Discovery Channel"
  *    when only the callsign-derived key was cached.
  *

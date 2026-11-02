@@ -6,7 +6,7 @@
  * service tags participate in the playlist and table. Bulk assign/restore operate on all channels at once for fast switching across a provider.
  */
 import type { Express, Request, Response } from "express";
-import { UNSAVED_CHANGE_WARNING, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { getAllServiceTags, getCanonicalKey, getChannelServiceLabel, getEnabledServices, getResolvedChannel, getServiceGroup, getServiceSelection,
   getServiceTagForChannel, hasPredefinedSuffix, mutateEnabledServices } from "../../../../config/services.ts";
 import { getChannelListing, mutateServiceSelections, setServiceSelection } from "../../../../config/userChannels.ts";
@@ -24,8 +24,14 @@ export function registerServiceRoutes(app: Express): void {
   // PUT /config/channels/:key/service - Update service selection for a multi-service channel.
   app.put("/config/channels/:key/service", route("update service", async (req: Request, res: Response) => {
 
+    const body = readRequestBody<{ service?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const params = req.params as { key?: string };
-    const body = req.body as { service?: string };
     const channelKey = params.key?.trim();
     const serviceKey = body.service?.trim();
 
@@ -78,7 +84,13 @@ export function registerServiceRoutes(app: Express): void {
   // POST /config/service-filter - Update the service filter (enabled service tags). Empty array means no filter (all services visible).
   app.post("/config/service-filter", route("update service filter", async (req: Request, res: Response) => {
 
-    const body = req.body as { enabledServices?: string[] };
+    const body = readRequestBody<{ enabledServices?: string[] }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const tags = body.enabledServices;
 
     if(!Array.isArray(tags)) {
@@ -116,7 +128,13 @@ export function registerServiceRoutes(app: Express): void {
   // POST /config/service-bulk-assign - Set all multi-service channels to a specific service tag, where available.
   app.post("/config/service-bulk-assign", route("bulk assign service", async (req: Request, res: Response) => {
 
-    const body = req.body as { service?: string };
+    const body = readRequestBody<{ service?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const serviceTag = body.service?.trim();
 
     if(!serviceTag) {
@@ -177,7 +195,13 @@ export function registerServiceRoutes(app: Express): void {
   // POST /config/service-bulk-restore - Restore previous service selections (undo bulk assign).
   app.post("/config/service-bulk-restore", route("bulk restore services", async (req: Request, res: Response) => {
 
-    const body = req.body as { selections?: Record<string, Nullable<string>> };
+    const body = readRequestBody<{ selections?: Record<string, Nullable<string>> }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const previousSelections = body.selections;
 
     if(!previousSelections || (typeof previousSelections !== "object")) {

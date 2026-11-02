@@ -6,8 +6,8 @@ import type { AdvancedSection, SettingMetadata, UserConfig } from "../../config/
 import type { ApplyConfigurationResult, RestartResult } from "./save.ts";
 import type { ApplyResult, ChangeRejection, ConfigChange, ConfigChangePartition } from "../../config/reactivity.ts";
 import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS } from "../../types/index.ts";
-import { CONFIG_METADATA, getAdvancedSections, getEnvOverrides, getNestedValue, getSettingsTabSections, getUITabs, isEqualToDefault, readConfig,
-  setNestedValue } from "../../config/userConfig.ts";
+import { CONFIG_METADATA, DEFAULTS, getAdvancedSections, getEnvOverrides, getNestedValue, getSettingsTabSections, getUITabs, isEqualToDefault,
+  readConfig, setNestedValue } from "../../config/userConfig.ts";
 import type { CaptureCodec, Config, Nullable } from "../../types/index.ts";
 import { ConfigurationRejectedError, getCaptureCodecAllowlist, getConfigurationGap, getDefaults, getLoadedConfiguration, validateInteger,
   validateNumber } from "../../config/index.ts";
@@ -16,7 +16,7 @@ import { LOG, escapeHtml, isRunningAsService, sanitizeString, serializeAttrs, st
 import { PENDING_PATH_ATTRIBUTE, REACTIVITY_BADGES, formatSettingCount } from "./vocabulary.ts";
 import { applyConfigurationChange, describeConfigurationOutcome, scheduleRestartExit } from "./save.ts";
 import { getEffectiveCaptureCodec, isCaptureCodecSupported, resolveVideoBitrateMode } from "../../streaming/codec.ts";
-import { sendErrorResponse, sendFormErrors, sendSuccess, sendValidationError } from "./http/envelope.ts";
+import { readRequestBody, sendErrorResponse, sendFormErrors, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { ACTIONS } from "../clientActions.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import { generateBadge } from "../components.ts";
@@ -1251,6 +1251,13 @@ export function setupSettingsRoutes(app: Express): void {
   // that require one. Returns JSON response.
   app.post("/config", async (req: Request, res: Response): Promise<void> => {
 
+    const body = readRequestBody<Record<string, unknown>>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     try {
 
       const envOverrides = getEnvOverrides();
@@ -1269,7 +1276,7 @@ export function setupSettingsRoutes(app: Express): void {
           }
 
           // Get the value from the nested JSON body using the setting path.
-          const rawValue = getNestedValue(req.body as Record<string, unknown>, setting.path);
+          const rawValue = getNestedValue(body, setting.path);
 
           // Skip undefined values (not submitted).
           if(rawValue === undefined) {
@@ -1342,20 +1349,25 @@ export function setupSettingsRoutes(app: Express): void {
   // POST /config/import - Import configuration from JSON.
   app.post("/config/import", async (req: Request, res: Response): Promise<void> => {
 
+    const importedConfig = readRequestBody<UserConfig>(req, res);
+
+    if(!importedConfig) {
+
+      return;
+    }
+
     try {
 
-      // Cast to unknown first for runtime validation, then to UserConfig after validation.
-      const rawConfig: unknown = req.body;
+      /* The import clears every setting before it merges the file, so a file holding none of the configuration's categories - an empty object, a channels
+       * export, any other wrong file picked at the import - is refused before anything is cleared. A category is a top-level key of DEFAULTS, the
+       * configuration's one statement of its shape, so a file holding only the process's own channels fields imports as a file of settings does.
+       */
+      if(!Object.keys(DEFAULTS).some((category) => Object.hasOwn(importedConfig, category))) {
 
-      // Basic validation - ensure it's an object.
-      if((typeof rawConfig !== "object") || (rawConfig === null) || Array.isArray(rawConfig)) {
-
-        sendValidationError(res, "Invalid configuration format: expected an object.");
+        sendValidationError(res, "This file holds no PrismCast settings.");
 
         return;
       }
-
-      const importedConfig = rawConfig as UserConfig;
 
       // Validate each setting in the imported config.
       const validationErrors: string[] = [];

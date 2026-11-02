@@ -18,7 +18,7 @@
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { afterEach, describe, test } from "node:test";
-import { makeFakePage, withDocument } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, withDocument } from "../../testing.helpers.ts";
 import { readYttvLineup, yttvProvider } from "./youtubeTv.ts";
 import { LOG } from "../../utils/index.ts";
 import type { YttvLineupRow } from "./youtubeTv.ts";
@@ -70,16 +70,6 @@ function makeGuidePage(rows: YttvLineupRow[] = [], handlers: Pick<FakePageOption
       lineup = next;
     }
   };
-}
-
-/**
- * Reads back the URL of every navigation a page double received.
- * @param fake - The page double.
- * @returns The URLs, in issue order.
- */
-function navigatedUrls(fake: FakePage): string[] {
-
-  return fake.navigations.map((call) => String(call.args[0]));
 }
 
 /**
@@ -256,7 +246,7 @@ describe("youtubeGrid tune flow", () => {
     const result = await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
 
     assert.equal(result.success, true, "a channel present in the guide tunes successfully");
-    assert.deepEqual(navigatedUrls(guide), ["https://tv.youtube.com/watch/alpha"], "the strategy navigates to the matched channel's full watch URL");
+    assert.deepEqual(loadedUrlsOf(guide), ["https://tv.youtube.com/watch/alpha"], "the strategy navigates to the matched channel's full watch URL");
     assert.equal(guide.evaluations.length, 1, "the entire lineup is read in a single evaluate round-trip");
   });
 
@@ -270,7 +260,7 @@ describe("youtubeGrid tune flow", () => {
 
     assert.equal(result.success, false, "a guide that yields no channels fails the tune");
     assert.match(result.reason ?? "", /guide is empty/, "the reason names the empty guide rather than a missing channel");
-    assert.deepEqual(navigatedUrls(guide), [], "nothing is navigated to when there is no channel to tune");
+    assert.deepEqual(loadedUrlsOf(guide), [], "nothing is navigated to when there is no channel to tune");
   });
 });
 
@@ -293,7 +283,7 @@ describe("durable lineup export", () => {
 
     await yttvProvider.strategy.execute(guide.page, makeYttvProfile("NBC"));
 
-    assert.deepEqual(navigatedUrls(guide), ["https://tv.youtube.com/watch/nbc99"], "the affiliate resolved through a non-exact tier, which is what writes the alias");
+    assert.deepEqual(loadedUrlsOf(guide), ["https://tv.youtube.com/watch/nbc99"], "the affiliate resolved through a non-exact tier, which is what writes the alias");
 
     assert.deepEqual(yttvProvider.exportDurableLineup?.(), [
 

@@ -11,16 +11,20 @@
  * that it then resolves to nothing, and one tunes again over a rail that lacks a channel the first listed. The discovery rows read the rail twice, each time off a
  * page of its own, because discovery reads the rail on every call whatever the cache holds, and the stopped-walk rows close the second page while its rail read
  * is out.
+ *
+ * A tune and a discovery walk pause on the system clock - the rail read's settle between its tile counts, a press's settle on the profile screen - and the
+ * provider takes no clock, so a row that reaches a pause puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider through the
+ * settle it returns, which steps the mocked clock until the provider answers.
  */
 import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
-import type { FakePage, PendingPageCall } from "../../testing.helpers.ts";
+import type { FakePage, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses } from "../../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
 import { hboProvider } from "./hbo.ts";
-import { makeFakePage } from "../../testing.helpers.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 
 // The site's home page, which has no channel rail, and the hub the navigator enters in place of it.
@@ -81,16 +85,6 @@ async function navigateHbo(page: Page, url: string): Promise<void> {
   assert.ok(navigate, "the HBO Max strategy registers its own navigator");
 
   await navigate(page, url);
-}
-
-/**
- * Reads back the URL of every document load a page double received.
- * @param fake - The page double to read.
- * @returns The URLs, in issue order.
- */
-function loadedUrls(fake: FakePage): string[] {
-
-  return fake.navigations.map((call) => String(call.args[0]));
 }
 
 /**
@@ -270,23 +264,25 @@ describe("HBO Max tune from a cold cache", () => {
   /**
    * Runs a cold tune naming HBO from the home page, which enters the hub, reads the rail and caches HBO's watch URL on the way to loading it.
    * @param fake - The page double the tune runs on.
+   * @param settle - The row's settle on its mock timers.
    */
-  async function tuneHboCold(fake: FakePage): Promise<void> {
+  async function tuneHboCold(fake: FakePage, settle: PauseSettle): Promise<void> {
 
-    await navigateHbo(fake.page, HOME_URL);
+    await settle(navigateHbo(fake.page, HOME_URL));
 
-    assert.deepEqual(await hboProvider.strategy.execute(fake.page, makeHboProfile("HBO")), { success: true }, "the cold tune found HBO on the rail");
+    assert.deepEqual(await settle(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO"))), { success: true }, "the cold tune found HBO on the rail");
   }
 
-  test("a tune naming the home page enters the hub, reads the rail and loads the watch page, and the next tune loads the cached watch URL", async () => {
+  test("a tune naming the home page enters the hub, reads the rail and loads the watch page, and the next tune loads the cached watch URL", async (t) => {
 
     // One page carries the cold tune and the warm one, so the navigations it records are the whole route: the hub, the watch page the cold tune chose, then the
     // warm tune's load.
+    const settle = mockPagePauses(t);
     const fake = makeColdTunePage();
 
-    await tuneHboCold(fake);
+    await tuneHboCold(fake, settle);
 
-    assert.deepEqual(loadedUrls(fake), [ HUB_URL, WATCH_URL ], "the page entered at the hub, then loaded the channel's watch page");
+    assert.deepEqual(loadedUrlsOf(fake), [ HUB_URL, WATCH_URL ], "the page entered at the hub, then loaded the channel's watch page");
     assert.deepEqual(fake.evaluations.map((call) => call.args[1]), [ RAIL_SELECTOR, RAIL_SELECTOR, RAIL_SELECTOR, RAIL_SELECTOR ],
       "every page read targeted the hub's channel rail: the scroll, the tile counts and the extraction");
 
@@ -294,9 +290,9 @@ describe("HBO Max tune from a cold cache", () => {
 
     assert.equal(resolved, WATCH_URL, "the rail read cached the channel's watch URL for the next tune");
 
-    await navigateHbo(fake.page, resolved);
+    await settle(navigateHbo(fake.page, resolved));
 
-    assert.deepEqual(loadedUrls(fake), [ HUB_URL, WATCH_URL, WATCH_URL ], "the warm tune loaded the cached watch URL as given");
+    assert.deepEqual(loadedUrlsOf(fake), [ HUB_URL, WATCH_URL, WATCH_URL ], "the warm tune loaded the cached watch URL as given");
 
     // The strategy's cache clear, which a browser restart runs, empties the cache this tune filled, since watch URLs cached in one browser session may be stale in
     // the next.
@@ -305,12 +301,13 @@ describe("HBO Max tune from a cold cache", () => {
     assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), null, "the cache clear empties the cache the cold tune filled");
   });
 
-  test("after a cold tune, invalidating HBO's direct URL leaves the next tune nothing to resolve", async () => {
+  test("after a cold tune, invalidating HBO's direct URL leaves the next tune nothing to resolve", async (t) => {
 
     // A tune whose cached watch URL failed to play invalidates it, so the tune after it reads the rail again rather than loading the same page.
+    const settle = mockPagePauses(t);
     const fake = makeColdTunePage();
 
-    await tuneHboCold(fake);
+    await tuneHboCold(fake, settle);
 
     assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), WATCH_URL, "precondition: the cold tune cached HBO's watch URL");
 
@@ -319,13 +316,15 @@ describe("HBO Max tune from a cold cache", () => {
     assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), null, "the invalidated watch URL resolves to nothing");
   });
 
-  test("a tune's rail read replaces the cached lineup, dropping a channel the rail lacks", async () => {
+  test("a tune's rail read replaces the cached lineup, dropping a channel the rail lacks", async (t) => {
 
-    await tuneHboCold(makeColdTunePage(HITS_RAIL_ANSWERS));
+    const settle = mockPagePauses(t);
+
+    await tuneHboCold(makeColdTunePage(HITS_RAIL_ANSWERS), settle);
 
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "precondition: the first tune cached HBO and HBO Hits");
 
-    await tuneHboCold(makeColdTunePage());
+    await tuneHboCold(makeColdTunePage(), settle);
 
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), ["HBO"], "the second tune's rail replaced the lineup, dropping HBO Hits");
   });
@@ -426,25 +425,27 @@ describe("HBO Max's profile screen", () => {
     return fake;
   }
 
-  test("a tune whose hub routed to the screen passes it, loads the hub back, reads the rail and loads the watch page", async () => {
+  test("a tune whose hub routed to the screen passes it, loads the hub back, reads the rail and loads the watch page", async (t) => {
 
+    const settle = mockPagePauses(t);
     const fake = makeScreenPage(HOME_URL);
-    const result = await hboProvider.strategy.execute(fake.page, makeHboProfile("HBO"));
+    const result = await settle(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO")));
 
     assert.deepEqual(result, { success: true }, "the tune found HBO on the rail past the screen");
-    assert.deepEqual(loadedUrls(fake), [ HUB_URL, WATCH_URL ], "the hub was loaded back from the home page, then the channel's watch page");
+    assert.deepEqual(loadedUrlsOf(fake), [ HUB_URL, WATCH_URL ], "the hub was loaded back from the home page, then the channel's watch page");
     assert.equal(fake.mouseClicks.length, 1, "the first profile was pressed once");
     assert.ok(lines.includes(HBO_CHOSE), "the choice is logged");
   });
 
-  test("a tune whose first profile is locked ends on the pass's own error rather than a missing rail", async () => {
+  test("a tune whose first profile is locked ends on the pass's own error rather than a missing rail", async (t) => {
 
+    const settle = mockPagePauses(t);
     const fake = makeScreenPage(PIN_URL);
 
-    await assert.rejects(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO")), (error: unknown) => (error instanceof ProfilePickerError) &&
+    await assert.rejects(settle(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO"))), (error: unknown) => (error instanceof ProfilePickerError) &&
       (error.message === HBO_STAYED_OPEN), "the pass's own error leaves the strategy");
     assert.ok(lines.includes(HBO_STAYED_OPEN), "the pass's warning is logged");
-    assert.deepEqual(loadedUrls(fake), [], "and nothing was loaded back");
+    assert.deepEqual(loadedUrlsOf(fake), [], "and nothing was loaded back");
   });
 });
 
@@ -500,41 +501,49 @@ describe("HBO Max channel discovery", () => {
     });
   }
 
-  test("reads the rail on every call with a complete lineup cached, and the new read replaces it", async () => {
+  test("reads the rail on every call with a complete lineup cached, and the new read replaces it", async (t) => {
 
-    await hboProvider.discoverChannels(makeRailPage([{ name: "HBO", watchPath: WATCH_PATH }]).page);
+    const settle = mockPagePauses(t);
+
+    await settle(hboProvider.discoverChannels(makeRailPage([{ name: "HBO", watchPath: WATCH_PATH }]).page));
 
     assert.ok(hboProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
 
-    const second = await hboProvider.discoverChannels(makeRailPage([{ name: "HBO Hits", watchPath: "/channel/watch/hits/1" }]).page);
+    const second = await settle(hboProvider.discoverChannels(makeRailPage([{ name: "HBO Hits", watchPath: "/channel/watch/hits/1" }]).page));
 
     assert.deepEqual(second.map((channel) => channel.name), ["HBO Hits"], "the second call answered what its own read found");
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), ["HBO Hits"], "and that read replaced the cached lineup");
   });
 
-  test("a walk its caller stops keeps the held lineup, even with the read it completed", async () => {
+  test("a walk its caller stops keeps the held lineup, even with the read it completed", async (t) => {
 
     // The page closes while the extraction is out, so the walk finishes that read and fills its draft before it returns: the only rule standing between the
     // draft and the live cache is the closed page.
-    await hboProvider.discoverChannels(makeRailPage(HELD_TILES).page);
+    const settle = mockPagePauses(t);
+
+    await settle(hboProvider.discoverChannels(makeRailPage(HELD_TILES).page));
 
     const extraction = Promise.withResolvers<PendingPageCall<unknown>>();
     const fake = makeRailPage(LATE_TILES, { call: "extraction", onHeld: extraction.resolve });
     const walk = hboProvider.discoverChannels(fake.page);
-    const heldRead = await extraction.promise;
+
+    // The extraction follows the rail read's settle pause, so the walk issues it only once the mocked clock has moved past that pause.
+    const heldRead = await settle(extraction.promise);
 
     fake.setClosed(true);
     heldRead.resolve(LATE_TILES);
 
-    assert.deepEqual((await walk).map((channel) => channel.name), [ "HBO", "HBO Family" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual((await settle(walk)).map((channel) => channel.name), [ "HBO", "HBO Family" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "and the held lineup stands");
   });
 
-  test("a walk whose deadline closes its page keeps the held lineup, even when its read lands after the close", async () => {
+  test("a walk whose deadline closes its page keeps the held lineup, even when its read lands after the close", async (t) => {
 
     // The page closes while the wait for the rail's first tile is out, so the tile counts and the extraction run on a closed page and land in the draft after the
-    // close.
-    await hboProvider.discoverChannels(makeRailPage(HELD_TILES).page);
+    // close. That wait comes before the rail read's settle pause, so the walk issues it with the mocked clock unmoved.
+    const settle = mockPagePauses(t);
+
+    await settle(hboProvider.discoverChannels(makeRailPage(HELD_TILES).page));
 
     const anchorWait = Promise.withResolvers<PendingPageCall<unknown>>();
     const fake = makeRailPage(LATE_TILES, { call: "anchorWait", onHeld: anchorWait.resolve });
@@ -544,7 +553,7 @@ describe("HBO Max channel discovery", () => {
     fake.setClosed(true);
     heldWait.resolve({});
 
-    assert.deepEqual((await walk).map((channel) => channel.name), [ "HBO", "HBO Family" ], "the walk answers the read it made after the close");
+    assert.deepEqual((await settle(walk)).map((channel) => channel.name), [ "HBO", "HBO Family" ], "the walk answers the read it made after the close");
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "and the held lineup stands");
   });
 });

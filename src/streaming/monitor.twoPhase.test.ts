@@ -16,8 +16,7 @@
 import type { MonitorDeps, MonitorStreamInfo } from "./monitor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { createInitialStreamStatus, emitStreamAdded, emitStreamRemoved, subscribeToStatus } from "./statusEmitter.ts";
-import { flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
+import { collectStreamStatuses, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
 import { CONFIG } from "../config/index.ts";
@@ -30,10 +29,10 @@ import type { Nullable } from "../types/index.ts";
 import type { ResolvedEncoder } from "../capture/index.ts";
 import type { StreamRegistryEntry } from "./registry.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
-import type { StreamStatus } from "./statusEmitter.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { createInitialStreamStatus } from "./statusEmitter.ts";
 import { format } from "node:util";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
@@ -1260,22 +1259,13 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
        * tab rather than an ended recording.
        */
       const clock = new TestClock();
-      const statuses: StreamStatus[] = [];
 
       registerCapturing(9365, makeStalledSegmenter());
       captureLogs(t);
 
-      // The emitter drops updates for a stream it has never seen, so the stream is announced to it before the monitor starts.
-      emitStreamAdded(createInitialStreamStatus({ channelName: null, numericStreamId: 9365, serviceName: "two-phase-test", startTime: clock.now(),
-        url: "https://two-phase.test/watch" }));
-
-      const unsubscribe = subscribeToStatus((event, data) => {
-
-        if((event === "streamHealthChanged") && ((data as StreamStatus).id === 9365)) {
-
-          statuses.push(data as StreamStatus);
-        }
-      });
+      const collector = collectStreamStatuses(9365, createInitialStreamStatus({ channelName: null, numericStreamId: 9365, serviceName: "two-phase-test",
+        startTime: clock.now(), url: "https://two-phase.test/watch" }));
+      const { statuses } = collector;
 
       try {
 
@@ -1293,8 +1283,7 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
         await advance(clock, MONITOR_INTERVAL * 2);
       } finally {
 
-        unsubscribe();
-        emitStreamRemoved(9365);
+        collector[Symbol.dispose]();
       }
 
       assert.equal(statuses.at(-1)?.lastIssueType, "tab closed", "the stream's latest status names the closed tab as its last issue");
@@ -1732,23 +1721,14 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
 
     const relay = makeProxyDouble({ errored: true });
     const swapped = makeSwappedSession(Object.freeze({ bitrateMode: "constant", hardware: false }));
-    const statuses: StreamStatus[] = [];
 
     entry = { ...makeEntry(9317), bitrateMode: "variable", codec: "hevc", codecString: "hvc1.1.6.L123.B0",
       identity: makeNativeIdentity({ captureCodec: "H264", nativeProxy: relay.proxy }) };
     registerStream(entry);
 
-    // The emitter drops updates for a stream it has never seen, so the stream is announced to it before the monitor starts.
-    emitStreamAdded(createInitialStreamStatus({ channelName: null, numericStreamId: 9317, serviceName: "two-phase-test", startTime: clock.now(),
-      url: "https://two-phase.test/watch" }));
-
-    const unsubscribe = subscribeToStatus((event, data) => {
-
-      if((event === "streamHealthChanged") && ((data as StreamStatus).id === 9317)) {
-
-        statuses.push(data as StreamStatus);
-      }
-    });
+    const collector = collectStreamStatuses(9317, createInitialStreamStatus({ channelName: null, numericStreamId: 9317, serviceName: "two-phase-test",
+      startTime: clock.now(), url: "https://two-phase.test/watch" }));
+    const { statuses } = collector;
 
     try {
 
@@ -1769,8 +1749,7 @@ describe("executeNativeL3Fallback: the relay is released on exactly the exits th
       await advance(clock, MONITOR_INTERVAL * 2);
     } finally {
 
-      unsubscribe();
-      emitStreamRemoved(9317);
+      collector[Symbol.dispose]();
     }
 
     const reported = statuses.at(-1);

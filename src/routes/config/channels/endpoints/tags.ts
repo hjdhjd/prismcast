@@ -9,7 +9,7 @@
 import type { Express, Request, Response } from "express";
 import { getActiveTagVocabulary, getPredefinedChannel, getTagRegistry, isInVocabulary, setTagRegistry, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
-import { sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { LOG } from "../../../../utils/index.ts";
 import { PREDEFINED_TAGS } from "../../../../channels/index.ts";
 import { route } from "../http/handler.ts";
@@ -70,7 +70,13 @@ export function registerTagRoutes(app: Express): void {
   // should be restored, not re-created).
   app.post("/config/tags", route("create tag", async (req: Request, res: Response) => {
 
-    const body = req.body as { tag?: string };
+    const body = readRequestBody<{ tag?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const tag = typeof body.tag === "string" ? body.tag.trim() : "";
 
     const nameError = validateTagName(tag);
@@ -166,7 +172,13 @@ export function registerTagRoutes(app: Express): void {
   // restores the tag on predefined channels whose definition includes it.
   app.post("/config/tags/restore", route("restore tag", async (req: Request, res: Response) => {
 
-    const body = req.body as { tag?: string };
+    const body = readRequestBody<{ tag?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const tag = typeof body.tag === "string" ? body.tag.trim() : "";
 
     if(tag.length === 0) {
@@ -214,7 +226,13 @@ export function registerTagRoutes(app: Express): void {
   // channel update through transformChannelTags. Case-only renames are allowed (the identity is shared).
   app.post("/config/tags/rename", route("rename tag", async (req: Request, res: Response) => {
 
-    const body = req.body as { newTag?: string; oldTag?: string };
+    const body = readRequestBody<{ newTag?: string; oldTag?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const oldTag = typeof body.oldTag === "string" ? body.oldTag.trim() : "";
     const newTag = typeof body.newTag === "string" ? body.newTag.trim() : "";
 

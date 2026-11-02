@@ -6,10 +6,10 @@
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { getUserChannels, initializeUserChannels } from "../../../../config/userChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { initializeUserChannels } from "../../../../config/userChannels.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
@@ -188,6 +188,25 @@ describe("POST /config/channels/import", () => {
 
     assert.equal(body["success"], true);
     assert.match(body["message"] as string, /Imported 1 channel/);
+  });
+
+  test("refuses an empty object with the no-channels sentence, and an imported channel stays", async () => {
+
+    // The import replaces every user channel, so a file holding no entries is refused before anything is removed. A channel imported first is the one that has
+    // to survive the refusal.
+    const first = makeReqRes({ body: { mychannel: { name: "My Channel", url: "https://example.com/live.m3u8" } } });
+
+    await importer(first.req, first.res, () => undefined);
+
+    assert.equal((first.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "precondition: a channel is imported");
+
+    const { json, req, res, status } = makeReqRes({ body: {} });
+
+    await importer(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+    assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "This file holds no channels.", success: false });
+    assert.ok(Object.hasOwn(getUserChannels(), "mychannel"), "the imported channel stays");
   });
 
   test("accepts a channel whose profile names a provider profile", async () => {

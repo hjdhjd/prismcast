@@ -1285,7 +1285,7 @@ describe("status.handlers: buildStreamPopoverContent (DOM mutator)", () => {
       assert.ok(showSpan, "showName must surface as a .stream-popover-show span");
       assert.match(showSpan.innerHTML, /Tom &amp; Jerry's &lt;b&gt;Live&lt;\/b&gt;/,
         "angle brackets and the ampersand in the show name must be entity-encoded in the rendered markup");
-      assert.equal(showSpan.querySelector("b"), null, "no live <b> element may be parsed out of the escaped show name");
+      assert.ok(showSpan.querySelector("b") === null, "no live <b> element may be parsed out of the escaped show name");
     })();
   });
 });
@@ -1516,8 +1516,7 @@ describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
 
       handlers.renderStreamsTable(harness.ctx);
 
-      assert.equal(ctx.document.querySelector(".stream-details[data-id=\"y\"]"), null,
-        "collapsed streams must not render a stream-details row");
+      assert.ok(ctx.document.querySelector(".stream-details[data-id=\"y\"]") === null, "collapsed streams must not render a stream-details row");
     })();
   });
 
@@ -1570,7 +1569,7 @@ describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
       assert.ok(showCell, "the stream-show cell must render");
       assert.match(showCell.innerHTML, /A &amp; B &lt;i&gt;X&lt;\/i&gt;/,
         "angle brackets and the ampersand in the show name must be entity-encoded in the cell markup");
-      assert.equal(showCell.querySelector("i"), null, "no live <i> element may be parsed out of the escaped show name");
+      assert.ok(showCell.querySelector("i") === null, "no live <i> element may be parsed out of the escaped show name");
     })();
   });
 
@@ -1600,7 +1599,7 @@ describe("status.handlers: renderStreamsTable (DOM mutator)", () => {
       assert.ok(urlEl, "the expanded detail panel must render a .details-url element");
       assert.match(urlEl.innerHTML, /a=1&amp;b=2&gt;&lt;img src=x&gt;/,
         "the URL's ampersand and angle brackets must be entity-encoded in the rendered markup");
-      assert.equal(urlEl.querySelector("img"), null, "no live <img> element may be parsed out of the escaped URL");
+      assert.ok(urlEl.querySelector("img") === null, "no live <img> element may be parsed out of the escaped URL");
     })();
   });
 });
@@ -1649,7 +1648,7 @@ describe("status.handlers: updateStreamRow (DOM mutator)", () => {
 
       const rowAfter = ctx.document.querySelector(".stream-row[data-id=\"alpha\"]");
 
-      assert.equal(rowBefore, rowAfter, "row element identity must be preserved (no re-render)");
+      assert.ok(Object.is(rowBefore, rowAfter), "row element identity must be preserved (no re-render)");
       assert.match(rowAfter?.getAttribute("style") ?? "", /background-color: var\(--stream-tint-stalled\)/);
       assert.match(rowAfter?.querySelector(".stream-show")?.textContent ?? "", /Today Show/);
       assert.match(rowAfter?.querySelector(".stream-health")?.innerHTML ?? "", /Stalled/);
@@ -1701,8 +1700,7 @@ describe("status.handlers: toggleStreamDetails (DOM mutator)", () => {
 
       handlers.renderStreamsTable(harness.ctx);
 
-      assert.equal(ctx.document.querySelector(".stream-details[data-id=\"alpha\"]"), null,
-        "pre-condition: collapsed");
+      assert.ok(ctx.document.querySelector(".stream-details[data-id=\"alpha\"]") === null, "pre-condition: collapsed");
 
       handlers.toggleStreamDetails("alpha", harness.ctx);
 
@@ -1713,8 +1711,7 @@ describe("status.handlers: toggleStreamDetails (DOM mutator)", () => {
       handlers.toggleStreamDetails("alpha", harness.ctx);
 
       assert.equal(harness.ctx.state.expandedStreams["alpha"], false, "expanded state flipped back to false");
-      assert.equal(ctx.document.querySelector(".stream-details[data-id=\"alpha\"]"), null,
-        "details row must be removed after second toggle");
+      assert.ok(ctx.document.querySelector(".stream-details[data-id=\"alpha\"]") === null, "details row must be removed after second toggle");
     })();
   });
 });
@@ -2182,7 +2179,7 @@ describe("status.handlers: handleStreamHealthChanged (SSE handler)", () => {
 
       const rowAfter = ctx.document.querySelector(".stream-row[data-id=\"x\"]");
 
-      assert.equal(rowBefore, rowAfter, "non-structural change must preserve row element identity (no full re-render)");
+      assert.ok(Object.is(rowBefore, rowAfter), "non-structural change must preserve row element identity (no full re-render)");
       assert.match(rowAfter?.querySelector(".stream-health")?.innerHTML ?? "", /Stalled/);
     })();
   });
@@ -2684,8 +2681,7 @@ describe("status.handlers: initIPadTooltips (lifecycle helper)", () => {
 
         handlers.initIPadTooltips(harness.ctx);
 
-        assert.equal(ctx.document.querySelector(".btn-icon-tooltip"), null,
-          "desktop devices must NOT have a tooltip element appended");
+        assert.ok(ctx.document.querySelector(".btn-icon-tooltip") === null, "desktop devices must NOT have a tooltip element appended");
       } finally {
 
         if(previousWindow === undefined) {
@@ -2877,7 +2873,7 @@ describe("status.handlers: status-field render-boundary escaping", () => {
 
       assert.ok(badge, "the hardware-accelerated badge must render");
       assert.match(badge.innerHTML, /&lt;svg/, "the codec must be entity-encoded in the badge markup");
-      assert.equal(ctx.document.querySelector(".stream-row[data-id=\"x\"] svg"), null, "no live <svg> may be parsed out of the escaped codec");
+      assert.ok(ctx.document.querySelector(".stream-row[data-id=\"x\"] svg") === null, "no live <svg> may be parsed out of the escaped codec");
     })();
   });
 });

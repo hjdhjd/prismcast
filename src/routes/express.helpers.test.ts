@@ -1,11 +1,11 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * express.helpers.test.ts: Tests for the shared Express stub helpers. The helpers are consumed by route tests across the routes/ tree, so a bug here cascades
- * into misleading results in every dependent suite. The tests below cover every claim makeExpressStub makes: route registrations are captured in order, the
- * handler is taken as the last argument so middleware chains work, the stub returns itself for chaining, invoke() resolves a route by exact method+path,
- * status() is chainable with json(), and the default status code is 200 when the handler doesn't call res.status. Coverage of makeReqRes focuses on the req
- * side (defaults, get() case handling, on()/triggerReqEvent) plus the status/json/send/setHeader response spies; the end, flushHeaders, sendStatus, and write
- * spies are exercised only through construction, not through dedicated assertions.
+ * express.helpers.test.ts: Tests for the shared Express stub helpers. The helpers are consumed by route tests across the routes/ tree, so a bug here cascades into
+ * misleading results in every dependent suite. The tests below cover every claim makeExpressStub makes: route registrations are captured in order, the handler is
+ * taken as the last argument so middleware chains work, the stub returns itself for chaining, invoke() resolves a route by exact method+path and hands the handler an
+ * empty headers map beneath the caller's fields, status() is chainable with json(), and the default status code is 200 when the handler doesn't call res.status.
+ * Coverage of makeReqRes focuses on the req side (defaults, get() case handling, on()/triggerReqEvent) plus the status/json/send/setHeader response spies; the end,
+ * flushHeaders, sendStatus, and write spies are exercised only through construction, not through dedicated assertions.
  */
 import { describe, test } from "node:test";
 import { makeExpressStub, makeReqRes } from "./express.helpers.ts";
@@ -143,7 +143,8 @@ describe("makeExpressStub - invoke", () => {
 
   test("passes the supplied req object through to the handler", async () => {
 
-    // The req shape is opaque to the stub - it just forwards whatever the test passes. This test verifies the forwarding contract by reading a custom field.
+    // The req shape is opaque to the stub - it forwards every field the test passes, over the empty headers map the next row covers. This test verifies the
+    // forwarding contract by reading a custom field.
     const { app, invoke } = makeExpressStub();
 
     let seenBody: unknown;
@@ -158,6 +159,26 @@ describe("makeExpressStub - invoke", () => {
     await invoke("post", "/echo", { body: { custom: "value" } });
 
     assert.deepEqual(seenBody, { custom: "value" });
+  });
+
+  test("hands the handler an empty headers map beneath the caller's fields, and a caller's own headers win", async () => {
+
+    // Every Express request carries a headers object, and a handler reads one without guarding its presence, so the stub's request carries an empty map
+    // unless the caller names headers of its own.
+    const { app, invoke } = makeExpressStub();
+    const seen: unknown[] = [];
+
+    (app as { post: (p: string, h: (req: { headers: unknown }, res: { json: (b: unknown) => unknown }) => void) => unknown })
+      .post("/headers", (req, res) => {
+
+        seen.push(req.headers);
+        res.json({ ok: true });
+      });
+
+    await invoke("post", "/headers", { body: {} });
+    await invoke("post", "/headers", { body: {}, headers: { "content-length": "0" } });
+
+    assert.deepEqual(seen, [ {}, { "content-length": "0" } ], "an empty map by default, and the caller's own headers when it names them");
   });
 
   test("throws a descriptive error when no route matches the method+path", async () => {

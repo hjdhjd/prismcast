@@ -12,7 +12,7 @@ import { deleteUserProfile, getUserDomains, getUserProfiles, mutateProfiles, val
 import { endLoginMode, getLoginPage, startLoginMode } from "../../browser/index.ts";
 import { exportServicePack, importServicePack, parseServicePack } from "../../config/servicePacks.ts";
 import { getChannelListing, validateChannelUrl } from "../../config/userChannels.ts";
-import { sendErrorResponse, sendNotFoundError, sendSuccess, sendValidationError } from "./http/envelope.ts";
+import { readRequestBody, sendErrorResponse, sendNotFoundError, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { ACTIONS } from "../clientActions.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
 import type { ProfileInfo } from "../../config/profiles.ts";
@@ -416,13 +416,14 @@ export function setupProfileRoutes(app: Express): void {
   // POST /config/profiles - Create or update a user-defined profile with domain mappings.
   app.post("/config/profiles", async (req: Request, res: Response): Promise<void> => {
 
-    try {
+    const body = readRequestBody<{ domains?: Record<string, DomainConfig>; key?: string; profile?: SiteProfile }>(req, res);
 
-      const body = req.body as {
-        domains?: Record<string, DomainConfig>;
-        key?: string;
-        profile?: SiteProfile;
-      };
+    if(!body) {
+
+      return;
+    }
+
+    try {
 
       const key = sanitizeString(body.key ?? "");
       const profile = body.profile;
@@ -595,9 +596,15 @@ export function setupProfileRoutes(app: Express): void {
   // POST /config/profiles/import - Import a service pack. Accepts optional skipChannels flag in the request body.
   app.post("/config/profiles/import", async (req: Request, res: Response): Promise<void> => {
 
+    const rawData = readRequestBody<Record<string, unknown>>(req, res);
+
+    if(!rawData) {
+
+      return;
+    }
+
     try {
 
-      const rawData = req.body as Record<string, unknown>;
       const skipChannels = rawData["skipChannels"] === true;
 
       // Parse and validate the service pack. The skipChannels flag read above is threaded into both stages of the import, so a pack whose channels are being
@@ -714,9 +721,15 @@ export function setupProfileRoutes(app: Express): void {
   // verification (no profile behaviors are applied, though the page is prepared for its site's strategy before the load, since the flow starts login mode).
   app.post("/config/profiles/test", async (req: Request, res: Response): Promise<void> => {
 
+    const body = readRequestBody<{ url?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     try {
 
-      const body = req.body as { url?: string };
       const url = body.url?.trim();
 
       if(!url) {
@@ -755,9 +768,15 @@ export function setupProfileRoutes(app: Express): void {
   // POST /config/profiles/test/check - Check CSS selectors against the live test page.
   app.post("/config/profiles/test/check", async (req: Request, res: Response): Promise<void> => {
 
+    const body = readRequestBody<{ selectors?: Record<string, string> }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     try {
 
-      const body = req.body as { selectors?: Record<string, string> };
       const selectors = body.selectors;
 
       if(!selectors || (typeof selectors !== "object")) {

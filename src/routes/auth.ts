@@ -5,12 +5,11 @@
 import type { Express, Request, Response } from "express";
 import { endLoginMode, getLoginStatus, startLoginMode } from "../browser/index.ts";
 import { getAllServiceTags, getResolvedChannel, resolveServiceKey } from "../config/services.ts";
-import { sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
+import { getProviderBySlug, resolveProviderAuthDomain } from "../browser/channelSelection.ts";
+import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { Nullable } from "../types/index.ts";
 import { clearDomainAuthRequirement } from "../config/health.ts";
-import { extractDomain } from "../utils/index.ts";
 import { getDomainConfig } from "../config/profiles.ts";
-import { getProviderBySlug } from "../browser/channelSelection.ts";
 
 /* These routes manage the login workflow for TV provider authentication. Many streaming channels require users to authenticate with their TV provider (cable,
  * satellite, or streaming service) before content can be accessed.
@@ -94,7 +93,12 @@ export function setupAuthEndpoint(app: Express): void {
    */
   app.post("/auth/login", async (req: Request, res: Response): Promise<void> => {
 
-    const body = req.body as LoginRequest;
+    const body = readRequestBody<LoginRequest>(req, res);
+
+    if(!body) {
+
+      return;
+    }
 
     // Resolve URL from channel or service, or use provided URL. A login by service also carries its tag into the session, which the check after the login names;
     // a login by channel or by URL carries none.
@@ -184,7 +188,12 @@ export function setupAuthEndpoint(app: Express): void {
    */
   app.post("/auth/dismiss", (req: Request, res: Response): void => {
 
-    const body = req.body as DismissRequest;
+    const body = readRequestBody<DismissRequest>(req, res);
+
+    if(!body) {
+
+      return;
+    }
 
     if(!body.service) {
 
@@ -202,7 +211,7 @@ export function setupAuthEndpoint(app: Express): void {
       return;
     }
 
-    clearDomainAuthRequirement(extractDomain(provider.guideUrl));
+    clearDomainAuthRequirement(resolveProviderAuthDomain(provider));
 
     sendSuccess(res);
   });

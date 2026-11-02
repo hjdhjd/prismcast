@@ -22,7 +22,7 @@ import { clearChannelOverrides, getPredefinedChannel, inferTargetVariant, inters
   validateChannelUrl } from "../../../../config/userChannels.ts";
 import { getResolvedChannel, resolveServiceKey } from "../../../../config/services.ts";
 import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
-import { sendFormErrors, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { readRequestBody, sendFormErrors, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { ChannelFormValues } from "../../../../config/channelForm.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
@@ -410,7 +410,13 @@ export function registerCrudRoutes(app: Express): void {
   // POST /config/channels - Create a new user channel.
   app.post("/config/channels", route("save channel", async (req: Request, res: Response) => {
 
-    const body = req.body as Record<string, string | undefined>;
+    const body = readRequestBody<Record<string, string | undefined>>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const key = body["key"]?.trim();
 
     if(!key) {
@@ -458,6 +464,13 @@ export function registerCrudRoutes(app: Express): void {
   // (direct replacement) based on whether a predefined base exists.
   app.put("/config/channels/:key", route("save channel", async (req: Request, res: Response) => {
 
+    const body = readRequestBody<Record<string, string | undefined>>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const key = (req.params as { key?: string }).key?.trim();
 
     if(!key) {
@@ -467,7 +480,6 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
-    const body = req.body as Record<string, string | undefined>;
     const { formValues, tags } = parseFormBody(body);
     const errors = validateFormValues(formValues, key, false, isKnownProfile);
 
@@ -609,6 +621,13 @@ export function registerCrudRoutes(app: Express): void {
   // editors update one cell at a time. Each field is typed: a typed value to set, null to clear.
   app.patch("/config/channels/:key", route("save channel", async (req: Request, res: Response) => {
 
+    const body = readRequestBody<InlineEditBody>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const key = (req.params as { key?: string }).key?.trim();
 
     if(!key) {
@@ -617,8 +636,6 @@ export function registerCrudRoutes(app: Express): void {
 
       return;
     }
-
-    const body = req.body as InlineEditBody;
 
     // Filter against the explicit allowlist so unknown keys in the request body are ignored rather than mistakenly admitted. Exactly one field must be present -
     // the client's inline editors update one cell at a time.

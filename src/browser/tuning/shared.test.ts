@@ -320,7 +320,7 @@ describe("installReduxStoreFinder", () => {
 
       const finding = find(app);
 
-      assert.equal(finding?.mount, app, "the mount is the preferred element");
+      assert.ok((finding !== null) && Object.is(finding.mount, app), "the mount is the preferred element");
       assert.equal(finding.prefix, "__reactContainer$", "the prefix is the key up to its $");
       assert.equal(finding.store, appStore, "the store is the one under the preferred element's container");
       assert.equal(finding.visited, 2, "the walk visited the root fiber and its child");
@@ -340,7 +340,7 @@ describe("installReduxStoreFinder", () => {
 
         const finding = find(preferred);
 
-        assert.equal(finding?.mount, root, "the body scan finds the keyed child");
+        assert.ok((finding !== null) && Object.is(finding.mount, root), "the body scan finds the keyed child");
         assert.equal(finding.prefix, "__reactFiber$", "under the fiber key's prefix");
         assert.equal(finding.store, store, "and the fiber the key holds is walked as the root");
         assert.equal(finding.visited, 1, "the root fiber held the store");
@@ -352,8 +352,8 @@ describe("installReduxStoreFinder", () => {
 
     await withFinder("<div id=\"app\"></div><div id=\"other\"></div>", (find) => {
 
-      assert.equal(find(document.getElementById("app")), null, "a preferred element with no key and a body with none answer null");
-      assert.equal(find(null), null, "and so does no preference at all");
+      assert.ok(find(document.getElementById("app")) === null, "a preferred element with no key and a body with none answer null");
+      assert.ok(find(null) === null, "and so does no preference at all");
     });
   });
 
@@ -401,7 +401,7 @@ describe("installReduxStoreFinder", () => {
 
       const finding = find(root);
 
-      assert.equal(finding?.mount, root, "the mount is still reported");
+      assert.ok((finding !== null) && Object.is(finding.mount, root), "the mount is still reported");
       assert.equal(finding.store, null, "no store is found");
       assert.equal(finding.visited, 3, "after the walk visited every node the tree holds");
     });

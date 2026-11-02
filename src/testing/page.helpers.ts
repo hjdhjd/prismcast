@@ -376,3 +376,14 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
     }
   };
 }
+
+/**
+ * Reads back the URL of every goto a page double received, the first argument each navigation was issued with, so a row asserts where production code loaded a
+ * document rather than only how many loads it made.
+ * @param fake - The page double to read.
+ * @returns The URLs, in issue order.
+ */
+export function loadedUrlsOf(fake: FakePage): string[] {
+
+  return fake.navigations.map((call) => String(call.args[0]));
+}

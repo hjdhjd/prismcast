@@ -16,9 +16,9 @@
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { afterEach, describe, test } from "node:test";
+import { loadedUrlsOf, makeFakePage } from "../../testing.helpers.ts";
 import { LOG } from "../../utils/index.ts";
 import assert from "node:assert/strict";
-import { makeFakePage } from "../../testing.helpers.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { spectrumProvider } from "./spectrum.ts";
 
@@ -51,16 +51,6 @@ function makeGuidePage(rows: GuideRow[], handlers: Pick<FakePageOptions, "onEval
 }
 
 /**
- * Reads back the URL of every navigation a page double received.
- * @param fake - The page double.
- * @returns The URLs, in issue order.
- */
-function navigatedUrls(fake: FakePage): string[] {
-
-  return fake.navigations.map((call) => String(call.args[0]));
-}
-
-/**
  * Reads the running length of the empty-guide streak each empty tune warned with, from a mocked warning logger's calls.
  * @param calls - The calls the mock recorded.
  * @returns Each warning's streak length, in order.
@@ -81,7 +71,7 @@ function makeSpectrumProfile(channelSelector: string): ChannelSelectionProfile {
  */
 const LINEUP: GuideRow[] = [
   { callsign: "ESPNHD", channelNumber: "30", displayName: "ESPN HD", tmsid: "10001" },
-  { callsign: "WQQCDT", channelNumber: "8", displayName: "NBC (WQQC) HD", tmsid: "12345" }
+  { callsign: "WQQCDT", channelNumber: "37", displayName: "NBC (WQQC) HD", tmsid: "12345" }
 ];
 
 // A later guide read over the same account: a channel the lineup above lacks joins it, and the affiliate leaves.
@@ -96,9 +86,24 @@ const COLLIDING_LINEUP: GuideRow[] = [
   { callsign: "TRVLHD", channelNumber: "41", displayName: "Travel HD", tmsid: "10041" }
 ];
 
+// The same collision with the order turned: "Travel HD" comes first in the guide and strips to "travel", the callsign key of Travel Channel after it.
+const CALLSIGN_LATER_LINEUP: GuideRow[] = [
+  { callsign: "TRVLHD", channelNumber: "39", displayName: "Travel HD", tmsid: "10039" },
+  { callsign: "TRAVEL", channelNumber: "40", displayName: "Travel Channel", tmsid: "10040" }
+];
+
+// A guide read where an affiliate's network name is a cable channel's stripped name: "FOX (WQQF) HD" files the network key "fox", and "Fox HD" strips to
+// "fox". The affiliate comes first in the guide, and turning the list puts the cable channel first.
+const NETWORK_COLLIDING_LINEUP: GuideRow[] = [
+  { callsign: "WQQFDT", channelNumber: "1", displayName: "FOX (WQQF) HD", tmsid: "20001" },
+  { callsign: "FOXHD", channelNumber: "50", displayName: "Fox HD", tmsid: "20050" }
+];
+
 // The address each channel's Gracenote station ID builds, written out here rather than composed, so a row asserting it cannot agree with the production helper by
 // sharing its mistake.
 const ESPN_WATCH_URL = "https://watch.spectrum.net/livetv?tmsid=10001";
+const FOX_AFFILIATE_WATCH_URL = "https://watch.spectrum.net/livetv?tmsid=20001";
+const FOX_CABLE_WATCH_URL = "https://watch.spectrum.net/livetv?tmsid=20050";
 const NBC_WATCH_URL = "https://watch.spectrum.net/livetv?tmsid=12345";
 const TRAVEL_WATCH_URL = "https://watch.spectrum.net/livetv?tmsid=10040";
 
@@ -118,7 +123,7 @@ describe("watch address construction", () => {
     const result = await spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("ESPN"));
 
     assert.equal(result.success, true, "a channel present in the guide tunes successfully");
-    assert.deepEqual(navigatedUrls(guide), [ESPN_WATCH_URL], "the strategy navigated to the address built from the matched channel's station ID");
+    assert.deepEqual(loadedUrlsOf(guide), [ESPN_WATCH_URL], "the strategy navigated to the address built from the matched channel's station ID");
   });
 
   test("all three consumers produce the identical address for one channel", async () => {
@@ -133,7 +138,7 @@ describe("watch address construction", () => {
     const resolved = await spectrumProvider.strategy.resolveDirectUrl?.("ESPN", guide.page);
     const exported = spectrumProvider.exportDurableLineup?.()?.find((channel) => channel.channelSelector === "ESPN");
 
-    assert.equal(navigatedUrls(guide)[0], ESPN_WATCH_URL, "the strategy navigation");
+    assert.equal(loadedUrlsOf(guide)[0], ESPN_WATCH_URL, "the strategy navigation");
     assert.equal(resolved, ESPN_WATCH_URL, "the cached-URL resolver");
     assert.equal(exported?.watchUrl, ESPN_WATCH_URL, "the durable-lineup export");
   });
@@ -294,5 +299,37 @@ describe("channel cache across reads", () => {
 
     assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Travel", makeGuidePage([]).page), TRAVEL_WATCH_URL,
       "the colliding key resolves to the channel whose callsign it is");
+  });
+});
+
+describe("channel cache keys", () => {
+
+  test("a read where an earlier channel's stripped name is a later channel's callsign keeps that key with the callsign's channel", async () => {
+
+    // Travel HD comes first in the guide, so a rule letting the channel earlier in the guide hold a colliding key would hand it "travel". The callsign key is
+    // filed in the first pass and the second pass never takes one, so the key stays with Travel Channel after it.
+    await spectrumProvider.discoverChannels(makeGuidePage(CALLSIGN_LATER_LINEUP).page);
+
+    assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Travel", makeGuidePage([]).page), TRAVEL_WATCH_URL,
+      "the colliding key resolves to the later channel whose callsign it is");
+  });
+
+  test("an affiliate ahead of a cable channel keeps the network key", async () => {
+
+    // The affiliate comes first in the guide, so the second pass files its network key "fox" before it reaches the cable channel, whose stripped name then
+    // finds the key held. A rule filing every stripped name ahead of any network key would hand "fox" to the cable channel.
+    await spectrumProvider.discoverChannels(makeGuidePage(NETWORK_COLLIDING_LINEUP).page);
+
+    assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Fox", makeGuidePage([]).page), FOX_AFFILIATE_WATCH_URL,
+      "the colliding key resolves to the affiliate, the channel earlier in the guide");
+  });
+
+  test("a cable channel ahead of an affiliate keeps the stripped-name key", async () => {
+
+    // The same collision with the order turned: the cable channel comes first, so its stripped name takes "fox" and the affiliate's network key finds it held.
+    await spectrumProvider.discoverChannels(makeGuidePage(NETWORK_COLLIDING_LINEUP.toReversed()).page);
+
+    assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Fox", makeGuidePage([]).page), FOX_CABLE_WATCH_URL,
+      "the colliding key resolves to the cable channel, the channel earlier in the guide");
   });
 });

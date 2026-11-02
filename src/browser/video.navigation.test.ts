@@ -16,7 +16,7 @@
  * page double had received when it ran, which is what tells a preparer that ran first from one that ran after the route began.
  */
 import { describe, test } from "node:test";
-import { makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
+import { loadedUrlsOf, makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
 import { navigateToPage, tuneToChannel } from "./video.ts";
 import type { ChannelStrategyEntry } from "../types/index.ts";
 import type { FakePage } from "../testing.helpers.ts";
@@ -87,16 +87,6 @@ function makeRoutedPage(): FakePage {
 }
 
 /**
- * Reads back the URL of every document load a page double received.
- * @param fake - The page double to read.
- * @returns The URLs, in issue order.
- */
-function loadedUrls(fake: FakePage): string[] {
-
-  return fake.navigations.map((call) => String(call.args[0]));
-}
-
-/**
  * Counts every call a page double has received, of every kind it records.
  * @param fake - The page double to read.
  * @returns The total of its recorded calls.
@@ -158,7 +148,7 @@ describe("navigateToPage - the route a profile takes", () => {
 
     await navigateToPage(fake.page, HULU_LIVE_URL, profile);
 
-    assert.deepEqual(loadedUrls(fake), [HULU_HUB_URL], "one document load, at the hub the provider enters its guide through rather than the URL it was handed");
+    assert.deepEqual(loadedUrlsOf(fake), [HULU_HUB_URL], "one document load, at the hub the provider enters its guide through rather than the URL it was handed");
     assert.equal((fake.navigations[0]?.args[1] as { waitUntil: string }).waitUntil, "networkidle2", "under the provider's own wait rather than the profile's");
   });
 });
@@ -176,7 +166,7 @@ describe("navigateToPage - the preparation that precedes whichever route it take
     assert.equal(runs.length, 1, "the preparer runs once for one navigation");
     assert.equal(runs[0]?.page, fake.page, "on the page being navigated");
     assert.equal(runs[0].priorCalls, 0, "before the page received any call at all");
-    assert.deepEqual(loadedUrls(fake), ["https://plain.test/watch"], "and the plain load still follows, at the URL it was handed");
+    assert.deepEqual(loadedUrlsOf(fake), ["https://plain.test/watch"], "and the plain load still follows, at the URL it was handed");
   });
 
   test("prepares the page for its strategy before the provider's own route takes over", async () => {
@@ -190,7 +180,7 @@ describe("navigateToPage - the preparation that precedes whichever route it take
     assert.equal(runs.length, 1, "the preparer runs once for one navigation");
     assert.equal(runs[0]?.page, fake.page, "on the page being navigated");
     assert.equal(runs[0].priorCalls, 0, "before the navigator issued any call");
-    assert.deepEqual(loadedUrls(fake), [HULU_HUB_URL], "and the provider's route still runs, entering at its hub");
+    assert.deepEqual(loadedUrlsOf(fake), [HULU_HUB_URL], "and the provider's route still runs, entering at its hub");
   });
 });
 
@@ -221,7 +211,7 @@ describe("tuneToChannel - a profile screen on the cached-direct attempt", () => 
     await assert.rejects(tuneToChannel(fake.page, HULU_LIVE_URL, profile), (error: unknown) => error === screenError, "the pass's error leaves the tune");
 
     assert.equal(navigate.mock.calls.length, 1, "one navigation, the cached-direct attempt's");
-    assert.deepEqual(loadedUrls(fake), [], "no fallback load through the guide");
+    assert.deepEqual(loadedUrlsOf(fake), [], "no fallback load through the guide");
     assert.ok(!warn.mock.calls.some((call) => String(call.arguments[0]).startsWith("Cached direct URL failed")), "and no fallback warning");
   });
 });

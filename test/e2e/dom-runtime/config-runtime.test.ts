@@ -629,8 +629,8 @@ describe("config.ts: window.submitSettingsForm", () => {
     ctx.evaluate("window.submitSettingsForm({ preventDefault: () => {} })");
     await ctx.flushAsync();
 
-    assert.equal(ctx.document.querySelector(".form-input.error"), null, ".error class must be stripped from inputs");
-    assert.equal(ctx.document.querySelector(".form-error.dynamic"), null, ".form-error.dynamic must be removed");
+    assert.ok(ctx.document.querySelector(".form-input.error") === null, ".error class must be stripped from inputs");
+    assert.ok(ctx.document.querySelector(".form-error.dynamic") === null, ".form-error.dynamic must be removed");
   });
 
   test("data.errors shape renders inline field errors via class+message and shows an error toast", async () => {
@@ -1441,7 +1441,7 @@ describe("config.ts: window.startInlineEdit (channel number / station ID)", () =
     );
     await ctx.flushAsync();
 
-    assert.equal(ctx.document.querySelector("#sie-td-esc input.inline-edit"), null, "Escape must restore the cell (input gone)");
+    assert.ok(ctx.document.querySelector("#sie-td-esc input.inline-edit") === null, "Escape must restore the cell (input gone)");
     assert.equal(ctx.document.getElementById("sie-td-esc")?.textContent, "10001", "original text content must be restored");
     assert.equal((ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).length, 0, "Escape must NOT fetch");
   });

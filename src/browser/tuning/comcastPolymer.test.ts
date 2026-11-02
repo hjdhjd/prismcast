@@ -10,16 +10,19 @@
  * row that tells a draft-reading poll from a live-reading one delivers its response after the poll's first read, while the poll sleeps. Every call sign and
  * channel number here is invented for these rows.
  *
+ * The provider takes no clock, so a row whose walk reaches the poll's sleep puts its pauses on the runner's mock timers through mockPagePauses and awaits the
+ * walk through the settle it returns, which steps the mocked clock until the walk answers.
+ *
  * A tune opens the channelmap replay on its page, a CDP session that pauses channelmap requests, so the tune rows hand the page double a session double through
  * its cdpSession option and pause requests on that session as the browser would. The session records every command the replay sends, which is what the replay
  * rows read: the pattern it pauses, and for each paused request whether it was fulfilled from the replay cells, with what bytes and headers, or continued.
  */
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
-import { FakeCdpSession, assertNoUnhandledRejections, makeFakePage, nthOf } from "../../testing.helpers.ts";
+import { FakeCdpSession, assertNoUnhandledRejections, makeFakePage, mockPagePauses, nthOf } from "../../testing.helpers.ts";
+import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
 import { describe, test } from "node:test";
 import { CONFIG } from "../../config/index.ts";
 import type { ComcastPolymerProviderConfig } from "./comcastPolymer.ts";
-import type { FakePage } from "../../testing.helpers.ts";
 import { LOG } from "../../utils/index.ts";
 import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
@@ -140,13 +143,16 @@ async function untilPollSleeps(): Promise<void> {
 }
 
 /**
- * Runs a discovery walk on a page that loads the guide and delivers the channelmap response while the walk's poll sleeps after its first read.
+ * Runs a discovery walk on a page that loads the guide and delivers the channelmap response while the walk's poll sleeps after its first read, then settles the
+ * walk on the row's mock timers.
  * @param provider - The provider to walk.
  * @param channels - The channels the response lists.
+ * @param settle - The row's settle on its mock timers.
  * @param fake - The page the walk runs on; a fresh one when omitted.
  * @returns The walk's result.
  */
-async function walkWithResponse(provider: ProviderModule, channels: readonly ApiChannelFixture[], fake: FakePage = makeFakePage()): Promise<DiscoveredChannel[]> {
+async function walkWithResponse(provider: ProviderModule, channels: readonly ApiChannelFixture[], settle: PauseSettle,
+  fake: FakePage = makeFakePage()): Promise<DiscoveredChannel[]> {
 
   const walk = provider.discoverChannels(fake.page);
 
@@ -156,16 +162,17 @@ async function walkWithResponse(provider: ProviderModule, channels: readonly Api
 
   fake.emit("response", channelmapResponse(channels));
 
-  return walk;
+  return settle(walk);
 }
 
 describe("Comcast Polymer channel discovery", () => {
 
-  test("a walk that reads the guide replaces the held lineup whole, which serves readers until the read lands", async () => {
+  test("a walk that reads the guide replaces the held lineup whole, which serves readers until the read lands", async (t) => {
 
+    const settle = mockPagePauses(t);
     const provider = makeProvider();
 
-    await walkWithResponse(provider, FIRST_LINEUP);
+    await walkWithResponse(provider, FIRST_LINEUP, settle);
 
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "precondition: the first walk left its lineup cached");
 
@@ -180,26 +187,30 @@ describe("Comcast Polymer channel discovery", () => {
 
     fake.emit("response", channelmapResponse(SECOND_LINEUP));
 
-    assert.deepEqual(namesOf(await walk), [ "Alpha Network", "Charlie Network" ], "the walk answers its own read");
+    assert.deepEqual(namesOf(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the walk answers its own read");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Charlie Network" ],
       "the read replaced the held lineup, dropping the channel it lacks");
   });
 
   test("a walk whose guide fails to load keeps the held lineup", async (t) => {
 
+    const settle = mockPagePauses(t);
+
     t.mock.method(LOG, "warn", () => { /* The load failure's warning is not under test here. */ });
 
     const provider = makeProvider();
 
-    await walkWithResponse(provider, FIRST_LINEUP);
+    await walkWithResponse(provider, FIRST_LINEUP, settle);
 
     const fake = makeFakePage({ onGoto: (call) => { call.reject(new Error("Navigation failed.")); } });
 
-    assert.deepEqual(await provider.discoverChannels(fake.page), [], "the failed walk answers an empty list");
+    assert.deepEqual(await settle(provider.discoverChannels(fake.page)), [], "the failed walk answers an empty list");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
   test("a walk whose guide fails to load after its channelmap response landed answers that read and commits it", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     t.mock.method(LOG, "warn", () => { /* The load failure's warning is not under test here. */ });
 
@@ -207,7 +218,9 @@ describe("Comcast Polymer channel discovery", () => {
     // whole read when the load fails. That read is the walk's answer, and it replaces the held lineup as any completed read does.
     const provider = makeProvider();
 
-    await walkWithResponse(provider, FIRST_LINEUP);
+    await walkWithResponse(provider, FIRST_LINEUP, settle);
+
+    assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "precondition: the first walk left its lineup cached");
 
     const fake = makeFakePage();
     const walk = provider.discoverChannels(fake.page);
@@ -218,16 +231,17 @@ describe("Comcast Polymer channel discovery", () => {
 
     nthOf(fake.navigations, 0, "guide load").reject(new Error("Navigation failed."));
 
-    assert.deepEqual(namesOf(await walk), [ "Alpha Network", "Charlie Network" ], "the walk answers the read that landed before the load failed");
+    assert.deepEqual(namesOf(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the walk answers the read that landed before the load failed");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Charlie Network" ], "and that read replaced the held lineup");
   });
 
-  test("a walk its caller stops keeps the held lineup, even with the read it completed", async () => {
+  test("a walk its caller stops keeps the held lineup, even with the read it completed", async (t) => {
 
     // The draft is full and marked complete before the page closes, so the only rule standing between it and the live cache is the closed page.
+    const settle = mockPagePauses(t);
     const provider = makeProvider();
 
-    await walkWithResponse(provider, FIRST_LINEUP);
+    await walkWithResponse(provider, FIRST_LINEUP, settle);
 
     const fake = makeFakePage();
     const walk = provider.discoverChannels(fake.page);
@@ -242,15 +256,16 @@ describe("Comcast Polymer channel discovery", () => {
 
     fake.setClosed(true);
 
-    assert.deepEqual(namesOf(await walk), [ "Alpha Network", "Charlie Network" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual(namesOf(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
-  test("a walk whose deadline closes its page keeps the held lineup, even when the guide's response lands after the close", async () => {
+  test("a walk whose deadline closes its page keeps the held lineup, even when the guide's response lands after the close", async (t) => {
 
+    const settle = mockPagePauses(t);
     const provider = makeProvider();
 
-    await walkWithResponse(provider, FIRST_LINEUP);
+    await walkWithResponse(provider, FIRST_LINEUP, settle);
 
     const fake = makeFakePage();
     const walk = provider.discoverChannels(fake.page);
@@ -262,19 +277,20 @@ describe("Comcast Polymer channel discovery", () => {
     fake.setClosed(true);
     fake.emit("response", channelmapResponse(SECOND_LINEUP));
 
-    assert.deepEqual(namesOf(await walk), [ "Alpha Network", "Charlie Network" ], "the walk answers the read that landed in its draft");
+    assert.deepEqual(namesOf(await settle(walk)), [ "Alpha Network", "Charlie Network" ], "the walk answers the read that landed in its draft");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
-  test("a walk whose commit's closed-page check rejects keeps the held lineup, even with the read it completed", async () => {
+  test("a walk whose commit's closed-page check rejects keeps the held lineup, even with the read it completed", async (t) => {
 
     /* The response lands during the guide load, so the draft is full and marked before the walk ends, and the poll's first read finds it full without asking
      * whether the page has closed. The walk catches its only fallible page call, the guide load, and returns its read, so the rejection comes from the commit's
      * own closed-page check, on a page whose check throws, and the commit never runs.
      */
+    const settle = mockPagePauses(t);
     const provider = makeProvider();
 
-    await walkWithResponse(provider, FIRST_LINEUP);
+    await walkWithResponse(provider, FIRST_LINEUP, settle);
 
     const fake = makeFakePage();
     const page = withMembers(fake.page, { isClosed: (): boolean => { throw new Error("The page's session is gone."); } });
@@ -286,11 +302,13 @@ describe("Comcast Polymer channel discovery", () => {
 
     nthOf(fake.navigations, 0, "guide load").resolve(null);
 
-    await assert.rejects(walk, /The page's session is gone/, "the walk rejects");
+    await assert.rejects(settle(walk), /The page's session is gone/, "the walk rejects");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and the held lineup stands");
   });
 
   test("a retry on the same page reads into a draft of its own, which commits", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     t.mock.method(LOG, "warn", () => { /* The first walk's load failure is not under test here. */ });
 
@@ -299,9 +317,9 @@ describe("Comcast Polymer channel discovery", () => {
     const provider = makeProvider();
     const fake = makeFakePage({ onGoto: (call, index) => { if(index === 0) { call.reject(new Error("Navigation failed.")); } } });
 
-    assert.deepEqual(await provider.discoverChannels(fake.page), [], "the first walk on the page found nothing");
+    assert.deepEqual(await settle(provider.discoverChannels(fake.page)), [], "the first walk on the page found nothing");
 
-    assert.deepEqual(namesOf(await walkWithResponse(provider, FIRST_LINEUP, fake)), [ "Alpha Network", "Bravo Network" ], "the retry answers its own read");
+    assert.deepEqual(namesOf(await walkWithResponse(provider, FIRST_LINEUP, settle, fake)), [ "Alpha Network", "Bravo Network" ], "the retry answers its own read");
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "and its draft committed");
     assert.equal(fake.listeners.length, 0, "neither walk left a listener on the page");
   });
@@ -412,31 +430,18 @@ describe("Comcast Polymer channelmap replay", () => {
     }
   }
 
-  /* The shared session double with the commands it refuses: each is recorded and answered after a microtask as the double answers every command, then rejected,
+  /**
+   * The shared session double with the commands it refuses: each is recorded and answered after a microtask as the double answers every command, then rejected,
    * as Chrome rejects a fulfil it cannot apply and every command on a session whose page has closed.
+   * @param refused - The methods the session refuses.
+   * @returns The session.
    */
-  class RefusingSession extends FakeCdpSession {
+  function refusingSession(refused: readonly string[]): FakeCdpSession {
 
-    readonly #refused: ReadonlySet<string>;
+    return new FakeCdpSession(null, Object.fromEntries(refused.map((method) => [ method, async (): Promise<never> => {
 
-    public constructor(refused: readonly string[]) {
-
-      super(null);
-
-      this.#refused = new Set(refused);
-    }
-
-    public override async send(method: string, params?: unknown): Promise<unknown> {
-
-      const answer = await super.send(method, params);
-
-      if(this.#refused.has(method)) {
-
-        throw new Error("The session refused " + method + ".");
-      }
-
-      return answer;
-    }
+      throw new Error("The session refused " + method + ".");
+    } ])));
   }
 
   // One Fetch.fulfillRequest as the replay sends it.
@@ -547,7 +552,7 @@ describe("Comcast Polymer channelmap replay", () => {
 
     const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
     const provider = makeProvider();
-    const session = new RefusingSession(["Fetch.fulfillRequest"]);
+    const session = refusingSession(["Fetch.fulfillRequest"]);
 
     await tuneWithResponse(provider, session, FIRST_LINEUP);
 
@@ -566,7 +571,7 @@ describe("Comcast Polymer channelmap replay", () => {
     try {
 
       const provider = makeProvider();
-      const session = new RefusingSession([ "Fetch.continueRequest", "Fetch.fulfillRequest" ]);
+      const session = refusingSession([ "Fetch.continueRequest", "Fetch.fulfillRequest" ]);
 
       await tuneWithResponse(provider, session, FIRST_LINEUP);
 

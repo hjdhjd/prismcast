@@ -25,8 +25,8 @@ describe("withDocument", () => {
 
     withDocument(html, (window) => {
 
-      assert.equal(globalSlots.document, window.document, "the document slot holds the fixture's document");
-      assert.equal(globalSlots.window, window, "the window slot holds the window handed to the body");
+      assert.ok(Object.is(globalSlots.document, window.document), "the document slot holds the fixture's document");
+      assert.ok(Object.is(globalSlots.window, window), "the window slot holds the window handed to the body");
       assert.equal(window.document.body.innerHTML, html, "the fixture markup is the document body");
     });
   });
@@ -58,8 +58,8 @@ describe("withDocument", () => {
 
       withDocument("<p>body</p>", () => undefined);
 
-      assert.equal(globalSlots.document, priorDocument, "the caller's document is back in its slot");
-      assert.equal(globalSlots.window, priorWindow, "the caller's window is back in its slot");
+      assert.ok(Object.is(globalSlots.document, priorDocument), "the caller's document is back in its slot");
+      assert.ok(Object.is(globalSlots.window, priorWindow), "the caller's window is back in its slot");
     } finally {
 
       delete globalSlots.document;
@@ -94,16 +94,16 @@ describe("withDocument", () => {
 
       const value = await released.promise;
 
-      assert.equal(globalSlots.document, window.document, "the document slot still holds the fixture's document across the body's await");
-      assert.equal(globalSlots.window, window, "and the window slot its window");
+      assert.ok(Object.is(globalSlots.document, window.document), "the document slot still holds the fixture's document across the body's await");
+      assert.ok(Object.is(globalSlots.window, window), "and the window slot its window");
 
       return value;
     });
 
     const fixture = await entered.promise;
 
-    assert.equal(globalSlots.document, fixture.document, "the document slot holds the fixture's document while the body is pending");
-    assert.equal(globalSlots.window, fixture, "and the window slot its window");
+    assert.ok(Object.is(globalSlots.document, fixture.document), "the document slot holds the fixture's document while the body is pending");
+    assert.ok(Object.is(globalSlots.window, fixture), "and the window slot its window");
 
     released.resolve("value");
 
@@ -125,8 +125,8 @@ describe("withDocument", () => {
 
       const failure = await released.promise;
 
-      assert.equal(globalSlots.document, window.document, "the document slot still holds the fixture's document across the body's await");
-      assert.equal(globalSlots.window, window, "and the window slot its window");
+      assert.ok(Object.is(globalSlots.document, window.document), "the document slot still holds the fixture's document across the body's await");
+      assert.ok(Object.is(globalSlots.window, window), "and the window slot its window");
 
       throw failure;
     });
@@ -134,8 +134,8 @@ describe("withDocument", () => {
     const rejection = assert.rejects(settling, /body failed/, "the body's rejection reaches the caller");
     const fixture = await entered.promise;
 
-    assert.equal(globalSlots.document, fixture.document, "the document slot holds the fixture's document while the body is pending");
-    assert.equal(globalSlots.window, fixture, "and the window slot its window");
+    assert.ok(Object.is(globalSlots.document, fixture.document), "the document slot holds the fixture's document while the body is pending");
+    assert.ok(Object.is(globalSlots.window, fixture), "and the window slot its window");
 
     released.resolve(new Error("body failed"));
     await rejection;

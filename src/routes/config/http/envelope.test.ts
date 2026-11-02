@@ -3,12 +3,14 @@
  * envelope.test.ts: Unit tests for the response envelope helpers. The envelope is the SSOT for the /config/* endpoint response shape - every endpoint
  * routes its success/failure path through here, so the tests assert the contract: success bodies always carry success: true, error bodies always carry
  * success: false, reserved fields override caller-supplied data on collision, the playlistHint append fires only when both message and the flag are present,
- * every store refusal answers 409 with its own message and no log, and a configuration the validation rejects answers 400 rather than a generic 500.
+ * every store refusal answers 409 with its own message and no log, a configuration the validation rejects answers 400 rather than a generic 500, the request
+ * body reader hands back an object body and answers 400 for a missing, empty or non-object one, and a client error the router or the body parsers raise answers
+ * its own status with the sentence for its type while every other error, and a client error arriving once the response has started, goes on to the next handler.
  */
 import { FileStoreParseError, FileStoreReadError } from "../../../config/persistence.ts";
-import { UNSAVED_CHANGE_WARNING, sendConflictError, sendError, sendErrorResponse, sendFormErrors, sendNotFoundError, sendSuccess,
-  sendValidationError } from "./envelope.ts";
-import { describe, test } from "node:test";
+import { UNSAVED_CHANGE_WARNING, handleClientRequestError, readRequestBody, recordEmptyRequestBody, sendConflictError, sendError, sendErrorResponse,
+  sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "./envelope.ts";
+import { describe, mock, test } from "node:test";
 import { ConfigurationRejectedError } from "../../../config/index.ts";
 import { LOG } from "../../../utils/index.ts";
 import { PLAYLIST_HINT } from "../channels/http/playlistHint.ts";
@@ -412,5 +414,164 @@ describe("sendErrorResponse", () => {
 
     assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "boom", success: false },
       "rich payload with only { error } must produce the same wire format as the legacy ad-hoc shape");
+  });
+});
+
+/* The reader answers for every route that reads a body, so each row reads which outcome it took: the body handed back with nothing sent, or null with the 400
+ * sent. makeReqRes turns a missing body into an empty object, so a row about a body the parsers leave unset sets req.body itself after construction, and a row
+ * about the bytes the parsers read hands them to recordEmptyRequestBody, as each parser does before it parses them, since that record is all the reader reads
+ * to tell a body of zero bytes from an explicit empty object.
+ */
+describe("readRequestBody", () => {
+
+  test("hands back an object body and sends nothing", () => {
+
+    const { json, req, res, status } = makeReqRes({ body: { key: "value" } });
+
+    assert.deepEqual(readRequestBody(req, res), { key: "value" }, "the body is handed back");
+    assert.equal(status.mock.callCount(), 0, "no status is set");
+    assert.equal(json.mock.callCount(), 0, "no body is sent");
+  });
+
+  test("hands back an explicit empty object, whose two bytes the parsers read", () => {
+
+    const { json, req, res } = makeReqRes({ body: {} });
+
+    recordEmptyRequestBody(req, res, Buffer.from("{}"));
+
+    assert.deepEqual(readRequestBody(req, res), {}, "an explicit empty object is a body");
+    assert.equal(json.mock.callCount(), 0, "no body is sent");
+  });
+
+  for(const [ description, body ] of [
+
+    [ "a missing body", undefined ],
+    [ "a null body", null ]
+  ] as const) {
+
+    test("answers " + description + " with 400 and the required-body sentence, returning null", () => {
+
+      const { json, req, res, status } = makeReqRes();
+
+      req.body = body;
+
+      assert.equal(readRequestBody(req, res), null, "nothing is handed back");
+      assert.equal(status.mock.calls[0]?.arguments[0], 400);
+      assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "A JSON request body is required.", success: false });
+    });
+  }
+
+  test("answers a body the parsers read as zero bytes, which they hand on as an empty object, with 400 and the required-body sentence, returning null", () => {
+
+    const { json, req, res, status } = makeReqRes({ body: {} });
+
+    recordEmptyRequestBody(req, res, Buffer.alloc(0));
+
+    assert.equal(readRequestBody(req, res), null, "nothing is handed back");
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+    assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "A JSON request body is required.", success: false });
+  });
+
+  for(const [ description, body ] of [
+
+    [ "an array", [ 1, 2 ] ],
+    [ "a string", "text" ],
+    [ "a number", 5 ]
+  ] as const) {
+
+    test("answers " + description + " with 400 and the object sentence, returning null", () => {
+
+      const { json, req, res, status } = makeReqRes();
+
+      req.body = body;
+
+      assert.equal(readRequestBody(req, res), null, "nothing is handed back");
+      assert.equal(status.mock.calls[0]?.arguments[0], 400);
+      assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "The request body must be a JSON object.", success: false });
+    });
+  }
+});
+
+/* The client error handler reads the marks the body parsers and the router put on an error: its HTTP status, and for a parser error a type naming what failed.
+ * Each row builds an error carrying the marks as the real raiser does, so the rows read the handler's mapping without a server, and every row reads which way
+ * the handler's one decision went: whether it answers or hands the error on.
+ */
+describe("handleClientRequestError", () => {
+
+  // An error marked as the body parsers mark one, with its HTTP status and its type.
+  const marked = (status: number, type: string): Error => Object.assign(new Error("The request failed."), { status, type });
+
+  for(const [ status, type, sentence ] of [
+
+    [ 400, "entity.parse.failed", "The request body is not valid JSON." ],
+    [ 413, "entity.too.large", "The request body is too large." ],
+    [ 413, "parameters.too.many", "The request body is too large." ],
+    [ 415, "charset.unsupported", "The request body's encoding is not supported." ],
+    [ 415, "encoding.unsupported", "The request body's encoding is not supported." ],
+    [ 400, "request.aborted", "The request could not be read." ]
+  ] as const) {
+
+    test("answers a " + type + " error with its status " + String(status) + " and the sentence for its type", () => {
+
+      const { json, req, res, status: statusSpy } = makeReqRes();
+      const next = mock.fn();
+
+      handleClientRequestError(marked(status, type), req, res, next);
+
+      assert.equal(statusSpy.mock.calls[0]?.arguments[0], status, "the error's own status is answered");
+      assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: sentence, success: false }, "the sentence for the type is answered in the envelope");
+      assert.equal(next.mock.callCount(), 0, "an answered error goes no further");
+    });
+  }
+
+  test("answers the router's undecodable route parameter, a 400 with no type, with the could-not-read sentence", () => {
+
+    // The router marks a URIError from decoding a route parameter with status 400 and no type, so the type-less fallback is the sentence it answers with.
+    const { json, req, res, status } = makeReqRes();
+    const next = mock.fn();
+    const error = Object.assign(new URIError("Failed to decode param '%E0%A4%A'"), { status: 400 });
+
+    handleClientRequestError(error, req, res, next);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+    assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "The request could not be read.", success: false });
+    assert.equal(next.mock.callCount(), 0);
+  });
+
+  for(const [ description, error ] of [
+
+    [ "an error with no status", new Error("The route failed.") ],
+    [ "a parser error marked with a server status", marked(500, "stream.encoding.set") ],
+    [ "a thrown value that is not an Error", "The route failed." ]
+  ] as const) {
+
+    test("hands " + description + " on to the next handler without answering", () => {
+
+      const { json, req, res, status } = makeReqRes();
+      const next = mock.fn();
+
+      handleClientRequestError(error, req, res, next);
+
+      assert.equal(next.mock.callCount(), 1, "the error goes on to the request error handler");
+      assert.equal(next.mock.calls[0]?.arguments[0], error, "the error is handed on as it arrived");
+      assert.equal(status.mock.callCount(), 0, "no status is set");
+      assert.equal(json.mock.callCount(), 0, "no body is sent");
+    });
+  }
+
+  test("hands a client error on without answering once the response has started", () => {
+
+    const { json, req, res, status } = makeReqRes();
+    const next = mock.fn();
+    const error = marked(400, "entity.parse.failed");
+
+    Object.assign(res, { headersSent: true });
+
+    handleClientRequestError(error, req, res, next);
+
+    assert.equal(next.mock.callCount(), 1, "the error goes on to the request error handler");
+    assert.equal(next.mock.calls[0]?.arguments[0], error, "the error is handed on as it arrived");
+    assert.equal(status.mock.callCount(), 0, "no status is set");
+    assert.equal(json.mock.callCount(), 0, "no body is sent");
   });
 });

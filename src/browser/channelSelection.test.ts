@@ -28,6 +28,7 @@ import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
+import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 import { withTempDir } from "../testing.helpers.ts";
 
@@ -697,9 +698,8 @@ describe("invalidateDirectUrl persisted eviction", () => {
       assert.equal(evicted, true, "the coordinator reports that the failure was evidence against the URL");
       assert.equal(getPersistedWatchUrl("hbomax", "HBO"), null, "the durable hint is gone");
 
-      // The eviction's own write is fire-and-forget, and the store runs one mutation at a time, so awaiting a write issued after it drains the queue before this
-      // scope removes the directory underneath it.
-      await persistProviderLineup("queue-drain-marker", [{ channelSelector: "Marker", name: "Marker" }]);
+      // The eviction's own write is fire-and-forget, so the settle lets it finish before this scope removes the directory underneath it.
+      await settleProviderLineupWrites();
     });
   });
 

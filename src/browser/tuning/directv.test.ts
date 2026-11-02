@@ -9,11 +9,15 @@
  * walk that reads the guide replaces it whole, and a walk that fails, is stopped, or throws leaves it in place. The walk polls its draft's completeness mark on
  * the system clock at its own cadence, so a row that tells a draft-reading poll from a live-reading one delivers the lineup after the poll's first read. The tune rows
  * drive each outcome the direct tune reports through the strategy's own resolve and execute hooks. Every channel name and identifier here is invented.
+ *
+ * The provider takes no clock, so a row whose walk reaches the poll's sleep puts its pauses on the runner's mock timers through mockPagePauses and awaits the
+ * walk through the settle it returns, which steps the mocked clock until the walk answers. Each row enables the mock itself, never the file for every row, so a
+ * tune row's bound stays on the real timer it arms in production.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
 import { afterEach, describe, test } from "node:test";
-import { makeFakePage, nthOf } from "../../testing.helpers.ts";
-import type { FakePage } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf } from "../../testing.helpers.ts";
 import { LOG } from "../../utils/index.ts";
 import assert from "node:assert/strict";
 import { directvProvider } from "./directv.ts";
@@ -104,13 +108,15 @@ async function guideLoad(fake: FakePage, index = 0): Promise<void> {
 }
 
 /**
- * Runs a discovery walk on a page that loads the guide and delivers the lineup while the walk's poll sleeps after its first read.
+ * Runs a discovery walk on a page that loads the guide and delivers the lineup while the walk's poll sleeps after its first read, then settles the walk on the
+ * row's mock timers.
  * @param names - The channel names the lineup lists.
+ * @param settle - The row's settle on its mock timers.
  * @param fake - The page the walk runs on; a fresh one when omitted.
  * @param loadIndex - The guide load this walk makes, counted across the walks the page has run.
  * @returns The walk's result.
  */
-async function walkWithLineup(names: readonly string[], fake: FakePage = makeDirectvPage(), loadIndex = 0): Promise<DiscoveredChannel[]> {
+async function walkWithLineup(names: readonly string[], settle: PauseSettle, fake: FakePage = makeDirectvPage(), loadIndex = 0): Promise<DiscoveredChannel[]> {
 
   const walk = directvProvider.discoverChannels(fake.page);
 
@@ -119,7 +125,7 @@ async function walkWithLineup(names: readonly string[], fake: FakePage = makeDir
 
   fake.emit("console", lineupMessage(names));
 
-  return walk;
+  return settle(walk);
 }
 
 /**
@@ -146,9 +152,11 @@ afterEach(() => {
 
 describe("DirecTV channel discovery", () => {
 
-  test("a walk that reads the guide replaces the held lineup whole, which serves readers until the read lands", async () => {
+  test("a walk that reads the guide replaces the held lineup whole, which serves readers until the read lands", async (t) => {
 
-    await walkWithLineup(FIRST_LINEUP);
+    const settle = mockPagePauses(t);
+
+    await walkWithLineup(FIRST_LINEUP, settle);
 
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "precondition: the first walk left its lineup cached");
 
@@ -162,17 +170,19 @@ describe("DirecTV channel discovery", () => {
 
     fake.emit("console", lineupMessage(SECOND_LINEUP));
 
-    assert.deepEqual(namesOf(await walk), SECOND_LINEUP, "the walk answers its own read");
+    assert.deepEqual(namesOf(await settle(walk)), SECOND_LINEUP, "the walk answers its own read");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), SECOND_LINEUP, "the read replaced the held lineup, dropping the channel it lacks");
   });
 
   test("a walk whose interceptor fails to install keeps the held lineup", async (t) => {
 
+    const settle = mockPagePauses(t);
+
     t.mock.method(LOG, "warn", () => { /* The install failure's warning is not under test here. */ });
 
-    await walkWithLineup(FIRST_LINEUP);
+    await walkWithLineup(FIRST_LINEUP, settle);
 
-    assert.deepEqual(await directvProvider.discoverChannels(makeDirectvPage({ installRejects: true }).page), [], "the failed walk answers an empty list");
+    assert.deepEqual(await settle(directvProvider.discoverChannels(makeDirectvPage({ installRejects: true }).page)), [], "the failed walk answers an empty list");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
@@ -204,10 +214,12 @@ describe("DirecTV channel discovery", () => {
       "and is recorded once at debug level, in the walk's category");
   });
 
-  test("a walk its caller stops keeps the held lineup, even with the read it completed", async () => {
+  test("a walk its caller stops keeps the held lineup, even with the read it completed", async (t) => {
 
     // The draft is full and marked complete before the page closes, so the only rule standing between it and the live cache is the closed page.
-    await walkWithLineup(FIRST_LINEUP);
+    const settle = mockPagePauses(t);
+
+    await walkWithLineup(FIRST_LINEUP, settle);
 
     const fake = makeDirectvPage();
     const walk = directvProvider.discoverChannels(fake.page);
@@ -218,13 +230,15 @@ describe("DirecTV channel discovery", () => {
     fake.emit("console", lineupMessage(SECOND_LINEUP));
     fake.setClosed(true);
 
-    assert.deepEqual(namesOf(await walk), SECOND_LINEUP, "the stopped walk still answers the read it completed");
+    assert.deepEqual(namesOf(await settle(walk)), SECOND_LINEUP, "the stopped walk still answers the read it completed");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
-  test("a walk whose deadline closes its page keeps the held lineup, even when the lineup lands after the close", async () => {
+  test("a walk whose deadline closes its page keeps the held lineup, even when the lineup lands after the close", async (t) => {
 
-    await walkWithLineup(FIRST_LINEUP);
+    const settle = mockPagePauses(t);
+
+    await walkWithLineup(FIRST_LINEUP, settle);
 
     const fake = makeDirectvPage();
     const walk = directvProvider.discoverChannels(fake.page);
@@ -235,14 +249,16 @@ describe("DirecTV channel discovery", () => {
     fake.setClosed(true);
     fake.emit("console", lineupMessage(SECOND_LINEUP));
 
-    assert.deepEqual(namesOf(await walk), SECOND_LINEUP, "the walk answers the read that landed in its draft");
+    assert.deepEqual(namesOf(await settle(walk)), SECOND_LINEUP, "the walk answers the read that landed in its draft");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
-  test("a walk that throws keeps the held lineup, even with the read it completed", async () => {
+  test("a walk that throws keeps the held lineup, even with the read it completed", async (t) => {
 
     // The lineup arrives during the guide load, so the draft is full and marked when the load rejects, which the walk does not catch.
-    await walkWithLineup(FIRST_LINEUP);
+    const settle = mockPagePauses(t);
+
+    await walkWithLineup(FIRST_LINEUP, settle);
 
     const fake = makeDirectvPage();
     const walk = directvProvider.discoverChannels(fake.page);
@@ -256,11 +272,13 @@ describe("DirecTV channel discovery", () => {
     fake.emit("console", lineupMessage(SECOND_LINEUP));
     nthOf(fake.navigations, 0, "guide load").reject(new Error("Navigation failed."));
 
-    await assert.rejects(walk, /Navigation failed/, "the walk rejects");
+    await assert.rejects(settle(walk), /Navigation failed/, "the walk rejects");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and the held lineup stands");
   });
 
   test("a retry on the same page reads into a draft of its own, which commits", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     t.mock.method(LOG, "warn", () => { /* The first walk's install failure is not under test here. */ });
 
@@ -268,8 +286,8 @@ describe("DirecTV channel discovery", () => {
     // reach the retry's own draft.
     const fake = makeDirectvPage({ installRejects: true });
 
-    assert.deepEqual(await directvProvider.discoverChannels(fake.page), [], "the first walk on the page found nothing");
-    assert.deepEqual(namesOf(await walkWithLineup(FIRST_LINEUP, fake)), FIRST_LINEUP, "the retry answers its own read");
+    assert.deepEqual(await settle(directvProvider.discoverChannels(fake.page)), [], "the first walk on the page found nothing");
+    assert.deepEqual(namesOf(await walkWithLineup(FIRST_LINEUP, settle, fake)), FIRST_LINEUP, "the retry answers its own read");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), FIRST_LINEUP, "and its draft committed");
     assert.equal(fake.listeners.length, 0, "neither walk left a listener on the page");
   });
@@ -324,7 +342,7 @@ describe("DirecTV direct tune outcomes", () => {
 
     assert.deepEqual(await result, { guideUnavailable: true, reason: "DirecTV guide failed to load for the logo click fallback.", success: false },
       "the fallback's guide load is what failed the tune");
-    assert.deepEqual(fake.navigations.map((call) => call.args[0]), [DIRECTV_GUIDE_URL], "the fallback opened the guide");
+    assert.deepEqual(loadedUrlsOf(fake), [DIRECTV_GUIDE_URL], "the fallback opened the guide");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), ["Bravo Network"], "and the failed channel's entry was dropped");
   });
 });

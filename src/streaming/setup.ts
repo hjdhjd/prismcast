@@ -14,6 +14,7 @@ import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/ma
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
 import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController, retryOperation, runOutsideStreamContext,
   runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, mutateChannels } from "../config/userChannels.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
@@ -31,13 +32,11 @@ import { ProfilePickerError } from "../browser/profilePicker.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
 import { createCaptureSession } from "./captureSession.ts";
-import { getBuiltinProfile } from "../config/sites.ts";
 import { getCachedEncryption } from "../native/probe.ts";
 import { getDomainAuthState } from "../config/health.ts";
-import { getUserProfiles } from "../config/userProfiles.ts";
 import { isCaptureInfrastructureError } from "./recovery.ts";
+import { isKnownProfile } from "../config/userProfiles.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
-import { mutateChannels } from "../config/userChannels.ts";
 import { openSharedWindowTab } from "../browser/tabSelection.ts";
 import { startOverlayHandling } from "../browser/consent.ts";
 
@@ -532,7 +531,7 @@ export function validateStreamUrl(url: string | undefined): UrlValidationResult 
   // A URL is required. This catches both undefined and empty string.
   if(!url) {
 
-    return { reason: "URL is required.", valid: false };
+    return { reason: URL_REQUIRED_MESSAGE, valid: false };
   }
 
   try {
@@ -545,14 +544,14 @@ export function validateStreamUrl(url: string | undefined): UrlValidationResult 
 
     if(!allowedProtocols.includes(parsed.protocol)) {
 
-      return { reason: "Unsupported protocol: " + parsed.protocol, valid: false };
+      return { reason: "URL must be a web address.", valid: false };
     }
 
     return { valid: true };
   } catch(_error) {
 
-    // The URL constructor throws for invalid URLs. We catch this and return a clear error message.
-    return { reason: "Invalid URL format.", valid: false };
+    // The URL constructor throws for invalid URLs, which answer with the sentence the channel URL check shares.
+    return { reason: MALFORMED_URL_MESSAGE, valid: false };
   }
 }
 
@@ -1375,7 +1374,7 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
 
       // An override may name any profile that exists: a builtin from any source through the single lookup, or one of the user's own. The UI profile catalog is
       // not the oracle here - it omits the provider profiles, which a direct override may legitimately ask for.
-      if(Boolean(getBuiltinProfile(profileOverride)) || (profileOverride in getUserProfiles())) {
+      if(isKnownProfile(profileOverride)) {
 
         profile = resolveProfile(profileOverride);
         profileName = profileOverride;

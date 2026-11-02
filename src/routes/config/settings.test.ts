@@ -528,7 +528,9 @@ describe("POST /config/import - a key that is not a setting", () => {
 
   for(const key of [ "__proto__", "constructor", "prototype" ]) {
 
-    for(const [ level, document ] of [ [ "the top level", "{\"" + key + "\": {\"polluted\": true}}" ],
+    // The top-level document carries an empty hdhr category beside the key, so it passes the import's refusal of a file holding no settings and reaches the
+    // merge, where the key itself is refused.
+    for(const [ level, document ] of [ [ "the top level", "{\"" + key + "\": {\"polluted\": true}, \"hdhr\": {}}" ],
       [ "the category level", "{\"hdhr\": {\"" + key + "\": {\"polluted\": true}}}" ] ] as const) {
 
       test("answers a validation error for a " + key + " key at " + level + ", writes nothing, and leaves the prototype untouched", async () => {
@@ -552,6 +554,75 @@ describe("POST /config/import - a key that is not a setting", () => {
       });
     }
   }
+});
+
+/* The import clears every setting before it merges the file, so a file holding none of the configuration's categories is refused before anything is cleared.
+ * Each refusal row seeds a setting through the real file store in a data directory of its own and reads it back from the file after the refusal; the last
+ * row holds that a file of the process's own channels fields alone, which carries a category of DEFAULTS, still imports.
+ */
+describe("POST /config/import - a file holding no settings", () => {
+
+  beforeEach(async () => {
+
+    await initializeConfiguration(undefined, emptyStore);
+  });
+
+  afterEach(async () => {
+
+    await initializeConfiguration(undefined, emptyStore);
+    initializeDataDir(os.tmpdir());
+  });
+
+  for(const [ description, document ] of [
+
+    [ "an empty object", {} ],
+    [ "a channels export", { mychannel: { name: "My Channel", url: "https://example.com/live.m3u8" } } ]
+  ] as const) {
+
+    test("refuses " + description + " with the no-settings sentence, and a seeded setting stays in the file", async () => {
+
+      await withTempDir(async (dir) => {
+
+        initializeDataDir(dir);
+
+        await saveConfiguration((config) => {
+
+          config.recovery ??= {};
+          config.recovery.backoffJitter = 0;
+        });
+
+        assert.equal((await readConfig()).config.recovery?.backoffJitter, 0, "precondition: the file holds the seeded setting");
+
+        const { app, invoke } = makeExpressStub();
+
+        setupSettingsRoutes(app as never);
+
+        const result = await invoke("post", "/config/import", { body: document });
+
+        assert.equal(result.statusCode, 400);
+        assert.equal((result.body as { error: string }).error, "This file holds no PrismCast settings.");
+        assert.equal((await readConfig()).config.recovery?.backoffJitter, 0, "the seeded setting stays in the file");
+      });
+    });
+  }
+
+  test("imports a file holding only the process's own channels fields, as a file carrying a setting does", async () => {
+
+    await withTempDir(async (dir) => {
+
+      initializeDataDir(dir);
+
+      const { app, invoke } = makeExpressStub();
+
+      setupSettingsRoutes(app as never);
+
+      const result = await invoke("post", "/config/import", { body: { channels: { channelSortDirection: "desc" } } });
+
+      assert.equal((result.body as { error?: string }).error, undefined, "the import raises no error");
+      assert.equal(result.statusCode, 200, "the import completes");
+      assert.equal((await readConfig()).config.channels?.channelSortDirection, "desc", "the channels field reaches the file");
+    });
+  });
 });
 
 /* The validators hold a numeric setting to the minimum its metadata declares, and recovery.backoffJitter declares zero, so zero is a value the settings form and
@@ -914,7 +985,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     const result = await invoke("post", "/config/import", { body: "not an object" });
 
     assert.equal(result.statusCode, 400);
-    assert.match((result.body as { error: string }).error, /Invalid configuration format/);
+    assert.equal((result.body as { error: string }).error, "The request body must be a JSON object.");
   });
 
   test("POST /config/import - returns 400 when body is null", async () => {
@@ -926,7 +997,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     const result = await invoke("post", "/config/import", { body: null });
 
     assert.equal(result.statusCode, 400);
-    assert.match((result.body as { error: string }).error, /Invalid configuration format/);
+    assert.equal((result.body as { error: string }).error, "A JSON request body is required.");
   });
 
   test("POST /config/import - returns 400 when body is an array (object-but-not-record)", async () => {
@@ -938,7 +1009,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     const result = await invoke("post", "/config/import", { body: [ 1, 2, 3 ] });
 
     assert.equal(result.statusCode, 400);
-    assert.match((result.body as { error: string }).error, /Invalid configuration format/);
+    assert.equal((result.body as { error: string }).error, "The request body must be a JSON object.");
   });
 
   test("POST /config/import - returns 400 when a known category is the wrong shape", async () => {

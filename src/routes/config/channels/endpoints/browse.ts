@@ -8,7 +8,7 @@
  */
 import type { Express, Request, Response } from "express";
 import { LOG, generateChannelKey, sanitizeString } from "../../../../utils/index.ts";
-import { UNSAVED_CHANGE_WARNING, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { getServiceTagForChannel, hasAlternativeService } from "../../../../config/services.ts";
 import { isPredefinedChannel, mutateChannels, updatePredefinedChannels, validateChannelUrl } from "../../../../config/userChannels.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
@@ -87,7 +87,13 @@ export function registerBrowseRoutes(app: Express): void {
   // are batched into single saves to avoid redundant file I/O.
   app.post("/config/channels/modify", route("apply changes", async (req: Request, res: Response) => {
 
-    const body = req.body as { channels?: ModifyEntry[] };
+    const body = readRequestBody<{ channels?: ModifyEntry[] }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const entries = body.channels;
 
     if(!Array.isArray(entries) || (entries.length === 0)) {

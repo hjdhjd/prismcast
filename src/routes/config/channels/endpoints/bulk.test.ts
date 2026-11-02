@@ -200,6 +200,42 @@ describe("POST /config/channels/hdhr-bulk", () => {
     assert.equal(body["success"], true);
     assert.equal(body["message"], "No changes needed.");
   });
+
+  test("excludes every visible channel from the lineup when enable is false", async () => {
+
+    const { json, req, res } = makeReqRes({ body: { enable: false } });
+
+    await hdhrBulk(req, res, () => undefined);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(body["success"], true);
+    assert.match(body["message"] as string, /^\d+ channel\(s\) excluded from the HDHomeRun lineup\.$/);
+  });
+
+  for(const [ description, requestBody ] of [
+
+    [ "a missing enable", {} ],
+    [ "an enable that is not a boolean", { enable: "true" } ]
+  ] as const) {
+
+    test("refuses " + description + " with the enabled-state sentence and changes no channel", async () => {
+
+      const { json, req, res, status } = makeReqRes({ body: requestBody });
+
+      await hdhrBulk(req, res, () => undefined);
+
+      assert.equal(status.mock.calls[0]?.arguments[0], 400);
+      assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "Enabled state (true/false) is required.", success: false });
+
+      // Every predefined channel starts in the lineup, so a request to include them all still finds nothing to change after the refusal.
+      const after = makeReqRes({ body: { enable: true } });
+
+      await hdhrBulk(after.req, after.res, () => undefined);
+
+      assert.equal((after.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["message"], "No changes needed.", "no channel left the lineup");
+    });
+  }
 });
 
 describe("POST /config/channels/bulk-tags", () => {

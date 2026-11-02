@@ -2723,7 +2723,7 @@ export function validateChannelKey(key: string, isNew: boolean): string | undefi
   // Check for duplicates when adding new channel.
   if(isNew && isUserChannel(key)) {
 
-    return "A user channel with this key already exists.";
+    return "A new channel's key must differ from every custom channel's key.";
   }
 
   return undefined;
@@ -2754,12 +2754,18 @@ export function validateChannelNumber(value: string, excludeKey: string): string
 
     if((entry.channel.channelNumber === num) && (entry.key !== excludeKey)) {
 
-      return "Channel number " + String(num) + " is already used by '" + entry.key + "'.";
+      return "Channel '" + entry.key + "' already uses this channel number.";
     }
   }
 
   return undefined;
 }
+
+// The one sentence PrismCast sends for an empty URL wherever it requires one.
+export const URL_REQUIRED_MESSAGE = "URL is required.";
+
+// The sentence the URL validators share for a URL the URL parser refuses.
+export const MALFORMED_URL_MESSAGE = "URL must be a complete web address, such as https://example.com.";
 
 /**
  * Validates a channel URL.
@@ -2771,7 +2777,7 @@ export function validateChannelUrl(url: string): string | undefined {
   // Check for empty URL.
   if(!url || (url.trim() === "")) {
 
-    return "URL is required.";
+    return URL_REQUIRED_MESSAGE;
   }
 
   // Check URL format.
@@ -2786,7 +2792,7 @@ export function validateChannelUrl(url: string): string | undefined {
     }
   } catch {
 
-    return "Invalid URL format.";
+    return MALFORMED_URL_MESSAGE;
   }
 
   return undefined;
@@ -2829,13 +2835,13 @@ export function validateChannelProfile(profile: string | undefined, isKnownProfi
     return undefined;
   }
 
-  /* Check if profile exists. The message names the rejected value alone. The set of acceptable names includes the provider profiles, which the web UI's profile
-   * picker deliberately omits, so spelling that set out here would offer names the picker will never present. The picker is the discovery surface for a valid
-   * profile name; this message's job is to say which value was not one.
+  /* Check if profile exists. The message states the rule and names no profile. The set of acceptable names includes the provider profiles, which the web UI's
+   * profile picker deliberately omits, so spelling that set out here would offer names the picker will never present. The picker is the discovery surface for a
+   * valid profile name.
    */
   if(!isKnownProfile(profile)) {
 
-    return "Unknown profile: " + profile + ".";
+    return "The profile must be a builtin or custom profile.";
   }
 
   return undefined;
@@ -2869,7 +2875,7 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
   // Check that input is an object.
   if((typeof data !== "object") || (data === null) || Array.isArray(data)) {
 
-    return { channels: {}, errors: ["Invalid format: expected an object with channel definitions."], valid: false };
+    return { channels: {}, errors: ["A channels file must be a JSON object."], valid: false };
   }
 
   const channels: ChannelMap = {};
@@ -2890,7 +2896,7 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
     // Check that value is an object.
     if((typeof value !== "object") || (value === null) || Array.isArray(value)) {
 
-      errors.push("Channel '" + key + "': expected an object with channel properties.");
+      errors.push("Channel '" + key + "': A channel must be a JSON object.");
 
       continue;
     }
@@ -3018,7 +3024,7 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
 
     if(existing) {
 
-      errors.push("Channel '" + key + "': channelNumber " + String(channel.channelNumber) + " is already used by '" + existing + "'.");
+      errors.push("Channel '" + key + "': Channel '" + existing + "' already uses this channelNumber.");
     } else {
 
       numberToKey.set(channel.channelNumber, key);

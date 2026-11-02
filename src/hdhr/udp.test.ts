@@ -16,9 +16,9 @@
  *   4. Negative and failure paths: a valid Upgrade request (which parses as an unsupported type) is dropped without a reply - distinct from the malformed-packet
  *      drop, which fails the parser's length/CRC check - a Discover request addressed to another device type or another device id is dropped without a reply, a
  *      Discover request that arrives while the provider reports no bound HTTP port goes unanswered, and a bind collision on the responder port resolves ensureUp
- *      with the port it asked for and the bind's error, at warn level rather than throwing, so the HTTP HDHR surface survives a discovery-port conflict. The
- *      no-reply rows for a Discover addressed to another device and for a Discover with no bound HTTP port pass a shortened receive bound, so their wait is a
- *      fraction of a second rather than the full round-trip budget; the malformed-packet and Upgrade rows wait out the default bound.
+ *      with the port it asked for and the bind's error, at warn level rather than throwing, so the HTTP HDHR surface survives a discovery-port conflict. Every
+ *      no-reply row passes NO_REPLY_WINDOW_MS as its receive bound, so its wait is a fraction of a second rather than the full round-trip budget a reply row
+ *      allows.
  *
  *   5. The bind lifecycle: a second ensureUp call reports no failure without rebinding, ensureDown closes the socket and leaves the surface
  *      reusable so a later ensureUp rebinds cleanly, and HDHR_DISCOVERY_PORT is asserted against the canonical SiliconDust value so a refactor cannot silently
@@ -26,15 +26,15 @@
  *
  * The integration tests run on 127.0.0.1 with an ephemeral port so they cannot collide with a real HDHomeRun device or another emulator on the developer's
  * host. `await using` disposal tears the responder down at the end of each test, so there is no afterEach to forget. Request packet builders (makeDiscoverRequest,
- * makeGetRequest), the shared framing helper (sealPacket), the datagram exchange (sendAndReceive) and the BaseURL reader (readBaseUrl) come from
- * protocol.helpers.ts so every HDHomeRun test speaks and reads the same wire format.
+ * makeGetRequest), the shared framing helper (sealPacket), the datagram exchange (sendAndReceive) with its no-reply window (NO_REPLY_WINDOW_MS) and the BaseURL
+ * reader (readBaseUrl) come from protocol.helpers.ts so every HDHomeRun test speaks and reads the same wire format.
  */
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { HDHR_DISCOVERY_PORT, createUdpSurface, selectLanAddress } from "./udp.ts";
+import { NO_REPLY_WINDOW_MS, makeDiscoverRequest, makeGetRequest, readBaseUrl, sealPacket, sendAndReceive } from "./protocol.helpers.ts";
 import { PACKET_DISCOVER_REPLY, PACKET_GET_REPLY, PACKET_UPGRADE_REQUEST, TLV_BASE_URL, TLV_DEVICE_ID, TLV_DEVICE_TYPE, TLV_ERROR, TLV_GETSET_NAME,
   TLV_GETSET_VALUE, TLV_TUNER_COUNT } from "./protocol.ts";
 import { describe, test } from "node:test";
-import { makeDiscoverRequest, makeGetRequest, readBaseUrl, sealPacket, sendAndReceive } from "./protocol.helpers.ts";
 import type { ConfigStore } from "../config/index.ts";
 import { HDHR_DEVICE_TYPE_TUNER } from "./identity.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
@@ -212,7 +212,8 @@ describe("UdpSurface - round-trip", () => {
 
     httpPort = null;
 
-    await assert.rejects(() => sendAndReceive(port, wildcardDiscover(), 300), /Timed out waiting/, "a request is unanswered once the provider reports no port");
+    await assert.rejects(() => sendAndReceive(port, wildcardDiscover(), NO_REPLY_WINDOW_MS), /Timed out waiting/,
+      "a request is unanswered once the provider reports no port");
   });
 
   test("a Discover request goes unanswered while the HTTP port provider reports no bound port", async () => {
@@ -223,7 +224,7 @@ describe("UdpSurface - round-trip", () => {
 
     await surface.ensureUp({ bindAddress: "127.0.0.1", httpPortProvider: () => null, port: 0 });
 
-    await assert.rejects(() => sendAndReceive(requireBoundPort(surface), wildcardDiscover(), 300), /Timed out waiting/);
+    await assert.rejects(() => sendAndReceive(requireBoundPort(surface), wildcardDiscover(), NO_REPLY_WINDOW_MS), /Timed out waiting/);
   });
 
   test("Get request for /sys/version elicits a Get reply with name and value TLVs", async () => {
@@ -333,7 +334,7 @@ describe("UdpSurface - round-trip", () => {
     const garbage = Buffer.from([ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF ]);
 
     // Expect the sendAndReceive to time out because the responder drops malformed packets without replying.
-    await assert.rejects(() => sendAndReceive(port, garbage), /Timed out waiting/);
+    await assert.rejects(() => sendAndReceive(port, garbage, NO_REPLY_WINDOW_MS), /Timed out waiting/);
   });
 
   test("a Discover request addressed to this device's own id and the tuner type is answered", async () => {
@@ -378,7 +379,7 @@ describe("UdpSurface - round-trip", () => {
 
       const port = requireBoundPort(surface);
 
-      await assert.rejects(() => sendAndReceive(port, makeDiscoverRequest(HDHR_DEVICE_TYPE_TUNER, 0x0BADF00D), 300), /Timed out waiting/);
+      await assert.rejects(() => sendAndReceive(port, makeDiscoverRequest(HDHR_DEVICE_TYPE_TUNER, 0x0BADF00D), NO_REPLY_WINDOW_MS), /Timed out waiting/);
     } finally {
 
       CONFIG.hdhr.deviceId = originalDeviceId;
@@ -395,7 +396,7 @@ describe("UdpSurface - round-trip", () => {
 
     const port = requireBoundPort(surface);
 
-    await assert.rejects(() => sendAndReceive(port, makeDiscoverRequest(0x00000005, 0xFFFFFFFF), 300), /Timed out waiting/);
+    await assert.rejects(() => sendAndReceive(port, makeDiscoverRequest(0x00000005, 0xFFFFFFFF), NO_REPLY_WINDOW_MS), /Timed out waiting/);
   });
 
   test("a valid but unsupported packet type (Upgrade) is dropped without a reply", async () => {
@@ -411,7 +412,7 @@ describe("UdpSurface - round-trip", () => {
     // case "unsupported" dispatch arm - so a regression that answered unsupported packets would deliver a reply here instead of timing out.
     const upgrade = sealPacket(PACKET_UPGRADE_REQUEST, Buffer.alloc(0));
 
-    await assert.rejects(() => sendAndReceive(port, upgrade), /Timed out waiting/);
+    await assert.rejects(() => sendAndReceive(port, upgrade, NO_REPLY_WINDOW_MS), /Timed out waiting/);
   });
 
   test("repeat-safe ensureUp: calling it twice reports no failure without rebinding", async () => {

@@ -7,7 +7,7 @@
  * record itself (a predefined channel has no mutable record to toggle).
  */
 import type { Express, Request, Response } from "express";
-import { UNSAVED_CHANGE_WARNING, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getEastWithPacificPredefinedKeys, getPacificPredefinedKeys, getPredefinedChannels,
   isPredefinedChannel } from "../../../../config/userChannels.ts";
 import { LOG } from "../../../../utils/index.ts";
@@ -24,7 +24,13 @@ export function registerPredefinedRoutes(app: Express): void {
   // POST /config/channels/toggle-predefined - Toggle a single predefined channel's enabled/disabled state.
   app.post("/config/channels/toggle-predefined", route("toggle channel", async (req: Request, res: Response) => {
 
-    const body = req.body as { enabled?: boolean; key?: string };
+    const body = readRequestBody<{ enabled?: boolean; key?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const key = body.key?.trim();
     const enabled = body.enabled;
 
@@ -59,7 +65,13 @@ export function registerPredefinedRoutes(app: Express): void {
   // POST /config/channels/bulk-toggle-predefined - Toggle predefined channels by scope (all, pacific, east).
   app.post("/config/channels/bulk-toggle-predefined", route("toggle channels", async (req: Request, res: Response) => {
 
-    const body = req.body as { enabled?: boolean; scope?: string };
+    const body = readRequestBody<{ enabled?: boolean; scope?: string }>(req, res);
+
+    if(!body) {
+
+      return;
+    }
+
     const enabled = body.enabled;
     const scope = body.scope as BulkScope | undefined;
 
