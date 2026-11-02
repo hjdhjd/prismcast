@@ -319,7 +319,7 @@ const BASE_CHANNEL_DEFINITIONS: Record<string, ChannelDefinition> = {
       fios: { channelSelector: "CBS", url: "https://tv.verizon.com/watch/guide/" },
       hulu: { channelSelector: "CBS", url: "https://www.hulu.com/live" },
       paramountplus: { url: "https://www.paramountplus.com/live-tv/" },
-      site: { url: "https://www.cbs.com/live-tv/stream" },
+      site: { url: "https://www.cbs.com/live-tv/stream/tveverywhere/" },
       spectrum: { channelSelector: "CBS", url: "https://watch.spectrum.net/guide" },
       xfinity: { channelSelector: "CBS", url: "https://www.xfinity.com/stream/listings" },
       yttv: { channelSelector: "CBS", url: "https://tv.youtube.com/live" },

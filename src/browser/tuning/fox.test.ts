@@ -262,20 +262,38 @@ describe("Fox's guide waits", () => {
       { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
     const options = fake.functionWaits[0]?.args[1] as { signal?: unknown; timeout?: number };
 
+    assert.equal(fake.selectorWaits.length, 1, "precondition: the grid rendered at once");
     assert.deepEqual(result, { reason: "Station code FOXD2C not found in Fox.com guide grid.", success: false }, "the missing target keeps its answer");
     assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "at the video timeout");
     assert.equal(options.timeout, 0, "its own timer off");
     assert.ok(options.signal instanceof AbortSignal, "the shared guide wait ending it through its signal");
   });
 
+  test("a tune whose guide grid never renders answers the guide as unavailable at the video timeout, before any wait for the target", async (t) => {
+
+    // A grid that never rendered is the guide failing to load, which the coordinator answers with its reload and retry, as it does for every guide.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "complete" });
+    const profile = makeProfile({ channelSelection: { strategy: "foxGrid" }, channelSelector: "FOXD2C" }) as ChannelSelectionProfile;
+    const result = await settleOnMockTimers(runWithStreamContext({ streamId: "fox-no-grid" }, async () => foxProvider.strategy.execute(fake.page, profile)),
+      { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.deepEqual(result, { guideUnavailable: true, reason: "Fox.com guide grid did not load.", success: false }, "the guide is answered as unavailable");
+    assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "once the grid wait gave up at the video timeout");
+    assert.deepEqual(fake.selectorWaits.map((call) => call.args[0]), ["[data-testid=\"GuideChannelContainer\"]"], "the wait was for the grid's channel row");
+    assert.equal(fake.functionWaits.length, 0, "and the target was never waited for");
+  });
+
   test("a tune's wait for the player to decode holds the video timeout on the shared page wait, then clicks the channel anyway", async (t) => {
 
-    // The target is found at once and the player never decodes, so the wait gives up at the video timeout and the strategy clicks the channel regardless.
+    // The grid renders and the target is found at once and the player never decodes, so the wait gives up at the video timeout and the strategy clicks the
+    // channel regardless.
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
     const debug = t.mock.method(LOG, "debug", () => undefined);
     const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call) => { call.resolve(true); },
-      onWaitForFunction: (call, index) => { if(index === 0) { call.resolve(true); } } });
+      onWaitForFunction: (call, index) => { if(index === 0) { call.resolve(true); } }, onWaitForSelector: (call) => { call.resolve({}); } });
     const profile = makeProfile({ channelSelection: { strategy: "foxGrid" }, channelSelector: "FOXD2C" }) as ChannelSelectionProfile;
     const result = await settleOnMockTimers(runWithStreamContext({ streamId: "fox-decode" }, async () => foxProvider.strategy.execute(fake.page, profile)),
       { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
@@ -300,7 +318,7 @@ describe("Fox's guide waits", () => {
     t.after(() => { unregisterAbortController("fox-decode-stream"); });
 
     const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call) => { call.resolve(true); },
-      onWaitForFunction: (call, index) => { if(index === 0) { call.resolve(true); } } });
+      onWaitForFunction: (call, index) => { if(index === 0) { call.resolve(true); } }, onWaitForSelector: (call) => { call.resolve({}); } });
     const profile = makeProfile({ channelSelection: { strategy: "foxGrid" }, channelSelector: "FOXD2C" }) as ChannelSelectionProfile;
 
     setTimeout(() => { stream.abort(new Error("The stream ended.")); }, 1000);

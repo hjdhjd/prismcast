@@ -9,23 +9,24 @@
  * carrying the real store finder, and the session expiry rows run the exported expiry reader against a stub window's local storage. The fold and resolution rows
  * read discovery's output and the guide row a tune resolves to, which the strategy names in its row wait, over a fixture lineup whose call letters and local
  * numbers are invented for these rows and name no market. The discovery rows read the guide a second time over a held lineup, once with a read that replaces it,
- * once with a read whose entitlements keep nothing, and once each with a walk whose page closes while its guide wait or its lineup read is out. The tune-flow rows
- * walk the guide click from the row wait to the player, tune again over a later read that lacks a channel, and run the strategy's in-page dialog close against a
- * synthetic document.
+ * once with a read whose entitlements keep nothing, and once each with a walk whose page closes while its guide wait or its lineup read is out. The listing rows
+ * read discovery's answer and the cached lineup over reads whose rights codes and in-home flag vary, and resolve the channels the listing leaves out. The
+ * tune-flow rows walk the guide click from the row wait to the player, tune again over a later read that lacks a channel, and run the strategy's in-page dialog
+ * close against a synthetic document.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import { DISCOVERY_WALK_TIMEOUT, installReduxStoreFinder } from "./shared.ts";
 import type { FakePage, PendingPageCall } from "../../testing.helpers.ts";
-import type { FiosLineupRead, FiosLineupRow } from "./fios.ts";
+import type { FiosEntitlement, FiosLineupRead, FiosLineupRow } from "./fios.ts";
+import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
 import { fiosProvider, readFiosLineup, readFiosSessionExpiry } from "./fios.ts";
-import { firstOf, makeFakePage, withDocument } from "../../testing.helpers.ts";
+import { firstOf, makeFakePage, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
-import { LOG } from "../../utils/index.ts";
 import assert from "node:assert/strict";
 import { getProfileForUrl } from "../../config/profiles.ts";
 import { getStrategyPreparer } from "../channelSelection.ts";
 import { setImmediate as immediate } from "node:timers/promises";
-import { installReduxStoreFinder } from "./shared.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 
 /**
@@ -81,11 +82,25 @@ const FIXTURE_ROWS: FiosLineupRow[] = [
   lineupRow("1542", "HLN", "90101")
 ];
 
-// The fixture read: every station entitled except CNN ESP's.
-const FIXTURE: FiosLineupRead = { entitled: Array.from(new Set(FIXTURE_ROWS.map((row) => row.tsId))).filter((tsId) => tsId !== "90611"), rows: FIXTURE_ROWS };
+/**
+ * Builds a read of the fixture lineup: the account entitled to the stations given, in that order, each at the rights code the row names for it or at none, in
+ * the home or, unless the row says so, out of it.
+ * @param ids - The entitled station ids.
+ * @param options - The rights code of each station the row names one for, and whether the session is in the home.
+ * @returns The read.
+ */
+function fixtureRead(ids: readonly string[], options: { codes?: Readonly<Record<string, number>>; inHome?: boolean } = {}): FiosLineupRead {
+
+  const entitled: FiosEntitlement[] = ids.map((id) => ({ cr: options.codes?.[id] ?? null, id }));
+
+  return { entitled, inHome: options.inHome ?? false, rows: FIXTURE_ROWS };
+}
+
+// The fixture read: every station entitled except CNN ESP's, none carrying a rights code, so every entitled channel is one the site plays.
+const FIXTURE = fixtureRead(Array.from(new Set(FIXTURE_ROWS.map((row) => row.tsId))).filter((tsId) => tsId !== "90611"));
 
 // A later read over the same account, entitled to HLN and to CNN ESP alone: CNN ESP joins the fixture lineup, and every other channel leaves it.
-const LATE_READ: FiosLineupRead = { entitled: [ "90101", "90611" ], rows: FIXTURE_ROWS };
+const LATE_READ = fixtureRead([ "90101", "90611" ]);
 
 /* The dialogs a guide can show, each open with its own close button: the site's default-channel prompt, its notification prompt, and a program card whose
  * title is the program's name, offering Watch now. The preparation's watcher closes the site's prompts alone, and the strategy's close takes every dialog.
@@ -162,6 +177,7 @@ function makeGuidePage(answers: GuideAnswers = {}): FakePage {
 
   return makeFakePage({
 
+    documentReadyState: "complete",
     onEvaluate: (call) => {
 
       switch(pageFunctionName(call)) {
@@ -265,11 +281,12 @@ function fiosProfile(channelSelector: string): ChannelSelectionProfile {
 /**
  * Resolves a selector through the strategy itself, stopping the tune at its row wait, and reads back the guide row it waited for.
  * @param channelSelector - The selector to resolve.
+ * @param lineup - The read the tune makes, the fixture's unless the row gives one.
  * @returns The awaited row's number, or null when the selector resolved to nothing.
  */
-async function resolvedRow(channelSelector: string): Promise<Nullable<string>> {
+async function resolvedRow(channelSelector: string, lineup: FiosLineupRead = FIXTURE): Promise<Nullable<string>> {
 
-  const fake = makeGuidePage({ onWaitForSelector: (call, index): void => {
+  const fake = makeGuidePage({ lineup, onWaitForSelector: (call, index): void => {
 
     if(index === 0) {
 
@@ -575,7 +592,8 @@ describe("readFiosLineup - the in-page lineup reader", () => {
 
       assert.deepEqual(readFiosLineup(), {
 
-        entitled: [ "58646", "10142" ],
+        entitled: [ { cr: null, id: "58646" }, { cr: null, id: "10142" } ],
+        inHome: false,
         rows: [
           { hd: true, hdeNum: "", name: "CNN HD", num: "0600", sId: "s0600", sign: "CNN HD", tsId: "58646" },
           { hd: false, hdeNum: "", name: "FOX Weather", num: "0114", sId: "s0114", sign: "FOX Weather", tsId: "90114" },
@@ -603,6 +621,56 @@ describe("readFiosLineup - the in-page lineup reader", () => {
 
       assert.equal(readFiosLineup(), null, "a catalog without the entitlement list reads null");
     });
+  });
+
+  /**
+   * Reads the lineup from a store holding the state given.
+   * @param state - The store's state.
+   * @returns The read.
+   */
+  async function readStore(state: Record<string, unknown>): Promise<Nullable<FiosLineupRead>> {
+
+    let read: Nullable<FiosLineupRead> = null;
+
+    await withStoreState(state, () => {
+
+      read = readFiosLineup();
+    });
+
+    return read;
+  }
+
+  test("reads each station's rights code from its first entitlement entry, a code that is not a number as none, and the in-home flag as the site does",
+    async () => {
+
+      const catalog = [{ cNa: "CNN HD", cSign: "CNN HD", num: "0600", refChannels: {}, sId: "s0600", tags: { HD: "True" }, tsId: "58646" }];
+      const guide = { catalog, subscribedChannels: { entitlement: [ { cr: 3, id: "58646" }, { cr: 7, id: "58646" }, { cr: "7", id: "10142" }, { id: "90114" } ] } };
+      const inHomeOf = async (startup?: unknown): Promise<boolean | undefined> => (await readStore({ guide, ...((startup === undefined) ? {} : { startup }) }))?.inHome;
+
+      assert.deepEqual((await readStore({ guide }))?.entitled, [ { cr: 3, id: "58646" }, { cr: null, id: "10142" }, { cr: null, id: "90114" } ],
+        "one entitlement per station, the first entry's code kept, and a code that is not a number or is missing read as none");
+      assert.equal(await inHomeOf({ bootup: { inHome: true } }), true, "a session the bootup marks in the home reads in the home");
+      assert.equal(await inHomeOf({ bootup: { inHome: 1 } }), true, "and so does any flag the site reads as true");
+      assert.equal(await inHomeOf({ bootup: { inHome: false } }), false, "a session the bootup marks out of the home reads out of it");
+      assert.equal(await inHomeOf({ bootup: {} }), false, "and so does a bootup with no flag");
+      assert.equal(await inHomeOf(), false, "and a store with no bootup at all");
+    });
+
+  test("a store with no in-home flag lists a channel at rights code 7, leaving out one at 3, in discovery's answer and the cached lineup", async () => {
+
+    // The read runs against the store, and discovery folds what it read, so the missing flag is taken as the site takes it all the way to the listing.
+    const catalog = [
+      { cNa: "HLN", cSign: "HLN", num: "0101", refChannels: { hdeNum: "" }, sId: "s0101", tags: { HD: "False" }, tsId: "90101" },
+      { cNa: "TRAVELHD", cSign: "TRAVELHD", num: "0655", refChannels: {}, sId: "s0655", tags: { HD: "True" }, tsId: "90655" }
+    ];
+    const read = await readStore({ guide: { catalog, subscribedChannels: { entitlement: [ { cr: 7, id: "90101" }, { cr: 3, id: "90655" } ] } } });
+
+    assert.ok(read, "precondition: the store held a lineup");
+
+    const listed = await fiosProvider.discoverChannels(makeGuidePage({ lineup: read }).page);
+
+    assert.deepEqual(listed.map((channel) => channel.channelSelector), ["HLN"], "discovery answers the channel the site plays out of the home alone");
+    assert.deepEqual(fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector), ["HLN"], "and so does the cached lineup");
   });
 });
 
@@ -813,7 +881,7 @@ describe("Fios TV channel discovery", () => {
 
     assert.ok(fiosProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
 
-    const second = await fiosProvider.discoverChannels(makeGuidePage({ lineup: { entitled: ["90101"], rows: FIXTURE_ROWS } }).page);
+    const second = await fiosProvider.discoverChannels(makeGuidePage({ lineup: fixtureRead(["90101"]) }).page);
 
     assert.deepEqual(second.map((channel) => channel.channelSelector), ["HLN"], "the second call answered what its own read found");
     assert.deepEqual(fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector), ["HLN"], "and that read replaced the cached lineup");
@@ -826,7 +894,7 @@ describe("Fios TV channel discovery", () => {
      * list its read produced and the cache stands.
      */
     const held = await discoverFixture();
-    const second = await fiosProvider.discoverChannels(makeGuidePage({ lineup: { entitled: [], rows: FIXTURE_ROWS } }).page);
+    const second = await fiosProvider.discoverChannels(makeGuidePage({ lineup: fixtureRead([]) }).page);
 
     assert.deepEqual(second, [], "the empty fold answers an empty list");
     assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the lineup the first read cached stands, entry for entry");
@@ -863,6 +931,75 @@ describe("Fios TV channel discovery", () => {
 
     assert.deepEqual((await walk).map((channel) => channel.channelSelector), [ "CNN ESP", "HLN" ], "the walk answers the read it made after the close");
     assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the lineup the first read cached stands, entry for entry");
+  });
+});
+
+/* The listing carries only the channels the site plays in the session, by the rights code of each channel row's station and the session's in-home flag, at each
+ * of its points: discovery's answer, and the cached lineup the walk commits. HLN, TRAVEL, FOX Weather and CNBC WRL are single-station channels of the fixture
+ * lineup, each given its own code by the rows below.
+ */
+describe("Fios TV playable listing", () => {
+
+  // The rights code each single-station channel carries in the rows that read the codes.
+  const CODES = { "90101": 7, "90108": 11, "90114": 1, "90655": 3 };
+
+  /**
+   * Discovers a read through the provider and reads the listing at each of its points, as its channels' selectors.
+   * @param read - The lineup read.
+   * @returns Discovery's answer and the cached lineup the walk committed.
+   */
+  async function listingOf(read: FiosLineupRead): Promise<{ cached: Nullable<string[]>; discovered: string[] }> {
+
+    const discovered = await fiosProvider.discoverChannels(makeGuidePage({ lineup: read }).page);
+
+    return { cached: fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector) ?? null,
+      discovered: discovered.map((channel) => channel.channelSelector) };
+  }
+
+  test("out of the home lists the channels at rights code 7, leaving out those at 3 and at every other code", async () => {
+
+    assert.deepEqual(await listingOf(fixtureRead(Object.keys(CODES), { codes: CODES })), { cached: ["HLN"], discovered: ["HLN"] },
+      "HLN, at 7, is listed, and TRAVEL at 3, FOX Weather at 1 and CNBC WRL at 11 are not, in discovery's answer and the cached lineup");
+  });
+
+  test("in the home lists the channels at rights codes 3 and 7, leaving out those at every other code", async () => {
+
+    assert.deepEqual(await listingOf(fixtureRead(Object.keys(CODES), { codes: CODES, inHome: true })), { cached: [ "HLN", "TRAVEL" ],
+      discovered: [ "HLN", "TRAVEL" ] }, "HLN at 7 and TRAVEL at 3 are listed, and FOX Weather at 1 and CNBC WRL at 11 are not, in the answer and the lineup");
+  });
+
+  test("lists a channel whose entitlement carries no rights code wherever the session is", async () => {
+
+    assert.deepEqual(await listingOf(fixtureRead([ "90101", "90114" ], { codes: { "90114": 7 } })), { cached: [ "FOX Weather", "HLN" ],
+      discovered: [ "FOX Weather", "HLN" ] }, "HLN with no code is listed out of the home beside FOX Weather at 7, in the answer and the lineup");
+  });
+
+  test("decides a folded channel by its channel row's station: with an HD row at 3 and an SD partner at 7, the channel is left out of the home, and the " +
+    "reverse is listed", async () => {
+
+    // The CNN group's channel row is its HD station's, and the FOXNEWS group's is its HD station's too, so each group's SD partner decides nothing.
+    const read = fixtureRead([ "10142", "58646", "90118", "90618" ], { codes: { "10142": 7, "58646": 3, "90118": 3, "90618": 7 } });
+
+    assert.deepEqual(await listingOf(read), { cached: ["FOXNEWS"], discovered: ["FOXNEWS"] },
+      "CNN, its HD row at 3, is left out, and FOXNEWS, its HD row at 7, is listed, in the answer and the lineup");
+    assert.equal(await resolvedRow("CNN", read), "0600", "while a tune of CNN still resolves to the HD row it clicks");
+  });
+
+  test("resolves every channel the listing leaves out, so its tune reaches the site's own refusal, and a tune's read lists the channels the site plays", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The not-found diagnostic is not under test here. */ });
+
+    const read = fixtureRead([ "10142", "58646", ...Object.keys(CODES) ], { codes: { ...CODES, "10142": 7, "58646": 3 } });
+
+    assert.equal(await resolvedRow("CNN", read), "0600", "CNN, left out, resolves to its HD row");
+    assert.equal(await resolvedRow("TRAVEL", read), "0655", "and so does TRAVEL, at 3");
+    assert.equal(await resolvedRow("FOX Weather", read), "0114", "and FOX Weather, at 1");
+    assert.equal(await resolvedRow("CNBC WRL", read), "0108", "and CNBC WRL, at 11");
+
+    const refused = await fiosProvider.strategy.execute(makeGuidePage({ card: { kind: "refused", line: "In home only" }, lineup: read }).page, fiosProfile("CNN"));
+
+    assert.deepEqual(refused, { reason: "Fios TV refused CNN: In home only.", success: false }, "a tune of CNN clicks its row and meets the site's refusal");
+    assert.deepEqual(fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector), ["HLN"], "and the tune's read lists the channel the site plays");
   });
 });
 
@@ -917,6 +1054,7 @@ describe("Fios TV tune flow", () => {
     const result = await fiosProvider.strategy.execute(fake.page, fiosProfile("CNN"));
 
     assert.deepEqual(result, { success: true }, "the tune succeeds once the player mounts");
+    assert.equal((fake.selectorWaits[0]?.args[1] as { timeout?: number }).timeout, 0, "after a first-rows wait the shared guide wait bounds, its own timer off");
     assert.deepEqual(fake.evaluations.map(pageFunctionName), [ "readFiosLineup", "closeFiosDialogs", "isFiosDialogOpen", "scrollFiosRowIntoView",
       "clickFiosProgramCell", "advanceFiosProgramCard", "isFiosPlayerMounted" ], "every step runs once, in order");
     assert.match(String(fake.evaluations[3]?.args[1]), /data-attr="s0600"/, "on the CNN group's HD row");
@@ -940,7 +1078,8 @@ describe("Fios TV tune flow", () => {
     await immediate();
 
     assert.match(String(rowWait.args[0]), /data-attr="s0600"\]$/, "the row wait names the CNN group's HD row");
-    assert.deepEqual(rowWait.args[1], { timeout: CONFIG.streaming.videoTimeout }, "under the video timeout");
+    assert.deepEqual(Object.keys(rowWait.args[1] as object), [ "signal", "timeout" ], "through the shared guide wait's slice signal");
+    assert.equal((rowWait.args[1] as { timeout: number }).timeout, 0, "its own timer off, so the shared guide wait bounds it");
     assert.equal(evaluated("scrollFiosRowIntoView"), false, "nothing scrolls while the row is unrendered");
 
     rowWait.resolve({});
@@ -950,7 +1089,7 @@ describe("Fios TV tune flow", () => {
     await immediate();
 
     assert.equal(cellWait.args[0], String(rowWait.args[0]) + " .schedule-prog", "the cell wait reads the row that was scrolled");
-    assert.deepEqual(cellWait.args[1], { timeout: CONFIG.streaming.videoTimeout }, "under the same timeout");
+    assert.deepEqual(cellWait.args[1], { timeout: CONFIG.streaming.videoTimeout }, "under the video timeout");
     assert.equal(evaluated("scrollFiosRowIntoView"), true, "the row is scrolled once it renders");
     assert.equal(evaluated("clickFiosProgramCell"), false, "and nothing is clicked while the cell is unrendered");
 
@@ -1032,7 +1171,7 @@ describe("Fios TV tune flow", () => {
     // A tune reads the lineup and repopulates the cache from it, but a fold that keeps no row writes nothing, so the channel resolves from the lineup the cache
     // already holds and the tune goes on to the player.
     const held = await discoverFixture();
-    const fake = makeGuidePage({ lineup: { entitled: [], rows: FIXTURE_ROWS } });
+    const fake = makeGuidePage({ lineup: fixtureRead([]) });
 
     const result = await fiosProvider.strategy.execute(fake.page, fiosProfile("CNN"));
 
@@ -1048,11 +1187,31 @@ describe("Fios TV tune flow", () => {
     assert.ok(channelBySelector(fiosProvider.getCachedChannels() ?? [], "FOXNEWS"), "precondition: the first tune cached the fixture lineup, FOXNEWS with it");
 
     // The second read keeps the CNN group's stations and HLN's entitled, so the tune still finds CNN while FOXNEWS leaves the lineup.
-    const second = makeGuidePage({ lineup: { entitled: [ "10142", "58646", "90101" ], rows: FIXTURE_ROWS } });
+    const second = makeGuidePage({ lineup: fixtureRead([ "10142", "58646", "90101" ]) });
 
     assert.deepEqual(await fiosProvider.strategy.execute(second.page, fiosProfile("CNN")), { success: true }, "the second tune succeeds");
     assert.deepEqual(fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector), [ "CNN", "HLN" ],
       "and its read replaced the cached lineup, dropping FOXNEWS");
+  });
+
+  test("leaves with a lineup read's own failure and with the stream's end as raised, neither read as an unavailable guide", async (t) => {
+
+    // Only the guide wait's give-up reads as a lineup that never landed. A read that fails on its own, and a wait the tune's stream ended, say nothing about
+    // whether the guide rendered, so each leaves the tune as raised rather than as the unavailable guide a reload would be spent on.
+    const failing = makeGuidePage({ onLineupRead: (call) => { call.reject(new Error("The guide's store could not be read.")); } });
+
+    await assert.rejects(fiosProvider.strategy.execute(failing.page, fiosProfile("CNN")), { message: "The guide's store could not be read." },
+      "the read's own failure leaves the tune");
+
+    const stream = new AbortController();
+
+    registerAbortController("fios-lineup-stream", stream);
+    t.after(() => { unregisterAbortController("fios-lineup-stream"); });
+
+    const ended = makeGuidePage({ onLineupRead: () => { stream.abort(new Error("The stream ended.")); } });
+
+    await assert.rejects(runWithStreamContext({ streamId: "fios-lineup-stream" }, async () => fiosProvider.strategy.execute(ended.page, fiosProfile("CNN"))),
+      { message: "The stream ended." }, "and a lineup wait the stream ended leaves the tune with the stream's reason");
   });
 
   test("reports an unavailable guide when its rows never render", async () => {
@@ -1064,5 +1223,34 @@ describe("Fios TV tune flow", () => {
     assert.equal(result.success, false, "the tune fails");
     assert.equal(result.guideUnavailable, true, "as the transient failure a reload cures");
     assert.equal(fake.evaluations.length, 0, "before any read of the page");
+  });
+});
+
+describe("Fios TV's guide waits", () => {
+
+  test("a walk whose guide is still loading holds its row wait past the video timeout, to the walk's budget", async (t) => {
+
+    // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "interactive" });
+
+    const channels = await settleOnMockTimers(fiosProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
+  });
+
+  test("a walk whose store never holds the lineup holds its lineup read past the video timeout, to the walk's budget", async (t) => {
+
+    // The rows render but the store answers no lineup while the document still loads, so the shared guide wait holds the read to the walk's budget.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "interactive", onEvaluate: (call) => { call.resolve(null); }, onWaitForSelector: (call) => { call.resolve({}); } });
+
+    const channels = await settleOnMockTimers(fiosProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its lineup read, past the video timeout");
   });
 });

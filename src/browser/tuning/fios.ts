@@ -6,7 +6,7 @@ import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAva
   walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, pollUntil } from "../../utils/index.ts";
-import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
+import { buildDiscoveredChannelsFromCache, createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
@@ -28,6 +28,10 @@ import { logAutoDismiss } from "../consent.ts";
  * The site keeps its sign-in in a token that lives thirty minutes, kept in local storage, and renews it six minutes before its stored expiry only while one of its
  * pages is open; a load already inside that window renews at once, and a load whose bootup fails clears the session. So the provider declares session renewal:
  * the scheduler opens the site's home page shortly before the stored expiry, and the expiry reader here tells it whether the token moved forward.
+ *
+ * Whether the site plays a subscribed station depends on where its session is: each entitlement carries a rights code, and the session's bootup, in the same
+ * store, says whether the session is in the home. So the listing - discovery's answer and the cached lineup - carries only the channels the site plays in this
+ * session, while the cache keeps every entitled channel, so a tune of a channel the listing leaves out still reaches its row and meets the site's own refusal.
  */
 
 // The live guide every tune and discovery walk loads.
@@ -59,6 +63,11 @@ const HD_MARKER_BEFORE_FEED = /\s?HD(?= \([^)]*\)$)/i;
 // US broadcast call letters, the second word of a local affiliate's sign ("CBS" followed by the station's letters).
 const CALL_LETTERS = /^[KW][A-Z]{2,3}$/;
 
+// The rights codes the site's guide plays an entitled station at: 3 or 7 while the session is in the home, and 7 alone out of it. No other code plays in the web
+// client.
+const IN_HOME_RIGHTS: ReadonlySet<number> = new Set([ 3, 7 ]);
+const OUT_OF_HOME_RIGHTS: ReadonlySet<number> = new Set([7]);
+
 // The guide's channel rows. The guide mounts its rows in batches as it renders, and only the program cells of rows near the viewport are rendered.
 const ROW_SELECTOR = "#schedule-container .prog-holder";
 
@@ -89,11 +98,23 @@ export interface FiosLineupRow {
 }
 
 /**
- * The in-page reader's answer: every lineup row in the guide's order, and the station ids the account is entitled to.
+ * One station's entitlement as the in-page reader returns it: the station id, and the rights code the site decides the station's playability by, or null when
+ * the entry carries no numeric code.
+ */
+export interface FiosEntitlement {
+
+  cr: Nullable<number>;
+  id: string;
+}
+
+/**
+ * The in-page reader's answer: every lineup row in the guide's order, the account's entitlement to each station, one per station id, and whether the site's
+ * session is in the home.
  */
 export interface FiosLineupRead {
 
-  entitled: string[];
+  entitled: FiosEntitlement[];
+  inHome: boolean;
   rows: FiosLineupRow[];
 }
 
@@ -112,11 +133,13 @@ interface FiosStoreRow {
 // The rows of one station, in lineup order. A station exists only once it has a row, so its first row is always there.
 type FiosStation = [FiosLineupRow, ...FiosLineupRow[]];
 
-// A cached channel: the discovery shape, and the guide row a tune scrolls to and clicks, with its number and station id.
+// A cached channel: the discovery shape, the guide row a tune scrolls to and clicks, with its number and station id, and whether the site plays the channel in
+// this session.
 interface FiosChannelEntry {
 
   discovered: DiscoveredChannel;
   num: string;
+  playable: boolean;
   sId: string;
   tsId: string;
 }
@@ -124,9 +147,41 @@ interface FiosChannelEntry {
 // The program card's state after the cell click, as one read sees it: Watch now clicked, the player already mounted, or a refusal card with its first line.
 type FiosCardState = { kind: "player" } | { kind: "refused"; line: string } | { kind: "watch" };
 
+/**
+ * Projects a cached channel onto the discovery shape it reports, for the cache's own projection and for the listing alike.
+ * @param entry - The cached channel.
+ * @returns The channel's discovery shape.
+ */
+function fiosDiscovered(entry: FiosChannelEntry): DiscoveredChannel {
+
+  return entry.discovered;
+}
+
 // Unified channel cache for Fios TV. Maps lowercased selectors, and every member row's lowercased sign and number, to the channel's combined discovery and tuning
-// data. Populated from every tune's lineup read and from discovery. Cleared on browser disconnect through the strategy's clearCache.
-const fiosCache = createProviderChannelCache<FiosChannelEntry>((entry) => entry.discovered);
+// data, every entitled channel included, whether or not the site plays it here. Populated from every tune's lineup read and from discovery. Cleared on browser
+// disconnect through the strategy's clearCache.
+const fiosCache = createProviderChannelCache<FiosChannelEntry>(fiosDiscovered);
+
+/**
+ * Projects the channels the site plays in this session out of a cache's entries, one per channel and sorted by name as the cache's own projection gives them.
+ * This is the listing discovery answers and the cached lineup serves.
+ * @param entries - The cache's entry values, aliases included.
+ * @returns The channels the site plays here.
+ */
+function listPlayable(entries: Iterable<FiosChannelEntry>): DiscoveredChannel[] {
+
+  return buildDiscoveredChannelsFromCache(Array.from(entries).filter((entry) => entry.playable), fiosDiscovered);
+}
+
+/**
+ * Answers the cached lineup as the listing serves it: null while the cache holds no complete lineup, the cache's own answer for a lineup not yet read, and
+ * otherwise the channels the site plays in this session.
+ * @returns The cached channels the site plays here, or null.
+ */
+function cachedFiosChannels(): Nullable<DiscoveredChannel[]> {
+
+  return (fiosCache.cached() === null) ? null : listPlayable(fiosCache.map.values());
+}
 
 /**
  * Removes the guide's HD marker from a sign or a name, at its end or before a trailing feed parenthetical.
@@ -259,18 +314,21 @@ async function prepareFiosPage(page: Page): Promise<void> {
 }
 
 /**
- * In-page lineup reader. Asks the shared store finder for the react-redux store under the application's root, and reads the guide's catalog and the account's
- * entitlements from its state. Answers null until the finder, the mount, the store, a non-empty catalog and the entitlement list all exist, which is what the
- * caller's poll waits through while the application boots.
+ * In-page lineup reader. Asks the shared store finder for the react-redux store under the application's root, and reads the guide's catalog, the account's
+ * entitlements and the session's in-home flag from its state. Answers null until the finder, the mount, the store, a non-empty catalog and the entitlement list
+ * all exist, which is what the caller's poll waits through while the application boots. The site fetches the entitlement list after its bootup lands, so the
+ * flag the read takes beside the list is the one this load's bootup set.
  *
  * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only the page's document and window globals
  * and the finder that prepareFiosPage installed. Exported so unit tests can run it against a synthetic root.
- * @returns The lineup rows and the entitled station ids, or null when the store does not hold them yet.
+ * @returns The lineup rows, the entitlements and the in-home flag, or null when the store does not hold them yet.
  */
 export function readFiosLineup(): Nullable<FiosLineupRead> {
 
   const finding = window.__prismcastFindReduxStore?.(document.getElementById("root")) ?? null;
-  const guide = finding?.store?.getState()["guide"] as { catalog?: unknown; subscribedChannels?: { entitlement?: unknown } } | undefined;
+  const state = finding?.store?.getState();
+  const guide = state?.["guide"] as { catalog?: unknown; subscribedChannels?: { entitlement?: unknown } } | undefined;
+  const startup = state?.["startup"] as { bootup?: { inHome?: unknown } } | undefined;
   const catalog = guide?.catalog;
   const entitlement = guide?.subscribedChannels?.entitlement;
 
@@ -282,9 +340,30 @@ export function readFiosLineup(): Nullable<FiosLineupRead> {
   // Signs and names carry stray padding and doubled spaces in the guide's data, so each is trimmed and its internal whitespace collapsed to one space.
   const collapse = (text: string | undefined): string => (text ?? "").trim().replace(/\s+/g, " ");
 
+  // The site matches a station to the first entitlement entry carrying its id, so a later entry for an id already read is passed over, and an entry's rights code
+  // reads as none unless it is a number.
+  const entitled: FiosEntitlement[] = [];
+  const seen = new Set<string>();
+
+  for(const entry of entitlement as { cr?: unknown; id?: string }[]) {
+
+    const id = entry.id ?? "";
+
+    if(seen.has(id)) {
+
+      continue;
+    }
+
+    seen.add(id);
+    entitled.push({ cr: (typeof entry.cr === "number") ? entry.cr : null, id });
+  }
+
   return {
 
-    entitled: (entitlement as { id?: string }[]).map((entry) => entry.id ?? ""),
+    entitled,
+
+    // The site reads its session as in the home when the bootup's flag is truthy, so a missing flag reads as out of the home.
+    inHome: Boolean(startup?.bootup?.inHome),
     rows: (catalog as FiosStoreRow[]).map((row) => ({
 
       hd: row.tags?.HD === "True",
@@ -374,10 +453,25 @@ async function readLineup(page: Page): Promise<Nullable<FiosLineupRead>> {
 }
 
 /**
+ * Reads the stations the site plays in this session out of a lineup read, by the site's own rule: an entitled station plays when its rights code is one the
+ * session's place plays at. An entitlement with no numeric code counts as playable, so a change in the shape of the site's data lists what the entitlement alone
+ * lists rather than emptying the lineup.
+ * @param read - The lineup read.
+ * @returns The ids of the stations the site plays here.
+ */
+function playableStations(read: FiosLineupRead): Set<string> {
+
+  const rights = read.inHome ? IN_HOME_RIGHTS : OUT_OF_HOME_RIGHTS;
+
+  return new Set(read.entitled.filter(({ cr }) => (cr === null) || rights.has(cr)).map(({ id }) => id));
+}
+
+/**
  * Fills a draft of the channel cache from one lineup read, folding the guide's rows into one channel per station group. Only rows whose station the account is
- * entitled to are kept. The caller commits the draft, which replaces the lineup whole, because every read is the account's whole lineup; a fold that yields no
- * channel leaves the draft empty, and an empty draft never commits, so a read that came back without the account's entitlements never wipes the lineup the
- * cache holds. The tune path and discovery share this one rule.
+ * entitled to are kept, and each channel carries whether the site plays it in this session, which is the playability of its channel row's station: the tune
+ * clicks that row, so a group whose channel row the site refuses here is not playable though an SD partner of it plays. The caller commits the draft, which
+ * replaces the lineup whole, because every read is the account's whole lineup; a fold that yields no channel leaves the draft empty, and an empty draft never
+ * commits, so a read that came back without the account's entitlements never wipes the lineup the cache holds. The tune path and discovery share this one rule.
  *
  * The fold: rows sharing a station id are one station, its rows in lineup order, and a station carrying an HD row is an HD station. A group is an HD station with
  * every SD station that names one of its rows through its HD-row number (by numeric value, "600" naming "0600") or shares its bare sign, the sign without its HD
@@ -395,7 +489,8 @@ async function readLineup(page: Page): Promise<Nullable<FiosLineupRead>> {
  */
 function populateFiosCache(read: FiosLineupRead, target: ProviderChannelCacheTarget<FiosChannelEntry>): void {
 
-  const entitled = new Set(read.entitled);
+  const entitled = new Set(read.entitled.map(({ id }) => id));
+  const playable = playableStations(read);
   const stations = new Map<string, FiosStation>();
 
   for(const row of read.rows.filter((candidate) => entitled.has(candidate.tsId))) {
@@ -478,6 +573,7 @@ function populateFiosCache(read: FiosLineupRead, target: ProviderChannelCacheTar
 
       discovered: { ...(network ? { affiliate: network } : {}), channelSelector: selector, name: network ?? selector, stationId: group.channelRow.tsId },
       num: group.channelRow.num,
+      playable: playable.has(group.channelRow.tsId),
       sId: group.channelRow.sId,
       tsId: group.channelRow.tsId
     };
@@ -678,7 +774,8 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
   populateFiosCache(lineup, draft);
   draft.commit();
 
-  LOG.debug("tuning:fios", "Lineup read: %s rows, %s entitled stations.", lineup.rows.length, lineup.entitled.length);
+  LOG.debug("tuning:fios", "Lineup read: %s rows, %s entitled stations, %s playable here.", lineup.rows.length, lineup.entitled.length,
+    playableStations(lineup).size);
 
   const entry = findFiosEntry(channelName);
 
@@ -788,12 +885,12 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
 }
 
 /**
- * Discovers the account's subscribed Fios TV channels, reading the guide on every call: waits for the guide's rows on the page the walk already loaded, reads
- * the lineup and folds it into a draft of the cache, which the walk commits only while its page is still open. A walk its caller stopped leaves the lineup the
- * cache holds in place, and so does a read that never answers or whose entitled fold yields no channel, which returns an empty list for the next walk to try
- * again.
+ * Discovers the account's subscribed Fios TV channels the site plays in this session, reading the guide on every call: waits for the guide's rows on the page
+ * the walk already loaded, reads the lineup and folds it into a draft of the cache, every entitled channel included, and answers the channels the site plays
+ * here, which the walk commits only while its page is still open. A walk its caller stopped leaves the lineup the cache holds in place, and so does a read that
+ * never answers or whose fold lists no channel the site plays here, which returns an empty list for the next walk to try again.
  * @param page - The Puppeteer page on the Fios guide.
- * @returns The discovered channels.
+ * @returns The discovered channels the site plays here.
  */
 async function discoverFiosChannels(page: Page): Promise<DiscoveredChannel[]> {
 
@@ -819,11 +916,12 @@ async function discoverFiosChannels(page: Page): Promise<DiscoveredChannel[]> {
         return [];
       }
 
-      LOG.debug("tuning:fios", "Discovery read: %s rows, %s entitled stations.", lineup.rows.length, lineup.entitled.length);
+      LOG.debug("tuning:fios", "Discovery read: %s rows, %s entitled stations, %s playable here.", lineup.rows.length, lineup.entitled.length,
+        playableStations(lineup).size);
 
       populateFiosCache(lineup, draft);
 
-      return draft.discovered();
+      return listPlayable(draft.map.values());
     }
   });
 }
@@ -833,7 +931,7 @@ export const fiosProvider: ProviderModule = {
   // The selector marks the signed-out site's header Sign In button, which a signed-in page does not carry.
   authWallIndicators: { hosts: ["secure.verizon.com"], selectors: ["#signInDiv .signInButton"] },
   discoverChannels: discoverFiosChannels,
-  getCachedChannels: fiosCache.cached,
+  getCachedChannels: cachedFiosChannels,
   guideUrl: FIOS_GUIDE_URL,
   label: "Fios TV",
   noDirectTuneOptimization: true,

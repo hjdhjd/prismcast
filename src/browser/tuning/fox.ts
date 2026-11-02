@@ -19,6 +19,10 @@ interface FoxChannelInfo {
   stationCode: string;
 }
 
+// The guide grid's channel row, which the tune and the discovery walk each wait for before they read the grid. The in-page reads name it themselves, since a page
+// function carries none of this module's scope.
+const GUIDE_CHANNEL_CONTAINER = "[data-testid=\"GuideChannelContainer\"]";
+
 // Unified channel cache for Fox, each discovered channel filed under its channelSelector. Replaced by every discoverFoxChannels read that finds channels and
 // commits: a discovery walk, or the tune path, where resolveFoxCategorySelector falls through to an in-line discovery walk on a cold cache. Cleared through the
 // strategy's clearCache, which clearChannelSelectionCaches() in the coordinator runs when the browser restarts.
@@ -210,10 +214,13 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
  * top of the page switches channels without navigation, destroying and recreating its video element with a new blob src.
  *
  * The selection process:
- * 1. Poll via waitForFunction until the target appears as either a button title (e.g., FOXD2C, FNC) or an impression ID prefix (local affiliate call sign).
- * 2. Scan all channel rows, checking button title first, then impression ID prefix for fallback matching.
- * 3. Case-insensitive match against the channelSelector.
- * 4. On match, call logoButton.click() directly via DOM - coordinate-based clicking is not possible because the GuideProgramHero (sticky, z-40) overlays the
+ * 1. Wait for the grid's first channel row. A grid that never renders is the guide failing to load, answered as unavailable so the coordinator reloads the page
+ *    and retries, as it does for every guide.
+ * 2. Poll via waitForFunction until the target appears as either a button title (e.g., FOXD2C, FNC) or an impression ID prefix (local affiliate call sign). A
+ *    rendered grid that never shows the target is a channel the account's guide lacks.
+ * 3. Scan all channel rows, checking button title first, then impression ID prefix for fallback matching.
+ * 4. Case-insensitive match against the channelSelector.
+ * 5. On match, call logoButton.click() directly via DOM - coordinate-based clicking is not possible because the GuideProgramHero (sticky, z-40) overlays the
  *    guide grid and intercepts all mouse events at the element's coordinates.
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (station code like "FOXD2C" or a local affiliate call sign).
@@ -222,6 +229,15 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
 async function foxGridStrategy(page: Page, profile: ChannelSelectionProfile): Promise<ChannelSelectorResult> {
 
   const stationCode = profile.channelSelector;
+
+  // Wait for the guide grid to render, through the shared guide wait, so a grid that never rendered is told apart from a rendered grid without the target.
+  try {
+
+    await waitOnGuide({ describe: "the Fox.com guide grid", page, ready: untilSelector(page, GUIDE_CHANNEL_CONTAINER) });
+  } catch {
+
+    return { guideUnavailable: true, reason: "Fox.com guide grid did not load.", success: false };
+  }
 
   // Wait for the target to appear in the guide grid, through the shared guide wait. Checks the button title (primary) and the data-content-impression-id prefix
   // (fallback for call-sign-based selectors that target a specific local affiliate by call sign).
@@ -453,7 +469,7 @@ async function discoverFoxChannels(page: Page): Promise<DiscoveredChannel[]> {
       // shared guide wait takes the tune's window under a stream and holds while the guide makes progress on a background read.
       try {
 
-        await waitOnGuide({ describe: "the Fox.com guide grid", page, ready: untilSelector(page, "[data-testid=\"GuideChannelContainer\"]") });
+        await waitOnGuide({ describe: "the Fox.com guide grid", page, ready: untilSelector(page, GUIDE_CHANNEL_CONTAINER) });
       } catch {
 
         return [];
