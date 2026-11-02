@@ -34,37 +34,45 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
      *     and hide-col-tags), and must NOT include hide-col-chnum for the visible column.
      *
      * A regression in any single dimension would show up here as a failing assertion on its specific marker; a regression in dimension interaction (e.g., a
-     * mutation pipeline that resets columns when filter is set) would surface as a divergence between the input mutations and the output markers.
+     * mutation pipeline that resets columns when filter is set) would surface as a divergence between the input mutations and the output markers. The filter is
+     * cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
     await mutateEnabledServices(["hulu"]);
-    await mutateChannelDisplayPrefs({ channelSortDirection: "desc", channelSortField: "channelNumber", visibleColumns: ["channelNumber"] });
 
-    const html = generateChannelsPanel();
+    try {
 
-    // Service filter dimension: a Hulu chip must be present (provider-chip carries the data-tag attribute) and the toolbar button reads "Filtered."
-    assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Filtered/, "service filter toolbar button reads 'Filtered' when a filter is active");
-    assert.match(html, /<span class="provider-chip" data-tag="hulu">/, "service filter chip for hulu must be rendered when enabledServices includes hulu");
+      await mutateChannelDisplayPrefs({ channelSortDirection: "desc", channelSortField: "channelNumber", visibleColumns: ["channelNumber"] });
 
-    // Sort dimension: the table's data-sort-field and data-sort-dir reflect the mutation.
-    assert.match(html, /<table class="[^"]*"[^>]*data-sort-field="channelNumber"[^>]*data-sort-dir="desc"/,
-      "table carries data-sort-field=channelNumber and data-sort-dir=desc");
+      const html = generateChannelsPanel();
 
-    // Column visibility dimension: visibleColumns=["channelNumber"] means the channelNumber column is visible (no hide-col-chnum class) and every other optional
-    // column is hidden (hide-col-* class present). We assert against a representative subset; the full enumeration is not necessary because the loop in the
-    // renderer iterates OPTIONAL_COLUMNS uniformly.
-    const tableClassMatch = /<table class="([^"]+)"/.exec(html);
+      // Service filter dimension: a Hulu chip must be present (provider-chip carries the data-tag attribute) and the toolbar button reads "Filtered."
+      assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Filtered/, "service filter toolbar button reads 'Filtered' when a filter is active");
+      assert.match(html, /<span class="provider-chip" data-tag="hulu">/, "service filter chip for hulu must be rendered when enabledServices includes hulu");
 
-    assert.ok(tableClassMatch, "table element must be present");
+      // Sort dimension: the table's data-sort-field and data-sort-dir reflect the mutation.
+      assert.match(html, /<table class="[^"]*"[^>]*data-sort-field="channelNumber"[^>]*data-sort-dir="desc"/,
+        "table carries data-sort-field=channelNumber and data-sort-dir=desc");
 
-    const tableClasses = tableClassMatch[1] ?? "";
+      // Column visibility dimension: visibleColumns=["channelNumber"] means the channelNumber column is visible (no hide-col-chnum class) and every other
+      // optional column is hidden (hide-col-* class present). We assert against a representative subset; the full enumeration is not necessary because the loop
+      // in the renderer iterates OPTIONAL_COLUMNS uniformly.
+      const tableClassMatch = /<table class="([^"]+)"/.exec(html);
 
-    assert.equal(tableClasses.includes("hide-col-chnum"), false, "hide-col-chnum must be absent (channelNumber is visible)");
-    assert.equal(tableClasses.includes("hide-col-stationid"), true, "hide-col-stationid must be present (stationId is hidden)");
-    assert.equal(tableClasses.includes("hide-col-tags"), true, "hide-col-tags must be present (tags is hidden)");
+      assert.ok(tableClassMatch, "table element must be present");
+
+      const tableClasses = tableClassMatch[1] ?? "";
+
+      assert.equal(tableClasses.includes("hide-col-chnum"), false, "hide-col-chnum must be absent (channelNumber is visible)");
+      assert.equal(tableClasses.includes("hide-col-stationid"), true, "hide-col-stationid must be present (stationId is hidden)");
+      assert.equal(tableClasses.includes("hide-col-tags"), true, "hide-col-tags must be present (tags is hidden)");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("changing sort after a service filter is set leaves the filter active in the rendered panel", async () => {
@@ -74,47 +82,61 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
      * accidentally clear enabledServices.
      *
      * The mutateChannelDisplayPrefs implementation in userChannels.ts writes only the fields the request supplies, through one process write; if that write
-     * accidentally reached enabledServices and reset it, this test would fail.
+     * accidentally reached enabledServices and reset it, this test would fail. The filter is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
     await mutateEnabledServices(["hulu"]);
-    await mutateChannelDisplayPrefs({ channelSortField: "name" });
 
-    const html = generateChannelsPanel();
+    try {
 
-    assert.match(html, /<span class="provider-chip" data-tag="hulu">/, "service filter chip for hulu must persist after a sort mutation");
-    assert.match(html, /data-sort-field="name"/, "sort field reflects the new value");
+      await mutateChannelDisplayPrefs({ channelSortField: "name" });
+
+      const html = generateChannelsPanel();
+
+      assert.match(html, /<span class="provider-chip" data-tag="hulu">/, "service filter chip for hulu must persist after a sort mutation");
+      assert.match(html, /data-sort-field="name"/, "sort field reflects the new value");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("changing column visibility after a service filter is set leaves the filter active in the rendered panel", async () => {
 
     /* Symmetric to the sort-change test. visibleColumns is a different shape (array vs. scalar), which its PROCESS_FIELDS state rule compares by its members
      * rather than as a string, so the persistence path is independently exercised - a regression in only the array branch of mutateChannelDisplayPrefs would
-     * surface here, not in the prior test.
+     * surface here, not in the prior test. The filter is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 
     await initializePersistence(ctx);
 
     await mutateEnabledServices(["hulu"]);
-    await mutateChannelDisplayPrefs({ visibleColumns: [ "channelNumber", "stationId" ] });
 
-    const html = generateChannelsPanel();
+    try {
 
-    assert.match(html, /<span class="provider-chip" data-tag="hulu">/, "service filter chip for hulu must persist after a visibleColumns mutation");
+      await mutateChannelDisplayPrefs({ visibleColumns: [ "channelNumber", "stationId" ] });
 
-    const tableClassMatch = /<table class="([^"]+)"/.exec(html);
+      const html = generateChannelsPanel();
 
-    assert.ok(tableClassMatch, "table element must be present");
+      assert.match(html, /<span class="provider-chip" data-tag="hulu">/, "service filter chip for hulu must persist after a visibleColumns mutation");
 
-    const tableClasses = tableClassMatch[1] ?? "";
+      const tableClassMatch = /<table class="([^"]+)"/.exec(html);
 
-    assert.equal(tableClasses.includes("hide-col-chnum"), false, "channelNumber column must be visible (no hide-col-chnum)");
-    assert.equal(tableClasses.includes("hide-col-stationid"), false, "stationId column must be visible (no hide-col-stationid)");
-    assert.equal(tableClasses.includes("hide-col-tags"), true, "tags column must be hidden (visibleColumns excludes it)");
+      assert.ok(tableClassMatch, "table element must be present");
+
+      const tableClasses = tableClassMatch[1] ?? "";
+
+      assert.equal(tableClasses.includes("hide-col-chnum"), false, "channelNumber column must be visible (no hide-col-chnum)");
+      assert.equal(tableClasses.includes("hide-col-stationid"), false, "stationId column must be visible (no hide-col-stationid)");
+      assert.equal(tableClasses.includes("hide-col-tags"), true, "tags column must be hidden (visibleColumns excludes it)");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("clearing the service filter does not reset the previously-set sort or column-visibility preferences", async () => {
@@ -128,8 +150,15 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
     await initializePersistence(ctx);
 
     await mutateEnabledServices(["hulu"]);
-    await mutateChannelDisplayPrefs({ channelSortDirection: "desc", channelSortField: "channelNumber", visibleColumns: ["channelNumber"] });
-    await mutateEnabledServices([]);
+
+    try {
+
+      await mutateChannelDisplayPrefs({ channelSortDirection: "desc", channelSortField: "channelNumber", visibleColumns: ["channelNumber"] });
+    } finally {
+
+      // The clear is this row's subject, and it runs whether or not the display-prefs write landed, so the filter never outlives the row.
+      await mutateEnabledServices([]);
+    }
 
     const html = generateChannelsPanel();
 
@@ -161,9 +190,10 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
     await initializePersistence(ctx);
 
     await mutateEnabledServices(["direct"]);
-    await mutateChannelDisplayPrefs({ channelSortField: "name" });
 
     try {
+
+      await mutateChannelDisplayPrefs({ channelSortField: "name" });
 
       const html = generateChannelsPanel();
 

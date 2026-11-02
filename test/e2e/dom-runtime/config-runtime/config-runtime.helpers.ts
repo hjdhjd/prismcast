@@ -37,25 +37,40 @@ import type { SettingsSaveData } from "../../../../src/routes/config/settings.ts
 import { createDomTestContext } from "../../../helpers/dom.helpers.ts";
 
 /**
- * The served filter menu's service boxes as a script literal, for the selector a row's evaluated script passes to querySelectorAll: every box but the channel
- * websites' own, which the server renders checked and disabled.
+ * The selector of the served filter menu's service boxes: every box but the channel websites' own, which the server renders checked and disabled.
  */
-export const SERVICE_BOXES = JSON.stringify(".provider-dropdown-menu input[type=\"checkbox\"]:not(:disabled)");
+export const SERVICE_BOX_SELECTOR = ".provider-dropdown-menu input[type=\"checkbox\"]:not(:disabled)";
+
+/**
+ * The service boxes' selector as a script literal, for the selector a row's evaluated script passes to querySelectorAll.
+ */
+export const SERVICE_BOXES = JSON.stringify(SERVICE_BOX_SELECTOR);
 
 /**
  * Shared bootstrap for the config-runtime suites in this folder. Boots a DOM context, seeds the active stream count (config.ts reads it as a free identifier
  * expecting status.ts to have published it), runs shared.ts (config.ts depends on its window.* utilities), the channelSelectorsByDomain data script (so
  * updateSelectorSuggestions resolves real provider entries instead of degrading to its no-suggestions fallback; the lookup is typeof-guarded, so this block aids
  * fidelity rather than averting a throw), and config.ts. Tests differ only in what they seed and assert post-init.
+ * @param options - The DOM context options, plus beforeScripts, which is given the page just before the scripts run, so a row can plant what a script meets as
+ *   it runs.
+ * @returns The page with its scripts run.
  */
-export async function setupConfigRuntime(options?: DomTestContextOptions): Promise<DisposableDomTestContext> {
+export async function setupConfigRuntime(options?: DomTestContextOptions & {
+  readonly beforeScripts?: (ctx: DisposableDomTestContext) => void;
+}): Promise<DisposableDomTestContext> {
 
-  const ctx = await createDomTestContext(options);
+  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
+  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
+  await using stack = new AsyncDisposableStack();
+
+  const ctx = stack.use(await createDomTestContext(options));
 
   // status.ts publishes activeStreamCount in production and is not executed here, so the suite plays that part. Seeding at window level before scripts run means
   // the unqualified read inside config.ts resolves up the scope chain to the global object exactly as it does on a real page. Tests drive restart and upgrade
   // counts by re-seeding this value rather than through the SSE stream-add handler.
   ctx.evaluate("window.activeStreamCount = 0;");
+
+  options?.beforeScripts?.(ctx);
 
   /* Three scripts are loaded together:
    *   1. shared.ts (marker: "window.channelTable = {") - the namespace and utilities config.ts depends on (channelTable, showToast, dropdowns, etc.).
@@ -74,6 +89,8 @@ export async function setupConfigRuntime(options?: DomTestContextOptions): Promi
 
     throw new Error("setupConfigRuntime: expected exactly three scripts (shared.ts + provider-data + config.ts); got " + String(ran.length));
   }
+
+  stack.move();
 
   return ctx;
 }
@@ -180,9 +197,16 @@ export interface HeldRequest {
 export const EDIT_FORM_REQUEST: HeldRequest = { method: "GET", urlEnd: "/edit-form" };
 
 /**
+ * How a held answer is released, the value each held entry's release takes: null for the answer the server gave, an error sentence for a refusal carrying it,
+ * or { throws: true } for a request that fails, the mark a routed stub's route carries for one.
+ */
+type HeldOutcome = string | { readonly throws: true } | null;
+
+/**
  * Installs the held-answer harness: every request a hold names goes through the page's own fetch at once, so the server answers it from the state it holds when
- * it is made, and its answer waits until the row releases it; every other request passes through. With the real fetch an answer lands at the first event-loop
- * turn the row yields, so a row reading the page during a wait holds the answer to read it. The harness counts the requests each hold names.
+ * it is made, and its answer waits until the row releases it, as the server answered it, as a refusal or as a request that fails; every other request passes
+ * through. With the real fetch an answer lands at the first event-loop turn the row yields, so a row reading the page during a wait holds the answer to read
+ * it. The harness counts the requests each hold names.
  * @param ctx - The DOM test context.
  * @param holds - The requests to hold.
  */
@@ -202,12 +226,35 @@ export function holdRequests(ctx: DisposableDomTestContext, holds: readonly Held
     "    window.harnessHeldCounts[id] = (window.harnessHeldCounts[id] || 0) + 1;" +
     "    const answer = passThrough(url, opts);" +
     "    return new Promise((resolve, reject) => {" +
-    "      window.harnessHeld.push({ id, release: (refusal) => refusal ?" +
-    "        resolve({ json: () => Promise.resolve({ error: refusal, success: false }), ok: false }) : answer.then(resolve, reject) });" +
+    "      window.harnessHeld.push({ id, release: (outcome) => {" +
+    "        if(outcome && outcome.throws) reject(new Error('The request failed.'));" +
+    "        else if(outcome) resolve({ json: () => Promise.resolve({ error: outcome, success: false }), ok: false });" +
+    "        else answer.then(resolve, reject);" +
+    "      } });" +
     "    });" +
     "  };" +
     "})();"
   );
+}
+
+/**
+ * Releases every answer the harness holds for a hold with one outcome, handed to each held entry's own release, and settles: the one release releaseHeld and
+ * failHeld share.
+ * @param ctx - The DOM test context.
+ * @param hold - The hold whose answers to release.
+ * @param outcome - How each answer is released.
+ */
+async function releaseHeldAs(ctx: DisposableDomTestContext, hold: HeldRequest, outcome: HeldOutcome): Promise<void> {
+
+  ctx.evaluate(
+    "(() => {" +
+    "  const id = " + JSON.stringify(hold.method + " " + hold.urlEnd) + ";" +
+    "  const released = window.harnessHeld.filter((held) => held.id === id);" +
+    "  window.harnessHeld = window.harnessHeld.filter((held) => held.id !== id);" +
+    "  for(const held of released) held.release(" + JSON.stringify(outcome) + ");" +
+    "})();"
+  );
+  await ctx.flushAsync();
 }
 
 /**
@@ -218,15 +265,18 @@ export function holdRequests(ctx: DisposableDomTestContext, holds: readonly Held
  */
 export async function releaseHeld(ctx: DisposableDomTestContext, hold: HeldRequest, refusal?: string): Promise<void> {
 
-  ctx.evaluate(
-    "(() => {" +
-    "  const id = " + JSON.stringify(hold.method + " " + hold.urlEnd) + ";" +
-    "  const released = window.harnessHeld.filter((held) => held.id === id);" +
-    "  window.harnessHeld = window.harnessHeld.filter((held) => held.id !== id);" +
-    "  for(const held of released) held.release(" + JSON.stringify(refusal ?? null) + ");" +
-    "})();"
-  );
-  await ctx.flushAsync();
+  await releaseHeldAs(ctx, hold, refusal ?? null);
+}
+
+/**
+ * Fails every request the harness holds for a hold, each rejecting with the error a routed stub fails a request with, "The request failed.", in place of the
+ * answer the server gave, and settles.
+ * @param ctx - The DOM test context.
+ * @param hold - The hold whose requests to fail.
+ */
+export async function failHeld(ctx: DisposableDomTestContext, hold: HeldRequest): Promise<void> {
+
+  await releaseHeldAs(ctx, hold, { throws: true });
 }
 
 /**

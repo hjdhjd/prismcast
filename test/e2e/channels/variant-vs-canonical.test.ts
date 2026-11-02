@@ -11,9 +11,9 @@
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { clearChannelOverrides, getAllChannels, mutateChannels, mutateServiceSelections, setServiceSelection } from "../../../src/config/userChannels.ts";
 import { describe, test } from "node:test";
+import { getServiceSelections, mutateEnabledServices } from "../../../src/config/services.ts";
 import { PREDEFINED_CHANNELS } from "../../../src/channels/index.ts";
 import assert from "node:assert/strict";
-import { getServiceSelections } from "../../../src/config/services.ts";
 
 describe("variant resolution guarantees", () => {
 
@@ -361,7 +361,7 @@ describe("mutateEnabledServices: post-write cache hydration", () => {
   test("after mutateEnabledServices via the service-filter route, getEnabledServices reflects the new value", async () => {
 
     /* Mutate via the public route, then assert the in-memory cache reads back the new state. If mutateEnabledServices' post-write cache hydration regressed, the cache
-     * would lag behind disk and this assertion would fail.
+     * would lag behind disk and this assertion would fail. The filter is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 
@@ -375,12 +375,18 @@ describe("mutateEnabledServices: post-write cache hydration", () => {
       method: "POST"
     });
 
-    assert.equal(response.status, 200, "service-filter update should succeed");
+    try {
 
-    /* In-memory cache: getEnabledServices imported from services.ts reads the same module-state cache that mutateEnabledServices hydrates.
-     */
-    const { getEnabledServices } = await import("../../../src/config/services.ts");
+      assert.equal(response.status, 200, "service-filter update should succeed");
 
-    assert.deepEqual(getEnabledServices().toSorted(), [ "hulu", "yttv" ].toSorted(), "cache reflects the persisted state");
+      /* In-memory cache: getEnabledServices imported from services.ts reads the same module-state cache that mutateEnabledServices hydrates.
+       */
+      const { getEnabledServices } = await import("../../../src/config/services.ts");
+
+      assert.deepEqual(getEnabledServices().toSorted(), [ "hulu", "yttv" ].toSorted(), "cache reflects the persisted state");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 });

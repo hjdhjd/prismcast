@@ -164,7 +164,7 @@ describe("empty-state rendering across tabs", () => {
      *
      * Render the panel under this filter and assert it does not crash - even if the rendered set is structurally pruned to a fraction of the catalog. The
      * negative case is that the panel still renders the toolbar (so the user can clear the filter) and the table element (so the summary count is
-     * visible) even when the visible row count is a small minority of the catalog.
+     * visible) even when the visible row count is a small minority of the catalog. The filter is cleared at the end, since it outlives the context.
      */
     await using ctx = await createIntegrationContext();
 
@@ -172,12 +172,18 @@ describe("empty-state rendering across tabs", () => {
 
     await mutateEnabledServices(["paramountplus"]);
 
-    const html = generateChannelsPanel();
+    try {
 
-    assert.ok(html.length > 0, "panel renders to a non-empty string under a filter that excludes most channels");
-    assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Filtered/, "filter toolbar reflects the active filter (button reads Filtered)");
-    assert.match(html, /<table class="[^"]*channel-table/, "table element is still rendered when most rows are filtered out");
-    assert.match(html, /<div class="channel-summary">/, "channel summary is rendered so the user sees the new count");
+      const html = generateChannelsPanel();
+
+      assert.ok(html.length > 0, "panel renders to a non-empty string under a filter that excludes most channels");
+      assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Filtered/, "filter toolbar reflects the active filter (button reads Filtered)");
+      assert.match(html, /<table class="[^"]*channel-table/, "table element is still rendered when most rows are filtered out");
+      assert.match(html, /<div class="channel-summary">/, "channel summary is rendered so the user sees the new count");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("service filter naming the channel websites alone: the panel renders, its button reads Channel websites only, and no service box is checked", async () => {

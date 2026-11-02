@@ -9,8 +9,9 @@ import { flushMicrotasks } from "./fn.helpers.ts";
 
 /* The default step is short enough to keep the mocked clock within one step of where the code's own sleeps put it, so a ceiling measured as elapsed time lapses
  * after the reads it takes in production, and a bound armed around a held call comes due no sooner than it would in production. The default cap, at the default
- * step, allows more mocked time than any pause a unit row waits out and less than the evaluate bound each page call arms (src/utils/evaluate.ts §
- * withEvaluateBound), so a flow that never settles fails on the cap's sentence rather than on a bound production never reaches.
+ * step, allows more mocked time than any pause a unit row waits out and no more than the shortest bound a flow under the helper arms. A navigation bound at its
+ * default runs exactly as long as the cap, and the evaluate bound each page call arms, the one withEvaluateBound in src/utils/evaluate.ts sets, runs longer, so a
+ * flow that never settles fails at the cap's last step, on the cap's sentence or on that navigation bound, rather than on a longer bound production never reaches.
  */
 const DEFAULT_MAX_STEPS = 100;
 const DEFAULT_STEP_MS = 100;

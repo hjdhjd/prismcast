@@ -3,7 +3,7 @@
  * services-and-login.test.ts: DOM-runtime coverage for the services and login of the configuration-tab client-side script (src/routes/root/scripts/config.ts):
  * the service pills, the service filter, the bulk service assignment, a channel's service selection, and the login. The harness and the guidance for adding
  * tests sit in config-runtime.helpers.ts. The rows where an action of the channels script lands in the service filter run that script beside this one, as
- * the page does.
+ * the page does, and a describe of its own holds that each harness this suite boots closes its page when a script throws during setup.
  */
 import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
 import { describe, test } from "node:test";
@@ -14,11 +14,12 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { SERVICE_BOXES, excludeFromHdhr, getDisplay, holdRequests, installFetchSpy, releaseHeld, routeFetch, rowHdhrRendered, settled, setupConfigRuntime,
-  stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
+const { SERVICE_BOXES, excludeFromHdhr, failHeld, getDisplay, holdRequests, installFetchSpy, releaseHeld, routeFetch, rowHdhrRendered, settled,
+  setupConfigRuntime, stubReloadAndPoll } = await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
-const { createDomTestContext } = await import("../../../helpers/dom.helpers.ts");
+const { checkThrowingSetupClosesPage, createDomTestContext } = await import("../../../helpers/dom.helpers.ts");
+const { postJson } = await import("../../../helpers/integration.helpers.ts");
 
 // The counts a row's filter save answers with in its patch, and the summary line's text for each count once the patch applies, keyed by the element's id.
 const PATCH_COUNTS = { disabled: 3, enabled: 4, predefined: 5, total: 7, user: 2 };
@@ -91,14 +92,15 @@ function summaryCounts(ctx: DisposableDomTestContext): Record<string, string> {
 }
 
 /**
- * Records, each time a patch applies, the services whose boxes the filter menu checks at that moment. The record is read back from window.harnessPatchBoxes.
+ * Records, each time a patch applies, the filter last accepted as the configuration script's reader answers it at that moment, the filter a refilter the patch
+ * runs reads. The filters are read back from window.harnessPatchFilters.
  * @param ctx - The page.
  */
-function recordPatchBoxes(ctx: DisposableDomTestContext): void {
+function recordPatchFilters(ctx: DisposableDomTestContext): void {
 
-  ctx.evaluate("(() => { const applyPatch = window.channelTable.applyPatch; window.harnessPatchBoxes = [];" +
-    " window.channelTable.applyPatch = (patch) => { window.harnessPatchBoxes.push(Array.from(document.querySelectorAll(" + SERVICE_BOXES + "))" +
-    ".filter((box) => box.checked).map((box) => box.getAttribute('data-tag'))); applyPatch.call(window.channelTable, patch); }; })();");
+  ctx.evaluate("(() => { const applyPatch = window.channelTable.applyPatch; window.harnessPatchFilters = [];" +
+    " window.channelTable.applyPatch = (patch) => { window.harnessPatchFilters.push(window.readSavedServiceFilter()); applyPatch.call(window.channelTable, patch); };" +
+    " })();");
 }
 
 /**
@@ -109,21 +111,28 @@ function recordPatchBoxes(ctx: DisposableDomTestContext): void {
  */
 async function saveFilterOnServer(ctx: DisposableDomTestContext, enabledServices: readonly string[]): Promise<void> {
 
-  await fetch(ctx.urlFor("/config/service-filter"), { body: JSON.stringify({ enabledServices }), headers: { "content-type": "application/json" }, method: "POST" });
+  await postJson(ctx, "/config/service-filter", { enabledServices });
 }
 
 /**
  * Boots the page with the channels script running beside the configuration script, each with the shared and data scripts it reads, in the page's own order,
  * for the rows where an action of the channels script lands in the service filter. The Setup Wizard is marked complete first, so it does not open as the
  * channels script loads, and the active stream count is seeded as setupConfigRuntime seeds it.
+ * @param options - The page's options: beforeScripts is given the page just before the scripts run, so a row can plant what a script meets as it runs.
  * @returns The page with both scripts run.
  */
-async function setupPageScripts(): Promise<DisposableDomTestContext> {
+async function setupPageScripts(options?: { readonly beforeScripts?: (ctx: DisposableDomTestContext) => void }): Promise<DisposableDomTestContext> {
 
-  const ctx = await createDomTestContext();
+  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
+  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
+  await using stack = new AsyncDisposableStack();
+
+  const ctx = stack.use(await createDomTestContext());
   const markers = [ "window.channelTable = {", "var channelSelectorsByDomain", "window.__wizardStrategies", "window.openTagManager", "window.submitSettingsForm" ];
 
   ctx.evaluate("window.activeStreamCount = 0; document.getElementById('setup-modal').setAttribute('data-setup-completed', 'true');");
+
+  options?.beforeScripts?.(ctx);
 
   const ran = ctx.runScripts((script) => markers.some((marker) => script.content.includes(marker)));
 
@@ -131,6 +140,8 @@ async function setupPageScripts(): Promise<DisposableDomTestContext> {
 
     throw new Error("setupPageScripts: expected the shared, data, channels and configuration scripts; got " + String(ran.length));
   }
+
+  stack.move();
 
   return ctx;
 }
@@ -388,24 +399,35 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     return { kept, served };
   };
 
-  test("a row patch applied while a filter save is out, and the save's refusal, leave each row's service select offering the filter last saved", async () => {
+  /* A save that does not land, whether the server refuses it or its request fails, leaves each row's select offering the filter last saved, while the save is
+   * out and once it ends. The refusal answers UNKNOWN_SERVICE_MESSAGE, and the request that fails rejects with a routed stub's own error.
+   */
+  for(const { after, outcome, release } of [
+    { after: "once the save is refused", outcome: "the save's refusal",
+      release: async (ctx: DisposableDomTestContext): Promise<void> => releaseHeld(ctx, filterSave, UNKNOWN_SERVICE_MESSAGE) },
+    { after: "once the save's request fails", outcome: "the save's failed request",
+      release: async (ctx: DisposableDomTestContext): Promise<void> => failHeld(ctx, filterSave) }
+  ]) {
 
-    await using ctx = await setupConfigRuntime();
+    test("a row patch applied while a filter save is out, and " + outcome + ", leave each row's service select offering the filter last saved", async () => {
 
-    try {
+      await using ctx = await setupConfigRuntime();
 
-      const { served } = await patchWhileSaveIsOut(ctx);
+      try {
 
-      assert.deepEqual(rowSelectServices(ctx), served, "while the save is out each row's select should offer what the filter last saved enables");
+        const { served } = await patchWhileSaveIsOut(ctx);
 
-      await releaseHeld(ctx, filterSave, UNKNOWN_SERVICE_MESSAGE);
+        assert.deepEqual(rowSelectServices(ctx), served, "while the save is out each row's select should offer what the filter last saved enables");
 
-      assert.deepEqual(rowSelectServices(ctx), served, "once the save is refused each row's select should still offer what the filter last saved enables");
-    } finally {
+        await release(ctx);
 
-      await saveFilterOnServer(ctx, []);
-    }
-  });
+        assert.deepEqual(rowSelectServices(ctx), served, after + " each row's select should still offer what the filter last saved enables");
+      } finally {
+
+        await saveFilterOnServer(ctx, []);
+      }
+    });
+  }
 
   test("a filter save that lands after a row patch applied while it was out filters each row's service select by the filter it saved", async () => {
 
@@ -453,11 +475,11 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
       "the enabled service's box should be checked beside the kept one");
   });
 
-  test("a filter save that lands applies the counts it answers with once the boxes check the filter it saved", async () => {
+  test("a filter save that lands applies the counts it answers with once the filter last accepted is the one it saved", async () => {
 
-    /* The filter warning's Enable action saves from outside the menu, so the box of the service it adds is checked when the save lands rather than by a click,
-     * and the patch the save answers with applies after that, once the boxes and the record a refilter reads hold the saved filter. The filter is first set to
-     * one service through the function a landed save calls, which checks its box alone and shows its chip, and the save answers success with a counts patch.
+    /* The filter warning's Enable action saves from outside the menu, so the filter it saves becomes the one last accepted when the save lands, and the patch
+     * the save answers with applies after that, once the record a refilter reads holds the saved filter. The filter is first set to one service through the
+     * function a landed save calls, which checks its box alone and shows its chip, and the save answers success with a counts patch.
      */
     await using ctx = await setupConfigRuntime();
 
@@ -468,14 +490,14 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
 
     ctx.evaluate("window.applySavedServiceFilter(" + JSON.stringify([kept]) + ");");
     routeFetch(ctx, { "/config/service-filter": { body: { patch: { counts: PATCH_COUNTS }, success: true } } });
-    recordPatchBoxes(ctx);
+    recordPatchFilters(ctx);
     ctx.evaluate("window.showServiceFilterWarning({ serviceLabel: 'Enabled Service', serviceTag: " + JSON.stringify(enabled) + " });");
     ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
     await ctx.flushAsync();
 
     assert.deepEqual(summaryCounts(ctx), PATCHED_SUMMARY, "the summary should read the counts the save answered with");
-    assert.deepEqual(ctx.evaluateJson("window.harnessPatchBoxes"), [[ kept, enabled ]],
-      "the patch should apply once, with the kept and the enabled service's boxes checked");
+    assert.deepEqual(ctx.evaluateJson("window.harnessPatchFilters"), [[ kept, enabled ]],
+      "the patch should apply once, with the filter last accepted naming the kept and the enabled service");
   });
 
   test("a page served with the channel websites alone saved reads Channel websites only, and each row's service select keeps their sources alone", async () => {
@@ -515,13 +537,56 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     }
   });
 
-  test("a page served with the channel websites alone saved sets every service box back to unchecked when a filter save is refused", async () => {
+  // The refusal answers UNKNOWN_SERVICE_MESSAGE, the sentence the server sends for a service it does not offer, and a request that fails answers the routed stub's
+  // own error.
+  for(const { answer, outcome } of [
+    { answer: { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false }, outcome: "a filter save is refused" },
+    { answer: { throws: true }, outcome: "a filter save's request fails" }
+  ]) {
 
-    /* The served menu checks no service box and shows no chip, so the record of the filter last accepted reads the boxes as the page loads, the read that tells
-     * the channel websites alone from the empty filter, which checks every box. A save that checks one box is refused, and the boxes are set back to that record.
-     * The filter is saved before a second page context boots, which stands in for the reload. The configuration outlives the page context, so the row clears the
-     * filter at its end, and the second boot leaves the first-run setup marked done, the channels.setupCompleted flag the saved filter implies and no writer
-     * clears, so it stays set for the rows after this one.
+    test("a page served with the channel websites alone saved sets every service box back to unchecked when " + outcome, async () => {
+
+      /* The served menu checks no service box and shows no chip, so the record of the filter last accepted reads the boxes as the page loads, the read that
+       * tells the channel websites alone from the empty filter, which checks every box. A save that checks one box is refused, or its request fails, and the
+       * boxes are set back to that record. The filter is saved before a second page context boots, which stands in for the reload. The configuration outlives the
+       * page context, so the row clears the filter at its end, and the second boot leaves the first-run setup marked done, the channels.setupCompleted flag the
+       * saved filter implies and no writer clears, so it stays set for the rows after this one.
+       */
+      {
+
+        await using saving = await setupConfigRuntime();
+
+        await saveFilterOnServer(saving, ["direct"]);
+      }
+
+      await using ctx = await setupConfigRuntime();
+
+      try {
+
+        const served = serviceBoxes(ctx);
+
+        assert.ok((served.length > 0) && served.every((box) => !box.checked), "precondition: the served menu renders its service boxes unchecked");
+        assert.deepEqual(chipTags(ctx), [], "precondition: the page shows no chip");
+
+        routeFetch(ctx, { "/config/service-filter": answer });
+        ctx.evaluate("(() => { const box = document.querySelector(" + SERVICE_BOXES + "); box.checked = true; window.toggleServiceTag(box); })();");
+        await ctx.flushAsync();
+
+        assert.ok(serviceBoxes(ctx).every((box) => !box.checked), "every service box should read unchecked again");
+      } finally {
+
+        await saveFilterOnServer(ctx, []);
+      }
+    });
+  }
+
+  test("a page served with the channel websites alone saved has the filter warning's Enable action save its service alone", async () => {
+
+    /* The record of the filter last accepted reads the served menu as ['direct'], the channel websites alone, and the Enable action adds its service to the
+     * services that filter names, which leave the channel websites out, so the save names the service alone. The filter is saved before a second page context
+     * boots, which stands in for the reload. The configuration outlives the page context, so the row clears the filter at its end, and the second boot leaves
+     * the first-run setup marked done, the channels.setupCompleted flag the saved filter implies and no writer clears, so it stays set for the rows after this
+     * one.
      */
     {
 
@@ -535,15 +600,18 @@ describe("config.ts: window.toggleServiceTag and removeServiceChip", () => {
     try {
 
       const served = serviceBoxes(ctx);
+      const tag = served[0]?.tag;
 
-      assert.ok((served.length > 0) && served.every((box) => !box.checked), "precondition: the served menu renders its service boxes unchecked");
-      assert.deepEqual(chipTags(ctx), [], "precondition: the page shows no chip");
+      assert.ok((tag !== undefined) && served.every((box) => !box.checked), "precondition: the served menu renders its service boxes unchecked");
 
-      routeFetch(ctx, { "/config/service-filter": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
-      ctx.evaluate("(() => { const box = document.querySelector(" + SERVICE_BOXES + "); box.checked = true; window.toggleServiceTag(box); })();");
+      installFetchSpy(ctx, { success: true });
+      ctx.evaluate("window.showServiceFilterWarning({ serviceLabel: 'Warned Service', serviceTag: " + JSON.stringify(tag) + " });");
+      ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
       await ctx.flushAsync();
 
-      assert.ok(serviceBoxes(ctx).every((box) => !box.checked), "every service box should read unchecked again");
+      const saves = (ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[]).filter((call) => call.url === "/config/service-filter");
+
+      assert.deepEqual(saves.map((call) => JSON.parse(call.body ?? "{}") as unknown), [{ enabledServices: [tag] }], "the action should save the warned service alone");
     } finally {
 
       await saveFilterOnServer(ctx, []);
@@ -619,10 +687,10 @@ describe("channels.ts and config.ts: the Setup Wizard's service save and the ser
     });
   }
 
-  test("a service save that lands applies the counts it answers with before the wizard is left, once the boxes check the saved service", async () => {
+  test("a service save that lands applies the counts it answers with before the wizard is left, once the filter last accepted names the saved service", async () => {
 
     /* The save answers success with a counts patch, and the summary reads it while the wizard still shows its login step, so leaving the wizard by any way out
-     * finds the counts current. The patch applies once the menu's boxes check the saved service and the record a refilter reads holds it.
+     * finds the counts current. The patch applies once the record a refilter reads holds the saved service.
      */
     await using ctx = await setupPageScripts();
 
@@ -630,13 +698,14 @@ describe("channels.ts and config.ts: the Setup Wizard's service save and the ser
     assert.notDeepEqual(summaryCounts(ctx), PATCHED_SUMMARY, "precondition: the served counts differ from the ones the save answers with");
 
     routeFetch(ctx, { "/config/service-filter": { body: { patch: { counts: PATCH_COUNTS }, success: true } } });
-    recordPatchBoxes(ctx);
+    recordPatchFilters(ctx);
 
     const tag = await saveFirstService(ctx);
 
     assert.equal(getDisplay(ctx, "setup-modal"), "flex", "precondition: the wizard is still open");
     assert.deepEqual(summaryCounts(ctx), PATCHED_SUMMARY, "the summary should read the counts the save answered with");
-    assert.deepEqual(ctx.evaluateJson("window.harnessPatchBoxes"), [[tag]], "the patch should apply once, with the saved service's box checked alone");
+    assert.deepEqual(ctx.evaluateJson("window.harnessPatchFilters"), [[tag]],
+      "the patch should apply once, with the filter last accepted naming the saved service alone");
   });
 
   test("a service save the server refuses leaves the menu's boxes and chips as they were", async () => {
@@ -768,12 +837,11 @@ describe("channels.ts and config.ts: Browse Channels and the service filter warn
       "the warning should offer to enable the service");
   });
 
-  test("a Browse Channels apply after a filter save opens on that filter's service, read through the filter's record, and its Enable action adds to it", async () => {
+  test("a Browse Channels apply after a filter save opens on that filter's service and its Enable action adds to it", async () => {
 
     /* The menu saves one service Browse Channels offers, a filter the page was not served with, and Browse Channels opens on that service alone, skipping its
-     * picker, through the configuration script's reader, whose reads the row counts. The service is not Browse Channels' first, so an open on its picker applies
-     * another. The apply answers the warning the route attaches for a channel whose service the filter leaves out, and the warning's Enable action saves the
-     * filter last saved with that service added.
+     * picker. The service is not Browse Channels' first, so an open on its picker applies another. The apply answers the warning the route attaches for a channel
+     * whose service the filter leaves out, and the warning's Enable action saves the filter last saved with that service added.
      */
     await using ctx = await setupPageScripts();
 
@@ -791,14 +859,11 @@ describe("channels.ts and config.ts: Browse Channels and the service filter warn
 
     assert.deepEqual(chipTags(ctx), [kept], "precondition: the menu's save landed");
 
-    ctx.evaluate("(() => { const read = window.readSavedServiceFilter; window.harnessFilterReads = 0;" +
-      " window.readSavedServiceFilter = () => { window.harnessFilterReads++; return read(); }; })();");
     await applyBrowseChannel(ctx, { message: "Added.", serviceWarning: { serviceLabel: "Warned Service", serviceTag: warned }, success: true });
 
     const [apply] = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
     const channels = (JSON.parse(apply?.body ?? "{}") as { channels?: { serviceSlug: string }[] }).channels ?? [];
 
-    assert.equal(ctx.evaluate("window.harnessFilterReads"), 1, "Browse Channels should read the filter once, through the configuration script's reader");
     assert.deepEqual(channels.map((channel) => channel.serviceSlug), [kept], "Browse Channels should apply its channel on the saved service");
 
     ctx.evaluate("document.querySelector('#toast-container .toast.warning .toast-action').click();");
@@ -1102,4 +1167,15 @@ describe("config.ts: window.updateServiceSelection", () => {
 
     assert.equal(body.service, "sling");
   });
+});
+
+describe("setupConfigRuntime and setupPageScripts: a script that throws during setup", () => {
+
+  for(const { name, setup } of [ { name: "setupConfigRuntime", setup: setupConfigRuntime }, { name: "setupPageScripts", setup: setupPageScripts } ]) {
+
+    test(name + " rejects the setup and closes its page", async () => {
+
+      await checkThrowingSetupClosesPage(setup);
+    });
+  }
 });

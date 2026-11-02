@@ -15,6 +15,7 @@ import { after, before, describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
 import type { Element } from "happy-dom";
 import { PAGE_TEST_CHANNEL_KEYS } from "../../helpers/catalog.helpers.ts";
+import { SERVICE_BOX_SELECTOR } from "./config-runtime/config-runtime.helpers.ts";
 import assert from "node:assert/strict";
 import { getChannelListing } from "../../../src/config/userChannels.ts";
 
@@ -162,7 +163,7 @@ describe("the page's scripts over the whole builtin channel catalog", () => {
 
   test("the service filter turns one service off and on again over every row", async () => {
 
-    await toggleOffAndOn(".provider-dropdown-menu input[type=\"checkbox\"]:not(:disabled)", "a service filter checkbox");
+    await toggleOffAndOn(SERVICE_BOX_SELECTOR, "a service filter checkbox");
   });
 
   test("the tag column filter turns one tag off and on again over every row", async () => {

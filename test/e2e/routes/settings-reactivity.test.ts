@@ -22,13 +22,14 @@ import type { BootedApp, IntegrationContext } from "../../helpers/integration.he
 import { CONFIG, getConfigurationGap, initializeConfiguration } from "../../../src/config/index.ts";
 import type { SettingsSaveChanges, SettingsSaveData } from "../../../src/routes/config/settings.ts";
 import type { StatusEventType, SystemStatus } from "../../../src/streaming/statusEmitter.ts";
-import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson, readPersistedJson } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson, readPersistedJson,
+  stubDvrHostFetch } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { getAllChannels, getPredefinedChannels, isPredefinedChannelDisabled, markSetupCompleted } from "../../../src/config/userChannels.ts";
+import { getEnabledServices, mutateEnabledServices } from "../../../src/config/services.ts";
 import { getStatusSnapshot, subscribeToStatus } from "../../../src/streaming/statusEmitter.ts";
 import assert from "node:assert/strict";
 import { getDvrHost } from "../../../src/streaming/showInfo.ts";
-import { getEnabledServices } from "../../../src/config/services.ts";
 import { getNestedValue } from "../../../src/config/userConfig.ts";
 import { readFile } from "node:fs/promises";
 
@@ -177,23 +178,34 @@ describe("POST /config/import - the service filter and the DVR host take effect 
   test("an import changing the service filter and the DVR host answers both paths as applied, schedules no restart, and the running values follow", async () => {
 
     /* The filter and the host sit outside the settings metadata and their running copies are not CONFIG alone: the running filter is the services module's cache, and the
-     * DVR host is read through getDvrHost. Each has a handler that realizes the candidate's value, so the import lands live. The host is a reserved name that
-     * never resolves, so the logo population the host change starts reaches no DVR.
+     * DVR host is read through getDvrHost. Each has a handler that realizes the candidate's value, so the import lands live. A fetch stub answers the imported
+     * host at once with an empty list and passes every other request through, so the logo population the host change starts reaches no DVR. The filter is
+     * cleared at the end, since it outlives the context, and disposing the stub clears the host and the show-info caches the population filled and puts the
+     * real fetch back.
      */
     await using ctx = await createIntegrationContext();
     const app = await boot(ctx);
+    const importedHost = "settings-dvr.example.invalid";
 
     assert.deepEqual(getEnabledServices(), [], "precondition: no service filter is running");
     assert.equal(getDvrHost(), null, "precondition: no DVR host is known");
 
-    const { body, status } = await postJson(app, "/config/import", { channels: { enabledServices: ["hulu"] }, channelsDvr: { host: "settings-dvr.example.invalid" } });
+    await using dvrStub = stubDvrHostFetch(importedHost);
 
-    assert.equal(status, 200);
-    assert.deepEqual(changesOf(body).applied, [ "channels.enabledServices", "channelsDvr.host" ], "the filter and the host are realized live");
-    assert.deepEqual(changesOf(body).deferred, [], "nothing is held for a restart");
-    assert.equal(body["willRestart"], false, "no restart is scheduled");
-    assert.deepEqual(getEnabledServices(), ["hulu"], "the running filter follows the import");
-    assert.equal(getDvrHost(), "settings-dvr.example.invalid", "the running DVR host follows the import");
+    try {
+
+      const { body, status } = await postJson(app, "/config/import", { channels: { enabledServices: ["hulu"] }, channelsDvr: { host: importedHost } });
+
+      assert.equal(status, 200);
+      assert.deepEqual(changesOf(body).applied, [ "channels.enabledServices", "channelsDvr.host" ], "the filter and the host are realized live");
+      assert.deepEqual(changesOf(body).deferred, [], "nothing is held for a restart");
+      assert.equal(body["willRestart"], false, "no restart is scheduled");
+      assert.deepEqual(getEnabledServices(), ["hulu"], "the running filter follows the import");
+      assert.equal(getDvrHost(), importedHost, "the running DVR host follows the import");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 });
 

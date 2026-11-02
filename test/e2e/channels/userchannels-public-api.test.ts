@@ -18,6 +18,7 @@ import { disablePredefinedChannels, enablePredefinedChannels, getPredefinedScope
   markSetupCompleted, mutateChannelDisplayPrefs, mutateChannels, transformChannelTags } from "../../../src/config/userChannels.ts";
 import { CONFIG } from "../../../src/config/index.ts";
 import assert from "node:assert/strict";
+import { mutateEnabledServices } from "../../../src/config/services.ts";
 
 describe("getStoredUserChannels: defensive copy", () => {
 
@@ -196,14 +197,22 @@ describe("setupCompleted one-time inference at startup (cross-store: services ->
     await initializePersistence(ctx);
 
     /* Force the precondition: a configured enabledServices list (the cross-store signal the inference reads) and an explicitly false runtime flag. CONFIG is
-     * module-level so we set the slice directly; the inference branch runs only when the runtime flag is currently false.
+     * module-level so we set the slice directly; the inference branch runs only when the runtime flag is currently false. The filter is cleared at the end,
+     * since it outlives the context.
      */
     CONFIG.channels.enabledServices = ["hulu"];
-    CONFIG.channels.setupCompleted = false;
 
-    await initializeUserChannels();
+    try {
 
-    assert.equal(CONFIG.channels.setupCompleted, true, "the inference sets setupCompleted once from the observed services state");
+      CONFIG.channels.setupCompleted = false;
+
+      await initializeUserChannels();
+
+      assert.equal(CONFIG.channels.setupCompleted, true, "the inference sets setupCompleted once from the observed services state");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 });
 

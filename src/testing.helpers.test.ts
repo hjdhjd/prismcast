@@ -16,10 +16,8 @@ import * as barrel from "./testing.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
-/* The complete list of function runtime symbols the barrel is documented to re-export. Type-only re-exports (CaptureBrowserDouble, CapturedCdpCommand, CdpAnswer,
- * CdpSessionListenerOp, CapturedLogLine, TestLogger, FakeExecFile, FakeExecFileResult, FakePage, FakePageOptions, PageRequestOptions, PendingPageCall, PauseSettle,
- * SettleOnMockTimersOptions, StreamStatusCollector, TopLayerCall, TopLayerShim) are erased at runtime and therefore not part of this surface. Value-typed runtime
- * exports (constants like TMPDIR_PREFIX) are listed separately in EXPECTED_VALUE_EXPORTS so the function-typeof check stays clean.
+/* The complete list of function runtime symbols the barrel is documented to re-export. Type-only re-exports are erased at runtime and therefore not part of this
+ * surface. Value-typed runtime exports (constants like TMPDIR_PREFIX) are listed separately in EXPECTED_VALUE_EXPORTS so the function-typeof check stays clean.
  */
 const EXPECTED_FUNCTION_EXPORTS = [
 
@@ -56,8 +54,10 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "noop",
   "nthOf",
   "pendingBodyFetch",
+  "registeredScript",
   "requireElement",
   "seedVideoSelector",
+  "selectedVideoId",
   "settleOnMockTimers",
   "silentLog",
   "stubRect",

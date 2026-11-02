@@ -20,6 +20,7 @@ const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedLabel, advancedOpen, clickRowA
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
+const { patchJson, postJson } = await import("../../../helpers/integration.helpers.ts");
 
 describe("config.ts: window.revertChannel", () => {
 
@@ -894,9 +895,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     assert.notEqual(firstRowId(), "display-row-abc", "precondition: abc's row does not lead the sort before the update");
 
-    const response = await fetch(ctx.urlFor("/config/channels/abc"), { body: JSON.stringify({ channelNumber: 1 }), headers: { "Content-Type": "application/json" },
-      method: "PATCH" });
-    const { patch } = await response.json() as { patch?: unknown };
+    const { body: { patch } } = await patchJson(ctx, "/config/channels/abc", { channelNumber: 1 });
 
     assert.ok(patch, "precondition: the channel's move answers a patch");
 
@@ -1152,9 +1151,7 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
     await releaseHeld(ctx, EDIT_FORM_REQUEST);
     ctx.evaluate("document.getElementById('edit-name-abc').value = " + JSON.stringify(opened) + ";");
 
-    const response = await fetch(ctx.urlFor("/config/channels/abc"), { body: JSON.stringify({ channelNumber: 7 }), headers: { "Content-Type": "application/json" },
-      method: "PATCH" });
-    const { patch } = await response.json() as { patch?: unknown };
+    const { body: { patch } } = await patchJson(ctx, "/config/channels/abc", { channelNumber: 7 });
 
     assert.ok(patch, "precondition: the second update answers a patch");
 
@@ -1182,10 +1179,9 @@ describe("config.ts: the edit form the server builds when the user opens Edit", 
 
     await openEditForm(ctx, "abc");
 
-    const response = await fetch(ctx.urlFor("/config/channels/abc"), { body: JSON.stringify({ channelNumber: 9 }), headers: { "Content-Type": "application/json" },
-      method: "PATCH" });
+    const { status } = await patchJson(ctx, "/config/channels/abc", { channelNumber: 9 });
 
-    assert.equal(response.status, 200, "precondition: the channel moves on the server");
+    assert.equal(status, 200, "precondition: the channel moves on the server");
 
     holdRequests(ctx, [EDIT_FORM_REQUEST]);
     ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
@@ -1224,10 +1220,8 @@ describe("the channel table's look against the base sheet", () => {
     await using ctx = await setupConfigRuntime();
 
     // A user channel added through the page's own create route, whose answered patch carries the server's render of its row.
-    const response = await fetch(ctx.urlFor("/config/channels"), { body: JSON.stringify({ channelNumber: "", channelSelector: "", guideTitle: "", hdhrEnabled: "true",
-      key: "look-user", logoUrl: "", name: "Look User", profile: "", stationId: "", tags: "", url: "https://example.test/look-user" }),
-    headers: { "Content-Type": "application/json" }, method: "POST" });
-    const { patch } = await response.json() as { patch?: unknown };
+    const { body: { patch } } = await postJson(ctx, "/config/channels", { channelNumber: "", channelSelector: "", guideTitle: "", hdhrEnabled: "true", key: "look-user",
+      logoUrl: "", name: "Look User", profile: "", stationId: "", tags: "", url: "https://example.test/look-user" });
 
     assert.ok(patch, "precondition: the create answers a patch");
 
@@ -1423,9 +1417,7 @@ describe("config.ts: a row the editor hold releases takes the tag column filter"
     await openEditForm(ctx, "abc");
     ctx.evaluate("document.getElementById('edit-name-abc').value = 'Typed Name';");
 
-    const response = await fetch(ctx.urlFor("/config/channels/abc"), { body: JSON.stringify({ tags: ["News"] }), headers: { "Content-Type": "application/json" },
-      method: "PATCH" });
-    const { patch } = await response.json() as { patch?: unknown };
+    const { body: { patch } } = await patchJson(ctx, "/config/channels/abc", { tags: ["News"] });
 
     assert.ok(patch, "the tags edit should answer a patch");
 
@@ -1582,11 +1574,6 @@ describe("config.ts: the columns and the service filter a page is served with", 
      * the saved filter at its end. The second boot also leaves the first-run setup marked done, the channels.setupCompleted flag the saved filter implies, which
      * the reset cannot clear because no writer clears it, so it stays set for the rows after this one.
      */
-    const save = async (page: DisposableDomTestContext, path: string, body: Record<string, unknown>): Promise<void> => {
-
-      await fetch(page.urlFor(path), { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method: "POST" });
-    };
-
     let tag = "";
 
     {
@@ -1594,8 +1581,8 @@ describe("config.ts: the columns and the service filter a page is served with", 
       await using saving = await setupConfigRuntime();
 
       tag = saving.evaluate("document.querySelector(" + SERVICE_BOXES + ").getAttribute('data-tag')") as string;
-      await save(saving, "/config/channels/display-prefs", { visibleColumns: ["channelNumber"] });
-      await save(saving, "/config/service-filter", { enabledServices: [tag] });
+      await postJson(saving, "/config/channels/display-prefs", { visibleColumns: ["channelNumber"] });
+      await postJson(saving, "/config/service-filter", { enabledServices: [tag] });
     }
 
     await using ctx = await setupConfigRuntime();
@@ -1629,8 +1616,8 @@ describe("config.ts: the columns and the service filter a page is served with", 
       assert.deepEqual(checkedServices(), [tag], "the menu should check the served service alone again");
     } finally {
 
-      await save(ctx, "/config/channels/display-prefs", { visibleColumns: [] });
-      await save(ctx, "/config/service-filter", { enabledServices: [] });
+      await postJson(ctx, "/config/channels/display-prefs", { visibleColumns: [] });
+      await postJson(ctx, "/config/service-filter", { enabledServices: [] });
     }
   });
 });

@@ -35,22 +35,34 @@ usePageTestCatalog();
 const { ACTIONS } = await import("../../../src/routes/clientActions.ts");
 const { UNKNOWN_SORT_FIELD_MESSAGE } = await import("../../../src/config/channelSort.ts");
 const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/prefs.ts");
-const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { checkThrowingSetupClosesPage, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { patchJson } = await import("../../helpers/integration.helpers.ts");
 
 /**
  * Shared bootstrap for the suite. Boots a DOM context, executes only the shared utilities script (identified by the window.channelTable namespace, the SSOT
  * marker in shared.ts that no other script defines), and returns the context. Every test calls this so the setup is uniform - tests differ only in what they
  * seed and assert.
+ * @param options - The page's options: beforeScripts is given the page just before the script runs, so a row can plant what the script meets as it runs.
+ * @returns The page with the shared utilities script run.
  */
-async function setupSharedRuntime(): Promise<DisposableDomTestContext> {
+async function setupSharedRuntime(options?: { readonly beforeScripts?: (ctx: DisposableDomTestContext) => void }): Promise<DisposableDomTestContext> {
 
-  const ctx = await createDomTestContext();
+  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
+  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
+  await using stack = new AsyncDisposableStack();
+
+  const ctx = stack.use(await createDomTestContext());
+
+  options?.beforeScripts?.(ctx);
+
   const ran = ctx.runScripts((s) => s.content.includes("window.channelTable"));
 
   if(ran.length !== 1) {
 
     throw new Error("setupSharedRuntime: expected exactly one shared utilities script; got " + String(ran.length));
   }
+
+  stack.move();
 
   return ctx;
 }
@@ -66,12 +78,11 @@ async function setupSharedRuntime(): Promise<DisposableDomTestContext> {
  */
 async function fetchChannelPatch(ctx: DisposableDomTestContext, key: string, body: Record<string, unknown>): Promise<ChannelTablePatch> {
 
-  const response = await fetch(ctx.urlFor("/config/channels/" + key), { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method: "PATCH" });
-  const data = await response.json() as { patch?: ChannelTablePatch };
+  const { patch } = (await patchJson(ctx, "/config/channels/" + key, body)).body as { patch?: ChannelTablePatch };
 
-  assert.ok(data.patch, "the inline edit of " + key + " should answer a patch");
+  assert.ok(patch, "the inline edit of " + key + " should answer a patch");
 
-  return data.patch;
+  return patch;
 }
 
 /**
@@ -2175,5 +2186,13 @@ describe("shared.ts: window.safeUrl (URL-safety SSOT) and renderer URL handling"
 
     assert.equal(ctx.evaluate("document.querySelector('#svc-js img').getAttribute('src')"), "", "a javascript: icon URL must render as an empty src");
     assert.equal(ctx.evaluate("document.querySelector('#svc-js').innerHTML.indexOf('javascript:')"), -1, "the dangerous scheme must not appear in the markup");
+  });
+});
+
+describe("setupSharedRuntime: a script that throws during setup", () => {
+
+  test("rejects the setup and closes its page", async () => {
+
+    await checkThrowingSetupClosesPage(setupSharedRuntime);
   });
 });

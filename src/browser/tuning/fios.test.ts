@@ -21,7 +21,7 @@ import type { FiosEntitlement, FiosLineupRead, FiosLineupRow } from "./fios.ts";
 import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
 import { fiosProvider, readFiosLineup, readFiosSessionExpiry } from "./fios.ts";
-import { firstOf, makeFakePage, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
+import { firstOf, makeFakePage, registeredScript, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import assert from "node:assert/strict";
 import { getProfileForUrl } from "../../config/profiles.ts";
@@ -559,11 +559,7 @@ describe("readFiosLineup - the in-page lineup reader", () => {
    */
   async function withStoreState(state: Nullable<Record<string, unknown>>, body: () => void): Promise<void> {
 
-    const fake = makeFakePage({ onEvaluateOnNewDocument: (registration) => { registration.resolve({ identifier: "finder" }); } });
-
-    await installReduxStoreFinder(fake.page);
-
-    const publishFinder = fake.newDocumentScripts[0]?.args[0] as () => void;
+    const publishFinder = await registeredScript(installReduxStoreFinder);
 
     withDocument("<div id=\"root\"></div>", () => {
 

@@ -39,7 +39,7 @@ usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.ts");
 const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
-const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { checkThrowingSetupClosesPage, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.ts");
 const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 
@@ -48,15 +48,22 @@ const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.t
  * the Setup Wizard during normal tests, then runs both shared.ts (channels.ts depends on its window.* utilities) and channels.ts. Tests that need the auto-open
  * behavior pass leaveSetupIncomplete: true, which leaves the attribute at its rendered default. Returns the context with both scripts loaded and the channels
  * namespace populated.
- * @param options - The DOM context options, plus leaveSetupIncomplete, which skips the attribute flip so the Setup Wizard's auto-open path runs, and
- *   setupServices, which replaces the entries of the Setup Wizard's embedded service data before the scripts run, so a test controls the services it offers.
+ * @param options - The DOM context options, plus beforeScripts, which is given the page just before the scripts run, so a row can plant what a script meets as
+ *   it runs, leaveSetupIncomplete, which skips the attribute flip so the Setup Wizard's auto-open path runs, and setupServices, which replaces the entries of
+ *   the Setup Wizard's embedded service data before the scripts run, so a test controls the services it offers.
+ * @returns The page with the shared utilities and channels scripts run.
  */
 async function setupChannelsRuntime(options?: DomTestContextOptions & {
+  readonly beforeScripts?: (ctx: DisposableDomTestContext) => void;
   readonly leaveSetupIncomplete?: boolean;
   readonly setupServices?: readonly Readonly<Record<string, unknown>>[];
 }): Promise<DisposableDomTestContext> {
 
-  const ctx = await createDomTestContext(options);
+  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
+  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
+  await using stack = new AsyncDisposableStack();
+
+  const ctx = stack.use(await createDomTestContext(options));
 
   if(!options?.leaveSetupIncomplete) {
 
@@ -69,6 +76,8 @@ async function setupChannelsRuntime(options?: DomTestContextOptions & {
 
     ctx.evaluate("document.getElementById('setup-services-data').textContent = " + JSON.stringify(JSON.stringify(options.setupServices)) + ";");
   }
+
+  options?.beforeScripts?.(ctx);
 
   /* Three scripts are loaded together:
    *   1. shared.ts (marker: "window.channelTable = {") - the namespace and wizard controller channels.ts depends on.
@@ -87,6 +96,8 @@ async function setupChannelsRuntime(options?: DomTestContextOptions & {
 
     throw new Error("setupChannelsRuntime: expected exactly three scripts (shared.ts + wizard-data + channels.ts); got " + String(ran.length));
   }
+
+  stack.move();
 
   return ctx;
 }
@@ -2502,5 +2513,13 @@ describe("channels.ts: auto-open of the Setup Wizard on first visit", () => {
 
     assert.equal(getDisplay(ctx, "setup-modal"), "none",
       "setup-modal must NOT auto-open when setupCompleted is true");
+  });
+});
+
+describe("setupChannelsRuntime: a script that throws during setup", () => {
+
+  test("rejects the setup and closes its page", async () => {
+
+    await checkThrowingSetupClosesPage(setupChannelsRuntime);
   });
 });

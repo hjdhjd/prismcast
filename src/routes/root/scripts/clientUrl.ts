@@ -41,8 +41,8 @@ export function clientSafeUrl(value: string): string {
  * generateClientEscapeAssignment. The shared utilities script concatenates this near the top of its IIFE so safeUrl resolves - as the bare identifier inside
  * shared.ts's own renderers and as window.safeUrl for any later client script - before any of them runs. The function source is serialized via
  * Function.prototype.toString(); TypeScript annotations strip to whitespace under Node's type stripping and to nothing under tsc compilation, so the runtime body
- * is identical between test and production.
- * @returns The two-line script fragment, indented two spaces to sit inside the shared utilities IIFE.
+ * behaves identically between test and production.
+ * @returns The script fragment that installs the global and its alias, indented two spaces to sit inside the shared utilities IIFE.
  */
 export function generateClientSafeUrlAssignment(): string {
 

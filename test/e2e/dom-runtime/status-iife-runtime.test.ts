@@ -34,7 +34,7 @@ usePageTestCatalog();
 const { renderLoginAlert, renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 const { HANDLER_FUNCTIONS } = await import("../../../src/routes/root/scripts/status.handlers.ts");
 const { clientEscapeHtml } = await import("../../../src/routes/root/scripts/clientEscape.ts");
-const { EVENT_SOURCE_STUB, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
+const { EVENT_SOURCE_STUB, checkThrowingSetupClosesPage, createDomTestContext } = await import("../../helpers/dom.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.ts");
 
 /**
@@ -93,12 +93,20 @@ const STRING_RENDERER_FIXTURES: Readonly<Record<string, StreamSummary>> = {
  * Script execution order matters: the status IIFE captures the externals namespace by evaluating bare identifiers (channelDisplayHtml, channelTable,
  * copyToClipboard, dismissToast, dropdowns, processServiceDisplays, showToast) at init time. Running shared.ts first installs those globals so the capture sees
  * the real values. Reversing the order would crash the IIFE with ReferenceError before the trampolines are bound.
+ * @param options - The page's options: beforeScripts is given the page just before the scripts run, so a row can plant what a script meets as it runs.
+ * @returns The page with the shared utilities and status scripts run.
  */
-async function setupStatusIifeRuntime(): Promise<DisposableDomTestContext> {
+async function setupStatusIifeRuntime(options?: { readonly beforeScripts?: (ctx: DisposableDomTestContext) => void }): Promise<DisposableDomTestContext> {
 
-  const ctx = await createDomTestContext();
+  // The page is held on this stack until it is handed back, so a script that throws during setup closes it rather than leaving its listener to keep the file's
+  // process from exiting. The return moves the page off the stack, and the caller's own binding disposes it from there.
+  await using stack = new AsyncDisposableStack();
+
+  const ctx = stack.use(await createDomTestContext());
 
   ctx.evaluate(EVENT_SOURCE_STUB);
+
+  options?.beforeScripts?.(ctx);
 
   // Run the shared utilities script. The window.channelTable assignment is unique to shared.ts, so the predicate selects it without ambiguity.
   const sharedRan = ctx.runScripts((s) => s.content.includes("window.channelTable"));
@@ -115,6 +123,8 @@ async function setupStatusIifeRuntime(): Promise<DisposableDomTestContext> {
 
     throw new Error("setupStatusIifeRuntime: expected exactly one status script; got " + String(statusRan.length));
   }
+
+  stack.move();
 
   return ctx;
 }
@@ -477,5 +487,13 @@ describe("status.ts: the shipped renderers (script-tag runtime)", () => {
     assert.equal(ctx.evaluate("typeof HANDLER_FUNCTIONS"), "undefined", "the script declares no HANDLER_FUNCTIONS binding");
     assert.throws(() => ctx.evaluate("(function readsUnshippedBinding() { return HANDLER_FUNCTIONS.length; })()"), { name: "ReferenceError" },
       "a body reading a binding the script does not emit throws in the realm");
+  });
+});
+
+describe("setupStatusIifeRuntime: a script that throws during setup", () => {
+
+  test("rejects the setup and closes its page", async () => {
+
+    await checkThrowingSetupClosesPage(setupStatusIifeRuntime);
   });
 });

@@ -7,6 +7,7 @@
 import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { mutateEnabledServices } from "../../../src/config/services.ts";
 
 describe("POST /config/service-filter", () => {
 
@@ -25,12 +26,19 @@ describe("POST /config/service-filter", () => {
       method: "POST"
     });
 
-    assert.equal(response.status, 200, "service-filter update should succeed; body: " + (await response.clone().text()).slice(0, 200));
+    // The filter is cleared at the end, since it outlives the context.
+    try {
 
-    const persisted = await readPersistedJson(ctx, "config.json") as { channels?: { enabledServices?: string[] } };
-    const enabled = persisted.channels?.enabledServices ?? [];
+      assert.equal(response.status, 200, "service-filter update should succeed; body: " + (await response.clone().text()).slice(0, 200));
 
-    assert.deepEqual(enabled.toSorted(), [ "hulu", "sling" ].toSorted(), "enabledServices should reflect the request");
+      const persisted = await readPersistedJson(ctx, "config.json") as { channels?: { enabledServices?: string[] } };
+      const enabled = persisted.channels?.enabledServices ?? [];
+
+      assert.deepEqual(enabled.toSorted(), [ "hulu", "sling" ].toSorted(), "enabledServices should reflect the request");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("rejects a non-array body with 400", async () => {

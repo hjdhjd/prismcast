@@ -1601,7 +1601,6 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  }",
 
-
     // Close dropdowns when clicking outside. After portaling, menus live on <body> outside .dropdown containers, so we also check .dropdown-menu to prevent
     // clicks on menu items (like column picker checkboxes) from triggering close.
     "  document.addEventListener('click', (e) => {",

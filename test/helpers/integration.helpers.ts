@@ -33,6 +33,7 @@
 import { getDataDir, initializeDataDir } from "../../src/config/paths.ts";
 import { getDefinedChannelKeys, initializeUserChannels } from "../../src/config/userChannels.ts";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { setDvrHost, stopShowInfoPolling } from "../../src/streaming/showInfo.ts";
 import { setHdhrBindSurface, stopHdhrServer } from "../../src/hdhr/index.ts";
 import type { AddressInfo } from "node:net";
 import type { Express } from "express";
@@ -351,18 +352,25 @@ export interface JsonResponse {
 }
 
 /**
- * Posts a JSON body to a route of a booted app and answers the status beside the parsed body. The body is read as text before it is parsed, so an answer that
+ * Sends a JSON body to a route of a booted app and answers the status beside the parsed body. The body is read as text before it is parsed, so an answer that
  * is not JSON - the request error handler's plain-text 500, the HTML page Express answers an unmatched route with, a stub's plain text - fails with a sentence
- * naming the route, the status and the body's opening rather than a bare parse error that hides the status the row would have asserted.
- * @param app - The booted app.
- * @param route - The route to post to, starting with "/".
- * @param body - The value to send as the JSON body.
+ * naming the method, the route, the status and the body's opening rather than a bare parse error that hides the status the row would have asserted.
+ * @param options - The request.
+ * @param options.app - The booted app, or anything else that composes its URLs, such as a DOM-runtime page.
+ * @param options.body - The value to send as the JSON body.
+ * @param options.method - The HTTP method to send.
+ * @param options.route - The route to send to, starting with "/".
  * @returns The status code and the parsed response body.
- * @throws An Error naming the route, the status and the opening of the body when the response body does not parse as JSON.
+ * @throws An Error naming the method, the route, the status and the opening of the body when the response body does not parse as JSON.
  */
-export async function postJson(app: BootedApp, route: string, body: unknown): Promise<JsonResponse> {
+async function sendJson({ app, body, method, route }: {
+  readonly app: Pick<BootedApp, "urlFor">;
+  readonly body: unknown;
+  readonly method: "PATCH" | "POST";
+  readonly route: string;
+}): Promise<JsonResponse> {
 
-  const response = await fetch(app.urlFor(route), { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method: "POST" });
+  const response = await fetch(app.urlFor(route), { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method });
   const text = await response.text();
 
   try {
@@ -370,8 +378,34 @@ export async function postJson(app: BootedApp, route: string, body: unknown): Pr
     return { body: JSON.parse(text) as Record<string, unknown>, status: response.status };
   } catch {
 
-    throw new Error("POST " + route + " answered status " + String(response.status) + " with a body that is not JSON, opening \"" + text.slice(0, 200) + "\".");
+    throw new Error(method + " " + route + " answered status " + String(response.status) + " with a body that is not JSON, opening \"" + text.slice(0, 200) + "\".");
   }
+}
+
+/**
+ * Posts a JSON body to a route of a booted app and answers the status beside the parsed body.
+ * @param app - The booted app, or anything else that composes its URLs, such as a DOM-runtime page.
+ * @param route - The route to post to, starting with "/".
+ * @param body - The value to send as the JSON body.
+ * @returns The status code and the parsed response body.
+ * @throws An Error naming the method, the route, the status and the opening of the body when the response body does not parse as JSON.
+ */
+export async function postJson(app: Pick<BootedApp, "urlFor">, route: string, body: unknown): Promise<JsonResponse> {
+
+  return sendJson({ app, body, method: "POST", route });
+}
+
+/**
+ * Patches a route of a booted app with a JSON body and answers the status beside the parsed body.
+ * @param app - The booted app, or anything else that composes its URLs, such as a DOM-runtime page.
+ * @param route - The route to patch, starting with "/".
+ * @param body - The value to send as the JSON body.
+ * @returns The status code and the parsed response body.
+ * @throws An Error naming the method, the route, the status and the opening of the body when the response body does not parse as JSON.
+ */
+export async function patchJson(app: Pick<BootedApp, "urlFor">, route: string, body: unknown): Promise<JsonResponse> {
+
+  return sendJson({ app, body, method: "PATCH", route });
 }
 
 /**
@@ -434,5 +468,50 @@ export async function bootStubServer(ctx: IntegrationContext, configure: (app: E
     port,
     server,
     urlFor: (subPath: string): string => "http://127.0.0.1:" + String(port) + subPath
+  };
+}
+
+/**
+ * Installs a fetch stub scoped to one Channels DVR host and returns it as an async disposable. A request to that host is answered at once with an empty list,
+ * which each Channels DVR read, a list through fetchFromDvr, takes as finding nothing. Every other request passes through to the fetch the stub was installed
+ * over, so a row's own requests to its booted app still reach it.
+ *
+ * A row whose write hands a DVR host to the live channelsDvr. handler declares the stub with `await using` before that write, because the handler starts a logo
+ * population against the host without awaiting it, and with the stub in place each of that population's requests settles at once without reaching the network.
+ * The disposal undoes what that write leaves behind: it clears the host through setDvrHost(""), and in a finally it puts back the fetch the stub was installed
+ * over and then clears the show-info caches the population filled through stopShowInfoPolling(), so each runs whether clearing the host resolves or rejects.
+ * The fetch goes back first, so a throw from the cache clear cannot leave the stub installed for the rows that follow. Declared after the row's integration
+ * context, the stub disposes before it, so the host clear writes to the row's own data directory while it still exists.
+ *
+ * @param host - The DVR host whose requests the stub answers.
+ * @returns The stub, whose disposal clears the host, puts back the fetch it was installed over and clears the show-info caches.
+ */
+export function stubDvrHostFetch(host: string): AsyncDisposable {
+
+  const passThrough = globalThis.fetch;
+
+  globalThis.fetch = async (input: Request | URL | string, init?: RequestInit): Promise<Response> => {
+
+    if(new URL((input instanceof Request) ? input.url : input).hostname === host) {
+
+      return new Response("[]", { status: 200 });
+    }
+
+    return passThrough(input, init);
+  };
+
+  return {
+
+    async [Symbol.asyncDispose](): Promise<void> {
+
+      try {
+
+        await setDvrHost("");
+      } finally {
+
+        globalThis.fetch = passThrough;
+        stopShowInfoPolling();
+      }
+    }
   };
 }

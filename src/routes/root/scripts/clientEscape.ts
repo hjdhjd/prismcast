@@ -37,8 +37,8 @@ export function clientEscapeHtml(value: string): string {
  * later client script (status, channels, config, and the inline log viewer) - before any of them runs. The const alias gives shared.ts's own renderers a direct
  * lexical binding (no global property lookup on the hot render path) while window.escapeHtml is the cross-script surface. The function source is serialized via
  * Function.prototype.toString(); TypeScript annotations strip to whitespace under Node's type stripping and to nothing under tsc compilation, so the runtime body
- * is identical between test and production.
- * @returns The two-line script fragment, indented two spaces to sit inside the shared utilities IIFE.
+ * behaves identically between test and production.
+ * @returns The script fragment that installs the global and its alias, indented two spaces to sit inside the shared utilities IIFE.
  */
 export function generateClientEscapeAssignment(): string {
 

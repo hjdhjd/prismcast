@@ -26,13 +26,15 @@
  */
 import { CONFIG_METADATA, CURRENT_CONFIG_SCHEMA_VERSION, DEFAULTS, PROCESS_FIELDS, getNestedValue, mutateConfig,
   setNestedValue } from "../../../src/config/userConfig.ts";
-import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson } from "../../helpers/integration.helpers.ts";
+import { bootApp, createIntegrationContext, initializePersistence, readPersistedJson, stubDvrHostFetch } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { SEEDED_DEVICE_ID } from "../../../src/config/index.helpers.ts";
 import assert from "node:assert/strict";
+import { mutateEnabledServices } from "../../../src/config/services.ts";
 
-// The DVR host every row seeds. A save hands a host it changes to the live channelsDvr. handler, which starts a logo population against it, so the seed is a
-// name under the reserved .invalid domain, which resolves nowhere: the population fails at name resolution at once rather than reaching an address on the network.
+// The DVR host the host rows seed. A save hands a host it changes to the live channelsDvr. handler, which starts a logo population against it, so those rows
+// answer its lookups through the shared DVR host stub, each at once with an empty list, and its disposal clears the host and the show-info caches at the end.
+// The seed is a name under the reserved .invalid domain, which resolves nowhere, so a lookup that ever reached the network would still find no address there.
 const UNRESOLVABLE_DVR_HOST = "dvr.invalid";
 
 describe("POST /config - settings-form save preserves non-form fields", () => {
@@ -84,18 +86,25 @@ describe("POST /config - settings-form save preserves non-form fields", () => {
       config.channels.enabledServices = [ "hulu", "sling" ];
     });
 
-    const response = await fetch(urlFor("/config"), {
+    // The filter is cleared at the end, since it outlives the context.
+    try {
 
-      body: JSON.stringify({ server: { port: 9999 } }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
+      const response = await fetch(urlFor("/config"), {
 
-    assert.equal(response.status, 200);
+        body: JSON.stringify({ server: { port: 9999 } }),
+        headers: { "content-type": "application/json" },
+        method: "POST"
+      });
 
-    const persisted = await readPersistedJson(ctx, "config.json") as { channels: { enabledServices: string[] } };
+      assert.equal(response.status, 200);
 
-    assert.deepEqual(persisted.channels.enabledServices, [ "hulu", "sling" ], "enabledServices must survive the form save");
+      const persisted = await readPersistedJson(ctx, "config.json") as { channels: { enabledServices: string[] } };
+
+      assert.deepEqual(persisted.channels.enabledServices, [ "hulu", "sling" ], "enabledServices must survive the form save");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("hdhr.deviceId survives a settings-form POST", async () => {
@@ -138,6 +147,8 @@ describe("POST /config - settings-form save preserves non-form fields", () => {
 
       config.channelsDvr = { host: UNRESOLVABLE_DVR_HOST };
     });
+
+    await using dvrStub = stubDvrHostFetch(UNRESOLVABLE_DVR_HOST);
 
     const response = await fetch(urlFor("/config"), {
 
@@ -237,7 +248,9 @@ describe("POST /config - parameterized preservation sweep over PROCESS_FIELDS", 
     test("preserves " + fieldPath + " across a settings-form POST", async () => {
 
       /* Per-field shape: seed the value, POST a form that touches a different field, assert the seeded value survives byte-identical on disk. The seed value
-       * is looked up from SEED_VALUES (drift-checked above); we never duplicate the field list inside this loop body.
+       * is looked up from SEED_VALUES (drift-checked above); we never duplicate the field list inside this loop body. Every row clears the service filter at
+       * the end, since a seeded filter outlives the context. The host field's row answers the lookups of the logo population its save starts through the shared
+       * stub, whose disposal clears the host and the show-info caches at the end.
        */
       await using ctx = await createIntegrationContext();
 
@@ -252,19 +265,27 @@ describe("POST /config - parameterized preservation sweep over PROCESS_FIELDS", 
         setNestedValue(config as Record<string, unknown>, fieldPath, seed);
       });
 
-      const response = await fetch(urlFor("/config"), {
+      await using dvrStub = (fieldPath === "channelsDvr.host") ? stubDvrHostFetch(UNRESOLVABLE_DVR_HOST) : null;
 
-        body: JSON.stringify({ server: { port: 9999 } }),
-        headers: { "content-type": "application/json" },
-        method: "POST"
-      });
+      try {
 
-      assert.equal(response.status, 200, "settings POST should succeed for " + fieldPath + "; body: " + (await response.clone().text()).slice(0, 200));
+        const response = await fetch(urlFor("/config"), {
 
-      const persisted = await readPersistedJson(ctx, "config.json");
-      const persistedValue = getNestedValue(persisted, fieldPath);
+          body: JSON.stringify({ server: { port: 9999 } }),
+          headers: { "content-type": "application/json" },
+          method: "POST"
+        });
 
-      assert.deepEqual(persistedValue, seed, "field " + fieldPath + " must survive a settings-form POST byte-identical to the seeded value");
+        assert.equal(response.status, 200, "settings POST should succeed for " + fieldPath + "; body: " + (await response.clone().text()).slice(0, 200));
+
+        const persisted = await readPersistedJson(ctx, "config.json");
+        const persistedValue = getNestedValue(persisted, fieldPath);
+
+        assert.deepEqual(persistedValue, seed, "field " + fieldPath + " must survive a settings-form POST byte-identical to the seeded value");
+      } finally {
+
+        await mutateEnabledServices([]);
+      }
     });
   }
 });

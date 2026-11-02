@@ -14,6 +14,8 @@
  *
  * Why no harness `bootApp`: the dropdown rendering is a pure server-side string-producing function (generateChannelRowHtml), exactly like channels-table.test.ts.
  * Booting an HTTP listener would obscure the surface under test - we want to see the renderer's output, not Express's response shape.
+ *
+ * Each row that narrows the service filter clears it in a finally, since the filter outlives the context.
  */
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
@@ -81,25 +83,31 @@ describe("variant dropdown rendering under the service filter", () => {
 
     await mutateEnabledServices([ "hulu", "sling" ]);
 
-    const displayRow = generateChannelRowHtml("abcnews");
-    const options = parseDropdownOptions(displayRow);
+    try {
 
-    assert.ok(options.length > 0, "abcnews must render a variant dropdown - it has multiple service variants");
+      const displayRow = generateChannelRowHtml("abcnews");
+      const options = parseDropdownOptions(displayRow);
 
-    // Partition the options into enabled-tag (hulu/sling) and filtered-out-tag groups, then assert hidden is absent on the first and present on the second.
-    // Iterating the partitioned arrays surfaces the offending variant in the assertion message rather than a generic "false !== true."
-    const enabled = new Set([ "hulu", "sling" ]);
+      assert.ok(options.length > 0, "abcnews must render a variant dropdown - it has multiple service variants");
 
-    for(const option of options) {
+      // Partition the options into enabled-tag (hulu/sling) and filtered-out-tag groups, then assert hidden is absent on the first and present on the second.
+      // Iterating the partitioned arrays surfaces the offending variant in the assertion message rather than a generic "false !== true."
+      const enabled = new Set([ "hulu", "sling" ]);
 
-      if(enabled.has(option.tag)) {
+      for(const option of options) {
 
-        assert.equal(option.hidden, false, "tag " + option.tag + " is in enabledServices but its option carries hidden");
+        if(enabled.has(option.tag)) {
 
-        continue;
+          assert.equal(option.hidden, false, "tag " + option.tag + " is in enabledServices but its option carries hidden");
+
+          continue;
+        }
+
+        assert.equal(option.hidden, true, "tag " + option.tag + " is NOT in enabledServices but its option does not carry hidden");
       }
+    } finally {
 
-      assert.equal(option.hidden, true, "tag " + option.tag + " is NOT in enabledServices but its option does not carry hidden");
+      await mutateEnabledServices([]);
     }
   });
 
@@ -143,13 +151,19 @@ describe("variant dropdown rendering under the service filter", () => {
 
     await mutateEnabledServices(["hulu"]);
 
-    const displayRow = generateChannelRowHtml("abc");
-    const options = parseDropdownOptions(displayRow);
+    try {
 
-    const directOption = options.find((option) => option.tag === "direct");
+      const displayRow = generateChannelRowHtml("abc");
+      const options = parseDropdownOptions(displayRow);
 
-    assert.ok(directOption, "abc must include a direct variant (the site URL)");
-    assert.equal(directOption.hidden, false, "the direct variant must render without hidden regardless of the service filter");
+      const directOption = options.find((option) => option.tag === "direct");
+
+      assert.ok(directOption, "abc must include a direct variant (the site URL)");
+      assert.equal(directOption.hidden, false, "the direct variant must render without hidden regardless of the service filter");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("when the stored selection's tag is filtered out, the dropdown selects the first-enabled variant", async () => {
@@ -178,21 +192,27 @@ describe("variant dropdown rendering under the service filter", () => {
     await setServiceSelection("abcnews", "abcnews-yttv");
     await mutateEnabledServices(["hulu"]);
 
-    const displayRow = generateChannelRowHtml("abcnews");
-    const options = parseDropdownOptions(displayRow);
+    try {
 
-    const selectedOption = options.find((option) => option.selected);
+      const displayRow = generateChannelRowHtml("abcnews");
+      const options = parseDropdownOptions(displayRow);
 
-    assert.ok(selectedOption, "exactly one option must carry the selected flag");
-    assert.equal(selectedOption.tag, "hulu", "the selected option must be the first-enabled variant (hulu) - resolveServiceKey's fallback");
-    assert.equal(selectedOption.value, "abcnews-hulu", "the selected option's value must be the hulu variant key");
+      const selectedOption = options.find((option) => option.selected);
 
-    // The user's stored selection (yttv) still appears as an option but must be hidden, since its tag is not in enabledServices.
-    const yttvOption = options.find((option) => option.tag === "yttv");
+      assert.ok(selectedOption, "exactly one option must carry the selected flag");
+      assert.equal(selectedOption.tag, "hulu", "the selected option must be the first-enabled variant (hulu) - resolveServiceKey's fallback");
+      assert.equal(selectedOption.value, "abcnews-hulu", "the selected option's value must be the hulu variant key");
 
-    assert.ok(yttvOption, "the yttv option must still appear in the dropdown - filtered options are hidden, not removed");
-    assert.equal(yttvOption.hidden, true, "the yttv option must carry hidden because its tag is filtered out");
-    assert.equal(yttvOption.selected, false, "the yttv option must NOT carry selected when its tag is filtered out (selection moved to fallback)");
+      // The user's stored selection (yttv) still appears as an option but must be hidden, since its tag is not in enabledServices.
+      const yttvOption = options.find((option) => option.tag === "yttv");
+
+      assert.ok(yttvOption, "the yttv option must still appear in the dropdown - filtered options are hidden, not removed");
+      assert.equal(yttvOption.hidden, true, "the yttv option must carry hidden because its tag is filtered out");
+      assert.equal(yttvOption.selected, false, "the yttv option must NOT carry selected when its tag is filtered out (selection moved to fallback)");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 });
 
@@ -236,36 +256,42 @@ describe("variant fallback contract under service filter", () => {
     await setServiceSelection("abcnews", "abcnews-yttv");
     await mutateEnabledServices(["hulu"]);
 
-    const displayRow = generateChannelRowHtml("abcnews");
+    try {
 
-    /* Slice out the service column from the row. We locate the <td> that contains the provider-select element, using the select's class="provider-select" as
-     * the structural landmark. The tempered pattern - (?:[^<]|<(?!\/td>))*? on each side - matches anything except a closing </td>, ensuring the slice stays
-     * within a single <td>...</td> boundary and never crosses into an adjacent column. Anchoring on the select's class keeps this resilient to incidental
-     * column-content changes elsewhere in the row.
-     */
-    const selectMatch = /<td[^>]*>(?:[^<]|<(?!\/td>))*?<select class="provider-select"[^>]*>[\s\S]*?<\/select>(?:[^<]|<(?!\/td>))*?<\/td>/.exec(displayRow);
+      const displayRow = generateChannelRowHtml("abcnews");
 
-    assert.ok(selectMatch, "service column must contain a <select class=\"provider-select\">");
+      /* Slice out the service column from the row. We locate the <td> that contains the provider-select element, using the select's class="provider-select" as
+       * the structural landmark. The tempered pattern - (?:[^<]|<(?!\/td>))*? on each side - matches anything except a closing </td>, ensuring the slice stays
+       * within a single <td>...</td> boundary and never crosses into an adjacent column. Anchoring on the select's class keeps this resilient to incidental
+       * column-content changes elsewhere in the row.
+       */
+      const selectMatch = /<td[^>]*>(?:[^<]|<(?!\/td>))*?<select class="provider-select"[^>]*>[\s\S]*?<\/select>(?:[^<]|<(?!\/td>))*?<\/td>/.exec(displayRow);
 
-    const td = selectMatch[0];
+      assert.ok(selectMatch, "service column must contain a <select class=\"provider-select\">");
 
-    /* No cell-level fallback indicator is emitted. The cell carries the no-provider-label <em>, the <select>, and nothing else cell-scoped (no
-     * <span class="unavailable">, no badge pills, no inline text indicating fallback). We use negative substring assertions rather than a positive enumeration
-     * because the negative is the contract: anything user-visible at the cell level outside the dropdown would be a behavior change worth reviewing.
-     */
-    assert.equal(td.includes("class=\"unavailable\""), false, "no element carries class=\"unavailable\" inside the variant cell");
-    assert.equal(td.includes("class=\"fallback-"), false, "no element carries a class starting with \"fallback-\" inside the variant cell");
-    assert.equal(td.includes("<span class=\"provider-name\""), false, "the static provider-name span is not emitted for a multi-service channel");
+      const td = selectMatch[0];
 
-    // Cross-check: the dropdown still emits both the user's stale selection AND the fallback option (visibility distinguished by hidden attribute, not by removal).
-    const options = parseDropdownOptions(displayRow);
-    const selected = options.find((o) => o.selected);
-    const yttv = options.find((o) => o.tag === "yttv");
+      /* No cell-level fallback indicator is emitted. The cell carries the no-provider-label <em>, the <select>, and nothing else cell-scoped (no
+       * <span class="unavailable">, no badge pills, no inline text indicating fallback). We use negative substring assertions rather than a positive enumeration
+       * because the negative is the contract: anything user-visible at the cell level outside the dropdown would be a behavior change worth reviewing.
+       */
+      assert.equal(td.includes("class=\"unavailable\""), false, "no element carries class=\"unavailable\" inside the variant cell");
+      assert.equal(td.includes("class=\"fallback-"), false, "no element carries a class starting with \"fallback-\" inside the variant cell");
+      assert.equal(td.includes("<span class=\"provider-name\""), false, "the static provider-name span is not emitted for a multi-service channel");
 
-    assert.ok(selected, "exactly one option carries selected");
-    assert.equal(selected.tag, "hulu", "the selected option is the first-enabled variant");
-    assert.ok(yttv, "the user's stored selection still appears in the dropdown");
-    assert.equal(yttv.hidden, true, "the user's stored selection is hidden, not removed");
+      // Cross-check: the dropdown still emits both the user's stale selection AND the fallback option (visibility distinguished by hidden attribute, not by removal).
+      const options = parseDropdownOptions(displayRow);
+      const selected = options.find((o) => o.selected);
+      const yttv = options.find((o) => o.tag === "yttv");
+
+      assert.ok(selected, "exactly one option carries selected");
+      assert.equal(selected.tag, "hulu", "the selected option is the first-enabled variant");
+      assert.ok(yttv, "the user's stored selection still appears in the dropdown");
+      assert.equal(yttv.hidden, true, "the user's stored selection is hidden, not removed");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("positive control: when the stored selection's tag is enabled, the stored selection wins (no fallback)", async () => {
@@ -285,13 +311,19 @@ describe("variant fallback contract under service filter", () => {
     await setServiceSelection("abcnews", "abcnews-hulu");
     await mutateEnabledServices(["hulu"]);
 
-    const displayRow = generateChannelRowHtml("abcnews");
-    const options = parseDropdownOptions(displayRow);
-    const selected = options.find((o) => o.selected);
+    try {
 
-    assert.ok(selected, "exactly one option carries selected");
-    assert.equal(selected.value, "abcnews-hulu", "the stored selection wins when its tag is enabled");
-    assert.equal(selected.tag, "hulu", "the selected option's tag matches the enabled service");
+      const displayRow = generateChannelRowHtml("abcnews");
+      const options = parseDropdownOptions(displayRow);
+      const selected = options.find((o) => o.selected);
+
+      assert.ok(selected, "exactly one option carries selected");
+      assert.equal(selected.value, "abcnews-hulu", "the stored selection wins when its tag is enabled");
+      assert.equal(selected.tag, "hulu", "the selected option's tag matches the enabled service");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("no user selection + canonical's tag filtered out: alphabetically-first enabled variant wins", async () => {
@@ -314,13 +346,19 @@ describe("variant fallback contract under service filter", () => {
 
     await mutateEnabledServices(["hulu"]);
 
-    const displayRow = generateChannelRowHtml("abcnews");
-    const options = parseDropdownOptions(displayRow);
-    const selected = options.find((o) => o.selected);
+    try {
 
-    assert.ok(selected, "exactly one option carries selected");
-    assert.equal(selected.value, "abcnews-hulu", "with no stored selection and canonical filtered out, the first-enabled variant (alphabetical) wins");
-    assert.equal(selected.tag, "hulu", "the selected option's tag matches the enabled service");
+      const displayRow = generateChannelRowHtml("abcnews");
+      const options = parseDropdownOptions(displayRow);
+      const selected = options.find((o) => o.selected);
+
+      assert.ok(selected, "exactly one option carries selected");
+      assert.equal(selected.value, "abcnews-hulu", "with no stored selection and canonical filtered out, the first-enabled variant (alphabetical) wins");
+      assert.equal(selected.tag, "hulu", "the selected option's tag matches the enabled service");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("direct-as-fallback: when the filter excludes every non-direct tag, the canonical's direct tag wins", async () => {
@@ -342,19 +380,25 @@ describe("variant fallback contract under service filter", () => {
     await setServiceSelection("abc", "abc-yttv");
     await mutateEnabledServices(["paramountplus"]);
 
-    const displayRow = generateChannelRowHtml("abc");
-    const options = parseDropdownOptions(displayRow);
-    const selected = options.find((o) => o.selected);
+    try {
 
-    assert.ok(selected, "exactly one option carries selected when direct serves as the fallback");
-    assert.equal(selected.tag, "direct", "the selected option's tag is direct (the only enabled variant)");
-    assert.equal(selected.value, "abc", "the selected option is the canonical abc entry whose URL is the network site");
+      const displayRow = generateChannelRowHtml("abc");
+      const options = parseDropdownOptions(displayRow);
+      const selected = options.find((o) => o.selected);
 
-    // The user's filtered-out yttv selection appears with hidden but does NOT carry selected.
-    const yttv = options.find((o) => o.tag === "yttv");
+      assert.ok(selected, "exactly one option carries selected when direct serves as the fallback");
+      assert.equal(selected.tag, "direct", "the selected option's tag is direct (the only enabled variant)");
+      assert.equal(selected.value, "abc", "the selected option is the canonical abc entry whose URL is the network site");
 
-    assert.ok(yttv, "the yttv option still appears in the dropdown (hidden, not removed)");
-    assert.equal(yttv.hidden, true, "the yttv option carries hidden because its tag is filtered out");
-    assert.equal(yttv.selected, false, "the yttv option does not carry selected; the direct fallback won");
+      // The user's filtered-out yttv selection appears with hidden but does NOT carry selected.
+      const yttv = options.find((o) => o.tag === "yttv");
+
+      assert.ok(yttv, "the yttv option still appears in the dropdown (hidden, not removed)");
+      assert.equal(yttv.hidden, true, "the yttv option carries hidden because its tag is filtered out");
+      assert.equal(yttv.selected, false, "the yttv option does not carry selected; the direct fallback won");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 });

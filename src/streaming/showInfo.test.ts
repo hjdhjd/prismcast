@@ -3,8 +3,9 @@
  * showInfo.test.ts: Unit tests for the show name and channel logo subsystem. showInfo.ts integrates with the Channels DVR API to discover the active DVR host,
  * fetch active recording jobs and program guide entries, and populate channel logos in two tiers. The module exposes a small public API (getDvrHost, setDvrHost,
  * getShowName, clearShowName, triggerShowNameUpdate, fetchFromDvr, getDeviceMappings, matchesM3uDevice, updateChannelLogo) plus the start/stop polling
- * lifecycle. Tests focus on the show-name cache, the DVR host accessor and its configuration write, fetchFromDvr's success, failure and lapse paths, and
- * matchesM3uDevice's overlap boundaries, and avoid the polling start/stop which spawns intervals. The DVR host is the running configuration's, and setDvrHost
+ * lifecycle. Tests focus on the show-name cache, the DVR host accessor and its configuration write, fetchFromDvr's success, failure and lapse paths,
+ * matchesM3uDevice's overlap boundaries, and the device-mappings cache getDeviceMappings fills and stopShowInfoPolling clears. They never start the polling,
+ * which spawns intervals, and a stop with no polling started only clears the caches. The DVR host is the running configuration's, and setDvrHost
  * writes it through a process write, so each host row runs in a temporary data directory of its own and boots the configuration from that directory's empty
  * file through the real store; the rows covering a save that changes the host or the port run in test/e2e/streaming/show-info.test.ts.
  */
@@ -12,7 +13,7 @@ import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { DEFAULTS, readConfig } from "../config/userConfig.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { clearShowName, fetchFromDvr, getDvrHost, getShowName, matchesM3uDevice, setDvrHost } from "./showInfo.ts";
+import { clearShowName, fetchFromDvr, getDeviceMappings, getDvrHost, getShowName, matchesM3uDevice, setDvrHost, stopShowInfoPolling } from "./showInfo.ts";
 import { pendingBodyFetch, withTempDir } from "../testing.helpers.ts";
 import { LOG } from "../utils/index.ts";
 import assert from "node:assert/strict";
@@ -322,6 +323,49 @@ describe("fetchFromDvr", () => {
     await fetchFromDvr<unknown>("dvr.example.invalid", DEFAULT_DVR_PORT, "/dvr/jobs");
 
     assert.equal(observedHeaders?.get("accept"), "application/json");
+  });
+});
+
+describe("getDeviceMappings / stopShowInfoPolling", () => {
+
+  let originalFetch: typeof globalThis.fetch;
+
+  beforeEach(() => {
+
+    originalFetch = globalThis.fetch;
+  });
+
+  // The row's last read leaves its host's mappings cached, and the stop clears them, so no row after it starts from a filled cache.
+  afterEach(() => {
+
+    globalThis.fetch = originalFetch;
+    stopShowInfoPolling();
+  });
+
+  test("stopShowInfoPolling clears the device mappings, so the next read for the host fetches them again", async () => {
+
+    /* A read inside the refresh window is answered from the mappings cached for its host, with no request, so the request count after the stop tells a
+     * cleared cache from one still holding the host's mappings. Every read passes the same instant, so no read finds the cached mappings aged out.
+     */
+    let requests = 0;
+
+    globalThis.fetch = (async (): Promise<Response> => {
+
+      requests++;
+
+      return new Response("[]", { status: 200 });
+    });
+
+    await getDeviceMappings("dvr.example.invalid", DEFAULT_DVR_PORT, 0);
+    await getDeviceMappings("dvr.example.invalid", DEFAULT_DVR_PORT, 0);
+
+    assert.equal(requests, 1, "precondition: the second read inside the refresh window is answered from the cache");
+
+    stopShowInfoPolling();
+
+    await getDeviceMappings("dvr.example.invalid", DEFAULT_DVR_PORT, 0);
+
+    assert.equal(requests, 2, "the read after the stop fetches the host's mappings again");
   });
 });
 

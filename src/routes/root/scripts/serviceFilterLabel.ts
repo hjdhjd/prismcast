@@ -29,8 +29,8 @@ export function serviceFilterLabel(enabledTags: readonly string[]): string {
 /**
  * Emits the browser-runtime statement that installs serviceFilterLabel as a const inside the configuration script's IIFE, the one client script that labels the
  * button. The function source is serialized via Function.prototype.toString(); TypeScript annotations strip to whitespace under Node's type stripping and to
- * nothing under tsc compilation, so the runtime body is identical between test and production.
- * @returns The one-line script fragment, indented to sit inside the configuration script's IIFE.
+ * nothing under tsc compilation, so the runtime body behaves identically between test and production.
+ * @returns The script fragment that installs it, indented to sit inside the configuration script's IIFE.
  */
 export function generateServiceFilterLabelDeclaration(): string {
 

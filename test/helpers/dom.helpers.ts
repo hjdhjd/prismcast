@@ -32,7 +32,9 @@ import type { BootedApp, DisposableIntegrationContext } from "./integration.help
 import { bootApp, createIntegrationContext, initializePersistence } from "./integration.helpers.ts";
 import type { Document } from "happy-dom";
 import { Window } from "happy-dom";
+import assert from "node:assert/strict";
 import { checkPageTestCatalogRows } from "./catalog.helpers.ts";
+import { existsSync } from "node:fs";
 
 /**
  * The EventSource stub a page test evaluates on the Window before it runs status.ts. The status IIFE calls new EventSource('/streams/status') inside
@@ -326,4 +328,35 @@ export async function createDomTestContext(options?: DomTestContextOptions): Pro
       await owned.disposeAsync();
     }
   };
+}
+
+/**
+ * Checks that a page harness closes its page when a script throws during its setup. The harness is given a plant as its beforeScripts option, which keeps the
+ * page the harness hands it and makes the shared script throw where it assigns window.channelTable, as a script failing during setup would. The check asserts
+ * the setup rejects with the plant's error and the page was disposed: its data directory goes last, after the Window closes and the listener stops. The kept
+ * page is disposed again at the end, a no-op once the harness has, so a page the harness leaves open never holds the file's process.
+ * @param setup - The page harness, called with the plant.
+ */
+export async function checkThrowingSetupClosesPage(
+  setup: (options: { readonly beforeScripts: (ctx: DisposableDomTestContext) => void }) => Promise<DisposableDomTestContext>
+): Promise<void> {
+
+  const kept: DisposableDomTestContext[] = [];
+
+  try {
+
+    await assert.rejects(setup({ beforeScripts: (ctx) => {
+
+      kept.push(ctx);
+      ctx.evaluate("Object.defineProperty(window, 'channelTable', { configurable: true, set: () => { throw new Error('The planted script failed.'); } });");
+    } }), { message: "The planted script failed." }, "the setup should reject with the planted script's error");
+
+    const [page] = kept;
+
+    assert.ok(page, "precondition: the setup handed its page to the plant");
+    assert.equal(existsSync(page.dataDir), false, "the page's data directory should be gone, the last of its disposal");
+  } finally {
+
+    await Promise.all(kept.map(async (page) => page[Symbol.asyncDispose]()));
+  }
 }

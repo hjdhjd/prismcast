@@ -181,6 +181,8 @@ describe("bulk operations × service filter scoping", () => {
    * only { sling, yttv } and no site, so it has no overlap with the filter and falls out of getVisibleChannels. Channels with a "site" entry (e.g., abc) are
    * excluded from this fixture because their "direct" service tag is structurally always enabled by design, which would mask the filter-scoping rule under
    * test.
+   *
+   * Each row clears the filter in a finally, since the filter outlives the context.
    */
 
   test("bulk auto-number under an active service filter assigns numbers only to visible channels", async () => {
@@ -195,21 +197,27 @@ describe("bulk operations × service filter scoping", () => {
     // write and the in-memory cache that getVisibleChannels reads through, so isPredefinedChannelDisabled / isChannelAvailableByService take effect immediately.
     await mutateEnabledServices(["hulu"]);
 
-    const response = await fetch(urlFor("/config/channels/auto-number"), {
+    try {
 
-      body: JSON.stringify({ start: 100 }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
+      const response = await fetch(urlFor("/config/channels/auto-number"), {
 
-    assert.equal(response.status, 200, "auto-number should succeed; body: " + (await response.clone().text()).slice(0, 200));
+        body: JSON.stringify({ start: 100 }),
+        headers: { "content-type": "application/json" },
+        method: "POST"
+      });
 
-    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
-    const abcnews = persisted["abcnews"] as { channelNumber?: number } | undefined;
-    const amcThrillers = persisted["amcthrillers"] as { channelNumber?: number } | undefined;
+      assert.equal(response.status, 200, "auto-number should succeed; body: " + (await response.clone().text()).slice(0, 200));
 
-    assert.equal(typeof abcnews?.channelNumber, "number", "abcnews (hulu-available) must receive a channelNumber");
-    assert.equal(amcThrillers?.channelNumber, undefined, "amcthrillers (filtered out) must not receive a channelNumber");
+      const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
+      const abcnews = persisted["abcnews"] as { channelNumber?: number } | undefined;
+      const amcThrillers = persisted["amcthrillers"] as { channelNumber?: number } | undefined;
+
+      assert.equal(typeof abcnews?.channelNumber, "number", "abcnews (hulu-available) must receive a channelNumber");
+      assert.equal(amcThrillers?.channelNumber, undefined, "amcthrillers (filtered out) must not receive a channelNumber");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("bulk HDHR toggle under an active service filter applies only to visible channels", async () => {
@@ -222,21 +230,27 @@ describe("bulk operations × service filter scoping", () => {
 
     await mutateEnabledServices(["hulu"]);
 
-    const response = await fetch(urlFor("/config/channels/hdhr-bulk"), {
+    try {
 
-      body: JSON.stringify({ enable: false }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
+      const response = await fetch(urlFor("/config/channels/hdhr-bulk"), {
 
-    assert.equal(response.status, 200, "hdhr-bulk should succeed; body: " + (await response.clone().text()).slice(0, 200));
+        body: JSON.stringify({ enable: false }),
+        headers: { "content-type": "application/json" },
+        method: "POST"
+      });
 
-    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
-    const abcnews = persisted["abcnews"] as { hdhrEnabled?: boolean } | undefined;
-    const amcThrillers = persisted["amcthrillers"] as { hdhrEnabled?: boolean } | undefined;
+      assert.equal(response.status, 200, "hdhr-bulk should succeed; body: " + (await response.clone().text()).slice(0, 200));
 
-    assert.equal(abcnews?.hdhrEnabled, false, "abcnews (hulu-available) must have hdhrEnabled flipped to false");
-    assert.equal(amcThrillers?.hdhrEnabled, undefined, "amcthrillers (filtered out) must remain at the predefined default (no entry needed)");
+      const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
+      const abcnews = persisted["abcnews"] as { hdhrEnabled?: boolean } | undefined;
+      const amcThrillers = persisted["amcthrillers"] as { hdhrEnabled?: boolean } | undefined;
+
+      assert.equal(abcnews?.hdhrEnabled, false, "abcnews (hulu-available) must have hdhrEnabled flipped to false");
+      assert.equal(amcThrillers?.hdhrEnabled, undefined, "amcthrillers (filtered out) must remain at the predefined default (no entry needed)");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("bulk tag assign under an active service filter applies only to visible channels", async () => {
@@ -249,25 +263,31 @@ describe("bulk operations × service filter scoping", () => {
 
     await mutateEnabledServices(["hulu"]);
 
-    /* "Sports" is a predefined tag in the active vocabulary. abcnews's predefined tags are ["News"] (Sports absent -> would gain Sports if visible).
-     * amcthrillers's predefined tags are ["Entertainment", "Movies"] (Sports absent -> would gain Sports if visible). With the hulu filter, only abcnews is
-     * visible; the bulk-add must touch abcnews and skip amcthrillers.
-     */
-    const response = await fetch(urlFor("/config/channels/bulk-tags"), {
+    try {
 
-      body: JSON.stringify({ action: "add", tag: "Sports" }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
+      /* "Sports" is a predefined tag in the active vocabulary. abcnews's predefined tags are ["News"] (Sports absent -> would gain Sports if visible).
+       * amcthrillers's predefined tags are ["Entertainment", "Movies"] (Sports absent -> would gain Sports if visible). With the hulu filter, only abcnews is
+       * visible; the bulk-add must touch abcnews and skip amcthrillers.
+       */
+      const response = await fetch(urlFor("/config/channels/bulk-tags"), {
 
-    assert.equal(response.status, 200, "bulk-tags should succeed; body: " + (await response.clone().text()).slice(0, 200));
+        body: JSON.stringify({ action: "add", tag: "Sports" }),
+        headers: { "content-type": "application/json" },
+        method: "POST"
+      });
 
-    const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
-    const abcnews = persisted["abcnews"] as { tags?: string[] } | undefined;
-    const amcThrillers = persisted["amcthrillers"] as { tags?: string[] } | undefined;
+      assert.equal(response.status, 200, "bulk-tags should succeed; body: " + (await response.clone().text()).slice(0, 200));
 
-    assert.ok(abcnews?.tags?.includes("Sports"), "abcnews (hulu-available) must have Sports added");
-    assert.equal(amcThrillers?.tags?.includes("Sports") ?? false, false, "amcthrillers (filtered out) must not have Sports added");
+      const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
+      const abcnews = persisted["abcnews"] as { tags?: string[] } | undefined;
+      const amcThrillers = persisted["amcthrillers"] as { tags?: string[] } | undefined;
+
+      assert.ok(abcnews?.tags?.includes("Sports"), "abcnews (hulu-available) must have Sports added");
+      assert.equal(amcThrillers?.tags?.includes("Sports") ?? false, false, "amcthrillers (filtered out) must not have Sports added");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("clearing the service filter after a scoped bulk reveals the original split between touched and untouched channels", async () => {
@@ -285,15 +305,20 @@ describe("bulk operations × service filter scoping", () => {
 
     await mutateEnabledServices(["hulu"]);
 
-    await fetch(urlFor("/config/channels/auto-number"), {
+    try {
 
-      body: JSON.stringify({ start: 100 }),
-      headers: { "content-type": "application/json" },
-      method: "POST"
-    });
+      await fetch(urlFor("/config/channels/auto-number"), {
 
-    // Clear the filter. Subsequent reads see the union of visible (numbered) and previously-filtered-out (un-numbered) channels.
-    await mutateEnabledServices([]);
+        body: JSON.stringify({ start: 100 }),
+        headers: { "content-type": "application/json" },
+        method: "POST"
+      });
+    } finally {
+
+      // Clear the filter, whether or not the auto-number call answered. Subsequent reads see the union of visible (numbered) and previously-filtered-out
+      // (un-numbered) channels.
+      await mutateEnabledServices([]);
+    }
 
     const persisted = await readPersistedJson(ctx, "channels.json") as Record<string, unknown>;
     const abcnews = persisted["abcnews"] as { channelNumber?: number } | undefined;

@@ -10,7 +10,8 @@
 #   - HDHR emulation is forced off (HDHR_ENABLED=false). Caller may opt in with ALLOW_HDHR=1,
 #     but only when HDHR_PORT is also set to a non-prod value (default prod is 5004).
 #
-# Defaults when unset: PRISMCAST_DATA_DIR=/tmp/prismcast-dev, PRISMCAST_DEV_PORT=5590.
+# Defaults when unset: PRISMCAST_DATA_DIR=$HOME/.prismcast-dev, PRISMCAST_DEV_PORT=5590. The data directory sits beside production's rather than under /tmp, so
+# the dev Chrome profile and its logins survive a restart of the machine.
 #
 # Every refusal exits 1 BEFORE node is invoked. There is no path where a misconfigured invocation reaches the prod data directory or port.
 
@@ -20,7 +21,7 @@ PROD_DATA_DIR="$HOME/.prismcast"
 PROD_PORT=5589
 PROD_HDHR_PORT=5004
 
-DEV_DATA_DIR="${PRISMCAST_DATA_DIR:-/tmp/prismcast-dev}"
+DEV_DATA_DIR="${PRISMCAST_DATA_DIR:-$HOME/.prismcast-dev}"
 DEV_PORT="${PRISMCAST_DEV_PORT:-5590}"
 
 refuse() {

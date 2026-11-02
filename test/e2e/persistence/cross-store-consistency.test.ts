@@ -11,13 +11,14 @@
  * leaves the file as it was. The probe's own checks are covered in consistency-probe.test.ts.
  *
  * Each row seeds its own data directory and calls initializeConfiguration() after createIntegrationContext and before initializePersistence, so CONFIG and the
- * loaded snapshot are read from that row's file rather than inherited from an earlier row in the same process.
+ * loaded snapshot are read from that row's file rather than inherited from an earlier row in the same process. A row that leaves a filter running clears it at
+ * the end, since the running filter outlives the context.
  */
 import { CONFIG, initializeConfiguration, saveConfiguration } from "../../../src/config/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, postJson, readPersistedJson,
   writePersistedJson } from "../../helpers/integration.helpers.ts";
-import { getEnabledServices, isServiceTagEnabled, setEnabledServices } from "../../../src/config/services.ts";
+import { getEnabledServices, isServiceTagEnabled, mutateEnabledServices, setEnabledServices } from "../../../src/config/services.ts";
 import type { IntegrationContext } from "../../helpers/integration.helpers.ts";
 import type { LogEntry } from "../../../src/utils/logEmitter.ts";
 import type { SettingsSaveChanges } from "../../../src/routes/config/settings.ts";
@@ -88,27 +89,33 @@ describe("the running service filter is the saved list restricted to the known t
 
     await bootWithServices(ctx, saved);
 
-    assert.deepEqual(getEnabledServices(), [ "hulu", "sling", "spectrum" ], "the running filter keeps the known tags in their saved order");
-    assert.deepEqual(CONFIG.channels.enabledServices, saved, "the running configuration holds the list as saved");
-    assert.deepEqual(await persistedServices(ctx), saved, "the file keeps the user's list");
-    assert.deepEqual(restrictionWarnings(), [RESTRICTION_WARNING_OPENING + "unknown-tag-xyz."], "one warning names the ignored tag");
+    try {
 
-    // The probe reports only what an operator must act on, so it neither warns about the tag again nor rewrites the file.
-    await runConsistencyProbeAtStartup();
+      assert.deepEqual(getEnabledServices(), [ "hulu", "sling", "spectrum" ], "the running filter keeps the known tags in their saved order");
+      assert.deepEqual(CONFIG.channels.enabledServices, saved, "the running configuration holds the list as saved");
+      assert.deepEqual(await persistedServices(ctx), saved, "the file keeps the user's list");
+      assert.deepEqual(restrictionWarnings(), [RESTRICTION_WARNING_OPENING + "unknown-tag-xyz."], "one warning names the ignored tag");
 
-    assert.deepEqual(restrictionWarnings(), [RESTRICTION_WARNING_OPENING + "unknown-tag-xyz."], "the probe adds no warning about the tag");
-    assert.deepEqual(await persistedServices(ctx), saved, "the probe leaves the file's list as saved");
+      // The probe reports only what an operator must act on, so it neither warns about the tag again nor rewrites the file.
+      await runConsistencyProbeAtStartup();
 
-    // The file and CONFIG agree on the list, so a save of an unrelated live value finds nothing to hold for the restart and leaves the filter as it is.
-    const app = await bootApp(ctx);
-    const { body, status } = await postJson(app, "/config", { playback: { stallThreshold: 0.2 } });
+      assert.deepEqual(restrictionWarnings(), [RESTRICTION_WARNING_OPENING + "unknown-tag-xyz."], "the probe adds no warning about the tag");
+      assert.deepEqual(await persistedServices(ctx), saved, "the probe leaves the file's list as saved");
 
-    assert.equal(status, 200);
-    assert.deepEqual((body["changes"] as SettingsSaveChanges).applied, ["playback.stallThreshold"], "precondition: the unrelated live value is applied");
-    assert.deepEqual((body["changes"] as SettingsSaveChanges).deferred, [], "nothing is held for a restart");
-    assert.equal(body["willRestart"], false, "no restart is scheduled");
-    assert.deepEqual(getEnabledServices(), [ "hulu", "sling", "spectrum" ], "the running filter is unchanged by the unrelated save");
-    assert.deepEqual(await persistedServices(ctx), saved, "the file still keeps the user's list");
+      // The file and CONFIG agree on the list, so a save of an unrelated live value finds nothing to hold for the restart and leaves the filter as it is.
+      const app = await bootApp(ctx);
+      const { body, status } = await postJson(app, "/config", { playback: { stallThreshold: 0.2 } });
+
+      assert.equal(status, 200);
+      assert.deepEqual((body["changes"] as SettingsSaveChanges).applied, ["playback.stallThreshold"], "precondition: the unrelated live value is applied");
+      assert.deepEqual((body["changes"] as SettingsSaveChanges).deferred, [], "nothing is held for a restart");
+      assert.equal(body["willRestart"], false, "no restart is scheduled");
+      assert.deepEqual(getEnabledServices(), [ "hulu", "sling", "spectrum" ], "the running filter is unchanged by the unrelated save");
+      assert.deepEqual(await persistedServices(ctx), saved, "the file still keeps the user's list");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("a save that writes a list holding an unknown tag restricts the running filter, and the file and CONFIG keep the list as saved", async () => {
@@ -124,12 +131,18 @@ describe("the running service filter is the saved list restricted to the known t
       config.channels.enabledServices = [...saved];
     });
 
-    assert.deepEqual(outcome.applied.map((change) => change.path), ["channels.enabledServices"], "the list is realized live");
-    assert.deepEqual(outcome.deferred, [], "and held for no restart");
-    assert.deepEqual(getEnabledServices(), [ "hulu", "sling" ], "the running filter excludes the unknown tag");
-    assert.deepEqual(CONFIG.channels.enabledServices, saved, "the running configuration holds the list as saved");
-    assert.deepEqual(await persistedServices(ctx), saved, "the file keeps the user's list");
-    assert.deepEqual(restrictionWarnings(), [RESTRICTION_WARNING_OPENING + "unknown-tag-xyz."], "one warning names the ignored tag");
+    try {
+
+      assert.deepEqual(outcome.applied.map((change) => change.path), ["channels.enabledServices"], "the list is realized live");
+      assert.deepEqual(outcome.deferred, [], "and held for no restart");
+      assert.deepEqual(getEnabledServices(), [ "hulu", "sling" ], "the running filter excludes the unknown tag");
+      assert.deepEqual(CONFIG.channels.enabledServices, saved, "the running configuration holds the list as saved");
+      assert.deepEqual(await persistedServices(ctx), saved, "the file keeps the user's list");
+      assert.deepEqual(restrictionWarnings(), [RESTRICTION_WARNING_OPENING + "unknown-tag-xyz."], "one warning names the ignored tag");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("a file of known tags boots with the running filter equal to it and no restriction warning, and the probe leaves the file as it was", async () => {
@@ -138,14 +151,20 @@ describe("the running service filter is the saved list restricted to the known t
 
     await bootWithServices(ctx, ["hulu"]);
 
-    assert.deepEqual(getEnabledServices(), ["hulu"], "the running filter is the saved list");
+    try {
 
-    const before = await readFile(pathInDataDir(ctx, "config.json"), "utf8");
+      assert.deepEqual(getEnabledServices(), ["hulu"], "the running filter is the saved list");
 
-    await runConsistencyProbeAtStartup();
+      const before = await readFile(pathInDataDir(ctx, "config.json"), "utf8");
 
-    assert.equal(await readFile(pathInDataDir(ctx, "config.json"), "utf8"), before, "the probe leaves the file byte-for-byte as it was");
-    assert.deepEqual(restrictionWarnings(), [], "the restriction ignores nothing, so it warns about nothing");
+      await runConsistencyProbeAtStartup();
+
+      assert.equal(await readFile(pathInDataDir(ctx, "config.json"), "utf8"), before, "the probe leaves the file byte-for-byte as it was");
+      assert.deepEqual(restrictionWarnings(), [], "the restriction ignores nothing, so it warns about nothing");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("an empty list boots with no filter, so every service is enabled", async () => {

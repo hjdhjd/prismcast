@@ -897,9 +897,9 @@ export function generateSharedUtilitiesScript(): string {
     /* Re-apply the service and tag column filters, each only while it is active. Called after row insertions because fresh server HTML contains all service
      * options with hidden attributes (which Safari ignores), so the service filter must be re-established, and carries no tag-filtered class, which the server
      * never renders, so a rebuilt row the tag column filter hides would show. The service filter is the one the server last accepted, read through the
-     * configuration script's record as Browse Channels reads it, so a row rebuilt while a filter save is out, or after one is refused, keeps the filter last
-     * saved rather than the one the menu's boxes compose for the next save; a page without the configuration script reads the empty filter. The tag column
-     * filter reads its own menu's checkboxes, and while every tag checkbox is checked a rebuilt row is already right, so it is not run.
+     * configuration script's record as Browse Channels reads it, so a row rebuilt while a filter save is out, or after one is refused or its request fails, keeps
+     * the filter last saved rather than the one the menu's boxes compose for the next save; a page without the configuration script reads the empty filter. The
+     * tag column filter reads its own menu's checkboxes, and while every tag checkbox is checked a rebuilt row is already right, so it is not run.
      */
     "    refilter() {",
     "      const tags = window.readSavedServiceFilter ? window.readSavedServiceFilter() : [];",

@@ -10,7 +10,7 @@
  *
  *   2. The pure handler functions (HANDLER_FUNCTIONS) via Function.prototype.toString() concatenation. Each function declaration emits its full source; the
  *      browser parses them as siblings in script-tag scope, so cross-handler references resolve naturally. TypeScript type annotations strip to whitespace via
- *      Node's strip-types and to nothing via tsc compilation; the runtime body is identical between test and production.
+ *      Node's strip-types and to nothing via tsc compilation; the runtime body behaves identically between test and production.
  *
  *   3. A small IIFE that constructs the initial state, resolves the window.* externals, opens the EventSource, dispatches incoming events to the extracted
  *      handlers, attaches the window-bound trampolines (toggleStreamPopover, toggleHealthPopover, toggleLoginAlert, toggleStreamDetails,

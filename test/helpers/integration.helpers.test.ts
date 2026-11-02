@@ -10,13 +10,16 @@
  * harness runs with a 120s timeout). They run in the same e2e batch as the suites they support.
  */
 import { access, readFile, writeFile } from "node:fs/promises";
-import { bootStubServer, createIntegrationContext, pathInDataDir, postJson, readPersistedJson, writePersistedJson } from "./integration.helpers.ts";
+import { bootStubServer, createIntegrationContext, patchJson, pathInDataDir, postJson, readPersistedJson, stubDvrHostFetch,
+  writePersistedJson } from "./integration.helpers.ts";
 import { describe, test } from "node:test";
+import { getChannelLogo, getChannelStationId, setChannelLogo } from "../../src/config/userChannels.ts";
 import { CONFIG } from "../../src/config/index.ts";
 import { HDHR_DISCOVERY_PORT } from "../../src/hdhr/udp.ts";
 import type { LogEntry } from "../../src/utils/logEmitter.ts";
 import assert from "node:assert/strict";
 import { getDataDir } from "../../src/config/paths.ts";
+import { getDvrHost } from "../../src/streaming/showInfo.ts";
 import { startHdhrServer } from "../../src/hdhr/index.ts";
 import { subscribeToLogs } from "../../src/utils/logEmitter.ts";
 
@@ -353,7 +356,7 @@ describe("postJson", () => {
     assert.deepEqual(await postJson(stub, "/json", { value: 1 }), { body: { ok: true }, status: 201 });
   });
 
-  test("a response that is not JSON fails with a sentence naming the route, the status and the opening of the body", async () => {
+  test("a response that is not JSON fails with a sentence naming the method, the route, the status and the opening of the body", async () => {
 
     await using ctx = await createIntegrationContext();
     const stub = await bootStubServer(ctx, (app) => {
@@ -363,6 +366,136 @@ describe("postJson", () => {
 
     await assert.rejects(postJson(stub, "/html", {}),
       { message: "POST /html answered status 500 with a body that is not JSON, opening \"<!DOCTYPE html><p>Internal failure</p>\"." });
+  });
+});
+
+describe("patchJson", () => {
+
+  test("answers the status beside the parsed body of a JSON response", async () => {
+
+    await using ctx = await createIntegrationContext();
+    const stub = await bootStubServer(ctx, (app) => {
+
+      app.patch("/json", (_req, res) => { res.status(202).json({ ok: true }); });
+    });
+
+    assert.deepEqual(await patchJson(stub, "/json", { value: 1 }), { body: { ok: true }, status: 202 });
+  });
+
+  test("a response that is not JSON fails with a sentence naming the method, the route, the status and the opening of the body", async () => {
+
+    await using ctx = await createIntegrationContext();
+    const stub = await bootStubServer(ctx, (app) => {
+
+      app.patch("/html", (_req, res) => { res.status(500).type("html").send("<!DOCTYPE html><p>Internal failure</p>"); });
+    });
+
+    await assert.rejects(patchJson(stub, "/html", {}),
+      { message: "PATCH /html answered status 500 with a body that is not JSON, opening \"<!DOCTYPE html><p>Internal failure</p>\"." });
+  });
+});
+
+describe("stubDvrHostFetch", () => {
+
+  /* A row holds the disposal's cache clear by a logo it seeds under the stub: the logo is filed under the station ID the catalog declares for a predefined
+   * channel, and getChannelLogo, the public reader of the cache stopShowInfoPolling() clears, reads it back by the channel's key.
+   */
+  const logoChannel = "abcnews";
+  const logoUrl = "https://example.test/abcnews-logo.png";
+
+  // Seeds the logo and reads it back, so a reading after the disposal starts from a cache that held it.
+  const seedLogo = (): void => {
+
+    const stationId = getChannelStationId(logoChannel);
+
+    assert.ok(stationId, "the catalog declares a station ID for " + logoChannel);
+    setChannelLogo(stationId, logoUrl);
+    assert.equal(getChannelLogo(logoChannel), logoUrl, "the seeded logo reads back while the stub is installed");
+  };
+
+  test("answers its host at once with an empty list, passes every other request through, and its disposal puts back the fetch it was installed over", async () => {
+
+    await using ctx = await createIntegrationContext();
+    const stub = await bootStubServer(ctx, (app) => {
+
+      app.get("/devices", (_req, res) => { res.json([{ DeviceID: "passed-through" }]); });
+    });
+    const installedOver = globalThis.fetch;
+
+    {
+
+      await using dvrStub = stubDvrHostFetch("dvr.invalid");
+
+      const answered = await fetch("http://dvr.invalid:8089/devices");
+
+      assert.equal(answered.status, 200);
+      assert.deepEqual(await answered.json(), [], "a request to the stubbed host is answered with an empty list");
+      assert.deepEqual(await (await fetch(new Request("http://dvr.invalid:8089/tms/stations/AMC"))).json(), [], "a Request naming the host is answered the same way");
+      assert.deepEqual(await (await fetch(stub.urlFor("/devices"))).json(), [{ DeviceID: "passed-through" }], "a request to any other host reaches its server");
+    }
+
+    assert.equal(globalThis.fetch, installedOver, "disposing the stub puts back the fetch it was installed over");
+  });
+
+  test("its disposal clears the DVR host a row set while it was installed", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    {
+
+      await using dvrStub = stubDvrHostFetch("dvr.invalid");
+
+      // The row hands the running configuration its host directly rather than through setDvrHost, so no logo population starts that would have to settle
+      // before the stub goes. The disposal's clear then writes the empty host to the row's data directory and commits it.
+      CONFIG.channelsDvr.host = "dvr.invalid";
+      assert.equal(getDvrHost(), "dvr.invalid", "the row's host is the DVR host while the stub is installed");
+    }
+
+    assert.equal(getDvrHost(), null, "disposing the stub clears the DVR host");
+  });
+
+  test("its disposal clears a channel logo seeded while it was installed", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    {
+
+      await using dvrStub = stubDvrHostFetch("dvr.invalid");
+
+      seedLogo();
+    }
+
+    assert.equal(getChannelLogo(logoChannel), undefined, "disposing the stub clears the show-info caches, the channel logos among them");
+  });
+
+  test("its disposal clears the show-info caches and puts back the fetch it was installed over even when clearing the host rejects", async () => {
+
+    /* Clearing the host is a process write, which rejects only when its commit throws: a write the store refuses still commits to the running configuration and
+     * resolves, and a handler that throws is a refusal the commit logs. So the row hands the running configuration a frozen channelsDvr category holding a host.
+     * The disposal's clear writes the empty host to the file and dispatches it, and its commit then throws assigning the host on the frozen category. Once the
+     * disposal has run, the row puts back the running category, which holds no host.
+     */
+    await using ctx = await createIntegrationContext();
+    const installedOver = globalThis.fetch;
+    const running = CONFIG.channelsDvr;
+
+    CONFIG.channelsDvr = Object.freeze({ ...running, host: "dvr.invalid" });
+
+    try {
+
+      await assert.rejects(async () => {
+
+        await using dvrStub = stubDvrHostFetch("dvr.invalid");
+
+        seedLogo();
+      }, /Cannot assign to read only property 'host'/, "clearing the host rejects when its commit throws");
+    } finally {
+
+      CONFIG.channelsDvr = running;
+    }
+
+    assert.equal(getChannelLogo(logoChannel), undefined, "the disposal clears the show-info caches though clearing the host rejected");
+    assert.equal(globalThis.fetch, installedOver, "the disposal puts back the fetch it was installed over though clearing the host rejected");
   });
 });
 
