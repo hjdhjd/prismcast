@@ -18,16 +18,18 @@ import { sameSize } from "../types/index.ts";
  *    health indicator because the stored domain no longer matches.
  *
  * 2. Domain authentication - a per-domain tri-state: verified (green), needs-sign-in (red), or unknown (no entry). Verified is proven by success: one successful tune
- *    on any channel from a domain, or a validated channel discovery for the domain's service, turns the entire domain green. Needs-sign-in is proven by inspection: a
- *    discovery that returns zero channels leaves its page open long enough to positively classify a provider authentication wall, and only a confirmed classification
- *    sets the state - a page-shape reading of what is actually on screen, not the redirect-URL or login-page guessing that a heuristic-first design would need. Only
- *    success evidence changes a needs-sign-in entry: fresh verification overwrites it to verified, and a non-empty discovery that cannot prove paid access removes it
- *    back to unknown so the red state never outlives the wall it reported.
+ *    on any channel from a domain, or a validated channel discovery for the domain's service, turns the entire domain green. Needs-sign-in is proven by inspection:
+ *    a tune that fails, a discovery that returns zero channels, and a session renewal that finds no session each read the page they landed on while it is still
+ *    open, and only a confirmed reading of the provider's login page, or of the provider's own site holding no session, sets the state - a page-shape reading of
+ *    what is actually on screen, not the redirect-URL or login-page guessing that a heuristic-first design would need. A needs-sign-in entry clears on a confirmed
+ *    login, whose fresh verification overwrites it to verified, or on the user's dismissal of the service's login alert, which removes it back to unknown, and on
+ *    nothing else: a non-empty discovery that cannot prove paid access leaves it standing, because channels coming back without that proof say nothing about the
+ *    login the entry reports.
  *
  *    TTL semantics: verified entries expire after HEALTH_TTL because verification is aging evidence - a week-old success no longer proves the session is still valid.
  *    Needs-sign-in entries are exempt from the TTL: the entry describes a standing account condition that only new evidence resolves, so letting it lapse silently
  *    would just hide the problem it exists to surface. Boundedness survives the exemption because entries are keyed by the finite provider/domain set and every
- *    needs-sign-in entry is removed on the verified overwrite or the unproven-access deletion.
+ *    needs-sign-in entry is removed on the verified overwrite or the user's dismissal.
  *
  *    Downgrade note: an older binary performing a forward-compatible read of a v2 health file treats every domain entry (including needs-sign-in) as a truthy verified
  *    value and renders it green. The state is advisory and self-heals on the next mark or load, so this is accepted rather than defended against.
@@ -130,8 +132,8 @@ export interface HealthSnapshot {
 // Health event emitter. Fires on every domain auth or channel health mutation so SSE clients receive real-time indicator updates.
 const healthEmitter = new EventEmitter();
 
-// The health bridge (installHealthBridge) is the only production subscriber, holding one listener for the life of the process. We still lift the cap from Node's
-// default of 10 to 100 as headroom for the test suite's repeated subscribe/unsubscribe cycles within a shared process, avoiding a spurious MaxListenersExceededWarning.
+// Each production subscriber holds one listener for the life of the process. We still lift the cap from Node's default of 10 to 100 as headroom for the test
+// suite's repeated subscribe/unsubscribe cycles within a shared process, avoiding a spurious MaxListenersExceededWarning.
 healthEmitter.setMaxListeners(100);
 
 // Constants.
@@ -155,7 +157,7 @@ const DELIVERED_SIZE_HISTORY = 3;
 const isHealthExpired = (timestamp: number, now: number): boolean => (now - timestamp) >= HEALTH_TTL;
 
 /* Returns true when a domain auth entry has aged out. Only verified entries expire - verification is aging evidence with a shelf life. Needs-sign-in entries are
- * exempt: they describe a standing account condition that only new evidence (a sign-in followed by success, or an unproven-access discovery) resolves. This predicate
+ * exempt: they describe a standing account condition that only new evidence (a login followed by success) or the user's dismissal resolves. This predicate
  * is the single expression of that status-aware TTL rule, shared by the load filter, the bulk prune, and the single-key read path. The instant is the caller's,
  * on the same terms as isHealthExpired.
  */
@@ -633,9 +635,10 @@ export function markDomainAuthRequired(domain: string): void {
 }
 
 /**
- * Clears a domain's needs-sign-in entry, returning the domain to the unknown state. Used when a non-empty discovery proves the auth wall is gone but the provider's
- * validation cannot prove paid access (e.g., Sling's free-tier lineup appears without a subscription) - the red state must not outlive the wall it reported, but the
- * domain has not earned verified either. A no-op unless the domain's current state is needs-sign-in: verified entries are never deleted by unproven-access evidence.
+ * Clears a domain's needs-sign-in entry, returning the domain to the unknown state. Used when the user dismisses a service's login alert (POST /auth/dismiss): the
+ * entry has no expiry and otherwise clears only on a confirmed login, so the dismissal is the way out for a service flagged by a channel the user does not
+ * subscribe to. A later tune, discovery or renewal that finds the login page flags the domain again. A no-op unless the domain's current state is needs-sign-in:
+ * a dismissal never deletes a verified entry.
  * @param domain - The domain whose needs-sign-in entry should be cleared.
  */
 export function clearDomainAuthRequirement(domain: string): void {
@@ -723,6 +726,16 @@ export function getDomainAuthState(domain: string): Nullable<DomainAuthEntry> {
   }
 
   return { status: entry.status, timestamp: entry.timestamp };
+}
+
+/**
+ * Returns every domain whose auth entry reads needs-sign-in, the domains whose services need the user to log in again. Needs-sign-in entries are exempt from the
+ * TTL, so the read has nothing to prune. Emits no health event.
+ * @returns The domains that need sign-in, empty when none does.
+ */
+export function getDomainsNeedingLogin(): string[] {
+
+  return Array.from(domainAuth.entries()).filter(([ , entry ]) => (entry.status === "needsLogin")).map(([domain]) => domain);
 }
 
 /**

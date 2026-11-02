@@ -37,6 +37,16 @@ export function generateLandingPageStyles(): string {
     ".stream-popover-show { color: var(--text-muted); }",
     ".stream-popover-duration { color: var(--text-muted); font-variant-numeric: tabular-nums; margin-left: auto; min-width: 4.5em; text-align: right; }",
 
+    // Login alert badge and menu. The badge's text is the server's with nothing around it, so the alert hides here while the badge is empty and the script that
+    // writes the text never toggles visibility. The menu drops from the right edge as the stream popover does. The Overview's lines use the shared warning alert.
+    "#login-alert:has(> #login-alert-badge:empty) { display: none; }",
+    "#login-alert-badge { background: var(--status-warning-bg); border: 1px solid var(--status-warning-border); border-radius: var(--radius-md); ",
+    "color: var(--status-warning-text); cursor: pointer; font: inherit; padding: 2px 8px; }",
+    ".login-alert .dropdown-menu { right: 0; left: auto; min-width: 260px; }",
+    ".login-alert-row { display: flex; align-items: center; gap: 12px; padding: 6px 12px; font-size: 13px; white-space: nowrap; }",
+    ".login-alert-service { color: var(--status-warning-text); font-weight: 600; }",
+    ".login-alert-actions { display: inline-flex; gap: 6px; margin-left: auto; }",
+
     // Subtab styles for Configuration tab.
     ".subtab-bar { display: flex; border-bottom: 1px solid var(--border-default); margin-bottom: 20px; gap: 2px; flex-wrap: wrap; }",
     ".subtab-btn { padding: 8px 16px; border: none; background: var(--subtab-bg); cursor: pointer; font-size: 13px; font-weight: 500; ",

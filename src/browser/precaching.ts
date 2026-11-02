@@ -6,9 +6,9 @@ import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
 import { LOG, extractDomain, formatError, isNavigationTimeoutError, runOutsideStreamContext, startTimer, timeoutSignal } from "../utils/index.ts";
 import type { Page, PuppeteerLifeCycleEvent } from "puppeteer-core";
-import { clearDomainAuthRequirement, getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage, syncWindowVisibility,
   unregisterManagedPage } from "./index.ts";
+import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { getPersistedLineup, persistProviderLineup } from "../config/providerLineups.ts";
 import { getProviderBySlug, getProvidersForDomain, getStrategyPreparer } from "./channelSelection.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
@@ -420,9 +420,9 @@ registerConfigChangeHandler("channels.precacheServices", applyPrecacheConfigChan
  * An empty result classifies the still-open page: a confirmed authentication wall marks the provider's domain needs-sign-in; a consent overlay and the unknown
  * classification change no state (an unexplained empty walk is not evidence of anything). A non-empty result that the provider's validatePrecache accepts (or that
  * needs no validation) marks the domain verified and persists the lineup, unless it holds too small a fraction of the lineup already on file to be a complete read
- * of the guide, in which case the mark still lands and the saved lineup stands; a non-empty result the validator rejects proves the wall is gone but not that paid
- * access exists, so it clears a standing needs-sign-in entry back to unknown, changes nothing else, and persists nothing - a rejected walk is not a lineup the
- * store can safely replace a slice with.
+ * of the guide, in which case the mark still lands and the saved lineup stands; a non-empty result the validator rejects came back without proof of paid access,
+ * so it leaves the domain's login state as it stands and persists nothing - a flag clears only on a confirmed login or the user's dismissal, and a rejected walk
+ * is not a lineup the store can safely replace a slice with.
  * @param provider - The provider whose discovery completed.
  * @param channels - The discovered channels (possibly empty).
  * @param page - The still-open discovery page, inspected only when the result is empty.
@@ -471,9 +471,13 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, channels:
     return;
   }
 
-  // A successful discovery with results proves the service is accessible and authenticated. Mark it so the UI shows the green indicator immediately rather than
-  // waiting for the first manual tune. When a provider module defines validatePrecache, defer to it - some services (e.g., Sling) return guide data even without
-  // authentication, so a non-empty result alone does not prove paid access.
+  /* A successful discovery with results proves the service is accessible and authenticated. Mark it so the UI shows the green indicator immediately rather than
+   * waiting for the first manual tune. When a provider module defines validatePrecache, defer to it - some services (e.g., Sling) return guide data even without
+   * authentication, so a non-empty result alone does not prove paid access.
+   *
+   * A walk the validator rejects skips this block: its channels came back without proof of paid access, so the domain's login state stands as it is, a flag
+   * clearing only on a confirmed login or the user's dismissal, and the walk persists nothing.
+   */
   if(!provider.validatePrecache || provider.validatePrecache(channels)) {
 
     markDomainAuth(domain);
@@ -515,13 +519,7 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, channels:
 
       LOG.debug("precache", "The channel lineup write for %s did not complete: %s.", provider.label, formatError(error));
     });
-
-    return;
   }
-
-  // The validator rejected: the wall is gone (channels came back) but paid access is unproven. Clear a standing needs-sign-in entry back to unknown so the red
-  // state never outlives the wall it reported - clearDomainAuthRequirement is a no-op unless the domain is currently flagged, so verified state is never touched.
-  clearDomainAuthRequirement(domain);
 }
 
 /**

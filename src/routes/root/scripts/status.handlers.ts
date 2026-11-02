@@ -33,6 +33,7 @@
 import { BITRATE_MODE_LABELS, BITS_PER_MEGABIT, RESOLUTION_LABELS, formatCaptureRate, formatMegabits, serializeAttrs } from "../../../utils/index.ts";
 import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../../streaming/codec.ts";
 import { CAPTURE_SURFACE_REASON_LABELS } from "../../../config/captureSurface.ts";
+import type { LoginAlertView } from "../loginAlert.ts";
 import type { RenderedSystemStatus } from "../../../streaming/statusEmitter.ts";
 import { generateBadge } from "../../components.ts";
 
@@ -83,11 +84,13 @@ export type SystemSummary = RenderedSystemStatus;
 /**
  * The shape of the snapshot SSE payload. snapshot is the only event that delivers the full state in one message; subsequent events are deltas. The channel
  * table catch-up patch is opaque at this layer - the server composes it via buildSnapshotChannelPatch and the client routes it through channelTable.applyPatch
- * without inspecting its shape.
+ * without inspecting its shape. The login alert's view is the server's render as well, which the client writes into its places whole. Each is optional, and
+ * a snapshot without one leaves what it would have written as it stands.
  */
 export interface SnapshotPayload {
 
   readonly channelPatch?: unknown;
+  readonly loginAlert?: LoginAlertView;
   readonly streams: readonly StreamSummary[];
   readonly system: SystemSummary;
 }
@@ -849,10 +852,43 @@ function updateDurations(ctx: HandlerContext): void {
   schedulePopoverRender(ctx);
 }
 
+/* Write the login alert's view into its places: the header badge's text, the badge menu's rows and the Overview's lines. Every string is the server's render,
+ * so nothing here composes a row, and the badge's container hides by CSS while the badge is empty, so nothing here toggles visibility. A view that empties the
+ * badge while the menu is open closes the dropdowns: the view empties on a login, a dismissal or a filter change, and an emptied view must not leave the menu
+ * marked open, to reopen by itself when a later view names a service.
+ */
+function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
+
+  const badge = ctx.document.getElementById("login-alert-badge");
+  const menu = ctx.document.getElementById("login-alert-menu");
+  const lines = ctx.document.getElementById("login-alert-lines");
+
+  if(!view.badge && menu?.classList.contains("show")) {
+
+    ctx.externals.dropdowns.close();
+  }
+
+  if(badge) {
+
+    badge.textContent = view.badge;
+  }
+
+  if(menu) {
+
+    menu.innerHTML = view.menu;
+  }
+
+  if(lines) {
+
+    lines.innerHTML = view.lines;
+  }
+}
+
 // SSE handlers. Each takes the parsed event payload and the HandlerContext. The IIFE wires JSON.parse and event-listener registration; the handlers themselves
 // are pure logic. Channel row state is owned by the server - every reactive update arrives as a channelUpdate patch and is applied via channelTable.applyPatch.
 
-// Snapshot handler. Replaces all client state with the snapshot's contents and re-renders everything, then applies the optional health snapshot.
+// Snapshot handler. Replaces all client state with the snapshot's contents and re-renders everything, then applies the optional channel table patch and login
+// alert view.
 function handleSnapshot(data: SnapshotPayload, ctx: HandlerContext): void {
 
   ctx.state.systemData = data.system;
@@ -872,6 +908,12 @@ function handleSnapshot(data: SnapshotPayload, ctx: HandlerContext): void {
   if(data.channelPatch !== undefined) {
 
     ctx.externals.channelTable.applyPatch(data.channelPatch);
+  }
+
+  // Login alert catch-up. The view is written whole, as a loginAlert event's is, so a page that reconnects shows the alert as it stands.
+  if(data.loginAlert !== undefined) {
+
+    applyLoginAlert(data.loginAlert, ctx);
   }
 }
 
@@ -942,6 +984,12 @@ function handleChannelUpdate(data: unknown, ctx: HandlerContext): void {
   ctx.externals.channelTable.applyPatch(data);
 }
 
+// loginAlert handler. Writes the view the server rendered for a change to the login alert into its places.
+function handleLoginAlert(data: LoginAlertView, ctx: HandlerContext): void {
+
+  applyLoginAlert(data, ctx);
+}
+
 // onerror handler for the EventSource. Replaces the system-health badge with a stalled-color dot and "Updates paused" label so operators see the connection
 // problem immediately.
 function handleSseError(ctx: HandlerContext): void {
@@ -980,6 +1028,28 @@ function toggleStreamPopover(ctx: HandlerContext): void {
   if(!isOpen) {
 
     buildStreamPopoverContent(menu, ctx);
+    menu.classList.add("show");
+  }
+}
+
+// Toggle the login alert's menu open or closed. Triggered by the project-wide action dispatcher via data-click-action on the header badge. An empty badge means
+// the alert names no service, so there is no menu to open; otherwise every other dropdown closes first, as the stream popover's toggle closes them.
+function toggleLoginAlert(ctx: HandlerContext): void {
+
+  const badge = ctx.document.getElementById("login-alert-badge");
+  const menu = ctx.document.getElementById("login-alert-menu");
+
+  if(!badge?.textContent || !menu) {
+
+    return;
+  }
+
+  const isOpen = menu.classList.contains("show");
+
+  ctx.externals.dropdowns.close();
+
+  if(!isOpen) {
+
     menu.classList.add("show");
   }
 }
@@ -1090,9 +1160,9 @@ type EmittableFn = (...args: never[]) => unknown;
 /**
  * The script-side function registry. generateStatusScript() emits each entry's .toString() output in order. Order is hoisting-irrelevant for function
  * declarations but reflects the logical groups: pure formatters, state-derived renderers, DOM mutators (updateSystemStatus / buildStreamPopoverContent /
- * updateStreamPopover), the render-scheduler pair, more DOM mutators (renderStreamsTable / updateStreamRow / toggleStreamDetails / updateDurations), SSE
- * handlers, trampolines and lifecycle helpers, then the shipped badge builder, the attribute serializer it calls, the capture codec label's composer, the
- * megabit formatter and the capture rate formatter that calls it.
+ * updateStreamPopover), the render-scheduler pair, more DOM mutators (renderStreamsTable / updateStreamRow / toggleStreamDetails / updateDurations /
+ * applyLoginAlert), SSE handlers, trampolines and lifecycle helpers, then the shipped badge builder, the attribute serializer it calls, the capture codec label's
+ * composer, the megabit formatter and the capture rate formatter that calls it.
  * Adding a function defined in this file means appending here and using its identifier in the IIFE; nothing else changes. An imported entry ships its defining
  * module's source, so that body is bound by the same rule: it may reference only its parameters, the other shipped functions, a registered constant by the name
  * the constant registry emits, escapeHtml and browser builtins.
@@ -1124,14 +1194,17 @@ export const HANDLER_FUNCTIONS: readonly EmittableFn[] = [
   updateStreamRow,
   toggleStreamDetails,
   updateDurations,
+  applyLoginAlert,
   handleSnapshot,
   handleStreamAdded,
   handleStreamRemoved,
   handleStreamHealthChanged,
   handleSystemStatusChanged,
   handleChannelUpdate,
+  handleLoginAlert,
   handleSseError,
   toggleStreamPopover,
+  toggleLoginAlert,
   copyOverviewPlaylistUrl,
   handleVisibilityChange,
   initIPadTooltips,
@@ -1148,6 +1221,7 @@ export const HANDLER_FUNCTIONS: readonly EmittableFn[] = [
 // Test surface. Each function is exported so the DOM-runtime suite at test/e2e/dom-runtime/status-handlers-runtime.test.ts can import and call them directly.
 export {
 
+  applyLoginAlert,
   buildStreamPopoverContent,
   copyOverviewPlaylistUrl,
   formatAutoRecovery,
@@ -1161,6 +1235,7 @@ export {
   getHealthBadge,
   getRecoveringLabel,
   handleChannelUpdate,
+  handleLoginAlert,
   handleSnapshot,
   handleSseError,
   handleStreamAdded,
@@ -1175,6 +1250,7 @@ export {
   renderStreamsTable,
   schedulePopoverRender,
   scheduleTableRender,
+  toggleLoginAlert,
   toggleStreamDetails,
   toggleStreamPopover,
   updateDurations,

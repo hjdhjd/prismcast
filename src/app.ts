@@ -18,6 +18,7 @@ import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/prero
 import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
 import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChannels.ts";
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
+import { installLoginAlertBridge, refreshLoginAlert } from "./routes/root/loginAlert.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
 import { revalidateDomainAuth, startPrecaching } from "./browser/precaching.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
@@ -40,6 +41,7 @@ import { loadResumeState } from "./streaming/hlsResume.ts";
 import morgan from "morgan";
 import { registerConfigChangeHandler } from "./config/reactivity.ts";
 import { runConsistencyProbeAtStartup } from "./config/consistencyProbe.ts";
+import { setServiceFilterObserver } from "./config/services.ts";
 import { setupRoutes } from "./routes/index.ts";
 import { snapshotStreamSettings } from "./config/streamSettings.ts";
 import { startHdhrServer } from "./hdhr/index.ts";
@@ -768,6 +770,14 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // Install the reactive bridge that translates health/auth state changes into channel table patches over SSE. Channel row HTML has a single source of truth -
   // generateChannelRowHtml on the server - and every reactive update flows through this bridge so the client never composes channel row state imperatively.
   installHealthBridge();
+
+  /* Install the login alert's bridge after the health bridge: it seeds the alert's last view from the health state loaded above, the view a connecting page's
+   * snapshot carries, and keeps every open page's alert current as health events change which services need login. Turning a service on or off changes which of
+   * them the alert names, so the service filter's one observer refreshes the alert as well; the alert reads the running filter, which the observer sees already
+   * applied.
+   */
+  installLoginAlertBridge();
+  setServiceFilterObserver((): void => { refreshLoginAlert(); });
 
   /* Wire the login-end observer: when login mode ends, a domain currently marked needs-sign-in gets an automatic revalidation discovery so fresh success evidence
    * can clear the flag without waiting for the next precache cycle, and the session renewal resumes for every provider on the domain, the one way a renewal a

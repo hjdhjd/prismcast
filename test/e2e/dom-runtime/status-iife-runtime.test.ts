@@ -18,18 +18,40 @@
  *
  * The harness loads the served landing-page HTML, stubs EventSource on the synthetic Window (happy-dom does not implement it), runs the shared utilities
  * script to install the externals (channelTable, dropdowns, copyToClipboard) that the status IIFE captures at init time, then runs the status script. Tests
- * call window.toggleStreamPopover, window.toggleStreamDetails, and window.copyOverviewPlaylistUrl directly - the same trampolines the project-wide dispatcher
- * invokes when a click matches a data-click-action attribute in the rendered page.
+ * call window.toggleStreamPopover, window.toggleLoginAlert, window.toggleStreamDetails, and window.copyOverviewPlaylistUrl directly - the same trampolines the
+ * project-wide dispatcher invokes when a click matches a data-click-action attribute in the rendered page - and deliver status events through the stub.
  */
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";
 import { createDomTestContext } from "../../helpers/dom.helpers.ts";
 import { generateBadge } from "../../../src/routes/components.ts";
+import { renderLoginAlert } from "../../../src/routes/root/loginAlert.ts";
+
+/* The EventSource stub. The IIFE calls new EventSource('/streams/status') inside connectStatusSSE, and happy-dom does not implement the class. The stub
+ * satisfies the surface the IIFE exercises - addEventListener registration, close on reconnect, onerror assignment - and records each listener the IIFE
+ * registers, so a row can deliver an event through window.harnessDispatch(type, payload), the only route into the IIFE's private state.
+ */
+const EVENT_SOURCE_STUB = [
+
+  "window.harnessSseListeners = {};",
+  "window.EventSource = function() {",
+  "  this.addEventListener = function(type, handler) {",
+  "    (window.harnessSseListeners[type] = window.harnessSseListeners[type] || []).push(handler);",
+  "  };",
+  "  this.close = function() {};",
+  "  this.onerror = null;",
+  "};",
+  "window.harnessDispatch = function(type, payload) {",
+  "  var handlers = window.harnessSseListeners[type] || [];",
+  "  for(var i = 0; i < handlers.length; i++) { handlers[i]({ data: JSON.stringify(payload) }); }",
+  "};"
+].join("\n");
 
 /**
  * Boot a DOM context, stub EventSource, run the shared utilities script, then run the status script. Returns the context with window.toggleStreamPopover,
- * window.toggleStreamDetails, and window.copyOverviewPlaylistUrl wired up exactly as a real browser would see them after the page finishes loading.
+ * window.toggleLoginAlert, window.toggleStreamDetails, and window.copyOverviewPlaylistUrl wired up exactly as a real browser would see them after the page
+ * finishes loading, and window.harnessDispatch delivering status events.
  *
  * Script execution order matters: the status IIFE captures the externals namespace by evaluating bare identifiers (channelDisplayHtml, channelTable,
  * copyToClipboard, dropdowns) at init time. Running shared.ts first installs those globals so the capture sees the real values. Reversing the order would
@@ -39,17 +61,7 @@ async function setupStatusIifeRuntime(): Promise<DisposableDomTestContext> {
 
   const ctx = await createDomTestContext();
 
-  // Stub EventSource. The IIFE calls new EventSource('/streams/status') inside connectStatusSSE, and happy-dom does not implement the class. The stub
-  // satisfies the surface the IIFE exercises: addEventListener registration, close on reconnect, onerror assignment. No events are dispatched - the test
-  // body asserts on the trampoline wiring, not on event delivery.
-  ctx.evaluate([
-
-    "window.EventSource = function() {",
-    "  this.addEventListener = function() {};",
-    "  this.close = function() {};",
-    "  this.onerror = null;",
-    "};"
-  ].join("\n"));
+  ctx.evaluate(EVENT_SOURCE_STUB);
 
   // Run the shared utilities script. The window.channelTable assignment is unique to shared.ts, so the predicate selects it without ambiguity.
   const sharedRan = ctx.runScripts((s) => s.content.includes("window.channelTable"));
@@ -111,6 +123,21 @@ describe("status.ts: emitted IIFE wiring (script-tag runtime)", () => {
     assert.doesNotThrow(() => ctx.evaluate("window.toggleStreamPopover()"), "toggleStreamPopover must not throw - empty streamData bails the body without error");
   });
 
+  test("window.toggleLoginAlert reaches the underlying handler without infinite recursion", async () => {
+
+    /* Same trampoline pattern as toggleStreamPopover, same shadow-the-global risk. The badge is given text first, so the call passes the handler's empty-badge
+     * guard and opens the menu: an open menu shows the trampoline reached the handler's body rather than returning early or recursing on itself.
+     */
+    await using ctx = await setupStatusIifeRuntime();
+
+    assert.equal(ctx.evaluate("typeof window.toggleLoginAlert"), "function", "toggleLoginAlert must be wired as a function on window");
+
+    ctx.evaluate("document.getElementById('login-alert-badge').textContent = " + JSON.stringify(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]).badge));
+
+    assert.doesNotThrow(() => ctx.evaluate("window.toggleLoginAlert()"), "toggleLoginAlert must not throw");
+    assert.equal(ctx.evaluate("document.getElementById('login-alert-menu').classList.contains('show')"), true, "the handler opened the menu");
+  });
+
   test("window.toggleStreamDetails invokes the underlying handler without infinite recursion", async () => {
 
     /* Same trampoline pattern as toggleStreamPopover, same shadow-the-global risk. The test asserts the rule for the sibling trampoline so a future refactor
@@ -126,7 +153,7 @@ describe("status.ts: emitted IIFE wiring (script-tag runtime)", () => {
 
   test("window.copyOverviewPlaylistUrl invokes the underlying handler without infinite recursion", async () => {
 
-    /* Same trampoline pattern again. This completes the set of trampolines the IIFE binds; adding another should extend this suite alongside the IIFE change.
+    /* Same trampoline pattern again. Each trampoline the IIFE binds has a row here; adding another should extend this suite alongside the IIFE change.
      */
     await using ctx = await setupStatusIifeRuntime();
 
@@ -149,14 +176,7 @@ describe("status.ts: emitted IIFE wiring (script-tag runtime)", () => {
      */
     await using ctx = await createDomTestContext();
 
-    ctx.evaluate([
-
-      "window.EventSource = function() {",
-      "  this.addEventListener = function() {};",
-      "  this.close = function() {};",
-      "  this.onerror = null;",
-      "};"
-    ].join("\n"));
+    ctx.evaluate(EVENT_SOURCE_STUB);
 
     const sharedRan = ctx.runScripts((s) => s.content.includes("window.channelTable"));
 
@@ -216,33 +236,7 @@ describe("status.ts: the active stream count channel (script-tag runtime)", () =
      * Tracking matters as much as the initial reading. The channel is a getter over live state rather than a value captured at definition time, so a snapshot
      * taken once would satisfy the first assertion and still be wrong for every later one. Adding and then removing streams is what separates the two.
      */
-    await using ctx = await createDomTestContext();
-
-    // The shared setup's EventSource stub discards its listeners. This one records them so the test can deliver events, which is the only route into the IIFE's
-    // private state.
-    ctx.evaluate([
-
-      "window.harnessSseListeners = {};",
-      "window.EventSource = function() {",
-      "  this.addEventListener = function(type, handler) {",
-      "    (window.harnessSseListeners[type] = window.harnessSseListeners[type] || []).push(handler);",
-      "  };",
-      "  this.close = function() {};",
-      "  this.onerror = null;",
-      "};",
-      "window.harnessDispatch = function(type, payload) {",
-      "  var handlers = window.harnessSseListeners[type] || [];",
-      "  for(var i = 0; i < handlers.length; i++) { handlers[i]({ data: JSON.stringify(payload) }); }",
-      "};"
-    ].join("\n"));
-
-    const sharedRan = ctx.runScripts((s) => s.content.includes("window.channelTable"));
-
-    assert.equal(sharedRan.length, 1, "exactly one shared utilities script should run");
-
-    const statusRan = ctx.runScripts((s) => s.content.includes("window.toggleStreamPopover"));
-
-    assert.equal(statusRan.length, 1, "exactly one status script should run");
+    await using ctx = await setupStatusIifeRuntime();
 
     assert.equal(ctx.evaluate("typeof window.activeStreamCount"), "number", "the channel must read as a number, which is what config.ts's typeof guard tests");
     assert.equal(ctx.evaluate("window.activeStreamCount"), 0, "a page with no streams reports zero");
@@ -266,6 +260,23 @@ describe("status.ts: the active stream count channel (script-tag runtime)", () =
   });
 });
 
+describe("status.ts: the login alert event (script-tag runtime)", () => {
+
+  test("a loginAlert event delivered through the IIFE's listener writes the header badge", async () => {
+
+    /* The server sends the login alert's view as a loginAlert event whenever the alert changes. The IIFE has to listen for the event by that name and hand the
+     * view to the shipped handler, which neither sibling suite can show: the unit suite reads the listener as text and the handler suite calls the handler
+     * directly. Delivering the event through the stub and reading the badge shows the listener and the handler working together.
+     */
+    await using ctx = await setupStatusIifeRuntime();
+    const view = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
+
+    ctx.evaluate("window.harnessDispatch('loginAlert', " + JSON.stringify(view) + ")");
+
+    assert.equal(ctx.evaluate("document.getElementById('login-alert-badge').textContent"), view.badge, "the event's view reaches the badge");
+  });
+});
+
 describe("status.ts: the shipped badge builder (script-tag runtime)", () => {
 
   test("a native stream added over the status stream renders the builder's native badge in its stream-info cell", async () => {
@@ -274,26 +285,7 @@ describe("status.ts: the shipped badge builder (script-tag runtime)", () => {
      * server's own builder. Running the whole emitted script as a classic script and delivering a native stream through the IIFE's own listener exercises that
      * path end to end: a builder or serializer the script failed to declare, or one reaching for a binding the browser lacks, throws inside the render.
      */
-    await using ctx = await createDomTestContext();
-
-    ctx.evaluate([
-
-      "window.harnessSseListeners = {};",
-      "window.EventSource = function() {",
-      "  this.addEventListener = function(type, handler) {",
-      "    (window.harnessSseListeners[type] = window.harnessSseListeners[type] || []).push(handler);",
-      "  };",
-      "  this.close = function() {};",
-      "  this.onerror = null;",
-      "};",
-      "window.harnessDispatch = function(type, payload) {",
-      "  var handlers = window.harnessSseListeners[type] || [];",
-      "  for(var i = 0; i < handlers.length; i++) { handlers[i]({ data: JSON.stringify(payload) }); }",
-      "};"
-    ].join("\n"));
-
-    assert.equal(ctx.runScripts((s) => s.content.includes("window.channelTable")).length, 1, "exactly one shared utilities script should run");
-    assert.equal(ctx.runScripts((s) => s.content.includes("window.toggleStreamPopover")).length, 1, "exactly one status script should run");
+    await using ctx = await setupStatusIifeRuntime();
 
     ctx.evaluate("window.harnessDispatch('streamAdded', " + streamPayload("n1", { streamingMode: "native" }) + ")");
 

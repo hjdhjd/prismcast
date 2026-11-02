@@ -11,9 +11,14 @@ import { generateApiReferenceContent, generateChannelsTabContent, generateConfig
   generateOverviewContent } from "./content.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { CONFIG } from "../../config/index.ts";
+import type { LoginAlertView } from "./loginAlert.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../config/paths.ts";
+import { renderLoginAlert } from "./loginAlert.ts";
 import { tmpdir } from "node:os";
+
+// The login alert's view while no service needs login, the view the Overview renders with in every row that is not about the alert.
+const NO_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "" };
 
 let sharedTempDir = "";
 
@@ -70,7 +75,7 @@ describe("generateOverviewContent", () => {
 
     // Overview is the largest tab by content - a series of <h3>-led sections covering the user guide. A length floor of 2000 catches an empty/truncated
     // generator without locking in a brittle exact byte count.
-    const html = generateOverviewContent("http://localhost:5589");
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
 
     assert.equal(typeof html, "string");
     assert.ok(html.length > 2000, "Overview should be substantial; got " + String(html.length));
@@ -80,22 +85,44 @@ describe("generateOverviewContent", () => {
     assert.ok(sectionCount >= 5, "should have at least 5 h3 sections; got " + String(sectionCount));
   });
 
-  test("includes the active streams section table at the top", () => {
+  test("includes the active streams section table", () => {
 
     // generateActiveStreamsSection puts a #streams-container with a tbody#streams-tbody and an empty-row placeholder. The status SSE script populates this on
     // load. The tab must render the placeholder so the SSE handler has a target.
-    const html = generateOverviewContent("http://localhost:5589");
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
 
     assert.match(html, /id="streams-container"/);
     assert.match(html, /id="streams-tbody"/);
     assert.match(html, /No active streams/);
   });
 
+  test("opens with the login alert's lines, above the active streams", () => {
+
+    // The lines container is the tab's first element whatever the view holds, so the status script always has a target to write a change into, and a view
+    // naming a service renders its lines inside it ahead of the streams.
+    const view = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
+    const html = generateOverviewContent("http://localhost:5589", view);
+
+    assert.ok(html.startsWith("<div id=\"login-alert-lines\">" + view.lines + "</div>"), "the tab opens with the view's lines");
+    assert.ok(html.indexOf(view.lines) < html.indexOf("id=\"streams-container\""), "the lines sit above the active streams");
+    assert.ok(generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT).startsWith("<div id=\"login-alert-lines\"></div>"),
+      "an empty view leaves the container empty and first");
+  });
+
+  test("opens the Channel Authentication section with the paragraph on the login alert", () => {
+
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
+    const paragraph = "<h3>Channel Authentication</h3>\n<p>When a service needs you to log in, PrismCast shows an alert at the top of every page and above the " +
+      "Overview's streams. \nClick its Log in button to open that service in PrismCast's Chrome window.</p>";
+
+    assert.ok(html.includes(paragraph), "the section's first paragraph says where the alert shows and what its Log in opens");
+  });
+
   test("interpolates the baseUrl into the playlist URL exactly once for the copy-target span", () => {
 
     // The Quick Start section uses #overview-playlist-url to mark the copy-to-clipboard target. The baseUrl appears literally in the rendered HTML.
     const baseUrl = "https://prismcast.example.test:5589";
-    const html = generateOverviewContent(baseUrl);
+    const html = generateOverviewContent(baseUrl, NO_LOGIN_ALERT);
 
     assert.match(html, /id="overview-playlist-url"/);
     assert.ok(html.includes(baseUrl + "/playlist"), "baseUrl + /playlist should appear verbatim");
@@ -112,7 +139,7 @@ describe("generateOverviewContent", () => {
 
     try {
 
-      const html = generateOverviewContent("http://localhost:5589");
+      const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
 
       assert.match(html, /<h3>Plex Integration<\/h3>/);
       assert.ok(html.includes("with port 5104 (e.g., <code>192.168.1.100:5104</code>)"), "the address the section gives names the configured HDHomeRun port");
@@ -124,7 +151,7 @@ describe("generateOverviewContent", () => {
 
   test("includes the Tuning Speed section with the documented timing tiers", () => {
 
-    const html = generateOverviewContent("http://localhost:5589");
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
 
     assert.match(html, /Tuning Speed/);
     assert.match(html, /Direct URL Channels/);
@@ -137,7 +164,7 @@ describe("generateOverviewContent", () => {
      * value joined with + or passed through join, which renders as the bare word "undefined". The second catches [object Object] from an object coerced into a
      * string.
      */
-    const html = generateOverviewContent("http://localhost:5589");
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
 
     assert.doesNotMatch(html, /\$\{undefined\}/);
     assert.doesNotMatch(html, /\[object Object\]/);
@@ -146,8 +173,8 @@ describe("generateOverviewContent", () => {
   test("returns identical output for the same baseUrl input (deterministic)", () => {
 
     // Provider info lookup and label sorting should be deterministic for any given baseUrl.
-    const a = generateOverviewContent("http://localhost:5589");
-    const b = generateOverviewContent("http://localhost:5589");
+    const a = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
+    const b = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
 
     assert.equal(a, b, "two calls with the same input must produce byte-identical output");
   });
@@ -255,6 +282,18 @@ describe("generateApiReferenceContent", () => {
     assert.match(html, /"chrome":/);
   });
 
+  test("documents what a settings save answers under changes and pending, and the login alert's dismissal", () => {
+
+    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
+    const html = generateApiReferenceContent().replace(/\s+/g, " ");
+
+    assert.ok(html.includes("<code>changes</code> lists the settings this save's reconcile applied live and applied to new streams, a retried value included, " +
+      "and the settings this save held for a restart or that were refused;"), "the POST /config row says what changes lists");
+    assert.ok(html.includes("<code>pending</code> lists every saved setting the running server has not taken.</td>"), "the POST /config row says what pending lists");
+    assert.ok(html.includes("<td class=\"endpoint\"><code>POST /auth/dismiss</code></td> <td>Dismiss a service's login alert."),
+      "the Authentication section documents the dismissal");
+  });
+
   test("does not produce template-literal artifacts", () => {
 
     const html = generateApiReferenceContent();
@@ -282,16 +321,6 @@ describe("generateChannelsTabContent", () => {
     assert.match(html, /data-channels-subtab="custom-profiles"/);
     assert.match(html, /id="channels-subtab-channels"/);
     assert.match(html, /id="channels-subtab-custom-profiles"/);
-  });
-
-  test("includes the login modal hidden by default", () => {
-
-    // Channel authentication uses a modal that is rendered hidden and shown via JavaScript when the user clicks Login on a channel.
-    const html = generateChannelsTabContent();
-
-    assert.match(html, /id="login-modal"/);
-    assert.match(html, /Channel Authentication/);
-    assert.match(html, /data-click-action="end-login"/, "Done button wired to the end-login action");
   });
 
   test("includes the test modal for profile testing", () => {

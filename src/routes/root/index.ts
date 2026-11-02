@@ -4,11 +4,13 @@
  */
 import type { Express, Request, Response } from "express";
 import { checkForUpdates, escapeHtml, getChangelogItems, getPackageVersion, getVersionInfo } from "../../utils/index.ts";
+import { collectLoginAlerts, renderLoginAlert } from "./loginAlert.ts";
 import { generateApiReferenceContent, generateChannelsTabContent, generateConfigContent, generateHelpContent, generateLogsContent,
   generateOverviewContent } from "./content.ts";
 import { generateBaseStyles, generatePageWrapper, generateTabButton, generateTabPanel, generateTabScript, generateTabStyles } from "../ui.ts";
 import { generateChannelsSubtabScript, generateConfigSubtabScript, generateSharedUtilitiesScript, generateStatusScript } from "./scripts/index.ts";
 import { ACTIONS } from "../clientActions.ts";
+import type { LoginAlertView } from "./loginAlert.ts";
 import type { VersionInfo } from "../../utils/index.ts";
 import { generateLandingPageStyles } from "./styles.ts";
 import { resolveBaseUrl } from "../playlist.ts";
@@ -27,14 +29,23 @@ import { sendSuccess } from "../config/http/envelope.ts";
  */
 
 /**
- * Generates the system status bar HTML for the page header.
+ * Generates the system status bar HTML for the page header: the browser's health, the login alert's badge with its menu, and the stream count with its popover.
+ * @param view - The login alert's view, whose badge and menu rows the bar renders.
  * @returns HTML content for the system status bar.
  */
-function generateHeaderStatusHtml(): string {
+function generateHeaderStatusHtml(view: LoginAlertView): string {
 
   return [
     "<div id=\"system-status\" class=\"header-status\">",
     "<span id=\"system-health\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span> Connecting...</span>",
+
+    // The login alert, left of the stream count. The badge holds the server's text with nothing around it, so the stylesheet hides the alert while the badge is
+    // empty and no script toggles its visibility.
+    "<div id=\"login-alert\" class=\"dropdown login-alert\">",
+    "<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need login\" data-click-action=\"" + ACTIONS.toggleLoginAlert + "\">" +
+      escapeHtml(view.badge) + "</button>",
+    "<div class=\"dropdown-menu\" id=\"login-alert-menu\">" + view.menu + "</div>",
+    "</div>",
     "<div class=\"dropdown stream-popover\">",
     "<button type=\"button\" id=\"stream-count\" aria-label=\"Active streams\" data-click-action=\"" + ACTIONS.toggleStreamPopover + "\">-</button>",
     "<div class=\"dropdown-menu\" id=\"stream-popover-menu\"></div>",
@@ -160,8 +171,11 @@ export function setupRootEndpoint(app: Express): void {
 
     const baseUrl = resolveBaseUrl(req);
 
+    // The login alert's view, rendered once for every place that shows it: the header strip and the Overview.
+    const loginAlert = renderLoginAlert(collectLoginAlerts());
+
     // Generate content for each tab.
-    const overviewContent = generateOverviewContent(baseUrl);
+    const overviewContent = generateOverviewContent(baseUrl, loginAlert);
     const channelsContent = generateChannelsTabContent();
     const logsContent = generateLogsContent();
     const configContent = generateConfigContent();
@@ -203,7 +217,7 @@ export function setupRootEndpoint(app: Express): void {
       "<a href=\"https://github.com/hjdhjd\" target=\"_blank\" rel=\"noopener\">More by HJD</a>",
       "</span>",
       "</div>",
-      generateHeaderStatusHtml(),
+      generateHeaderStatusHtml(loginAlert),
       "</div>"
     ].join("\n");
 
@@ -225,11 +239,30 @@ export function setupRootEndpoint(app: Express): void {
       "</div>"
     ].join("\n");
 
+    // Login modal for channel authentication. It is rendered hidden at page level rather than inside a tab panel, because a channel's login icon opens it from
+    // the Channels tab and the login alert's Log in opens it from whichever tab is showing, and a hidden tab panel would hide the modal with it.
+    const loginModal = [
+      "<div id=\"login-modal\" class=\"login-modal\" style=\"display: none;\">",
+      "<div class=\"login-modal-content\">",
+      "<h3>Channel Authentication</h3>",
+      "<p id=\"login-modal-message\">Complete authentication in the Chrome window on the PrismCast server, then click Done.</p>",
+      "<p>A Chrome window has been opened on the machine running PrismCast. ",
+      "If PrismCast is running on a remote server or headless system, you'll need screen sharing ",
+      "(VNC, Screen Sharing, etc.) to access it. Sign in with your TV provider credentials in that window. ",
+      "This login session will automatically close after 15 minutes.</p>",
+      "<p>PrismCast starts no new streams, recordings included, until you click Done.</p>",
+      "<div class=\"login-modal-buttons\">",
+      "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.endLogin + "\">Done</button>",
+      "</div>",
+      "</div>",
+      "</div>"
+    ].join("\n");
+
     // Build the body content. The shared utilities script is emitted first so the action dispatcher (and other window.* primitives like showToast,
     // extractErrorMessage, dropdowns, safe storage, etc.) is installed before any inline script in the body content parses - this is what lets the
     // log-viewer's inline registerAction calls in content.ts work correctly. All other tab-specific scripts are emitted in the trailing scripts block.
     const changelogModal = generateChangelogModal();
-    const bodyContent = [ generateSharedUtilitiesScript(), header, tabBar, tabPanels, restartModal, changelogModal,
+    const bodyContent = [ generateSharedUtilitiesScript(), header, tabBar, tabPanels, restartModal, loginModal, changelogModal,
       "<div id=\"toast-container\" class=\"toast-container\"></div>" ].join("\n");
 
     // Generate scripts: tab switching, channels and config subtab handling, then status SSE for header updates.

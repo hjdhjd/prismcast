@@ -1,20 +1,26 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * auth.test.ts: Unit tests for the channel-login routes in auth.ts. setupAuthEndpoint registers POST /auth/login, POST /auth/done, and GET /auth/status. The
- * login flow requires a real Chrome browser to actually authenticate; without one, startLoginMode() returns success=false with "Browser is not connected." We cover the
- * paths that can be exercised as written in a unit test: the request validation (missing channel, service and url), the unknown-channel and unknown-service 404s,
- * the login-when-disconnected 409 by URL and by service, the noop endLoginMode (a no-op when login mode is already inactive), and the always-on getLoginStatus.
- * resolveServiceLoginUrl is covered directly: the page each kind of tag resolves to, and every provider's page against the domain its service list page is on.
+ * auth.test.ts: Unit tests for the TV provider login routes in auth.ts. setupAuthEndpoint registers POST /auth/login, POST /auth/done, POST /auth/dismiss, and
+ * GET /auth/status. The login flow requires a real Chrome browser to actually authenticate; without one, startLoginMode() returns success=false with "Browser is
+ * not connected." We cover the paths that can be exercised as written in a unit test: the request validation (missing channel, service and url), the
+ * unknown-channel and unknown-service 404s, the channel taken ahead of a service posted beside it, the login-when-disconnected 409 by URL and by service, the noop
+ * endLoginMode (a no-op when login mode is already inactive), the dismissal of a service's login alert against a health store on a test clock, and the always-on
+ * getLoginStatus. resolveServiceLoginUrl is covered directly: the page each kind of tag resolves to, and every provider's page against the domain its service list
+ * page is on.
  */
 import type { AddressInfo, Server } from "node:net";
-import { after, before, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
 import { resolveServiceLoginUrl, setupAuthEndpoint } from "./auth.ts";
+import type { HealthEvent } from "../config/health.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import express from "express";
 import { extractDomain } from "../utils/index.ts";
 import { getAllServiceTags } from "../config/services.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { getProviderSlugs } from "../browser/channelSelection.ts";
+import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 interface AuthResponse {
 
@@ -131,6 +137,23 @@ describe("setupAuthEndpoint - POST /auth/login (validation paths)", () => {
     assert.equal(body.error, "Service not found.");
   });
 
+  test("takes the channel ahead of a service posted beside it, answering the unknown channel's 404", async () => {
+
+    // The route uses the first of channel, service and url present, in that order. A provider's tag reaches the login start and answers 409 without Chrome, so
+    // a route that took the service first would answer that 409 rather than the unknown channel's 404.
+    const res = await fetch(urlFor("/auth/login"), {
+
+      body: JSON.stringify({ channel: "totally-not-a-real-channel-x9z2", service: "fios" }),
+      headers: { "content-type": "application/json" },
+      method: "POST"
+    });
+    const body = await res.json() as AuthResponse;
+
+    assert.equal(res.status, 404);
+    assert.equal(body.success, false);
+    assert.equal(body.error, "Channel not found.");
+  });
+
   test("returns 409 when a provider's service tag is provided but no browser is connected (the service branch reaches the login start)", async () => {
 
     // A provider's tag resolves to its guide page, so the handler goes on to startLoginMode(), which answers "Browser is not connected." without Chrome.
@@ -231,6 +254,122 @@ describe("setupAuthEndpoint - POST /auth/done", () => {
 
     assert.equal(aBody.success, true);
     assert.equal(bBody.success, true);
+  });
+});
+
+describe("setupAuthEndpoint - POST /auth/dismiss", () => {
+
+  // The reference instant the store's clock starts at, so a row's expected timestamps read as that instant rather than an absolute epoch.
+  const BASE_TIME_MS = 1700000000000;
+
+  // The registrable domain of the Fios provider's guide page, the key its needs-login flag is recorded under.
+  const FIOS_DOMAIN = "verizon.com";
+
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    // The store's establishment on a test clock: every row starts from empty maps, and the flush a mark arms waits on virtual time rather than outliving the row.
+    dispose = await useHealthStoreOnClock(new TestClock(BASE_TIME_MS));
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  /**
+   * Posts a dismissal and reads its answer.
+   * @param body - The request body.
+   * @returns The response status and its parsed body.
+   */
+  async function postDismiss(body: unknown): Promise<{ body: AuthResponse; status: number }> {
+
+    const res = await fetch(urlFor("/auth/dismiss"), { body: JSON.stringify(body), headers: { "content-type": "application/json" }, method: "POST" });
+
+    return { body: await res.json() as AuthResponse, status: res.status };
+  }
+
+  test("returns 400 when no service is provided", async () => {
+
+    const { body, status } = await postDismiss({});
+
+    assert.equal(status, 400);
+    assert.equal(body.success, false);
+    assert.equal(body.error, "A service must be provided.");
+  });
+
+  test("returns 404 for a service tag no provider module has as its slug", async () => {
+
+    // Disney+ is a service the service list knows, but no provider module carries it, so it has no guide page and its domain is never flagged.
+    const { body, status } = await postDismiss({ service: "disneyplus" });
+
+    assert.equal(status, 404);
+    assert.equal(body.success, false);
+    assert.equal(body.error, "Service not found.");
+  });
+
+  test("clears a flagged provider's domain back to unknown with one health event", async () => {
+
+    const captured: HealthEvent[] = [];
+
+    markDomainAuthRequired(FIOS_DOMAIN);
+
+    const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
+
+    try {
+
+      const { body, status } = await postDismiss({ service: "fios" });
+
+      assert.equal(status, 200);
+      assert.equal(body.success, true);
+      assert.equal(getDomainAuthState(FIOS_DOMAIN), null, "the needs-login flag is cleared");
+      assert.equal(captured.length, 1, "exactly one health event");
+      assert.equal(captured[0]?.domain, FIOS_DOMAIN, "the event names the provider's domain");
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
+  test("leaves a verified provider's domain untouched and emits nothing", async () => {
+
+    const captured: HealthEvent[] = [];
+
+    markDomainAuth(FIOS_DOMAIN);
+
+    const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
+
+    try {
+
+      const { body, status } = await postDismiss({ service: "fios" });
+
+      assert.equal(status, 200);
+      assert.equal(body.success, true);
+      assert.deepEqual(getDomainAuthState(FIOS_DOMAIN), { status: "verified", timestamp: BASE_TIME_MS }, "the verified entry stands");
+      assert.equal(captured.length, 0, "no health event");
+    } finally {
+
+      unsubscribe();
+    }
+  });
+
+  test("answers success with no health event for a provider whose domain is not flagged", async () => {
+
+    const captured: HealthEvent[] = [];
+    const unsubscribe = subscribeToHealth((event) => { captured.push(event); });
+
+    try {
+
+      const { body, status } = await postDismiss({ service: "hulu" });
+
+      assert.equal(status, 200);
+      assert.equal(body.success, true);
+      assert.equal(captured.length, 0, "no health event");
+    } finally {
+
+      unsubscribe();
+    }
   });
 });
 

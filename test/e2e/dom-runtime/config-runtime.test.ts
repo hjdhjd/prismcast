@@ -34,6 +34,7 @@
  */
 import type { DisposableDomTestContext, DomTestContextOptions } from "../../helpers/dom.helpers.ts";
 import { describe, test } from "node:test";
+import { RESTART_SETTINGS_SENTENCE } from "../../../src/routes/config/vocabulary.ts";
 import type { SettingsSaveData } from "../../../src/routes/config/settings.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../../src/routes/config/http/envelope.ts";
 import assert from "node:assert/strict";
@@ -866,6 +867,21 @@ describe("config.ts: window.importConfig", () => {
     const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
 
     assert.equal(calls.length, 0, "cancelled confirm must not POST /config/import");
+  });
+
+  test("asks its confirm in the restart sentence the page shares", async () => {
+
+    // The question names the settings that wait for a restart in the one sentence every restart promise on the page reads, so it reads that sentence rather
+    // than words of its own.
+    await using ctx = await setupConfigRuntime();
+
+    installFetchSpy(ctx, saveResponse());
+    ctx.evaluate("window.harnessAsked = []; window.confirm = (question) => { window.harnessAsked.push(question); return false; };");
+    ctx.evaluate("window.importConfig({ files: [ new File(['{}'], 'cfg.json', { type: 'application/json' }) ], value: 'unset' });");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessAsked"), ["Import this configuration? " + RESTART_SETTINGS_SENTENCE],
+      "the import asks once, its question closing on the shared restart sentence");
   });
 
   test("POSTs /config/import with the parsed JSON content when confirm() returns true", async () => {
@@ -2166,7 +2182,7 @@ describe("config.ts: window.startUpgrade", () => {
   });
 });
 
-describe("config.ts: window.startChannelLogin and endLogin", () => {
+describe("config.ts: window.startChannelLogin, startServiceLogin, dismissServiceLogin and endLogin", () => {
 
   test("startChannelLogin POSTs /auth/login with the channel and shows the login-modal on success", async () => {
 
@@ -2192,6 +2208,65 @@ describe("config.ts: window.startChannelLogin and endLogin", () => {
 
     assert.equal(body.channel, "nbc");
     assert.equal(getDisplay(ctx, "login-modal"), "flex", "login-modal must be visible after a successful login start");
+  });
+
+  test("startServiceLogin POSTs /auth/login with the service and shows the login-modal on success", async () => {
+
+    /* The login alert's Log in starts login mode through the start a channel row's login icon takes, so it posts the service and opens the same modal, which
+     * sits at page level and so opens over whichever tab is showing. setInterval is a noop for the reason the channel row above gives.
+     */
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("window.setInterval = () => 0;");
+    installFetchSpy(ctx);
+
+    ctx.evaluate("window.startServiceLogin('fios')");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.equal(calls.length, 1, "the start posts once");
+    assert.equal(calls[0]!.url, "/auth/login");
+    assert.equal(calls[0]!.method, "POST");
+    assert.deepEqual(JSON.parse(calls[0]!.body ?? "{}"), { service: "fios" }, "the body names the service alone");
+    assert.equal(getDisplay(ctx, "login-modal"), "flex", "login-modal must be visible after a successful login start");
+  });
+
+  test("dismissServiceLogin POSTs /auth/dismiss with the service and toasts nothing when the dismissal lands", async () => {
+
+    // The alert updates over the status stream once the server clears the service's flag, so a dismissal that lands shows nothing of its own.
+    await using ctx = await setupConfigRuntime();
+
+    installFetchSpy(ctx);
+
+    ctx.evaluate("window.dismissServiceLogin('fios')");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.equal(calls.length, 1, "the dismissal posts once");
+    assert.equal(calls[0]!.url, "/auth/dismiss");
+    assert.equal(calls[0]!.method, "POST");
+    assert.equal(calls[0]!.contentType, "application/json");
+    assert.deepEqual(JSON.parse(calls[0]!.body ?? "{}"), { service: "fios" }, "the body names the service");
+    assert.equal(ctx.evaluate("document.querySelectorAll('#toast-container .toast').length"), 0, "no toast shows");
+  });
+
+  test("dismissServiceLogin toasts the reason when the server refuses the dismissal or the request fails", async () => {
+
+    await using ctx = await setupConfigRuntime();
+
+    installFetchSpy(ctx, { error: "Service not found.", success: false });
+    ctx.evaluate("window.dismissServiceLogin('unknown')");
+    await ctx.flushAsync();
+
+    routeFetch(ctx, { "/auth/dismiss": { throws: true } });
+    ctx.evaluate("window.dismissServiceLogin('fios')");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast.error')).map((toast) => toast.firstChild.textContent)"),
+      [ "Could not dismiss the login alert: Service not found.", "Could not dismiss the login alert: The request failed." ],
+      "each failure toasts its reason after the one prefix");
   });
 
   test("endLogin POSTs /auth/done and hides the login-modal", async () => {
@@ -2253,9 +2328,11 @@ describe("config.ts: window.updateCheckboxList", () => {
   test("reads a list unmodified when its members match its default in another order, and modified when its members differ", async () => {
 
     /* The handler writes the checked members in grid order, while the server renders a list's default in its stored order, so a list whose members match its
-     * default in another order must read unmodified. The fixture's form-group starts marked modified, as the server renders a modified field, so the unmodified
-     * reading has to clear the mark. Each default whose members differ must read modified: one of the same length with one member swapped for another, one
-     * holding every member and one more, and one missing a member, so neither a length comparison nor a one-way containment passes.
+     * default in another order must read unmodified. The grid lays its checkboxes out of alphabetical order and every one is checked, so the hidden input's
+     * members arrive unsorted, and the default lists the same members in an order that is neither sorted nor the grid's, so only a comparison that sorts the
+     * checked members and the default's reads them equal. The fixture's form-group starts marked modified, as the server renders a modified field, so the
+     * unmodified reading has to clear the mark. Each default whose members differ must read modified: one of the same length with one member swapped for
+     * another, one holding every member and one more, and one missing a member, so neither a length comparison nor a one-way containment passes.
      */
     await using ctx = await setupConfigRuntime();
 
@@ -2264,13 +2341,14 @@ describe("config.ts: window.updateCheckboxList", () => {
       "'<div class=\"form-group modified\" id=\"lme-group\">' + " +
       "'<input type=\"hidden\" id=\"lme-hidden\" data-checkbox-list value=\"\">' + " +
       "'<div class=\"checkbox-list-grid\">' + " +
-      "'<input type=\"checkbox\" id=\"lme-a\" value=\"alpha\">' + " +
-      "'<input type=\"checkbox\" id=\"lme-b\" value=\"beta\">' + " +
       "'<input type=\"checkbox\" id=\"lme-c\" value=\"gamma\">' + " +
+      "'<input type=\"checkbox\" id=\"lme-b\" value=\"beta\">' + " +
+      "'<input type=\"checkbox\" id=\"lme-a\" value=\"alpha\">' + " +
       "'</div>' + " +
       "'</div>');" +
       "document.getElementById('lme-a').checked = true;" +
-      "document.getElementById('lme-b').checked = true;"
+      "document.getElementById('lme-b').checked = true;" +
+      "document.getElementById('lme-c').checked = true;"
     );
 
     // Sets the list's default, fires updateCheckboxList on a checkbox whose state does not change, and reads whether the field is marked modified.
@@ -2282,12 +2360,12 @@ describe("config.ts: window.updateCheckboxList", () => {
       return ctx.evaluate("document.getElementById('lme-group').classList.contains('modified')") as boolean;
     };
 
-    assert.equal(modifiedAgainst([ "beta", "alpha" ]), false, "the same members in reverse order read unmodified");
-    assert.equal(ctx.evaluate("document.getElementById('lme-hidden').value"), "[\"alpha\",\"beta\"]",
-      "precondition: the hidden input lists the checked members in grid order");
-    assert.equal(modifiedAgainst([ "alpha", "gamma" ]), true, "a default of the same length with one member swapped reads modified");
-    assert.equal(modifiedAgainst([ "alpha", "beta", "gamma" ]), true, "a default holding every member and one more reads modified");
-    assert.equal(modifiedAgainst(["alpha"]), true, "a default missing one member reads modified");
+    assert.equal(modifiedAgainst([ "beta", "gamma", "alpha" ]), false, "the same members in another order read unmodified");
+    assert.equal(ctx.evaluate("document.getElementById('lme-hidden').value"), "[\"gamma\",\"beta\",\"alpha\"]",
+      "precondition: the hidden input lists the checked members in grid order, unsorted");
+    assert.equal(modifiedAgainst([ "alpha", "beta", "delta" ]), true, "a default of the same length with one member swapped reads modified");
+    assert.equal(modifiedAgainst([ "alpha", "beta", "delta", "gamma" ]), true, "a default holding every member and one more reads modified");
+    assert.equal(modifiedAgainst([ "alpha", "beta" ]), true, "a default missing one member reads modified");
   });
 });
 

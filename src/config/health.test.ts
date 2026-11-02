@@ -7,9 +7,9 @@
  * the integration tier (test/e2e/persistence/health-state-persistence.test.ts).
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { clearDomainAuthRequirement, flushHealthStateNow, getChannelHealth, getDomainAuthState, getHealthSnapshot, getLearnedSize, listDeliveredSizeChannels,
-  loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired, raiseDeliveredSize, recordDeliveredSize,
-  subscribeToHealth } from "./health.ts";
+import { clearDomainAuthRequirement, flushHealthStateNow, getChannelHealth, getDomainAuthState, getDomainsNeedingLogin, getHealthSnapshot, getLearnedSize,
+  listDeliveredSizeChannels, loadHealthState, markChannelFailure, markChannelSuccess, markDomainAuth, markDomainAuthRequired, raiseDeliveredSize,
+  recordDeliveredSize, subscribeToHealth } from "./health.ts";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import { getDefinedChannelKeys, isPredefinedChannelDisabled } from "./userChannels.ts";
 import { getHealthFilePath, initializeDataDir } from "./paths.ts";
@@ -409,7 +409,7 @@ describe("clearDomainAuthRequirement", () => {
 
   test("removes a needs-sign-in entry, returning the domain to unknown, and emits a change event", () => {
 
-    /* Tri-state transition assertion: needsLogin -> unknown (the unproven-access clearing). The scenario enters clearDomainAuthRequirement with a needsLogin entry, so
+    /* Tri-state transition assertion: needsLogin -> unknown (the user's dismissal). The scenario enters clearDomainAuthRequirement with a needsLogin entry, so
      * the status guard passes and removeDomainAuth's domainAuth.delete is the mutation under test - without the delete, the read below would still see the flag.
      * The event assertion locks in the removal notification the health bridge relies on to re-render affected rows.
      */
@@ -440,10 +440,10 @@ describe("clearDomainAuthRequirement", () => {
     }
   });
 
-  test("is a no-op on a verified entry (unproven access never deletes verification)", () => {
+  test("is a no-op on a verified entry (a dismissal never deletes verification)", () => {
 
     /* The status guard is the mutation under test: the scenario enters clearDomainAuthRequirement with a verified entry, so the needsLogin comparison fails and
-     * removeDomainAuth must never run. Without the guard, a Sling-style unvalidated discovery would erase legitimate verified state.
+     * removeDomainAuth must never run. Without the guard, dismissing the login alert of a service whose domain reads verified would erase legitimate verified state.
      */
     const captured: unknown[] = [];
     const unsubscribe = subscribeToHealth((event) => {
@@ -484,6 +484,54 @@ describe("clearDomainAuthRequirement", () => {
 
       unsubscribe();
     }
+  });
+});
+
+describe("getDomainsNeedingLogin", () => {
+
+  let clock: TestClock;
+  let dispose: () => Promise<void>;
+
+  beforeEach(async () => {
+
+    // The load is the store's establishment, so a fresh clock handed to it puts every stamp, every expiry test, and the flush debounce on this row's own virtual
+    // timeline, and every row starts from empty maps.
+    clock = new TestClock(BASE_TIME_MS);
+    dispose = await useHealthStoreOnClock(clock);
+  });
+
+  afterEach(async () => {
+
+    await dispose();
+  });
+
+  test("lists every domain that needs sign-in and no verified or unknown one", () => {
+
+    markDomainAuthRequired("reader-flagged-a.com");
+    markDomainAuth("reader-verified.com");
+    markDomainAuthRequired("reader-flagged-b.com");
+
+    assert.deepEqual(getDomainsNeedingLogin().toSorted(), [ "reader-flagged-a.com", "reader-flagged-b.com" ]);
+  });
+
+  test("keeps a needs-sign-in domain past the TTL window and drops it once it clears", () => {
+
+    markDomainAuthRequired("reader-aged.com");
+    markDomainAuthRequired("reader-verified-later.com");
+
+    clock.advance(8 * 24 * 60 * 60 * 1000);
+
+    assert.deepEqual(getDomainsNeedingLogin().toSorted(), [ "reader-aged.com", "reader-verified-later.com" ], "needs-sign-in entries never age out");
+
+    clearDomainAuthRequirement("reader-aged.com");
+    markDomainAuth("reader-verified-later.com");
+
+    assert.deepEqual(getDomainsNeedingLogin(), [], "a dismissal and a verified overwrite each take a domain off the list");
+  });
+
+  test("answers an empty list when no domain needs sign-in", () => {
+
+    assert.deepEqual(getDomainsNeedingLogin(), []);
   });
 });
 

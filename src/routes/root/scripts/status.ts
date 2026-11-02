@@ -13,8 +13,8 @@
  *      Node's strip-types and to nothing via tsc compilation; the runtime body is identical between test and production.
  *
  *   3. A small IIFE that constructs the initial state, resolves the window.* externals, opens the EventSource, dispatches incoming events to the extracted
- *      handlers, attaches the window-bound trampolines (toggleStreamPopover, toggleStreamDetails, copyOverviewPlaylistUrl), and starts the periodic timers
- *      (1-second duration tick, 45-second staleness watchdog) plus the visibility-driven reconnect listener and the iPad tooltip initializer.
+ *      handlers, attaches the window-bound trampolines (toggleStreamPopover, toggleLoginAlert, toggleStreamDetails, copyOverviewPlaylistUrl), and starts the
+ *      periodic timers (1-second duration tick, 45-second staleness watchdog) plus the visibility-driven reconnect listener and the iPad tooltip initializer.
  *
  * Every function the IIFE references is one of: a sibling extracted via .toString() (resolves at the script-tag top scope), or a browser global (Date,
  * EventSource, JSON, document, setInterval, window). The IIFE has no closures over server-side TS state.
@@ -34,8 +34,8 @@ export function generateStatusScript(): string {
 
   // Section 2: emit each handler/helper as its source via Function.prototype.toString(). Function declarations are hoisted in script-tag scope, so cross-handler
   // references resolve regardless of declaration order; the order chosen in HANDLER_FUNCTIONS groups by logical role - formatters, renderers, the render
-  // schedulers, then the DOM mutators (renderStreamsTable, updateStreamRow, toggleStreamDetails, updateDurations), SSE handlers, and trampolines - rather than a
-  // strict linear pass through those categories.
+  // schedulers, then the DOM mutators (renderStreamsTable, updateStreamRow, toggleStreamDetails, updateDurations, applyLoginAlert), SSE handlers, and
+  // trampolines - rather than a strict linear pass through those categories.
   const handlerSources = HANDLER_FUNCTIONS.map((fn) => fn.toString()).join("\n\n");
 
   // Section 3: the IIFE. Wires the runtime side - constructs the state and externals, opens the EventSource, dispatches events, attaches window.* trampolines,
@@ -47,10 +47,11 @@ export function generateStatusScript(): string {
   // registered on window by the time this IIFE runs; the typeof guard inside the getter is defensive in case that emission order ever changes, so a
   // streamRemoved event still cannot throw if the callback is not yet registered.
   //
-  // Trampoline capture: the handlers toggleStreamPopover, toggleStreamDetails, and copyOverviewPlaylistUrl share names with the window.* properties we bind
-  // them to. In classic-script scope, function declarations live as properties of the global object, so assigning window.toggleStreamPopover = ... would
-  // overwrite the global binding...subsequent bare-identifier lookups inside the arrow body would then resolve back to the arrow itself, causing infinite
-  // recursion. We capture the original function references in IIFE-local consts first; the arrow bodies close over those locals instead of the global.
+  // Trampoline capture: the handlers toggleStreamPopover, toggleLoginAlert, toggleStreamDetails, and copyOverviewPlaylistUrl share names with the window.*
+  // properties we bind them to. In classic-script scope, function declarations live as properties of the global object, so assigning
+  // window.toggleStreamPopover = ... would overwrite the global binding...subsequent bare-identifier lookups inside the arrow body would then resolve back to the
+  // arrow itself, causing infinite recursion. We capture the original function references in IIFE-local consts first; the arrow bodies close over those locals
+  // instead of the global.
   const iife = [
 
     "(function() {",
@@ -94,12 +95,15 @@ export function generateStatusScript(): string {
     "    on('streamHealthChanged', (e) => handleStreamHealthChanged(JSON.parse(e.data), ctx));",
     "    on('systemStatusChanged', (e) => handleSystemStatusChanged(JSON.parse(e.data), ctx));",
     "    on('channelUpdate', (e) => handleChannelUpdate(JSON.parse(e.data), ctx));",
+    "    on('loginAlert', (e) => handleLoginAlert(JSON.parse(e.data), ctx));",
     "    statusEventSource.onerror = () => handleSseError(ctx);",
     "  }",
     "  const togglePopoverImpl = toggleStreamPopover;",
+    "  const toggleLoginAlertImpl = toggleLoginAlert;",
     "  const toggleDetailsImpl = toggleStreamDetails;",
     "  const copyPlaylistImpl = copyOverviewPlaylistUrl;",
     "  window.toggleStreamPopover = () => togglePopoverImpl(ctx);",
+    "  window.toggleLoginAlert = () => toggleLoginAlertImpl(ctx);",
     "  window.toggleStreamDetails = (id) => toggleDetailsImpl(id, ctx);",
     "  window.copyOverviewPlaylistUrl = () => copyPlaylistImpl(ctx);",
     "  connectStatusSSE();",
@@ -109,9 +113,10 @@ export function generateStatusScript(): string {
     "  }, 45000);",
     "  document.addEventListener('visibilitychange', () => handleVisibilityChange(ctx, connectStatusSSE));",
     "  initIPadTooltips(ctx);",
-    // Action registrations. Bound to the project-wide dispatcher so the Overview Copy button, the header stream-count toggle, and the per-row stream details
-    // toggle (rendered dynamically by status.handlers.ts) dispatch via data-*-action attributes.
+    // Action registrations. Bound to the project-wide dispatcher so the Overview Copy button, the header stream-count toggle, the header login alert badge, and
+    // the per-row stream details toggle (rendered dynamically by status.handlers.ts) dispatch via data-*-action attributes.
     "  window.registerAction('" + ACTIONS.copyOverviewPlaylistUrl + "', () => copyOverviewPlaylistUrl());",
+    "  window.registerAction('" + ACTIONS.toggleLoginAlert + "', () => toggleLoginAlert());",
     "  window.registerAction('" + ACTIONS.toggleStreamDetails + "', (target) => toggleStreamDetails(Number(target.dataset.streamId)));",
     "  window.registerAction('" + ACTIONS.toggleStreamPopover + "', () => toggleStreamPopover());",
     "})();"

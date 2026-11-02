@@ -151,10 +151,12 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
   // so isRunningAsService() returns false and the 400 path is reliably exercised.
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/restart-now", requestPath: "/config/restart-now" },
 
-  /* Auth - auth.ts. Body without channel, service or url trips the "Either channel, service or url must be provided." validation at the entry of the handler,
-   * before any browser interaction is attempted. Safe to exercise: the handler short-circuits before startLoginMode is called.
+  /* Auth - auth.ts. A login body without channel, service or url trips the "Either channel, service or url must be provided." validation, and a dismissal body
+   * without a service trips "A service must be provided.", each at the entry of its handler. Safe to exercise: the login short-circuits before startLoginMode is
+   * called, and the dismissal before any health state is touched.
    */
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/auth/login", requestPath: "/auth/login" },
+  { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/auth/dismiss", requestPath: "/auth/dismiss" },
 
   /* Streams - streams.ts. Two paths from the same registered route: a non-numeric ID trips the parseInt guard (400); a numeric ID that doesn't match any active
    * stream trips the registry lookup (404). Both are deterministic in the harness because no streams are active at boot.

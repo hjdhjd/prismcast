@@ -1686,11 +1686,13 @@ export function generateConfigSubtabScript(): string {
     // Login modal state tracking.
     "  let loginStatusInterval = null;",
 
-    // Start login mode for a channel. Opens browser window and shows modal.
-    "  window.startChannelLogin = async (channel) => {",
+    // Start login mode for what the body names, a channel or a service, then open the browser window and show the modal over whichever tab is showing. Each
+    // login start that opens the login box goes through here, a channel row's login icon and the login alert's Log in alike, so each takes the same answers and
+    // opens the same modal; Service Setup's login step keeps its own path, showing its wizard's waiting step in place of the box.
+    "  async function startLogin(body) {",
     "    try {",
     "      const res = await fetch('/auth/login', {",
-    "        body: JSON.stringify({ channel }),",
+    "        body: JSON.stringify(body),",
     "        headers: { 'Content-Type': 'application/json' },",
     "        method: 'POST'",
     "      });",
@@ -1703,8 +1705,33 @@ export function generateConfigSubtabScript(): string {
     "        showToast(extractErrorMessage(result, 'Failed to start login.'), 'error');",
     "      }",
     "    } catch(err) {",
-    "      console.error('Channel login request failed.', err);",
+    "      console.error('Login request failed.', err);",
     "      showToast('Failed to start login: ' + err.message, 'error');",
+    "    }",
+    "  }",
+
+    // Start login mode for a channel, from its row's login icon.
+    "  window.startChannelLogin = (channel) => startLogin({ channel });",
+
+    // Start login mode for a service, from the login alert's Log in.
+    "  window.startServiceLogin = (service) => startLogin({ service });",
+
+    // Dismiss a service's login alert, from the alert's Dismiss. The alert itself updates over the status stream once the server clears the service's flag, so
+    // a dismissal that lands shows nothing of its own and only a failure toasts.
+    "  window.dismissServiceLogin = async (service) => {",
+    "    try {",
+    "      const res = await fetch('/auth/dismiss', {",
+    "        body: JSON.stringify({ service }),",
+    "        headers: { 'Content-Type': 'application/json' },",
+    "        method: 'POST'",
+    "      });",
+    "      const result = await res.json();",
+    "      if(!result.success) {",
+    "        showToast('Could not dismiss the login alert: ' + extractErrorMessage(result, 'Unknown error.'), 'error');",
+    "      }",
+    "    } catch(err) {",
+    "      console.error('Login alert dismissal request failed.', err);",
+    "      showToast('Could not dismiss the login alert: ' + err.message, 'error');",
     "    }",
     "  };",
 
@@ -1839,6 +1866,7 @@ export function generateConfigSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.closeChangelogModal + "', () => closeChangelogModal());",
     "  window.registerAction('" + ACTIONS.copyStreamUrl + "', (target) => copyStreamUrl(target.dataset.protocol, target.dataset.channelKey));",
     "  window.registerAction('" + ACTIONS.deleteChannel + "', (target) => deleteChannel(target.dataset.channelKey));",
+    "  window.registerAction('" + ACTIONS.dismissServiceLogin + "', (target) => dismissServiceLogin(target.dataset.service));",
     "  window.registerAction('" + ACTIONS.endLogin + "', () => endLogin());",
     "  window.registerAction('" + ACTIONS.exportChannels + "', () => exportChannels());",
     "  window.registerAction('" + ACTIONS.exportConfig + "', () => exportConfig());",
@@ -1859,6 +1887,7 @@ export function generateConfigSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.showEditForm + "', (target) => showEditForm(target.dataset.channelKey));",
     "  window.registerAction('" + ACTIONS.startChannelLogin + "', (target) => startChannelLogin(target.dataset.channelKey));",
     "  window.registerAction('" + ACTIONS.startInlineEdit + "', (target) => startInlineEdit(target));",
+    "  window.registerAction('" + ACTIONS.startServiceLogin + "', (target) => startServiceLogin(target.dataset.service));",
     "  window.registerAction('" + ACTIONS.startUpgrade + "', () => startUpgrade());",
     "  window.registerAction('" + ACTIONS.submitChannelFormAdd + "', (target, event) => submitChannelForm(event, 'add'));",
     "  window.registerAction('" + ACTIONS.submitChannelFormEdit + "', (target, event) => submitChannelForm(event, 'edit'));",

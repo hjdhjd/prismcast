@@ -379,11 +379,11 @@ describe("recordDiscoveryOutcome", () => {
     assert.deepEqual(getDomainAuthState("case-validated.test"), { status: "verified", timestamp: BASE_TIME_MS }, "verified through the validator");
   });
 
-  test("a non-empty result failing validatePrecache clears a standing needs-sign-in flag back to unknown", async () => {
+  test("a non-empty result failing validatePrecache leaves a standing needs-sign-in flag as it stands", async () => {
 
-    /* Traced path: channels.length > 0 -> validatePrecache returns false -> clearDomainAuthRequirement, whose needsLogin guard passes because the domain is
-     * flagged - the wall is gone (channels came back) but paid access is unproven, so the red state must not persist. Dropping the clear would leave the flag
-     * standing forever for a free-tier user.
+    /* Traced path: channels.length > 0 -> validatePrecache returns false -> the validator-rejected arm, which writes no auth state. Channels came back without
+     * proof of paid access, which says nothing about the login the flag reports, so the flag stands until a confirmed login or the user's dismissal. A clear on
+     * this arm would drop the flag, and the alert with it, on a free-tier read for a service the user has not logged in to.
      */
     const provider = makeProvider({ guideUrl: "https://www.case-unproven.test/guide", validatePrecache: (): boolean => false });
 
@@ -391,13 +391,13 @@ describe("recordDiscoveryOutcome", () => {
 
     await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-unproven.test/guide"), recorderDeps);
 
-    assert.equal(getDomainAuthState("case-unproven.test"), null, "the needs-sign-in entry is cleared to unknown");
+    assert.deepEqual(getDomainAuthState("case-unproven.test"), { status: "needsLogin", timestamp: BASE_TIME_MS }, "the needs-sign-in entry stands");
   });
 
   test("a non-empty result failing validatePrecache never deletes a verified entry", async () => {
 
-    /* Traced path: channels.length > 0 -> validatePrecache returns false -> clearDomainAuthRequirement, whose needsLogin guard REJECTS a verified entry. A Sling
-     * free-tier walk after a legitimate verified tune must leave the green state alone.
+    /* Traced path: channels.length > 0 -> validatePrecache returns false -> the validator-rejected arm, which writes no auth state. A Sling free-tier walk after a
+     * legitimate verified tune must leave the green state alone.
      */
     const provider = makeProvider({ guideUrl: "https://www.case-keeps-verified.test/guide", validatePrecache: (): boolean => false });
 
@@ -410,7 +410,7 @@ describe("recordDiscoveryOutcome", () => {
 
   test("a non-empty result failing validatePrecache on an unknown domain changes nothing", async () => {
 
-    // Traced path: the validator-rejected arm with no standing entry - clearDomainAuthRequirement's guard finds nothing to clear.
+    // Traced path: the validator-rejected arm with no standing entry - the arm writes no auth state, so the domain stays unknown rather than turning verified.
     const provider = makeProvider({ guideUrl: "https://www.case-still-unknown.test/guide", validatePrecache: (): boolean => false });
 
     await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-still-unknown.test/guide"), recorderDeps);

@@ -11,13 +11,14 @@ import { CONFIG, initializeConfiguration } from "./index.ts";
 import { PREDEFINED_SUFFIX, applyServiceFilter, buildServiceGroups, findPredefinedByDomain, getAllServiceTags, getAuthDomainForChannel, getCanonicalKey,
   getChannelServiceLabel, getChannelServiceTags, getEnabledServices, getServiceDisplayName, getServiceGroup, getServiceSelections, getServiceTagForChannel,
   hasAlternativeService, hasMultipleServices, hasPredefinedSuffix, isChannelAvailableByService, isServiceTagEnabled, isServiceVariant, mutateEnabledServices,
-  resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey, setEnabledServices, setServiceSelections } from "./services.ts";
+  resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey, setEnabledServices, setServiceFilterObserver, setServiceSelections } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import type { ConfigStore } from "./index.ts";
 import { LOG } from "../utils/index.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { ResolvedChannelMap } from "../types/index.ts";
+import type { ServiceFilterChange } from "./services.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "./paths.ts";
 import { makeChannel } from "./userChannels.helpers.ts";
@@ -591,6 +592,84 @@ describe("the running filter and the persisted list", () => {
       await mutateEnabledServices([ "hulu", "yttv" ]);
 
       assert.deepEqual(getEnabledServices(), [ "hulu", "yttv" ], "the running filter is the persisted list again");
+    });
+  });
+
+  /* The service filter's observer port. The slot holds one observer for the process, so each row below sets its own recorder and the hook after it puts a no-op
+   * back, leaving no recorder for the rows that follow to feed.
+   */
+  describe("the service filter's observer", () => {
+
+    let changes: { added: string[]; removed: string[] }[] = [];
+
+    beforeEach(() => {
+
+      changes = [];
+      setServiceFilterObserver((change: ServiceFilterChange): void => {
+
+        changes.push({ added: Array.from(change.added).toSorted(), removed: Array.from(change.removed).toSorted() });
+      });
+    });
+
+    afterEach(() => {
+
+      setServiceFilterObserver(() => { /* No observer between rows. */ });
+    });
+
+    test("hears each change to the running filter with the tags it gained and lost", async () => {
+
+      await inDataDir(async () => {
+
+        await mutateEnabledServices([ "hulu", "yttv" ]);
+        await mutateEnabledServices([ "sling", "yttv" ]);
+      });
+
+      assert.deepEqual(changes, [ { added: [ "hulu", "yttv" ], removed: [] }, { added: ["sling"], removed: ["hulu"] } ]);
+    });
+
+    test("is not called for a write that leaves the running filter as it was", async (t) => {
+
+      t.mock.method(LOG, "warn", () => { /* The unknown tag's warning is not under test here. */ });
+
+      await inDataDir(async () => {
+
+        await mutateEnabledServices(["hulu"]);
+        await mutateEnabledServices(["hulu"]);
+
+        // An unknown tag never reaches the running filter, so a list that adds only one changes nothing a consumer reads.
+        await mutateEnabledServices([ "hulu", "unknown-tag-e" ]);
+      });
+
+      assert.deepEqual(changes, [{ added: ["hulu"], removed: [] }], "only the first write changed the running filter");
+    });
+
+    test("is not called by applyServiceFilter, the boot's call", () => {
+
+      applyServiceFilter(["hulu"]);
+
+      assert.deepEqual(getEnabledServices(), ["hulu"], "precondition: the boot's call set the running filter");
+      assert.deepEqual(changes, [], "the boot sets the filter without notifying the observer");
+    });
+
+    test("a throwing observer is logged at warn, and the handler refuses nothing, so the write commits", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+      setServiceFilterObserver(() => {
+
+        throw new Error("observer fault");
+      });
+
+      await inDataDir(async () => {
+
+        await mutateEnabledServices(["hulu"]);
+      });
+
+      assert.equal(warn.mock.callCount(), 1, "one warning, and no handler refusal");
+      assert.equal(warn.mock.calls[0]?.arguments[0], "The service filter observer failed: %s.");
+      assert.match(String(warn.mock.calls[0].arguments[1]), /observer fault/, "the warning carries the observer's error");
+      assert.deepEqual(CONFIG.channels.enabledServices, ["hulu"], "the dispatch committed the list, so the handler answered no rejection");
+      assert.deepEqual(getEnabledServices(), ["hulu"], "the running filter holds the list");
     });
   });
 });

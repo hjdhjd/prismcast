@@ -10,8 +10,8 @@
  *
  * A second run asserts that the assertions above actually tell delegation from non-delegation apart: the same route wired to a non-delegating guide-page session - one
  * that returns the walk's channels without the real helper's page lifecycle - produces none of the mute/goto/poll/close effects, so the page-lifecycle assertions above
- * genuinely detect delegation rather than passing vacuously. recordDiscoveryOutcome is left real: for the driven provider its non-empty result takes the no-op clear
- * branch, so it records nothing to disk while its own coverage is exercised.
+ * genuinely detect delegation rather than passing vacuously. recordDiscoveryOutcome is left real: for the driven provider its non-empty result takes the
+ * validator-rejected branch, which writes no auth state and persists nothing, so it records nothing to disk while its own coverage is exercised.
  *
  * A third run asserts the refresh path's sequencing through the same injection point with a controllable guide-page session: a refresh clears the provider's caches only
  * after the walk it aborted has settled, the replacement walk it registers is there for any request that arrives behind the abort, and a refresh with nothing in
@@ -33,8 +33,8 @@ import { setupServicesEndpoint } from "./services.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 // The slug the injected getProviderBySlug resolves to the stub provider. getCachedChannels returns null so the route skips its warm-cache short-circuit and reaches
-// the discovery path, and validatePrecache returns false so the real recordDiscoveryOutcome takes its no-op clear branch (the domain is never flagged) rather than
-// writing health state to disk. The double-cast documents that the route and helper touch only this subset of the provider surface.
+// the discovery path, and validatePrecache returns false so the real recordDiscoveryOutcome takes its validator-rejected branch, which writes no auth state, rather
+// than writing health state to disk. The double-cast documents that the route and helper touch only this subset of the provider surface.
 const DRIVEN_SLUG = "stub-delegation";
 const STUB_GUIDE_URL = "https://www.stub-delegation.test/guide";
 
@@ -141,8 +141,8 @@ const stubPrecachingDeps: PrecachingDeps = {
   unregisterManagedPage: (): void => { /* Stub pages need no bookkeeping. */ }
 };
 
-/* The delegating route wiring: getProviderBySlug resolves the stub for the driven slug, recordDiscoveryOutcome is the real policy (its no-op clear branch for this
- * non-empty result), and withProviderGuidePage is the REAL helper bound to the stub PrecachingDeps above. Binding the real helper is what makes the mute/goto/poll/
+/* The delegating route wiring: getProviderBySlug resolves the stub for the driven slug, recordDiscoveryOutcome is the real policy (its validator-rejected branch for
+ * this non-empty result), and withProviderGuidePage is the REAL helper bound to the stub PrecachingDeps above. Binding the real helper is what makes the mute/goto/poll/
  * close effects observable while keeping precaching.ts exercised - the route delegates to the genuine guarded session, only its browser and overlay poll are stubbed.
  */
 const delegatingDeps: ServiceDiscoveryDeps = {

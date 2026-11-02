@@ -3,8 +3,8 @@
  * services.ts: Service group management for multi-service channels.
  */
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
-import type { Channel, ChannelMap, Config, ResolvedChannel, ServiceGroup } from "../types/index.ts";
-import { LOG, extractDomain } from "../utils/index.ts";
+import type { Channel, ChannelMap, Config, Nullable, ResolvedChannel, ServiceGroup } from "../types/index.ts";
+import { LOG, extractDomain, formatError } from "../utils/index.ts";
 import { DOMAIN_CONFIG } from "./sites.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { ProcessWriteResult } from "./index.ts";
@@ -363,15 +363,63 @@ export async function mutateEnabledServices(tags: readonly string[]): Promise<Pr
 }
 
 /**
+ * A change to the running service filter, measured against the running filter the write found. The sets compare the filter's lists, and an empty filter enables
+ * every service, so a move to or from the empty filter reports only the tags listed on either side; a consumer that needs a service's enabled state reads
+ * isServiceTagEnabled.
+ */
+export interface ServiceFilterChange {
+
+  // The tags the new running filter lists and the previous one did not.
+  readonly added: ReadonlySet<string>;
+
+  // The tags the previous running filter listed and the new one does not.
+  readonly removed: ReadonlySet<string>;
+}
+
+// The service filter's observer, injected by the composition root (app.ts) through setServiceFilterObserver(), as the login-end observer is injected, so this
+// module stays free of what its consumers do with a change. Null until wired.
+let serviceFilterObserver: Nullable<(change: ServiceFilterChange) => void> = null;
+
+/**
+ * Registers the observer invoked when the running service filter changes. It fires from the handler a save or a process write of the list dispatches, once for
+ * each write that changes the running filter, never for a write that leaves it as it was, and never at boot, where applyServiceFilter sets the filter directly.
+ * It runs before the dispatch commits the list to CONFIG, so a consumer reads the running filter, through isServiceTagEnabled or getEnabledServices, rather
+ * than CONFIG.channels.enabledServices. The contract is fire-and-forget: a synchronous throw is contained and logged, so it cannot refuse the write.
+ * @param observer - Function to call with the change.
+ */
+export function setServiceFilterObserver(observer: (change: ServiceFilterChange) => void): void {
+
+  serviceFilterObserver = observer;
+}
+
+/**
  * Realizes a change to the persisted service list, a save's or a process write's: the candidate's list becomes the running filter through the same restriction
- * the boot applies, and the dispatch commits the list itself to CONFIG as it was written. Setting the cache cannot fail, so the handler refuses nothing.
+ * the boot applies, and the dispatch commits the list itself to CONFIG as it was written. When the running filter changed, the service filter's observer hears
+ * what it gained and lost. Setting the cache cannot fail and a throwing observer is contained, so the handler refuses nothing.
  * @param _changes - The changes under the handler's prefix; the candidate carries the whole list, so the handler reads that instead.
  * @param next - The candidate running configuration.
  * @returns No rejections.
  */
 async function applyServiceFilterChange(_changes: readonly ConfigChange[], next: Readonly<Config>): Promise<readonly ChangeRejection[]> {
 
+  const previous = new Set(enabledServices);
+
   applyServiceFilter(next.channels.enabledServices);
+
+  const current = new Set(enabledServices);
+  const change: ServiceFilterChange = { added: current.difference(previous), removed: previous.difference(current) };
+
+  // A write that leaves the running filter as it was, a repeat of the persisted list among them, changes nothing a consumer reads, so it notifies no one.
+  if(serviceFilterObserver && ((change.added.size > 0) || (change.removed.size > 0))) {
+
+    try {
+
+      serviceFilterObserver(change);
+    } catch(error) {
+
+      LOG.warn("The service filter observer failed: %s.", formatError(error));
+    }
+  }
 
   return [];
 }

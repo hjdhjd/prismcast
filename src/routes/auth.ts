@@ -1,12 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * auth.ts: Authentication routes for PrismCast channel login.
+ * auth.ts: Authentication routes for PrismCast TV provider login.
  */
 import type { Express, Request, Response } from "express";
 import { endLoginMode, getLoginStatus, startLoginMode } from "../browser/index.ts";
 import { getAllServiceTags, getResolvedChannel, resolveServiceKey } from "../config/services.ts";
 import { sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { Nullable } from "../types/index.ts";
+import { clearDomainAuthRequirement } from "../config/health.ts";
+import { extractDomain } from "../utils/index.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { getProviderBySlug } from "../browser/channelSelection.ts";
 
@@ -22,7 +24,20 @@ import { getProviderBySlug } from "../browser/channelSelection.ts";
  * 6. The browser tab is closed and the window settles where the visibility policy puts it: minimized.
  *
  * During login mode, new stream requests are blocked to prevent interference.
+ *
+ * A service flagged as needing login stays flagged until a confirmed login, so POST /auth/dismiss gives the user the other way out: it dismisses the service's
+ * login alert by clearing the flag on the provider's domain without a login, and a later tune, guide read or session renewal that finds the login page flags it
+ * again.
  */
+
+/**
+ * Request body for POST /auth/dismiss.
+ */
+interface DismissRequest {
+
+  // The service tag whose login alert to dismiss (e.g., "fios"), a provider's slug.
+  service?: string;
+}
 
 /**
  * Request body for POST /auth/login.
@@ -60,7 +75,7 @@ export function resolveServiceLoginUrl(tag: string): Nullable<string> {
 }
 
 /**
- * Sets up authentication routes for channel login.
+ * Sets up authentication routes for TV provider login.
  * @param app - The Express application.
  */
 export function setupAuthEndpoint(app: Express): void {
@@ -151,6 +166,40 @@ export function setupAuthEndpoint(app: Express): void {
     await endLoginMode();
 
     sendSuccess(res, { message: "Login mode ended." });
+  });
+
+  /**
+   * POST /auth/dismiss - Dismiss a service's login alert.
+   *
+   * Request body:
+   * - service: The service tag (e.g., "fios") of the provider whose needs-login flag to clear
+   *
+   * The flag lives on the registrable domain of the provider's guide page, so that is the domain cleared. A provider whose domain is not flagged answers success
+   * with nothing to clear, and a tag no provider has as its slug answers not found, since only a provider's domain is ever flagged.
+   */
+  app.post("/auth/dismiss", (req: Request, res: Response): void => {
+
+    const body = req.body as DismissRequest;
+
+    if(!body.service) {
+
+      sendValidationError(res, "A service must be provided.");
+
+      return;
+    }
+
+    const provider = getProviderBySlug(body.service);
+
+    if(!provider) {
+
+      sendNotFoundError(res, "Service not found.");
+
+      return;
+    }
+
+    clearDomainAuthRequirement(extractDomain(provider.guideUrl));
+
+    sendSuccess(res);
   });
 
   /**

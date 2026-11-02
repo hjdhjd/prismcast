@@ -9,6 +9,7 @@
 import type { AddressInfo, Server } from "node:net";
 import type { Express, Request, Response } from "express";
 import { after, before, describe, test } from "node:test";
+import { collectLoginAlerts, renderLoginAlert } from "./root/loginAlert.ts";
 import { makeExpressStub, makeReqRes } from "./express.helpers.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -18,7 +19,9 @@ import assert from "node:assert/strict";
 import { emitChannelUpdate } from "../streaming/statusEmitter.ts";
 import express from "express";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
+import { markDomainAuthRequired } from "../config/health.ts";
 import { setupStreamsEndpoint } from "./streams.ts";
+import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 // The heartbeat cadence the installer arms, as sse.test.ts declares it, so the row below advances exactly one interval at a time.
 const HEARTBEAT_INTERVAL_MS = 30000;
@@ -286,10 +289,10 @@ describe("setupStreamsEndpoint - GET /streams/status (direct-handler wire bytes)
 
   test("forwards a named status event through sse.sendEvent(eventType, data) - 'event: <name>' line followed by 'data: <json>' line", () => {
 
-    // Asserts streams.ts - subscribeToStatus forwards each named event (channelUpdate, streamAdded, streamRemoved, streamHealthChanged, systemStatusChanged) to
-    // sse.sendEvent(eventType, data). The existing fetch-based suite asserts only the initial snapshot frame; nothing observes that subsequent live events reach
-    // the wire with their named eventType. We use emitChannelUpdate as the driver because it is exported and accepts a free-form payload (the other emit*()
-    // functions require constructing full StreamStatus / SystemStatus shapes that are unrelated to the routing contract under test here).
+    // Asserts streams.ts - subscribeToStatus forwards each named event the status emitter carries to sse.sendEvent(eventType, data). The existing fetch-based
+    // suite asserts only the initial snapshot frame; nothing observes that subsequent live events reach the wire with their named eventType. We use
+    // emitChannelUpdate as the driver because it is exported and accepts a free-form payload (the stream and system emits require constructing full StreamStatus /
+    // SystemStatus shapes that are unrelated to the routing contract under test here).
     const route = findStreamsStatusHandler();
     const { req, res, triggerReqEvent, write } = makeReqRes();
 
@@ -329,6 +332,32 @@ describe("setupStreamsEndpoint - GET /streams/status (direct-handler wire bytes)
     assert.match(dataWrite, /\n\n$/, "data line terminates with the SSE frame separator");
 
     triggerReqEvent("close");
+  });
+
+  test("the snapshot frame carries the login alert's view, rendered from the current health state", async () => {
+
+    // Asserts streams.ts - the route composes the login alert's view into the snapshot beside the channel patch, rendered at connect, so a page that connects
+    // while a service needs login shows the alert at once. The store is set up on a test clock, so the flag's flush waits on virtual time.
+    const dispose = await useHealthStoreOnClock(new TestClock());
+
+    try {
+
+      markDomainAuthRequired("verizon.com");
+
+      const route = findStreamsStatusHandler();
+      const { req, res, triggerReqEvent, write } = makeReqRes();
+
+      invokeStreamsStatusHandler(route, req, res);
+      triggerReqEvent("close");
+
+      const snapshot = JSON.parse(String(write.mock.calls[1]?.arguments[0]).slice("data: ".length)) as { loginAlert?: { badge: string } };
+
+      assert.deepEqual(snapshot.loginAlert, renderLoginAlert(collectLoginAlerts()), "the snapshot carries the view the renderer gives for the current state");
+      assert.equal(snapshot.loginAlert.badge, "\u26A0 1 service needs login", "the view names the flagged service");
+    } finally {
+
+      await dispose();
+    }
   });
 
   test("req.on('close') handler unsubscribes from the status emitter - post-close emits do not reach the wire", () => {

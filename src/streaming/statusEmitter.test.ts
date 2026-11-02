@@ -7,7 +7,7 @@
  * declares - so a status that differs only in what no client renders stays off the wire.
  */
 import type { StatusEventType, StreamStatus, SystemStatus } from "./statusEmitter.ts";
-import { createInitialStreamStatus, emitChannelUpdate, emitStreamAdded, emitStreamHealthChanged,
+import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitStreamAdded, emitStreamHealthChanged,
   emitStreamRemoved, emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, removeStreamStatus, subscribeToStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -578,6 +578,29 @@ describe("emitChannelUpdate", () => {
   });
 });
 
+describe("emitLoginAlert", () => {
+
+  test("notifies subscribers with a loginAlert event carrying the view", () => {
+
+    const events: { event: StatusEventType; data: unknown }[] = [];
+    const unsubscribe = subscribeToStatus((event, data) => {
+
+      events.push({ data, event });
+    });
+
+    const view = { badge: "1 service needs login", lines: "<div>line</div>", menu: "<div>row</div>" };
+
+    emitLoginAlert(view);
+
+    const alert = events.find((e) => e.event === "loginAlert");
+
+    assert.ok(alert, "loginAlert event emitted");
+    assert.equal(alert.data, view, "subscriber received the view payload");
+
+    unsubscribe();
+  });
+});
+
 describe("subscribeToStatus", () => {
 
   test("returns an unsubscribe function that detaches every internal listener", () => {
@@ -592,6 +615,7 @@ describe("subscribeToStatus", () => {
 
     // After unsubscribe, no emitted event should reach the callback.
     emitChannelUpdate({ logos: {} });
+    emitLoginAlert({ badge: "", lines: "", menu: "" });
     emitStreamAdded(makeStreamStatus({ id: 8001 }));
     emitStreamRemoved(8001);
 

@@ -3,6 +3,7 @@
  * streams.ts: Stream management routes for PrismCast.
  */
 import type { Express, Request, Response } from "express";
+import { collectLoginAlerts, renderLoginAlert } from "./root/loginAlert.ts";
 import { getAllStreams, getStream, getStreamCount, getStreamMemoryUsage } from "../streaming/registry.ts";
 import { getStatusSnapshot, getStreamStatus, subscribeToStatus } from "../streaming/statusEmitter.ts";
 import { sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
@@ -107,17 +108,20 @@ export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): 
     sendSuccess(res, { data: { streamId: streamIdParam }, message: "Stream terminated." });
   });
 
-  /* The /streams/status endpoint provides real-time stream and system status via Server-Sent Events. Connected clients receive an initial snapshot of all streams
-   * and the system state, then receive updates as streams are added, removed, or their health changes.
+  /* The /streams/status endpoint provides real-time stream and system status via Server-Sent Events. Connected clients receive an initial snapshot of all streams,
+   * the system state, the channel table's catch-up and the login alert, then receive updates as streams are added, removed, or their health changes, as channel
+   * rows change, and as the login alert changes.
    */
 
   app.get("/streams/status", (req: Request, res: Response): void => {
 
     const sse = installSseStream(res, clock);
 
-    // Send the initial snapshot so clients have current state. The wire shape composes the stream/system snapshot owned by statusEmitter with the channel table
-    // catch-up patch owned by healthBridge - assembled here at the route layer so neither module needs to know about the other.
-    sse.sendEvent("snapshot", { ...getStatusSnapshot(), channelPatch: buildSnapshotChannelPatch() });
+    /* Send the initial snapshot so clients have current state. The wire shape composes the stream/system snapshot owned by statusEmitter with the channel table
+     * catch-up patch owned by healthBridge and the login alert's view owned by loginAlert - assembled here at the route layer so none of those modules needs to
+     * know about the others. The view is rendered fresh rather than read from the alert's last emit, so a connecting page sees the current state.
+     */
+    sse.sendEvent("snapshot", { ...getStatusSnapshot(), channelPatch: buildSnapshotChannelPatch(), loginAlert: renderLoginAlert(collectLoginAlerts()) });
 
     // Subscribe to status events and forward them to the client; the heartbeat is owned by installSseStream.
     const unsubscribe = subscribeToStatus((eventType, data) => { sse.sendEvent(eventType, data); });

@@ -8,6 +8,7 @@ import { collectPendingSettings, generateAdvancedTabContent, generateChannelsPan
 import { getEnvOverrides, getUITabs } from "../../config/userConfig.ts";
 import { ACTIONS } from "../clientActions.ts";
 import { CONFIG } from "../../config/index.ts";
+import type { LoginAlertView } from "./loginAlert.ts";
 import { escapeHtml } from "../../utils/index.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 
@@ -86,16 +87,20 @@ function generateBackupPanel(): string {
  * Generates the Overview tab content with a comprehensive user guide covering what PrismCast is, video quality expectations, quick start instructions,
  * Plex integration, tuning speed, channel authentication, working with channels, and system requirements.
  * @param baseUrl - The base URL for the server.
+ * @param loginAlert - The login alert's view, whose lines open the tab.
  * @returns HTML content for the Overview tab.
  */
-export function generateOverviewContent(baseUrl: string): string {
+export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertView): string {
 
   const providerInfo = getProviderModuleInfo();
   const slowProviderLabels = providerInfo.filter((p) => p.noDirectTuneOptimization).map((p) => escapeHtml(p.label)).sort();
 
   return [
 
-    // Active streams table at the top.
+    // The login alert's lines first, one warning per service the alert names, above the active streams. The status script rewrites them as the view changes.
+    "<div id=\"login-alert-lines\">" + loginAlert.lines + "</div>",
+
+    // Active streams table.
     generateActiveStreamsSection(),
 
     // What is PrismCast.
@@ -198,6 +203,8 @@ export function generateOverviewContent(baseUrl: string): string {
     // Channel Authentication.
     "<div class=\"section\">",
     "<h3>Channel Authentication</h3>",
+    "<p>When a service needs you to log in, PrismCast shows an alert at the top of every page and above the Overview's streams. ",
+    "Click its Log in button to open that service in PrismCast's Chrome window.</p>",
     "<p>Many streaming channels require TV provider authentication before content can be accessed. To authenticate:</p>",
     "<ol>",
     "<li>Go to the <a href=\"#channels\">Channels tab</a>.</li>",
@@ -491,6 +498,7 @@ export function generateApiReferenceContent(): string {
     "<span class=\"api-index-desc\">TV provider login sessions.</span>",
     "<a href=\"#api-auth\"><code>POST /auth/login</code></a>",
     "<a href=\"#api-auth\"><code>POST /auth/done</code></a>",
+    "<a href=\"#api-auth\"><code>POST /auth/dismiss</code></a>",
     "<a href=\"#api-auth\"><code>GET /auth/status</code></a>",
     "</div>",
 
@@ -717,6 +725,10 @@ export function generateApiReferenceContent(): string {
     "<td>End login mode and close the login browser tab.</td>",
     "</tr>",
     "<tr>",
+    "<td class=\"endpoint\"><code>POST /auth/dismiss</code></td>",
+    "<td>Dismiss a service's login alert. Body: <code>{ \"service\": \"tag\" }</code></td>",
+    "</tr>",
+    "<tr>",
     "<td class=\"endpoint\"><a href=\"/auth/status\"><code>GET /auth/status</code></a></td>",
     "<td>Get the current login status: whether login mode is active, when it started and the page it opened.</td>",
     "</tr>",
@@ -816,7 +828,7 @@ export function generateApiReferenceContent(): string {
 
 /**
  * Generates the Channels tab content. This wraps the channels panel from routes/config/channels/table.ts, the Custom Profiles panel and
- * profile wizard modal from routes/config/services.ts, and includes the profile-test dialog and the login modal for channel authentication.
+ * profile wizard modal from routes/config/services.ts, and includes the profile-test dialog.
  * @returns HTML content for the Channels tab.
  */
 export function generateChannelsTabContent(): string {
@@ -855,21 +867,6 @@ export function generateChannelsTabContent(): string {
     "<div class=\"login-modal-buttons\" style=\"gap: 8px;\">",
     "<button type=\"button\" class=\"btn btn-secondary\" id=\"test-check-btn\" data-click-action=\"" + ACTIONS.checkSelectors + "\">Check Selectors</button>",
     "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.endProfileTest + "\">Done</button>",
-    "</div>",
-    "</div>",
-    "</div>",
-
-    // Login modal for channel authentication. Hidden by default, shown when user clicks "Login" on a channel.
-    "<div id=\"login-modal\" class=\"login-modal\" style=\"display: none;\">",
-    "<div class=\"login-modal-content\">",
-    "<h3>Channel Authentication</h3>",
-    "<p id=\"login-modal-message\">Complete authentication in the Chrome window on the PrismCast server, then click Done.</p>",
-    "<p>A Chrome window has been opened on the machine running PrismCast. ",
-    "If PrismCast is running on a remote server or headless system, you'll need screen sharing ",
-    "(VNC, Screen Sharing, etc.) to access it. Sign in with your TV provider credentials in that window. ",
-    "This login session will automatically close after 15 minutes.</p>",
-    "<div class=\"login-modal-buttons\">",
-    "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.endLogin + "\">Done</button>",
     "</div>",
     "</div>",
     "</div>"

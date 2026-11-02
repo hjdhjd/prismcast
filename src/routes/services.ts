@@ -102,8 +102,8 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
 
       afterWalk: async (page, discovered, classification): Promise<void> => {
 
-        // Record the outcome of this discovery while the page is still open - an empty result classifies the page it walked, and a non-empty result supplies the
-        // success evidence that verifies the domain or clears a standing needs-sign-in flag, and the lineup that is worth persisting. Skipped when the walk was
+        // Record the outcome of this discovery while the page is still open - an empty result classifies the page it walked, and a non-empty result the provider's
+        // validator accepts supplies the success evidence that verifies the domain, and the lineup that is worth persisting. Skipped when the walk was
         // aborted by a refresh=true request, since an aborted walk says nothing about the provider. The recorder's own collaborators come from this route's
         // injection port rather than from a default inside the recorder, so a call site that forgets them is a compile error instead of a silent fall-through.
         if(!signal.aborted) {

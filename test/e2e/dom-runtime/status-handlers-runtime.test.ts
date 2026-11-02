@@ -35,13 +35,18 @@ import * as handlers from "../../../src/routes/root/scripts/status.handlers.ts";
 import type { ClientExternals, ClientState, HandlerContext, SnapshotPayload, StreamSummary } from "../../../src/routes/root/scripts/status.handlers.ts";
 import { after, before, describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
+import type { LoginAlertView } from "../../../src/routes/root/loginAlert.ts";
 import assert from "node:assert/strict";
 import { clientEscapeHtml } from "../../../src/routes/root/scripts/clientEscape.ts";
 import { createDomTestContext } from "../../helpers/dom.helpers.ts";
 import { generateBadge } from "../../../src/routes/components.ts";
+import { renderLoginAlert } from "../../../src/routes/root/loginAlert.ts";
 
 // The bits-per-second a native stream reports in the rows that assert how the codec detail line renders a native bitrate.
 const NATIVE_BANDWIDTH = 5000000;
+
+// The login alert's view while the alert names no service, the view the server sends after the last dismissal.
+const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "" };
 
 /**
  * Recorded invocation log for the stubbed externals. Tests inspect this to assert that handlers delegated to the right window.* surface with the right arguments.
@@ -186,6 +191,29 @@ after(() => {
 function asDomDocument(ctx: DisposableDomTestContext): Document {
 
   return ctx.document as unknown as Document;
+}
+
+/**
+ * Gives a harness's context a dropdowns.close that does what production's does, removing .show from every open dropdown menu, and counts its calls. The
+ * recording stub only counts, which cannot show which menus a toggle or an apply leaves open; the rows that read the menus themselves use this instead.
+ * @param harness - The harness whose context the closer joins.
+ * @returns The context with the closer, and a reader of how many times it ran.
+ */
+function withClosingDropdowns(harness: HandlerContextHarness): { closes: () => number; ctx: HandlerContext } {
+
+  let count = 0;
+
+  const close = (): void => {
+
+    count++;
+
+    for(const menu of Array.from(harness.ctx.document.querySelectorAll(".dropdown-menu.show"))) {
+
+      menu.classList.remove("show");
+    }
+  };
+
+  return { closes: (): number => count, ctx: { ...harness.ctx, externals: { ...harness.ctx.externals, dropdowns: { close } } } };
 }
 
 describe("status.handlers: createInitialState", () => {
@@ -1686,6 +1714,86 @@ describe("status.handlers: updateDurations (DOM mutator)", () => {
   });
 });
 
+describe("status.handlers: applyLoginAlert (DOM mutator)", () => {
+
+  test("writes the badge's text and the menu's and lines' markup from the view", () => {
+
+    /* The view is the server's render, so the client places each string and composes nothing: the badge takes its text, and the menu and the lines take their
+     * markup, each service with its Log in and Dismiss buttons. A view naming a service closes no dropdown.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+      const view = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
+
+      handlers.applyLoginAlert(view, harness.ctx);
+
+      assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, view.badge, "the badge carries the view's text");
+      assert.equal(ctx.document.querySelectorAll("#login-alert-menu .login-alert-row button").length, 2, "the menu carries the service's Log in and Dismiss");
+      assert.equal(ctx.document.querySelectorAll("#login-alert-lines .alert-warning button").length, 2, "the lines carry the service's Log in and Dismiss");
+      assert.equal(harness.recorder.dropdownsCloseCount, 0, "a view naming a service closes no dropdown");
+    })();
+  });
+
+  test("an empty view empties every place and closes the open menu", () => {
+
+    /* The view empties on a login, a dismissal or a filter change. The stylesheet hides the alert once its badge is empty, and a menu the user left open closes
+     * with it, so it is not left marked open to reopen when a later view names a service.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
+
+      handlers.applyLoginAlert(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]), closing.ctx);
+      ctx.document.getElementById("login-alert-menu")?.classList.add("show");
+      handlers.applyLoginAlert(EMPTY_LOGIN_ALERT, closing.ctx);
+
+      assert.equal(closing.closes(), 1, "the open menu closes through the dropdowns");
+      assert.equal(ctx.document.getElementById("login-alert-menu")?.classList.contains("show"), false, "the menu is closed");
+      assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, "", "the badge is empty");
+      assert.equal(ctx.document.getElementById("login-alert-menu")?.innerHTML, "", "the menu is empty");
+      assert.equal(ctx.document.getElementById("login-alert-lines")?.innerHTML, "", "the lines are empty");
+    })();
+  });
+
+  test("an empty view closes no dropdown while the menu is closed", () => {
+
+    // Another dropdown the user has open stays open when the alert empties behind a closed menu.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.applyLoginAlert(EMPTY_LOGIN_ALERT, harness.ctx);
+
+      assert.equal(harness.recorder.dropdownsCloseCount, 0, "a closed menu needs no close");
+    })();
+  });
+
+  test("the served page hides the login alert while its badge is empty", () => {
+
+    /* The alert hides by the stylesheet's rule while its badge is empty, so no handler toggles its visibility. The row reads the served page's alert as its
+     * stylesheet leaves it after an empty view. The shown polarity is not read here, because this DOM's :empty also matches an element holding text, so the
+     * alert computes hidden with a service named too; a real browser's reading of it is the live check's.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.applyLoginAlert(EMPTY_LOGIN_ALERT, harness.ctx);
+
+      const alert = ctx.document.getElementById("login-alert");
+
+      assert.ok(alert, "precondition: the served page renders the login alert");
+      assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, "", "precondition: the badge is empty");
+      assert.equal(ctx.window.getComputedStyle(alert).display, "none", "the alert computes hidden");
+    })();
+  });
+});
+
 describe("status.handlers: handleSnapshot (SSE handler)", () => {
 
   test("replaces all client state with the snapshot's contents and re-renders the system status, table, and popover", () => {
@@ -1759,6 +1867,27 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
       handlers.handleSnapshot(snapshot, harness.ctx);
 
       assert.equal(harness.recorder.applyPatchCalls.length, 0, "no patch is forwarded when channelPatch is absent");
+    })();
+  });
+
+  test("applies the snapshot's login alert view, and leaves the alert as it stands when the field is absent", () => {
+
+    // A page that reconnects takes the login alert as it stands from the snapshot, through the same apply a loginAlert event takes.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+      const view = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
+      const system = { browser: { captureImpaired: false, connected: true }, streams: { active: 0, limit: 5 } };
+
+      handlers.handleSnapshot({ loginAlert: view, streams: [], system }, harness.ctx);
+
+      assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, view.badge, "the snapshot's view reaches the badge");
+      assert.equal(ctx.document.querySelectorAll("#login-alert-lines .alert-warning").length, 1, "and the Overview's lines");
+
+      handlers.handleSnapshot({ streams: [], system }, harness.ctx);
+
+      assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, view.badge, "a snapshot without the field leaves the alert as it stands");
     })();
   });
 });
@@ -1972,6 +2101,25 @@ describe("status.handlers: handleChannelUpdate (SSE handler)", () => {
   });
 });
 
+describe("status.handlers: handleLoginAlert (SSE handler)", () => {
+
+  test("writes the event's view into the login alert's places", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+      const view = renderLoginAlert([ { name: "Fios TV", tag: "fios" }, { name: "Hulu", tag: "hulu" } ]);
+
+      handlers.handleLoginAlert(view, harness.ctx);
+
+      assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, view.badge, "the event's view reaches the badge");
+      assert.equal(ctx.document.querySelectorAll("#login-alert-menu .login-alert-row").length, 2, "the menu holds a row per service");
+      assert.equal(ctx.document.querySelectorAll("#login-alert-lines .alert-warning").length, 2, "the Overview holds a line per service");
+    })();
+  });
+});
+
 describe("status.handlers: handleSseError (SSE handler)", () => {
 
   test("replaces the system-health badge with the stalled color and 'Updates paused' label", () => {
@@ -2069,6 +2217,58 @@ describe("status.handlers: toggleStreamPopover (window-bound trampoline)", () =>
         "stub dropdowns.close does not remove .show; the test asserts the no-re-open rule via the absence of buildStreamPopoverContent (no channelDisplayCalls)");
       assert.equal(harness.recorder.channelDisplayCalls.length, 0,
         "buildStreamPopoverContent must NOT fire on the close path");
+    })();
+  });
+});
+
+describe("status.handlers: toggleLoginAlert (window-bound trampoline)", () => {
+
+  test("does nothing while the badge is empty", () => {
+
+    // An empty badge means the alert names no service, so there is no menu to open and no other dropdown to close for it.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.toggleLoginAlert(harness.ctx);
+
+      assert.equal(harness.recorder.dropdownsCloseCount, 0, "an empty badge closes nothing");
+      assert.equal(ctx.document.getElementById("login-alert-menu")?.classList.contains("show"), false, "and opens nothing");
+    })();
+  });
+
+  test("opens the menu when closed, after closing every other dropdown", () => {
+
+    // The stream popover stands in for any other open dropdown: the toggle closes it before the login alert's menu opens, as the stream popover's toggle does.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
+
+      handlers.applyLoginAlert(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]), closing.ctx);
+      ctx.document.getElementById("stream-popover-menu")?.classList.add("show");
+      handlers.toggleLoginAlert(closing.ctx);
+
+      assert.equal(closing.closes(), 1, "the toggle closes the dropdowns once");
+      assert.equal(ctx.document.getElementById("stream-popover-menu")?.classList.contains("show"), false, "the other dropdown is closed");
+      assert.equal(ctx.document.getElementById("login-alert-menu")?.classList.contains("show"), true, "the login alert's menu is open");
+    })();
+  });
+
+  test("closes the menu when already open, and does not reopen it", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
+
+      handlers.applyLoginAlert(renderLoginAlert([{ name: "Fios TV", tag: "fios" }]), closing.ctx);
+      ctx.document.getElementById("login-alert-menu")?.classList.add("show");
+      handlers.toggleLoginAlert(closing.ctx);
+
+      assert.equal(closing.closes(), 1, "the toggle closes the dropdowns once");
+      assert.equal(ctx.document.getElementById("login-alert-menu")?.classList.contains("show"), false, "the menu stays closed");
     })();
   });
 });
@@ -2420,6 +2620,7 @@ describe("status.handlers - module export inventory", () => {
   const EXPECTED_EXPORTS: readonly string[] = [
     "HANDLER_CONSTANTS",
     "HANDLER_FUNCTIONS",
+    "applyLoginAlert",
     "buildStreamPopoverContent",
     "copyOverviewPlaylistUrl",
     "createInitialState",
@@ -2434,6 +2635,7 @@ describe("status.handlers - module export inventory", () => {
     "getHealthBadge",
     "getRecoveringLabel",
     "handleChannelUpdate",
+    "handleLoginAlert",
     "handleSnapshot",
     "handleSseError",
     "handleStreamAdded",
@@ -2448,6 +2650,7 @@ describe("status.handlers - module export inventory", () => {
     "renderStreamsTable",
     "schedulePopoverRender",
     "scheduleTableRender",
+    "toggleLoginAlert",
     "toggleStreamDetails",
     "toggleStreamPopover",
     "updateDurations",
