@@ -98,7 +98,6 @@ describe("formatKeyframeStatsSummary", () => {
 
     const stats = makeKeyframeStats({
 
-
       averageKeyframeIntervalMs: 2000,
       keyframeCount: 2490,
       maxKeyframeIntervalMs: 2100,
@@ -111,7 +110,6 @@ describe("formatKeyframeStatsSummary", () => {
   test("formats the partial-keyframe case with non-keyframe segments noted", () => {
 
     const stats = makeKeyframeStats({
-
 
       averageKeyframeIntervalMs: 3100,
       keyframeCount: 85,
@@ -129,7 +127,6 @@ describe("formatKeyframeStatsSummary", () => {
     // Boundary: pluralization branch.
     const stats = makeKeyframeStats({
 
-
       averageKeyframeIntervalMs: 2000,
       keyframeCount: 99,
       maxKeyframeIntervalMs: 2100,
@@ -145,7 +142,6 @@ describe("formatKeyframeStatsSummary", () => {
     // Boundary: a single keyframe doesn't yield a meaningful min/max/avg interval. The formatter must skip the interval suffix in that case.
     const stats = makeKeyframeStats({
 
-
       keyframeCount: 1,
       nonKeyframeCount: 5
     });
@@ -160,7 +156,6 @@ describe("formatKeyframeStatsSummary", () => {
 
     // The total includes keyframe + nonKeyframe + indeterminate. Locks the inclusion contract so percentage math reflects all observed boxes.
     const stats = makeKeyframeStats({
-
 
       indeterminateCount: 10,
       keyframeCount: 0,
@@ -185,7 +180,6 @@ describe("formatSessionStatsSummary", () => {
 
     const stats = makeSessionStats({
 
-
       syncSpreadCount: 100,
       syncSpreadMaxMs: 25.7,
       syncSpreadMinMs: 0.7,
@@ -198,7 +192,6 @@ describe("formatSessionStatsSummary", () => {
   test("appends tab replacement count when present (singular form)", () => {
 
     const stats = makeSessionStats({
-
 
       syncSpreadCount: 50,
       syncSpreadMaxMs: 24.3,
@@ -214,7 +207,6 @@ describe("formatSessionStatsSummary", () => {
 
     const stats = makeSessionStats({
 
-
       syncSpreadCount: 50,
       syncSpreadMaxMs: 24.3,
       syncSpreadMinMs: 1.7,
@@ -228,7 +220,6 @@ describe("formatSessionStatsSummary", () => {
   test("appends malformed moof count when present (singular form)", () => {
 
     const stats = makeSessionStats({
-
 
       malformedMoofCount: 1,
       syncSpreadCount: 30,
@@ -244,7 +235,6 @@ describe("formatSessionStatsSummary", () => {
 
     const stats = makeSessionStats({
 
-
       malformedMoofCount: 3,
       syncSpreadCount: 30,
       syncSpreadMaxMs: 30.1,
@@ -258,7 +248,6 @@ describe("formatSessionStatsSummary", () => {
   test("composes both tab replacement and malformed moof segments together", () => {
 
     const stats = makeSessionStats({
-
 
       malformedMoofCount: 3,
       syncSpreadCount: 30,
@@ -297,7 +286,6 @@ describe("formatSessionStatsSummary", () => {
 
     // Boundary: the mean computation uses .toFixed(1). 33.45 / 3 = 11.15 -> "11.2" via toFixed rounding.
     const stats = makeSessionStats({
-
 
       syncSpreadCount: 3,
       syncSpreadMaxMs: 20,

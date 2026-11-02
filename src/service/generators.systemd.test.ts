@@ -23,7 +23,6 @@ describe("createSystemdGenerator (via getServiceGenerator on linux)", () => {
 
       execFile: execFileFromMap({
 
-
         "systemctl --user daemon-reload": { stdout: "" },
         "systemctl --user enable prismcast.service": { stdout: "" },
         "systemctl --user restart prismcast.service": { stdout: "" }
@@ -157,7 +156,6 @@ describe("createSystemdGenerator (via getServiceGenerator on linux)", () => {
     const { calls, io } = makeFakeIO({
 
       execFile: execFileFromMap({
-
 
         "systemctl --user daemon-reload": { stdout: "" },
         "systemctl --user disable prismcast.service": { stdout: "" },
@@ -315,4 +313,3 @@ describe("runAndSurfaceStderr - error message enrichment", () => {
     );
   });
 });
-

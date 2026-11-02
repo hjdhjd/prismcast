@@ -165,7 +165,7 @@ describe("evaluateWithAbort timeout", () => {
 
     await assert.rejects(
       () => pending,
-      (err: Error) => err instanceof EvaluateTimeoutError
+      EvaluateTimeoutError
     );
 
     assert.equal(clock.pending, 0, "and the bound was cancelled once the wait settled");
@@ -203,7 +203,7 @@ describe("evaluateWithAbort with stream context", () => {
 
       await assert.rejects(
         () => evaluateWithAbort(page, () => "v"),
-        (err: Error) => err instanceof EvaluateAbortError
+        EvaluateAbortError
       );
     });
   });
@@ -226,7 +226,7 @@ describe("evaluateWithAbort with stream context", () => {
 
       controller.abort();
 
-      await assert.rejects(() => pending, (err: Error) => err instanceof EvaluateAbortError);
+      await assert.rejects(() => pending, EvaluateAbortError);
 
       // Completes the guarantee across every exit path of evaluateWithAbort (this is the abort path; normal completion and timeout are covered below): the
       // stream signal carries no user-visible abort listener after the call settles either. Composing signals registers the dependency inside the platform,
@@ -258,7 +258,7 @@ describe("evaluateWithAbort with stream context", () => {
 
       await assert.rejects(
         () => evaluateWithAbort(page, () => "v", undefined, { timeoutMs: 5000 }),
-        (err: Error) => err instanceof EvaluateAbortError
+        EvaluateAbortError
       );
     });
   });
@@ -273,7 +273,7 @@ describe("evaluateWithAbort with stream context", () => {
 
       await assert.rejects(
         () => evaluateWithAbort(page, () => "v", undefined, { timeoutMs: 5 }),
-        (err: Error) => err instanceof EvaluateTimeoutError
+        EvaluateTimeoutError
       );
     });
   });
@@ -324,7 +324,7 @@ describe("evaluateWithAbort with stream context", () => {
 
       assert.equal(getEventListeners(controller.signal, "abort").length, 0, "no abort listener on the stream signal while the bound is counting down");
 
-      await assert.rejects(() => pending, (err: Error) => err instanceof EvaluateTimeoutError);
+      await assert.rejects(() => pending, EvaluateTimeoutError);
 
       assert.equal(getEventListeners(controller.signal, "abort").length, 0, "no abort listener on the stream signal after the bound lapses");
     });
@@ -355,7 +355,7 @@ describe("withEvaluateBound", () => {
         starts++;
 
         return "started";
-      }), (err: Error) => err instanceof EvaluateAbortError, "the bound answers the ended stream's abort");
+      }), EvaluateAbortError, "the bound answers the ended stream's abort");
     });
 
     assert.equal(starts, 0, "and the call was never started");
@@ -373,7 +373,7 @@ describe("withEvaluateBound", () => {
 
       controller.abort();
 
-      await assert.rejects(pending, (err: Error) => err instanceof EvaluateAbortError);
+      await assert.rejects(pending, EvaluateAbortError);
     });
   });
 
@@ -386,7 +386,7 @@ describe("withEvaluateBound", () => {
 
     clock.advance(60000);
 
-    await assert.rejects(pending, (err: Error) => err instanceof EvaluateTimeoutError);
+    await assert.rejects(pending, EvaluateTimeoutError);
 
     assert.equal(clock.pending, 0, "and the bound was cancelled once the wait settled");
   });
@@ -418,7 +418,7 @@ describe("withDisposingBound", () => {
 
     clock.advance(1000);
 
-    await assert.rejects(pending, (err: Error) => err instanceof EvaluateTimeoutError, "the bound gives up on the call");
+    await assert.rejects(pending, EvaluateTimeoutError, "the bound gives up on the call");
 
     assert.deepEqual(disposed, [], "precondition: nothing has landed yet");
 
@@ -437,7 +437,7 @@ describe("withDisposingBound", () => {
 
     clock.advance(1000);
 
-    await assert.rejects(pending, (err: Error) => err instanceof EvaluateTimeoutError);
+    await assert.rejects(pending, EvaluateTimeoutError);
 
     call.reject(new Error("The target closed."));
     await settle();
@@ -477,7 +477,7 @@ describe("withDisposingBound", () => {
 
       controller.abort();
 
-      await assert.rejects(pending, (err: Error) => err instanceof EvaluateAbortError, "the stream's end ends the wait");
+      await assert.rejects(pending, EvaluateAbortError, "the stream's end ends the wait");
     });
 
     call.resolve("late session");
@@ -503,7 +503,7 @@ describe("withDisposingBound", () => {
         starts++;
 
         return "page";
-      }, (late) => { disposed.push(late); }), (err: Error) => err instanceof EvaluateAbortError);
+      }, (late) => { disposed.push(late); }), EvaluateAbortError);
     });
 
     await settle();
@@ -530,8 +530,8 @@ describe("withDisposingBound", () => {
 
     clock.advance(1000);
 
-    await assert.rejects(throwing, (err: Error) => err instanceof EvaluateTimeoutError);
-    await assert.rejects(rejecting, (err: Error) => err instanceof EvaluateTimeoutError);
+    await assert.rejects(throwing, EvaluateTimeoutError);
+    await assert.rejects(rejecting, EvaluateTimeoutError);
 
     throwingCall.resolve("late page");
     rejectingCall.resolve("late page");
@@ -559,8 +559,7 @@ describe("evaluateWithAbort outside any stream context", () => {
 
     await assert.rejects(
       () => evaluateWithAbort(page, () => "v", undefined, { timeoutMs: 5 }),
-      (err: Error) => err instanceof EvaluateTimeoutError
+      EvaluateTimeoutError
     );
   });
 });
-

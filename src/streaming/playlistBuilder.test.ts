@@ -179,7 +179,6 @@ describe("buildPlaylist", () => {
     // output shape.
     const result = buildPlaylist({ mediaSequence: 0, version: 7 }, [{
 
-
       cueIn: true,
       cueOut: "30.000",
       cueOutCont: "10.000/30.000",

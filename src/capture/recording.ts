@@ -17,8 +17,8 @@
  * The start carries the host's clock reading: its boot-relative monotonic clock and its wall clock, read back to back as the start goes out. The monotonic
  * value is on the clock Chrome stamps a tab capture's video frames with, which the capture extension has no way to read, and the wall value is the instant the
  * recording worker maps onto its own clock through a pairing of its own, so the worker can place the video's timestamps on the clock its audio reads. It is
- * taken here, in the host, because only the host's process reads that boot clock, and at each start, so the worker's pairing follows it by seconds at most. The
- * wall read goes through the caller's Clock port, and the monotonic read through process.hrtime, which the port does not carry.
+ * taken here, in the host, because only the host's process reads that boot clock, and at each start, so the worker's pairing follows it by seconds at most. Each
+ * read goes through the caller's Clock port, whose monotonic reading is that boot clock in milliseconds to the microsecond.
  */
 import type { CaptureWorker, HostClockReading, RecordingSettings, ResolvedEncoder } from "./protocol.ts";
 import type { RawData, WebSocket } from "ws";
@@ -41,8 +41,8 @@ declare const stopCapture: CaptureWorker["stopCapture"];
 // sized to hold a fragment or more before a reader that has not attached yet is behind.
 export const CAPTURE_STREAM_HIGH_WATER_MARK = 8 * 1024 * 1024;
 
-// Nanoseconds in a microsecond, the unit process.hrtime reads in against the one the clock reading carries.
-const NANOSECONDS_PER_MICROSECOND = 1000n;
+// Microseconds in a millisecond, the unit the clock reading carries against the one the Clock port's monotonic reading answers in.
+const MICROSECONDS_PER_MILLISECOND = 1000;
 
 /**
  * A live recording: the readable stream of its fragmented MP4, plus the members that let an owner end it, know when the ending is complete, and read the encoder
@@ -76,8 +76,8 @@ export interface CaptureStream extends Readable {
 }
 
 /**
- * What a recording is started with: the browser, its extension and its server, the clock the host's wall read goes through, the recording's settings less the
- * host's clock reading and the index the recording takes itself, and the caller's signal bounding the start.
+ * What a recording is started with: the browser, its extension and its server, the clock the host's monotonic and wall reads go through, the recording's
+ * settings less the host's clock reading and the index the recording takes itself, and the caller's signal bounding the start.
  */
 export interface StartTabCaptureOptions {
 
@@ -144,8 +144,9 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
     arrived.resolve(connected);
   });
 
-  // The host's clock reading, its monotonic and wall clocks read back to back as the start goes out.
-  const hostClock: HostClockReading = { monotonicUs: Number(process.hrtime.bigint() / NANOSECONDS_PER_MICROSECOND), wallMs: clock.now() };
+  // The host's clock reading, its monotonic and wall clocks read back to back as the start goes out. The monotonic reading is a whole count of microseconds
+  // read in milliseconds, and its product with a thousand can land a hair below that count, so rounding recovers it exactly where a truncation reads one low.
+  const hostClock: HostClockReading = { monotonicUs: Math.round(clock.monotonic() * MICROSECONDS_PER_MILLISECOND), wallMs: clock.now() };
 
   let encoder: ResolvedEncoder;
 

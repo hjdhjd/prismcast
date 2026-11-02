@@ -155,4 +155,3 @@ export function isProtocolTimeoutError(error: unknown): boolean {
 
   return (error instanceof Error) && (error.name === "ProtocolError") && error.message.includes(PROTOCOL_TIMEOUT_MARKER);
 }
-

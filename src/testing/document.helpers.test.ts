@@ -177,8 +177,7 @@ describe("assertTopLayerShowing", () => {
         topLayer.showing.splice(0, topLayer.showing.length, ...showing);
 
         assert.throws(() => assertTopLayerShowing(topLayer, expected, "the video shows"),
-          (error: unknown): boolean => (error instanceof assert.AssertionError) && (error.message === "the video shows") && (error.actual === false),
-          name + " fails with the row's message and the boolean alone");
+          { actual: false, constructor: assert.AssertionError, message: "the video shows" }, name + " fails with the row's message and the boolean alone");
       }
 
       topLayer.showing.splice(0, topLayer.showing.length, first, second);

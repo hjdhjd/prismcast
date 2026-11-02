@@ -225,7 +225,7 @@ describe("initializePlayback - the guide-unavailable retry", () => {
      */
     selectResults = [ { guideUnavailable: true, reason: "Spectrum guide grid did not load.", success: false }, { success: true } ];
 
-    await assert.rejects(initializePlayback(makeStubPage(), makeGuideProfile(), {}, deps), (error: unknown) => (error as Error).message === VIDEO_WAIT_FAILURE,
+    await assert.rejects(initializePlayback(makeStubPage(), makeGuideProfile(), {}, deps), { message: VIDEO_WAIT_FAILURE },
       "the tune moved past selection and stopped at the video wait");
 
     assert.equal(selectCalls, 2, "selection ran exactly twice");
@@ -244,8 +244,7 @@ describe("initializePlayback - the guide-unavailable retry", () => {
     ];
 
     await assert.rejects(initializePlayback(makeStubPage(), makeGuideProfile(), {}, deps),
-      (error: unknown) => (error as Error).message === "Channel selection failed: Spectrum guide grid did not load again.",
-      "the tune fails carrying the retry's own reason");
+      { message: "Channel selection failed: Spectrum guide grid did not load again." }, "the tune fails carrying the retry's own reason");
 
     assert.equal(selectCalls, 2, "selection ran exactly twice");
     assert.equal(pageEvents.filter((event) => event === "reload").length, 1, "the page was reloaded exactly once");
@@ -260,8 +259,7 @@ describe("initializePlayback - the guide-unavailable retry", () => {
     selectResults = [{ reason: "Channel \"ESPN\" not found in Spectrum guide.", success: false }];
 
     await assert.rejects(initializePlayback(makeStubPage(), makeGuideProfile(), {}, deps),
-      (error: unknown) => (error as Error).message === "Channel selection failed: Channel \"ESPN\" not found in Spectrum guide.",
-      "the tune fails on the first attempt's reason");
+      { message: "Channel selection failed: Channel \"ESPN\" not found in Spectrum guide." }, "the tune fails on the first attempt's reason");
 
     assert.equal(selectCalls, 1, "selection ran once");
     assert.deepEqual(pageEvents, [ "mute", "select" ], "nothing was reloaded");
@@ -276,8 +274,7 @@ describe("initializePlayback - the guide-unavailable retry", () => {
     selectResults = [{ reason: "Channel \"ESPN\" not found in the Hulu guide.", success: false }];
 
     await assert.rejects(initializePlayback(makeStubPage(), makeGuideProfile("guideGrid"), {}, deps),
-      (error: unknown) => (error as Error).message === "Channel selection failed: Channel \"ESPN\" not found in the Hulu guide.",
-      "a rendered-guide failure fails on its first attempt");
+      { message: "Channel selection failed: Channel \"ESPN\" not found in the Hulu guide." }, "a rendered-guide failure fails on its first attempt");
 
     assert.equal(selectCalls, 1, "the coordinator declined to re-run selection");
     assert.deepEqual(pageEvents, [ "mute", "select" ], "nothing was reloaded");
@@ -292,8 +289,8 @@ describe("initializePlayback - the guide-unavailable retry", () => {
      */
     selectResults = [ { guideUnavailable: true, reason: "Hulu guide grid did not load.", success: false }, { success: true } ];
 
-    await assert.rejects(initializePlayback(makeStubPage(), makeGuideProfile("guideGrid"), {}, deps),
-      (error: unknown) => (error as Error).message === VIDEO_WAIT_FAILURE, "the tune moved past selection and stopped at the video wait");
+    await assert.rejects(initializePlayback(makeStubPage(), makeGuideProfile("guideGrid"), {}, deps), { message: VIDEO_WAIT_FAILURE },
+      "the tune moved past selection and stopped at the video wait");
 
     assert.equal(selectCalls, 2, "selection ran exactly twice");
     assert.deepEqual(pageEvents, [ "mute", "select", "goto", "mute", "select" ], "the retry loaded a document where a plain profile would have reloaded");
@@ -330,8 +327,7 @@ describe("initializePlayback - a profile selection screen after a failed selecti
 
     const clock = new TestClock();
     const rejection = assert.rejects(initializePlayback(makeStubPage({ landing: DISNEY_HOME_URL, screen: DISNEY_PICKER_URL }), makeGuideProfile("tileClick"),
-      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock)), (error: unknown) => (error as Error).message === VIDEO_WAIT_FAILURE,
-    "the tune moved past selection and stopped at the video wait");
+      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock)), { message: VIDEO_WAIT_FAILURE }, "the tune moved past selection and stopped at the video wait");
 
     await drainClock(clock);
     await rejection;
@@ -356,8 +352,8 @@ describe("initializePlayback - a profile selection screen after a failed selecti
 
     const clock = new TestClock();
     const rejection = assert.rejects(initializePlayback(makeStubPage({ landing: DISNEY_HOME_URL, screen: DISNEY_PICKER_URL }), makeGuideProfile("tileClick"),
-      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock)),
-    (error: unknown) => (error as Error).message === "Channel selection failed: Disney+ live tiles did not render again.", "the tune fails on the second reason");
+      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock)), { message: "Channel selection failed: Disney+ live tiles did not render again." },
+    "the tune fails on the second reason");
 
     await drainClock(clock);
     await rejection;
@@ -378,7 +374,7 @@ describe("initializePlayback - a profile selection screen after a failed selecti
 
     const clock = new TestClock();
     const rejection = assert.rejects(initializePlayback(makeStubPage({ landing: DISNEY_PIN_URL, screen: DISNEY_PICKER_URL }), makeGuideProfile("tileClick"),
-      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock)), (error: unknown) => (error instanceof ProfilePickerError) && (error.message === DISNEY_STAYED_OPEN),
+      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock)), { constructor: ProfilePickerError, message: DISNEY_STAYED_OPEN },
     "the pass's error, carrying its warning, ends the tune");
 
     await drainClock(clock);
@@ -470,8 +466,7 @@ describe("initializePlayback - the tune's clock reaches the video-context search
     } as unknown as Page;
 
     const running = initializePlayback(page, makeProfile({ needsIframeHandling: true }), { skipChannelSelection: true }, { ...deps, clock });
-    const rejection = assert.rejects(running, (error: unknown) => (error as Error).message === VIDEO_WAIT_FAILURE,
-      "the tune moved past the search and stopped at the video wait");
+    const rejection = assert.rejects(running, { message: VIDEO_WAIT_FAILURE }, "the tune moved past the search and stopped at the video wait");
 
     await settle();
     assert.equal(clock.pending, 1, "the first cadence is parked on the injected clock, not on a global timer");

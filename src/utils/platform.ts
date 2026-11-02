@@ -176,4 +176,3 @@ export function getPrismCastWorkingDirectory(): string {
 
   return path.dirname(path.dirname(entryPoint));
 }
-

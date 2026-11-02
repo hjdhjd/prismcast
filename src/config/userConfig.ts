@@ -49,7 +49,6 @@ export interface SettingMetadata {
   // Human-readable description shown in the UI.
   description: string;
 
-
   // Divisor for converting stored value to display value (e.g., 1000 to convert ms to seconds). When set, the UI displays value/displayDivisor and stores
   // submittedValue*displayDivisor.
   displayDivisor?: number;

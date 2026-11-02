@@ -149,4 +149,3 @@ describe("createWindowsSchedulerGenerator (via getServiceGenerator on windows)",
     assert.equal(await getServiceGenerator(io)?.isRunning(), true);
   });
 });
-

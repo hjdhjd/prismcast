@@ -114,7 +114,7 @@ describe("createCaptureLock", () => {
     }, runOpts());
 
     // The expectation is attached before the clock is driven, so the rejection the advance releases is observed rather than left unhandled.
-    const giveUp = assert.rejects(pB, (error: unknown) => error instanceof CaptureTurnTimeoutError);
+    const giveUp = assert.rejects(pB, CaptureTurnTimeoutError);
 
     await flushMicro();
 
@@ -164,7 +164,7 @@ describe("createCaptureLock", () => {
     } });
 
     // The expectation is attached before the clock is driven, so the deadline rejection the advance releases is observed rather than left unhandled.
-    const deadline = assert.rejects(pA, (error: unknown) => error instanceof CaptureDeadlineError);
+    const deadline = assert.rejects(pA, CaptureDeadlineError);
 
     await flushMicro();
 
@@ -254,7 +254,7 @@ describe("createCaptureLock", () => {
     }, turnWaitMs: 60000 });
 
     // The expectation is attached before the clock is driven, so the deadline rejection the advance releases is observed rather than left unhandled.
-    const deadline = assert.rejects(pA, (error: unknown) => error instanceof CaptureDeadlineError);
+    const deadline = assert.rejects(pA, CaptureDeadlineError);
 
     await flushMicro();
 
@@ -340,7 +340,7 @@ describe("createCaptureLock", () => {
     }, { deadlineMessage: "Stream initialization timed out.", deadlineMs: 10000, turnWaitMs: 10000 });
 
     // The expectation is attached before the clock is driven, so the rejection the advance releases is observed rather than left unhandled.
-    const deadline = assert.rejects(pA, (error: unknown) => (error instanceof CaptureDeadlineError) && (error.message === "Stream initialization timed out."));
+    const deadline = assert.rejects(pA, { constructor: CaptureDeadlineError, message: "Stream initialization timed out." });
 
     await flushMicro();
 
@@ -410,7 +410,7 @@ describe("createCaptureLock", () => {
     }, { deadlineMessage: "Stream initialization timed out.", deadlineMs: 10000, turnWaitMs: 10000 });
 
     // The expectation is attached before the clock is driven, so the rejection the advance releases is observed rather than left unhandled.
-    const deadline = assert.rejects(pA, (error: unknown) => error instanceof CaptureDeadlineError);
+    const deadline = assert.rejects(pA, CaptureDeadlineError);
 
     await flushMicro();
 
@@ -498,7 +498,7 @@ describe("createCaptureLock", () => {
       const pA = lock.run(async (): Promise<string> => aWork.promise, { deadlineMessage: "Stream initialization timed out.", deadlineMs: 10000, turnWaitMs: 10000 });
 
       // The expectation is attached before the clock is driven, so the rejection the advance releases is observed rather than left unhandled.
-      const deadline = assert.rejects(pA, (error: unknown) => error instanceof CaptureDeadlineError);
+      const deadline = assert.rejects(pA, CaptureDeadlineError);
 
       await flushMicro();
       clock.advance(10000);

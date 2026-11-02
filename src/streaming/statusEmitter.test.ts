@@ -81,7 +81,6 @@ describe("createInitialStreamStatus", () => {
 
     const status = createInitialStreamStatus({
 
-
       channelName: "abc",
       numericStreamId: 42,
       serviceName: "ABC",
@@ -111,7 +110,6 @@ describe("createInitialStreamStatus", () => {
 
     const status = createInitialStreamStatus({
 
-
       captureBitrate: 12000000,
       captureBitrateMode: "constant",
       captureCodec: "hevc",
@@ -139,7 +137,6 @@ describe("createInitialStreamStatus", () => {
 
     // Boundary: ad-hoc streams have no associated channel. The status object accepts null directly without coercion to empty string.
     const status = createInitialStreamStatus({
-
 
       channelName: null,
       numericStreamId: 1,

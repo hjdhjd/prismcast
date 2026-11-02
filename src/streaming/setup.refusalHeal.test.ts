@@ -223,8 +223,7 @@ describe("createPageWithCapture - the refusal retry", () => {
     browserFailures = [ undefined, new BrowserCaptureImpairedError({ reason: "the probe could not start a capture", since: 0 }) ];
     verdictAnswer = async (): Promise<CaptureProbeOutcome> => ({ kind: "failed", reason: "the probe could not start a capture" });
 
-    await assert.rejects(createPageWithCapture(makeOptions(), deps), (error: unknown) => error instanceof BrowserCaptureImpairedError,
-      "the supervisor's own refusal is what the caller sees");
+    await assert.rejects(createPageWithCapture(makeOptions(), deps), BrowserCaptureImpairedError, "the supervisor's own refusal is what the caller sees");
 
     assert.equal(acquisitions, 1, "the retry never reached a capture start, because no browser was handed to it");
   });
@@ -312,8 +311,7 @@ describe("createPageWithCapture - the refusal retry", () => {
     acquisitionFailures = [new Error("Cannot capture a tab with an active stream.")];
     verdictAnswer = (): Promise<Nullable<CaptureProbeOutcome>> => held.promise;
 
-    await assert.rejects(createPageWithCapture(makeOptions(), deps),
-      (error: unknown) => (error instanceof Error) && error.message.includes("Cannot capture a tab with an active stream."),
+    await assert.rejects(createPageWithCapture(makeOptions(), deps), { constructor: Error, message: /Cannot capture a tab with an active stream\./ },
       "the collision travels to the caller as itself");
 
     assert.equal(acquisitions, 1, "no retry follows a failure that is not a refusal");

@@ -818,7 +818,6 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
     // monotonic even though the set is bounded. Returns undefined when the stream has no discontinuity history, in which case the builder omits the tag entirely.
     const discontinuitySequence = computeDiscontinuitySequence({
 
-
       discontinuityIndices: state.discontinuityIndices,
       prunedDiscontinuityCount: state.prunedDiscontinuityCount,
       startIndex

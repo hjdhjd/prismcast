@@ -211,8 +211,13 @@ describe("the settings refusals read in the settings page's words", () => {
 
       CONFIG.paths.logFile = "logs/prismcast.log";
 
-      assert.throws(() => { validateConfiguration(); }, (error: unknown) => (error instanceof Error) &&
-        error.message.split("\n  ").includes("paths.logFile must be an absolute path."));
+      assert.throws(() => { validateConfiguration(); }, (error: unknown) => {
+
+        assert.ok(error instanceof Error, "the refusal is an Error");
+        assert.ok(error.message.split("\n  ").includes("paths.logFile must be an absolute path."), "a line of the refusal is the absolute-path sentence");
+
+        return true;
+      });
     } finally {
 
       CONFIG.paths.logFile = logFile;

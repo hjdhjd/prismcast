@@ -556,7 +556,6 @@ describe("attemptNativeStreaming", () => {
   });
 });
 
-
 describe("attemptNativeStreaming: container hop (T21)", () => {
 
   afterEach(() => {

@@ -211,8 +211,7 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
     const profile = makeProfile({ staticCapture: false });
 
     await assert.rejects(createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: STREAM_SIGNAL,
-      skipManifestInterception: true, surface: SURFACE, url: "https://tune.example/live" }, deps), (error: unknown): boolean => error instanceof Error,
-    "the tune path fails against the stub page");
+      skipManifestInterception: true, surface: SURFACE, url: "https://tune.example/live" }, deps), Error, "the tune path fails against the stub page");
 
     assert.deepEqual(pageGotos, ["https://tune.example/live"], "the tune path reached its navigation of the requested URL");
     assert.equal(overlayCalls.filter((call) => call.phase === "staticCapture").length, 0, "no staticCapture poll runs for a non-static profile");

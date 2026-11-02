@@ -11,6 +11,7 @@ import { boundedWait, delay, pollUntil, timeoutSignal, waitWithTimeout } from ".
 import { describe, test } from "node:test";
 import type { Clock } from "homebridge-plugin-utils";
 import assert from "node:assert/strict";
+import { systemClock } from "homebridge-plugin-utils";
 
 // Answers an AbortSignal-or-undefined without letting the compiler narrow it, so the overload row exercises the optional-signal shape rather than the
 // signal-less one.
@@ -652,9 +653,9 @@ describe("pollUntil", () => {
     const broken: Clock = {
 
       delay: async (): Promise<void> => { throw failure; },
+      monotonic: (): number => clock.monotonic(),
       now: (): number => clock.now(),
-      schedule: (callback: () => void, ms: number, init?: { repeat?: boolean }): Disposable => clock.schedule(callback, ms, init),
-      timeout: (ms: number): AbortSignal => clock.timeout(ms)
+      schedule: (callback: () => void, ms: number, init?: { repeat?: boolean }): Disposable => clock.schedule(callback, ms, init)
     };
 
     await assert.rejects(pollUntil({ cadenceMs: 25, ceilingMs: 1000, clock: broken, read: async (): Promise<string> => "minimized", signal: controller.signal,
@@ -666,14 +667,14 @@ describe("pollUntil", () => {
   test("an abort on the system clock ends the sleep promptly rather than at the cadence's end", async () => {
 
     const controller = new AbortController();
-    const startedAt = process.hrtime.bigint();
+    const startedAt = systemClock.monotonic();
 
     setTimeout(() => { controller.abort(); }, 5);
 
     const outcome = await pollUntil({ cadenceMs: 500, ceilingMs: 5000, read: async (): Promise<string> => "minimized", signal: controller.signal,
       until: (state: string): boolean => state === "normal" });
 
-    const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1000000;
+    const elapsedMs = systemClock.monotonic() - startedAt;
 
     assert.equal(outcome.status, "aborted", "the abort ended the poll");
     assert.ok(elapsedMs < 250, "the poll ended well inside the 500 ms cadence: " + String(elapsedMs) + " ms");

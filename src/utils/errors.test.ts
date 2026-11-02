@@ -327,4 +327,3 @@ describe("isProtocolTimeoutError", () => {
     assert.equal(isProtocolTimeoutError({ message: "Runtime.evaluate " + LAPSE_TEXT, name: "ProtocolError" }), false, "nor an object that is no Error, named alike");
   });
 });
-

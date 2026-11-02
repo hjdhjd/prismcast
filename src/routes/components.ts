@@ -411,7 +411,6 @@ export function generateSelect(label: string, config: SelectOptions): string {
   return lines.join("\n");
 }
 
-
 /**
  * Generates a section container with optional heading.
  * @param content - The section content (HTML).

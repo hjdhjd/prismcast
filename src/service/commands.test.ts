@@ -480,4 +480,3 @@ describe("handleServiceCommand routes to each handler (smoke tests)", () => {
  * commands.install.test.ts, commands.lifecycle.test.ts, and commands.status.test.ts. This file instead drives the default-context handlers directly through its
  * own local process.platform and HOME stubbing.
  */
-

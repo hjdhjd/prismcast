@@ -42,7 +42,6 @@ function makeSegmenter(keyframeStats: Partial<KeyframeStats> = {}): { calls: str
     getInitVersion: () => 0,
     getKeyframeStats: () => ({
 
-
       averageKeyframeIntervalMs: 0,
       indeterminateCount: 0,
       keyframeCount: 0,
@@ -54,7 +53,6 @@ function makeSegmenter(keyframeStats: Partial<KeyframeStats> = {}): { calls: str
     }),
     getSegmentIndex: () => 0,
     getSessionStats: () => ({
-
 
       malformedMoofCount: 0,
       syncSpreadCount: 0,
@@ -515,7 +513,6 @@ describe("terminateStream", () => {
     let closeCalled = false;
     const page = {
 
-
       close: async () => { closeCalled = true; },
       isClosed: () => false
     } as unknown as StreamRegistryEntry["page"];
@@ -536,7 +533,6 @@ describe("terminateStream", () => {
     let closeCalled = false;
     const page = {
 
-
       close: async () => { closeCalled = true; },
       isClosed: () => false
     } as unknown as StreamRegistryEntry["page"];
@@ -554,7 +550,6 @@ describe("terminateStream", () => {
     // Negative test: double-close on a closed page would throw "Target closed". The isClosed guard must prevent that.
     let closeCalled = false;
     const page = {
-
 
       close: async () => { closeCalled = true; },
       isClosed: () => true
@@ -583,7 +578,6 @@ describe("terminateStream", () => {
     let stopped = false;
 
     const nativeProxy = {
-
 
       getStats: () => ({ fetchErrors: 0, segmentsFetched: 0, tokenRefreshes: 0 }),
       stop: () => { stopped = true; }

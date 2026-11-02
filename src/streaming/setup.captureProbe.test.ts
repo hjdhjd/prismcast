@@ -63,8 +63,9 @@ describe("verifyCaptureSystem", () => {
 
     const steps = await drainClock(clock);
 
-    await assert.rejects(verifying, (error: unknown): boolean => (error instanceof CaptureLaunchError) &&
-      error.message.startsWith("Capture system verification failed after 3 attempts: The viewport could not be declared"), "the gate fails with its own error type");
+    await assert.rejects(verifying,
+      { constructor: CaptureLaunchError, message: /^Capture system verification failed after 3 attempts: The viewport could not be declared/ },
+      "the gate fails with its own error type");
 
     assert.equal(steps, 2, "the gate waited between its attempts on the injected clock");
     assert.equal(pages.length, 3, "each attempt opened a page of its own");
@@ -192,8 +193,13 @@ describe("verifyCaptureSystem", () => {
       // The gate's error carries the last attempt's message as its detail, without the message's closing period.
       const timedOut = CAPTURE_PROBE_TIMEOUT_MESSAGE.replace(/\.$/u, "");
 
-      await assert.rejects(verifying, (error: unknown): boolean => (error instanceof CaptureLaunchError) && error.message.endsWith("attempts: " + timedOut),
-        "each attempt's lapse reports the probe's timeout message");
+      await assert.rejects(verifying, (error: unknown): boolean => {
+
+        assert.ok(error instanceof CaptureLaunchError);
+        assert.ok(error.message.endsWith("attempts: " + timedOut));
+
+        return true;
+      }, "each attempt's lapse reports the probe's timeout message");
 
       // The late arrivals: every held start answers, and its recording's socket dials the launch's server the way a recording worker's would.
       for(const start of starts) {

@@ -889,8 +889,7 @@ describe("waitPastProfilePicker", () => {
       return held.promise;
     } });
 
-    const rejection = assert.rejects(running, (error: unknown) => (error instanceof ProfilePickerError) && (error.message === HULU_STAYED_OPEN),
-      "the pass's own error, carrying its warning");
+    const rejection = assert.rejects(running, { constructor: ProfilePickerError, message: HULU_STAYED_OPEN }, "the pass's own error, carrying its warning");
 
     await drainClock(clock);
     await rejection;

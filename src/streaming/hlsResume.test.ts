@@ -109,7 +109,6 @@ async function makeResumeFile(dir: string, channels: Record<string, SerializedRe
 
     content[name] = {
 
-
       initSegment: null,
       ...entry
     };
@@ -139,7 +138,6 @@ describe("loadResumeState", () => {
     const filePath = path.join(tempDir, "hls-resume.json");
 
     await makeResumeFile(tempDir, {
-
 
       cnn: { initVersion: 5, segmentIndex: 1234, timestamp: BASE_TIME_MS, trackTimestamps: { 1: "9000000" } }
     });
@@ -171,7 +169,6 @@ describe("loadResumeState", () => {
 
     await makeResumeFile(tempDir, {
 
-
       expired: { initVersion: 0, segmentIndex: 7, timestamp: BASE_TIME_MS - 91000, trackTimestamps: {} },
       fresh: { initVersion: 0, segmentIndex: 11, timestamp: BASE_TIME_MS, trackTimestamps: {} }
     });
@@ -197,7 +194,6 @@ describe("loadResumeState", () => {
 
     await makeResumeFile(tempDir, {
 
-
       old: { initVersion: 0, segmentIndex: 999, timestamp: expiredTs, trackTimestamps: {} }
     });
 
@@ -212,7 +208,6 @@ describe("loadResumeState", () => {
     const boundaryTs = BASE_TIME_MS - 90000;
 
     await makeResumeFile(tempDir, {
-
 
       boundary: { initVersion: 0, segmentIndex: 7, timestamp: boundaryTs, trackTimestamps: {} }
     });
@@ -296,7 +291,6 @@ describe("peekResumeData", () => {
     // The peek path increments initVersion by 1 - the new segmenter must produce a different init URI than the prior session so HLS clients re-fetch.
     await makeResumeFile(tempDir, {
 
-
       foo: { initVersion: 3, segmentIndex: 100, timestamp: BASE_TIME_MS, trackTimestamps: { 1: "1000" } }
     });
 
@@ -343,7 +337,6 @@ describe("peekResumeData", () => {
     // The peek path includes a defensive TTL recheck. Stale entries are evicted lazily.
     await makeResumeFile(tempDir, {
 
-
       stale: { initVersion: 0, segmentIndex: 1, timestamp: BASE_TIME_MS, trackTimestamps: {} }
     });
 
@@ -360,7 +353,6 @@ describe("peekResumeData", () => {
 
     // The two-step pattern: peek then deleteResumeData. Locks the contract that peek alone preserves the entry.
     await makeResumeFile(tempDir, {
-
 
       bar: { initVersion: 1, segmentIndex: 50, timestamp: BASE_TIME_MS, trackTimestamps: {} }
     });
@@ -457,7 +449,6 @@ describe("deleteResumeData", () => {
 
     await makeResumeFile(tempDir, {
 
-
       gone: { initVersion: 0, segmentIndex: 99, timestamp: BASE_TIME_MS, trackTimestamps: {} }
     });
 
@@ -509,7 +500,6 @@ describe("getResumePosition", () => {
     // The function double-checks TTL on each read so callers don't need to. Even if loadResumeState accepted the entry, a later read past TTL must reject.
     await makeResumeFile(tempDir, {
 
-
       maybe: { initVersion: 0, segmentIndex: 5, timestamp: BASE_TIME_MS, trackTimestamps: {} }
     });
 
@@ -549,7 +539,6 @@ describe("saveResumeState", () => {
 
     // Round-trip via saveResumeState then loadResumeState. The on-disk shape is opaque - we only check that load can read it back.
     saveResumeState([{
-
 
       channelName: "alpha",
       discontinuityCount: 0,
@@ -600,14 +589,12 @@ describe("saveResumeState", () => {
     // Locks the merge ordering. If both an in-memory carry-forward entry and an active stream exist for the same channel, the active stream wins.
     await makeResumeFile(tempDir, {
 
-
       same: { discontinuityCount: 5, initVersion: 1, segmentIndex: 1, timestamp: BASE_TIME_MS, trackTimestamps: {} }
     });
 
     loadResumeState(BASE_TIME_MS);
 
     saveResumeState([{
-
 
       channelName: "same",
       discontinuityCount: 2,
@@ -664,7 +651,6 @@ describe("saveResumeState", () => {
 
       saveResumeState([{
 
-
         channelName: "alpha",
         discontinuityCount: 0,
         initSegment: null,
@@ -698,7 +684,6 @@ describe("saveResumeState", () => {
 
     saveResumeState([{
 
-
       channelName: "bytes",
       discontinuityCount: 0,
       initSegment: original,
@@ -723,7 +708,6 @@ describe("saveResumeState", () => {
      * this case asserts the negative branch where the carryforward is older than TTL.
      */
     await makeResumeFile(tempDir, {
-
 
       stale: { initVersion: 0, segmentIndex: 50, timestamp: BASE_TIME_MS, trackTimestamps: {} }
     });

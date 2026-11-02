@@ -498,7 +498,6 @@ describe("validateImportedProfiles", () => {
 
     const result = validateImportedProfiles({
 
-
       profiles: {
 
         myProfile: { extends: "fullscreenApi", staticCapture: true }
@@ -538,7 +537,6 @@ describe("validateImportedProfiles", () => {
 
     const result = validateImportedProfiles({
 
-
       domains: {
 
         "hulu.com": {}
@@ -555,7 +553,6 @@ describe("validateImportedProfiles", () => {
      * that in-batch resolution actually fires (an implementation that only recognized builtins would fail here).
      */
     const result = validateImportedProfiles({
-
 
       domains: {
 

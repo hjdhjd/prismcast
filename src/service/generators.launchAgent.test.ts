@@ -21,7 +21,6 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
 
       execFile: execFileFromMap({
 
-
         "launchctl load -w /Users/test/Library/LaunchAgents/com.prismcast.plist": { stdout: "" }
       }),
       platform: "darwin",
@@ -69,7 +68,6 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
 
       execFile: execFileFromMap({
 
-
         "launchctl load -w /Users/test/Library/LaunchAgents/com.prismcast.plist": { shouldThrow: true },
         "launchctl unload /Users/test/Library/LaunchAgents/com.prismcast.plist": { stdout: "" }
       }),
@@ -112,7 +110,6 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
 
       execFile: execFileFromMap({
 
-
         "launchctl list": { stdout: "PID\tStatus\tLabel\n12345\t0\tcom.github.hjdhjd.prismcast\nother-row\n" }
       }),
       platform: "darwin"
@@ -126,7 +123,6 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
     const { io } = makeFakeIO({
 
       execFile: execFileFromMap({
-
 
         "launchctl list": { stdout: "PID\tStatus\tLabel\n-\t0\tcom.github.hjdhjd.prismcast\n" }
       }),
@@ -142,7 +138,6 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
 
       execFile: execFileFromMap({
 
-
         "launchctl list": { stdout: "PID\tStatus\tLabel\n12345\t0\tcom.other.service\n" }
       }),
       platform: "darwin"
@@ -157,7 +152,6 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
     const { calls, io } = makeFakeIO({
 
       execFile: execFileFromMap({
-
 
         "launchctl unload /Users/test/Library/LaunchAgents/com.prismcast.plist": { stdout: "" }
       }),
@@ -185,7 +179,6 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
 
       execFile: execFileFromMap({
 
-
         "launchctl unload /Users/test/Library/LaunchAgents/com.prismcast.plist": { shouldThrow: true }
       }),
       platform: "darwin",
@@ -198,4 +191,3 @@ describe("createLaunchdGenerator (via getServiceGenerator on darwin)", () => {
     assert.ok(calls.some((c) => (c.method === "rm") && (c.args[0] === installPath)));
   });
 });
-

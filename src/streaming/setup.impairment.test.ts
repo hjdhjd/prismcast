@@ -155,9 +155,8 @@ describe("setupStream - a browser that can no longer start captures", () => {
     const refusal = new BrowserCaptureImpairedError(IMPAIRMENT);
 
     await assert.rejects(setupStream(makeSetupOptions(), (): void => { /* No circuit break here. */ },
-      makeDeps(refusal)), (error: unknown) => (error instanceof StreamSetupError) && (error.statusCode === 503) &&
-      (error.userMessage === "The browser could not start a capture. It is re-checked periodically and will relaunch as soon as nothing is using it. Please retry " +
-        "shortly."),
+      makeDeps(refusal)), { constructor: StreamSetupError, statusCode: 503,
+      userMessage: "The browser could not start a capture. It is re-checked periodically and will relaunch as soon as nothing is using it. Please retry shortly." },
     "the refusal reaches the caller as a 503 carrying the impairment message");
 
     assert.deepEqual(purposes, ["capture"], "the establishment declared the capture purpose, so the refusal landed before a page existed");
@@ -173,8 +172,8 @@ describe("setupStream - a browser that can no longer start captures", () => {
     const errors = captureErrors(t);
 
     await assert.rejects(setupStream(makeSetupOptions(), (): void => { /* No circuit break here. */ },
-      makeDeps(new BrowserUnavailableError(0))), (error: unknown) => (error instanceof StreamSetupError) && (error.statusCode === 503) &&
-      (error.userMessage === "The capture system is recovering. Please retry shortly."),
+      makeDeps(new BrowserUnavailableError(0))), { constructor: StreamSetupError, statusCode: 503,
+      userMessage: "The capture system is recovering. Please retry shortly." },
     "the governor's back-off keeps its own message");
 
     assert.deepEqual(purposes, ["capture"], "the establishment declared the capture purpose on this path too");

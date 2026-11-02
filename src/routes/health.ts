@@ -5,7 +5,7 @@
 import type { Express, Request, Response } from "express";
 import { getAllStreams, getStreamCount, getTotalSegmentMemory } from "../streaming/registry.ts";
 import { getBrowserPages, getCaptureImpairment, getChromeVersion, isBrowserConnected } from "../browser/index.ts";
-import { getPackageVersion, isFFmpegAvailable } from "../utils/index.ts";
+import { getPackageVersion, getProcessUptime, isFFmpegAvailable } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { ClientType } from "../streaming/clients.ts";
 import type { HealthStatus } from "../types/index.ts";
@@ -167,7 +167,7 @@ export function setupHealthEndpoint(app: Express, deps: HealthDeps = defaultHeal
         limit: CONFIG.streaming.maxConcurrentStreams
       },
       timestamp: new Date(now).toISOString(),
-      uptime: process.uptime(),
+      uptime: getProcessUptime(),
       version: getPackageVersion()
     };
 

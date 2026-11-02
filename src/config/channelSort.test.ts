@@ -186,4 +186,3 @@ describe("compareChannelSort: tiebreaker null-name path", () => {
     assert.ok(cmp > 0, "name='zzz' sorts after key='alpha-key' in the tiebreaker");
   });
 });
-

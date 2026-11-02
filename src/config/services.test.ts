@@ -896,4 +896,3 @@ describe("a :predefined key whose group carries no :predefined entry", () => {
     assert.equal(getServiceTagForChannel("amcthrillers-yttv" + PREDEFINED_SUFFIX), "direct", "only a catalog canonical's key resolves through the suffix");
   });
 });
-

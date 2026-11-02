@@ -144,7 +144,6 @@ describe("registerProviderModuleProfile", () => {
 
     assert.throws(() => {
 
-
       registerProviderModuleProfile("keyboardFullscreen",
         { description: "x", summary: "x" });
     }, /collides with an existing static profile/);

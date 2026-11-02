@@ -249,4 +249,3 @@ export async function handleUpgradeCommand(args: readonly string[], ctx: Upgrade
 
   return 0;
 }
-

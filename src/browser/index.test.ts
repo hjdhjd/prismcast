@@ -1419,9 +1419,9 @@ describe("makeFocusReaffirmCallback", () => {
         return inner.delay(ms, init);
       },
       inner,
+      monotonic: (): number => inner.monotonic(),
       now: (): number => inner.now(),
-      schedule: (callback: () => void, ms: number, init?: { repeat?: boolean }): Disposable => inner.schedule(callback, ms, init),
-      timeout: (ms: number): AbortSignal => inner.timeout(ms)
+      schedule: (callback: () => void, ms: number, init?: { repeat?: boolean }): Disposable => inner.schedule(callback, ms, init)
     };
   };
 
@@ -2325,10 +2325,10 @@ describe("isBrowserIdleForRestart", () => {
   });
 });
 
-describe("decideRestartQuietPeriod", () => {
+// BROWSER_MAX_AGE is module-private, so the rows state its value rather than reaching for the constant, and go red against a threshold that moves without them.
+const MAX_AGE = 6 * 60 * 60 * 1000;
 
-  // BROWSER_MAX_AGE is module-private, so the rows state its value rather than reaching for the constant, and go red against a threshold that moves without them.
-  const MAX_AGE = 6 * 60 * 60 * 1000;
+describe("decideRestartQuietPeriod", () => {
 
   test("a browser younger than the maximum age leaves the countdown as it stands, whatever the registry holds", () => {
 
@@ -2463,7 +2463,7 @@ interface AdapterWorld {
   // The adapter under test, never installed: each row drives its own instance.
   readonly adapter: BrowserAdapter;
 
-  // The adapter's clock, which every bound of a launch arms on.
+  // The adapter's clock port: every reading BrowserAdapterChromePorts.clock names runs on it, the supervisor's through the time port the adapter hands it.
   readonly clock: TestClock;
 
   // The doubles, one per launch, in the order the launches hand them out.
@@ -3087,12 +3087,10 @@ describe("createBrowserAdapter", () => {
   });
 
   /* The marked browser on the restart tick. A registered entry defaults to no page, and the idleness test reads only what a teardown would destroy, so the rows
-   * below hold the relaunch off with a page held in flight. The world exposes no registry, so each tick runs on a registry over a clock the row holds, and the
-   * tick's tending is voided, so a macrotask lets it settle before the row reads it.
+   * below hold the relaunch off with a page held in flight. The world exposes no registry, so each tick runs on a registry of its own over the clock the row
+   * names, a fresh one when it names none, and the tick's tending is voided, so a macrotask lets it settle before the row reads it.
    */
-  const tickRestartCheck = async (world: AdapterWorld): Promise<void> => {
-
-    const clock = new TestClock(systemClock.now());
+  const tickRestartCheck = async (world: AdapterWorld, clock: Clock = new TestClock(systemClock.now())): Promise<void> => {
 
     using timers = new TimerRegistry({ clock });
 
@@ -3103,6 +3101,10 @@ describe("createBrowserAdapter", () => {
 
   // A terminator for the rows below, none of which registers a stream, so a readiness loss reaching it terminates nothing.
   const NO_STREAMS = { streamTerminator: (): void => { /* These rows register no stream. */ } };
+
+  // A day's step back on the wall reading, as a system clock change moves it. TestClock moves its monotonic reading on a forward step alone, so the step holds the
+  // world's wall and monotonic readings apart.
+  const WALL_STEP_BACK_MS = 86400000;
 
   test("a tick re-checks a marked browser whose streams hold its relaunch off, once, and tears nothing down", async () => {
 
@@ -3125,6 +3127,104 @@ describe("createBrowserAdapter", () => {
 
       unregisterManagedPage(held);
     }
+  });
+
+  /* Each case is the steps the world's clock takes between a launch and its relaunch, whose restart line logs two hours and five minutes of uptime in every case.
+   * The plain case steps forward alone, and a wall step back after it leaves the monotonic reading the uptime is measured on where the forward step put it.
+   */
+  const uptimeCases: readonly { name: string; steps: readonly number[] }[] = [
+
+    { name: "the world's clock measured since the launch", steps: [7500000] },
+    { name: "the world's monotonic reading measured when the wall reading steps back after the launch", steps: [ 7500000, -WALL_STEP_BACK_MS ] }
+  ];
+
+  for(const uptimeCase of uptimeCases) {
+
+    test("a relaunch logs the uptime " + uptimeCase.name, async (t) => {
+
+      const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+      const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+      const relaunched = nthOf(world.doubles, 1);
+      const marked = firstOf(world.doubles);
+      const held = fakePage();
+
+      await world.adapter.acquire("page");
+
+      // Two hours and five minutes pass on the world's clock alone, with nothing armed on it to fire, so the launch's age is virtual time only.
+      assert.equal(world.clock.pending, 0, "nothing is armed on the world's clock before it moves");
+
+      for(const step of uptimeCase.steps) {
+
+        world.clock.advance(step);
+      }
+
+      registerManagedPage(held, { inFlight: true });
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+      unregisterManagedPage(held);
+
+      await tickRestartCheck(world);
+      await until(() => world.adapter.current() === relaunched.browser, "the relaunched browser's publication");
+
+      const line = info.mock.calls.find((call) => String(call.arguments[0]).startsWith("Restarting the browser because"));
+
+      assert.ok(line, "the relaunch logged its restart line");
+      assert.deepEqual(line.arguments.slice(1), [ 2, 5 ], "the restart line logs the hours and minutes the world's clock measured");
+    });
+  }
+
+  test("the supervisor stamps the launch and a capture impairment on the world's clock", async () => {
+
+    /* The world's clock moves an hour past the system clock before the launch, with nothing armed on it to fire, and its wall reading then steps back, which holds
+     * the wall reading apart from the monotonic one and each away from the system clock's. A stamp the supervisor took off any other clock, or off the world's
+     * other reading, would land away from the reading the row holds it to.
+     */
+    const AHEAD_MS = 3600000;
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const marked = firstOf(world.doubles);
+    const held = fakePage();
+
+    assert.equal(world.clock.pending, 0, "nothing is armed on the world's clock before it moves");
+    world.clock.advance(AHEAD_MS);
+    world.clock.advance(-WALL_STEP_BACK_MS);
+
+    await world.adapter.acquire("page");
+
+    assert.equal(world.adapter.currentLaunchTime(), world.clock.monotonic(), "the launch time is the world's clock's monotonic reading at the launch");
+
+    registerManagedPage(held, { inFlight: true });
+
+    try {
+
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+
+      assert.equal(world.adapter.captureImpairment()?.since, world.clock.now(), "and the impairment's time is its wall reading");
+    } finally {
+
+      unregisterManagedPage(held);
+    }
+  });
+
+  test("a tick measures an unmarked browser's age on the monotonic reading, so a wall step back still arms the quiet period", async () => {
+
+    /* The tick runs on the world's own clock, which the launch time is stamped from as well. The browser reaches the maximum age on it, and the wall reading then
+     * steps back, so an age taken from now() would read negative and arm nothing. The registry the tick arms on is disposed once the tick has run, so the row reads
+     * what it armed off the clock's request ledger, which keeps a timer its disposal cancelled.
+     */
+    // BROWSER_RESTART_QUIET_PERIOD is module-private, so the row states its value (5 minutes) rather than reaching for the constant.
+    const quietPeriodMs = 300000;
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()], NO_STREAMS);
+
+    await world.adapter.acquire("page");
+
+    assert.equal(world.clock.pending, 0, "nothing is armed on the world's clock before it moves");
+    world.clock.advance(MAX_AGE);
+    world.clock.advance(-WALL_STEP_BACK_MS);
+
+    const requested = world.clock.requested.length;
+
+    await tickRestartCheck(world, world.clock);
+
+    assert.deepEqual(world.clock.requested.slice(requested), [quietPeriodMs], "the tick armed the quiet period and nothing else");
   });
 
   test("a tick relaunches a marked browser once its hold is released, and re-checks nothing", async () => {
@@ -3625,7 +3725,4 @@ describe("describeConstantModeWithoutHold", () => {
  *
  * - emitCurrentSystemStatus's page-count read against a connected browser (browser.pages() on a published browser). The status it composes from that read is
  *   covered through composeSystemStatus.
- *
- * - The restart check's tick reaching its quiet-period branch, which needs a published browser past the maximum age. The decision the tick carries out is covered
- *   through decideRestartQuietPeriod.
  */

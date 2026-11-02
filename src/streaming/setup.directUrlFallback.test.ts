@@ -174,8 +174,7 @@ describe("createPageWithCapture - direct watch URL failure classification", () =
     /* The cold-boot path the whole feature turns on: no live provider cache, a hint from an earlier session, and a navigation that fails on the page it reached.
      * The coordinator judges that evidence against the URL, so the hint is evicted and the failure leaves this function typed for the caller to retry.
      */
-    await assert.rejects(createPageWithCapture(makeOptions(), deps), (error: unknown) => error instanceof DirectUrlEstablishmentError,
-      "a URL-evidence failure on a direct navigation is typed");
+    await assert.rejects(createPageWithCapture(makeOptions(), deps), DirectUrlEstablishmentError, "a URL-evidence failure on a direct navigation is typed");
 
     assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "the establishment navigated to the persisted hint rather than the guide");
   });
@@ -185,8 +184,14 @@ describe("createPageWithCapture - direct watch URL failure classification", () =
     /* The cause is what a caller that acts on the type would read. The message matters just as much, because the caller that does NOT act on the type - the tab
      * replacement handler - logs the message alone, and a wrapper that swallowed the reason would leave that path with less to go on than an untyped throw gave it.
      */
-    const carriesOriginal = (error: unknown): boolean => (error instanceof DirectUrlEstablishmentError) &&
-      ((error.cause as Error | undefined)?.message === "navigation refused") && error.message.includes("navigation refused");
+    const carriesOriginal = (error: unknown): boolean => {
+
+      assert.ok(error instanceof DirectUrlEstablishmentError);
+      assert.equal((error.cause as Error | undefined)?.message, "navigation refused");
+      assert.ok(error.message.includes("navigation refused"));
+
+      return true;
+    };
 
     await assert.rejects(createPageWithCapture(makeOptions(), deps), carriesOriginal,
       "the original rejection travels with the typed error, in the cause and in the message");
@@ -199,9 +204,13 @@ describe("createPageWithCapture - direct watch URL failure classification", () =
      */
     gotoFailure = new Error("Attempted to use detached Frame '5D2393C3BF7A9BFEAB6C38D638EA01D8'");
 
-    await assert.rejects(createPageWithCapture(makeOptions(), deps),
-      (error: unknown) => !(error instanceof DirectUrlEstablishmentError) && (error as Error).message.includes("detached Frame"),
-      "a page-death failure is not evidence against the URL, so it stays untyped");
+    await assert.rejects(createPageWithCapture(makeOptions(), deps), (error: unknown) => {
+
+      assert.ok(!(error instanceof DirectUrlEstablishmentError));
+      assert.ok((error as Error).message.includes("detached Frame"));
+
+      return true;
+    }, "a page-death failure is not evidence against the URL, so it stays untyped");
   });
 
   test("skipDirectUrl never consults the resolver, navigates to the guide, and cannot produce the typed error", async (t) => {
@@ -217,9 +226,13 @@ describe("createPageWithCapture - direct watch URL failure classification", () =
     const resolve = t.mock.method(strategy as Required<Pick<typeof strategy, "resolveDirectUrl">>, "resolveDirectUrl",
       async (): Promise<null> => Promise.resolve(null));
 
-    await assert.rejects(createPageWithCapture(makeOptions({ skipDirectUrl: true }), deps),
-      (error: unknown) => !(error instanceof DirectUrlEstablishmentError) && ((error as Error).message === "navigation refused"),
-      "a skipped resolution cannot produce a direct-URL failure");
+    await assert.rejects(createPageWithCapture(makeOptions({ skipDirectUrl: true }), deps), (error: unknown) => {
+
+      assert.ok(!(error instanceof DirectUrlEstablishmentError));
+      assert.equal((error as Error).message, "navigation refused");
+
+      return true;
+    }, "a skipped resolution cannot produce a direct-URL failure");
 
     assert.equal(resolve.mock.calls.length, 0, "the strategy's resolver is never consulted");
     assert.deepEqual(gotoUrls, [GUIDE_URL], "the establishment navigated to the guide even though a hint was available");
@@ -262,8 +275,14 @@ describe("setupStream - the guide fallback", () => {
    * @param cause - Text the setup error's cause must carry.
    * @returns The validator.
    */
-  const isSetupFailure = (cause: string): ((error: unknown) => boolean) => (error: unknown): boolean => (error instanceof StreamSetupError) &&
-    (error.statusCode === 500) && ((error.cause as Error | undefined)?.message.includes(cause) ?? false);
+  const isSetupFailure = (cause: string): ((error: unknown) => boolean) => (error: unknown): boolean => {
+
+    assert.ok(error instanceof StreamSetupError);
+    assert.equal(error.statusCode, 500);
+    assert.ok((error.cause as Error | undefined)?.message.includes(cause) ?? false);
+
+    return true;
+  };
 
   test("retries once through the guide after a typed direct-URL failure", async () => {
 
@@ -349,9 +368,14 @@ describe("setupStream - the guide fallback", () => {
 
     await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9422, probeIdentity: PROBE_IDENTITY,
       settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId, surface: SURFACE, url: GUIDE_URL },
-    (): void => { /* No circuit break here. */ }, deps),
-    (error: unknown) => (error instanceof StreamSetupError) && (termination !== undefined) && (error.cause === termination.reason),
-    "the stream's abort is the tune's failure");
+    (): void => { /* No circuit break here. */ }, deps), (error: unknown) => {
+
+      assert.ok(error instanceof StreamSetupError);
+      assert.ok(termination !== undefined);
+      assert.equal(error.cause, termination.reason);
+
+      return true;
+    }, "the stream's abort is the tune's failure");
 
     assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "only the first attempt navigated, and the guide attempt never ran");
   });
@@ -412,8 +436,14 @@ describe("setupStream - the guide fallback", () => {
     unregisterAbortController(streamId);
     held.reject(new Error(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE + "."));
 
-    await assert.rejects(setup, (error: unknown) => (error instanceof StreamSetupError) && (termination !== undefined) && (error.cause === termination.reason),
-      "the stream's abort is the tune's failure");
+    await assert.rejects(setup, (error: unknown) => {
+
+      assert.ok(error instanceof StreamSetupError);
+      assert.ok(termination !== undefined);
+      assert.equal(error.cause, termination.reason);
+
+      return true;
+    }, "the stream's abort is the tune's failure");
 
     assert.equal(startSignals.length, 1, "exactly one start, with no second establishment after the verdict");
     assert.equal(verdicts, 1, "the refusal was handed to the verdict, whose wait the abort ended");

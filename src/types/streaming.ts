@@ -205,7 +205,7 @@ export interface HealthStatus {
   // ISO 8601 timestamp when the health check was performed.
   timestamp: string;
 
-  // Server uptime in seconds since the process started.
+  // Server uptime in seconds, counted on the monotonic clock from start-up (getProcessUptime in utils/timing.ts).
   uptime: number;
 
   // PrismCast server version from package.json.

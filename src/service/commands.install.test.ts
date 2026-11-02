@@ -134,4 +134,3 @@ describe("handleUninstall (literal context)", () => {
     assert.match(stderr.join("\n"), /launchctl unload failed/);
   });
 });
-

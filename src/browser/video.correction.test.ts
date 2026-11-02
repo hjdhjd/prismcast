@@ -2339,4 +2339,3 @@ describe("installFullscreenWatch and watchFullscreenChanges", () => {
     assert.deepEqual(heard, ["second"], "and its own remover deletes it");
   });
 });
-

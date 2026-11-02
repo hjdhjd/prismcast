@@ -271,9 +271,13 @@ describe("acquireCaptureStream", () => {
 
     const warnings = await captureWarnings(async () => {
 
-      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock, deps, signal: BOUND }),
-        (error: unknown) => (error instanceof Error) && error.message.includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE),
-        "the bare-string refusal reaches the caller as an Error carrying Chrome's text");
+      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock, deps, signal: BOUND }), (error: unknown) => {
+
+        assert.ok(error instanceof Error);
+        assert.ok(error.message.includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE));
+
+        return true;
+      }, "the bare-string refusal reaches the caller as an Error carrying Chrome's text");
     });
 
     assert.equal(fake.starts.length, 1, "exactly one start is made for the refusal");
@@ -293,8 +297,13 @@ describe("acquireCaptureStream", () => {
 
     const warnings = await captureWarnings(async () => {
 
-      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock, deps, signal: BOUND }),
-        (error: unknown) => (error instanceof Error) && (error.message === "Cannot capture a tab with an active stream"), "the rejection travels unchanged");
+      await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock, deps, signal: BOUND }), (error: unknown) => {
+
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, "Cannot capture a tab with an active stream");
+
+        return true;
+      }, "the rejection travels unchanged");
     });
 
     assert.equal(fake.starts.length, 1, "exactly one attempt");
@@ -373,8 +382,8 @@ describe("acquireCaptureStream", () => {
     const absent = "The capture extension is not loaded in this browser.";
     const deps = makeDeps(fake, { lookup: (): CaptureBrowser => { throw new Error(absent); } });
 
-    await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps, signal: BOUND }),
-      (error: unknown) => (error instanceof Error) && (error.message === absent), "the lookup's own message is the acquisition's verdict");
+    await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps, signal: BOUND }), { constructor: Error, message: absent },
+      "the lookup's own message is the acquisition's verdict");
 
     assert.deepEqual(fake.timeline, [], "nothing was identified");
     assert.equal(fake.starts.length, 0, "and no start was made");
@@ -391,7 +400,7 @@ describe("acquireCaptureStream", () => {
     const warnings = await captureWarnings(async () => {
 
       await assert.rejects(acquireCaptureStream(page.page, OPTIONS, { clock: new TestClock(), deps, signal: BOUND }),
-        (error: unknown) => (error instanceof Error) && (error.message === TAB_NOT_FOUND_MESSAGE), "the identification's own message is the acquisition's verdict");
+        { constructor: Error, message: TAB_NOT_FOUND_MESSAGE }, "the identification's own message is the acquisition's verdict");
     });
 
     assert.equal(fake.starts.length, 0, "no start was attempted");

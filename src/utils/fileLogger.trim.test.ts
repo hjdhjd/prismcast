@@ -730,4 +730,3 @@ describe("the size check and the trim start only while the logger is open on a f
     });
   });
 });
-

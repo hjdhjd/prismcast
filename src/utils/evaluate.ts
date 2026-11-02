@@ -231,4 +231,3 @@ export async function evaluateWithAbort<T, Args extends unknown[]>(
   return withEvaluateBound(() => (args ? context.evaluate(pageFunction as unknown as (...args: unknown[]) => T, ...args) : context.evaluate(pageFunction)),
     options);
 }
-

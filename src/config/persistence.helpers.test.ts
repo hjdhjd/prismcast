@@ -15,7 +15,7 @@ describe("makeMemoryStorageBackend - default behavior", () => {
     // The framework's branch detection inspects err.code === "ENOENT" - the memory backend must produce errors with this exact shape.
     const backend = makeMemoryStorageBackend();
 
-    await assert.rejects(() => backend.readFile("/nope"), (err: NodeJS.ErrnoException) => (err.code === "ENOENT"));
+    await assert.rejects(() => backend.readFile("/nope"), { code: "ENOENT" });
   });
 
   test("writeFile then readFile round-trips the content", async () => {
@@ -67,7 +67,7 @@ describe("makeMemoryStorageBackend - default behavior", () => {
 
     const backend = makeMemoryStorageBackend();
 
-    await assert.rejects(() => backend.copyFile("/nope", "/whatever"), (err: NodeJS.ErrnoException) => (err.code === "ENOENT"));
+    await assert.rejects(() => backend.copyFile("/nope", "/whatever"), { code: "ENOENT" });
   });
 
   test("rename moves content and mtime atomically; source disappears", async () => {
@@ -82,7 +82,7 @@ describe("makeMemoryStorageBackend - default behavior", () => {
 
     assert.equal(await backend.readFile("/final"), "renamed-content");
 
-    await assert.rejects(() => backend.readFile("/tmp"), (err: NodeJS.ErrnoException) => (err.code === "ENOENT"));
+    await assert.rejects(() => backend.readFile("/tmp"), { code: "ENOENT" });
   });
 
   test("rename preserves the source mtime on the destination", async () => {
@@ -110,21 +110,21 @@ describe("makeMemoryStorageBackend - default behavior", () => {
 
     await backend.unlink("/doomed");
 
-    await assert.rejects(() => backend.readFile("/doomed"), (err: NodeJS.ErrnoException) => (err.code === "ENOENT"));
+    await assert.rejects(() => backend.readFile("/doomed"), { code: "ENOENT" });
   });
 
   test("unlink of a missing file throws ENOENT", async () => {
 
     const backend = makeMemoryStorageBackend();
 
-    await assert.rejects(() => backend.unlink("/nope"), (err: NodeJS.ErrnoException) => (err.code === "ENOENT"));
+    await assert.rejects(() => backend.unlink("/nope"), { code: "ENOENT" });
   });
 
   test("stat of a missing file throws ENOENT", async () => {
 
     const backend = makeMemoryStorageBackend();
 
-    await assert.rejects(() => backend.stat("/nope"), (err: NodeJS.ErrnoException) => (err.code === "ENOENT"));
+    await assert.rejects(() => backend.stat("/nope"), { code: "ENOENT" });
   });
 
   test("mkdir is a no-op (directories are implicit)", async () => {
@@ -166,7 +166,7 @@ describe("makeMemoryStorageBackend - default behavior", () => {
 
     const backend = makeMemoryStorageBackend();
 
-    await assert.rejects(() => backend.access("/nope"), (err: NodeJS.ErrnoException) => (err.code === "ENOENT"));
+    await assert.rejects(() => backend.access("/nope"), { code: "ENOENT" });
   });
 
   test("readdir returns the basenames of files directly under the directory", async () => {
@@ -218,7 +218,6 @@ describe("makeMemoryStorageBackend - override hooks", () => {
     // throw a custom error and confirming the seeded file is unreachable through readFile (but still reachable via files.get).
     const backend = makeMemoryStorageBackend({
 
-
       readFile: async (): Promise<string> => {
 
         throw new Error("override-ran");
@@ -238,8 +237,6 @@ describe("makeMemoryStorageBackend - override hooks", () => {
     // Overriding writeFile alone must not affect readFile, copyFile, etc. We override writeFile to corrupt the content and verify (a) the corruption lands, and
     // (b) other operations still flow through their defaults.
     const backend = makeMemoryStorageBackend({
-
-
 
       writeFile: async (path: string): Promise<void> => {
 
@@ -264,13 +261,12 @@ describe("makeMemoryStorageBackend - override hooks", () => {
 
     const backend = makeMemoryStorageBackend({
 
-
       readFile: async (): Promise<string> => {
 
         throw enoent;
       }
     });
 
-    await assert.rejects(() => backend.readFile("/anything"), (err: NodeJS.ErrnoException) => (err.code === "ENOENT"));
+    await assert.rejects(() => backend.readFile("/anything"), { code: "ENOENT" });
   });
 });

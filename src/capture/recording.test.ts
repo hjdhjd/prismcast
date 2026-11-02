@@ -293,13 +293,14 @@ describe("startTabCapture", () => {
     async (t) => {
 
       /* The order is the protocol, not a preference: the recording worker's socket can reach the server before the worker's answer reaches the host, so a route
-       * registered afterwards would miss it. The boot clock reads some 16.47 days and half a microsecond, so a reading that rounded the nanoseconds rather than
-       * truncating them reads another value, and the wall clock is the injected clock's, so a reading taken anywhere but through the port does too.
+       * registered afterwards would miss it. The boot clock reads some 6.25 days and 509 microseconds, a reading whose product with a thousand lands a hair below
+       * its whole microseconds, so a conversion that truncated it or left it unrounded reads another value. The injected clock answers each reading, its own
+       * epoch wall and a boot reading held apart from it, so a reading taken anywhere but through the port reads another value too.
        */
       const clock = new TestClock(1760788800000);
       const world = makeWorld();
 
-      t.mock.method(process.hrtime, "bigint", (): bigint => 1423152967900500n);
+      t.mock.method(clock, "monotonic", (): number => 539963812.509);
 
       await startWithSocket(world, clock);
 
@@ -307,7 +308,7 @@ describe("startTabCapture", () => {
 
       const [start] = world.starts;
 
-      assert.deepEqual(start, { ...SETTINGS, hostClock: { monotonicUs: 1423152967900, wallMs: 1760788800000 }, index: start?.index },
+      assert.deepEqual(start, { ...SETTINGS, hostClock: { monotonicUs: 539963812509, wallMs: 1760788800000 }, index: start?.index },
         "the worker receives the caller's settings unchanged, with the host's clock reading and the recording's index");
     });
 

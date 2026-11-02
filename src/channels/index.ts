@@ -2535,7 +2535,6 @@ function generatePacificDefinitions(definitions: Record<string, ChannelDefinitio
     const eastKey = pacKey.slice(0, -1);
     const eastDef = definitions[eastKey];
 
-
     if(!eastDef) {
 
       continue;

@@ -442,8 +442,8 @@ describe("HBO Max's profile screen", () => {
     const settle = mockPagePauses(t);
     const fake = makeScreenPage(PIN_URL);
 
-    await assert.rejects(settle(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO"))), (error: unknown) => (error instanceof ProfilePickerError) &&
-      (error.message === HBO_STAYED_OPEN), "the pass's own error leaves the strategy");
+    await assert.rejects(settle(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO"))), { constructor: ProfilePickerError, message: HBO_STAYED_OPEN },
+      "the pass's own error leaves the strategy");
     assert.ok(lines.includes(HBO_STAYED_OPEN), "the pass's warning is logged");
     assert.deepEqual(loadedUrlsOf(fake), [], "and nothing was loaded back");
   });

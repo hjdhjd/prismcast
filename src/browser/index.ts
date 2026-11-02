@@ -2010,7 +2010,7 @@ export interface BrowserAdapter {
   // The published browser, or null when none is ready. Does not launch.
   readonly current: () => Nullable<Browser>;
 
-  // The moment the published browser became ready, on the supervisor's clock, or null when none is ready.
+  // The monotonic reading of the adapter's clock when the published browser became ready, or null when none is ready.
   readonly currentLaunchTime: () => Nullable<number>;
 
   // The supervisor's lifecycle state.
@@ -2034,7 +2034,9 @@ export interface BrowserAdapter {
  */
 export interface BrowserAdapterChromePorts {
 
-  // The supervisor's time source: the launch time it stamps on a published browser and every retry horizon it computes.
+  // The adapter's time source. The adapter reads it for a launch's evaluate and handshake bounds and its stopwatches, and its monotonic reading for a restart's
+  // logged uptime; the supervisor reads it through the time ports the adapter hands it, the monotonic reading for the launch time it stamps and the wall reading
+  // for the impairment times it stamps, the relaunch governor's failure window, every retry horizon it computes and its sustained-health hold.
   readonly clock: Clock;
 
   // Probes a launched browser's GPU hardware-encoding capabilities and caches the answer codec selection reads. It never rejects.
@@ -2112,7 +2114,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
    * below goes through it: acquire is its acquire(), and the non-launching reads derive from current() and currentLaunchTime().
    */
   const browserSupervisor = createBrowserSupervisor({ close: closeInstance, isShuttingDown: (): boolean => gracefulShutdownInProgress, launch: launchReadyBrowser,
-    now: (): number => ports.clock.now(), onStateChange: onSupervisorStateChange, policy: ports.policy });
+    monotonic: (): number => ports.clock.monotonic(), now: (): number => ports.clock.now(), onStateChange: onSupervisorStateChange, policy: ports.policy });
 
   /**
    * Relinquishes the current browser's capture readiness and tears down everything that depended on it. This is the single source of truth for "the published browser
@@ -2569,10 +2571,11 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       LOG.info("Browser capture readiness has been sustained; the relaunch governor has reset to its normal state.");
     }
 
-    /* The age is measured on the clock this check was started with. The supervisor stamps the launch time on the system clock, which is the clock production
-     * starts the check with, so in production the launch time and the reading it is subtracted from come from the same source.
+    /* The age is measured on the monotonic reading of the clock this check was started with, against the launch time the supervisor stamps from the adapter's
+     * clock's monotonic reading, so a system clock change moves neither. Production starts the check on the system clock and wires the adapter's clock to the
+     * system clock as well, so in production the launch time and the reading it is subtracted from come from the same source.
      */
-    const action = decideRestartQuietPeriod({ age: clock.now() - launchTime, quietPending: timers.has(RESTART_QUIET_KEY), streamCount: getStreamCount() });
+    const action = decideRestartQuietPeriod({ age: clock.monotonic() - launchTime, quietPending: timers.has(RESTART_QUIET_KEY), streamCount: getStreamCount() });
 
     switch(action) {
 
@@ -2631,7 +2634,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
       return;
     }
 
-    const age = systemClock.now() - launchTime;
+    const age = ports.clock.monotonic() - launchTime;
     const hours = Math.floor(age / 3600000);
     const minutes = Math.floor((age % 3600000) / 60000);
 

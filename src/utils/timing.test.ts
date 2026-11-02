@@ -1,13 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * timing.test.ts: Unit tests for the startTimer closure in timing.ts. Time is read through the library's injected Clock, so every row drives a TestClock and
- * advances it explicitly - no real-time delays, no busy-waits, no slack budgets. The default-arg wiring to systemClock is locked in a separate row that
- * exercises the production path without asserting any specific elapsed value.
+ * timing.test.ts: Unit tests for the startTimer closure and the process uptime in timing.ts. startTimer reads the library's injected Clock, so its rows drive a
+ * TestClock and advance it explicitly - no real-time delays, no busy-waits, no slack budgets. The default-arg wiring to systemClock is locked in a separate row
+ * that exercises the production path without asserting any specific elapsed value. The uptime reads systemClock alone, so its row holds systemClock's monotonic
+ * reading instead.
  */
+import type * as TimingModule from "./timing.ts";
 import { describe, test } from "node:test";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { startTimer } from "./timing.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 describe("startTimer", () => {
 
@@ -74,6 +77,20 @@ describe("startTimer", () => {
     assert.equal(c, 25);
   });
 
+  test("measures on the clock's monotonic reading, so a wall-clock step back moves no elapsed value", () => {
+
+    // TestClock moves its monotonic reading on a forward step alone, so the step back moves now() and leaves the monotonic reading where the forward step put it. A
+    // closure measuring on now() would read 100 - 5000 = -4900.
+    const clock = new TestClock();
+
+    const elapsed = startTimer(clock);
+
+    clock.advance(100);
+    clock.advance(-5000);
+
+    assert.equal(elapsed(), 100, "the step back on the wall reading moves nothing the closure reports");
+  });
+
   test("reflects a clock advance of N ms as an elapsed value of N", () => {
 
     // The deterministic equivalent of "real-time delay" - we advance the virtual clock by 30 and verify the closure reports exactly 30. No slack, no flake.
@@ -100,20 +117,40 @@ describe("startTimer", () => {
 
     clock.advance(7);
 
-    assert.equal(a(), 12, "timer A measures from start=0, reads at now=12");
-    assert.equal(b(), 7, "timer B measures from start=5, reads at now=12");
+    assert.equal(a(), 12, "timer A measures from start=0, reads at monotonic=12");
+    assert.equal(b(), 7, "timer B measures from start=5, reads at monotonic=12");
   });
 
   test("default-arg wires through to the system clock when no clock is supplied", () => {
 
     // Locks the default-argument behavior so a future refactor that breaks the optional doesn't pass unnoticed. We verify the value-shape contract (number,
-    // non-negative, integer) without asserting any specific elapsed value, since systemClock reads the host's wall clock and the test runtime's elapsed time is
-    // not part of the contract.
+    // non-negative, integer) without asserting any specific elapsed value, since systemClock's monotonic reading is the host's real monotonic clock and the test
+    // runtime's elapsed time is not part of the contract.
     const elapsed = startTimer();
     const value = elapsed();
 
     assert.equal(typeof value, "number");
     assert.ok(value >= 0, "elapsed is non-negative");
     assert.equal(value, Math.round(value), "elapsed is an integer (the implementation rounds)");
+  });
+});
+
+describe("getProcessUptime", () => {
+
+  test("counts seconds on systemClock's monotonic reading from the reading taken when its module loaded", async (t) => {
+
+    /* The start reading is taken as the module evaluates, so the row loads a fresh instance of the module under a held reading: a query-suffixed specifier loads
+     * a copy of its own, whose start reading is the held one. The specifier is computed because the type checker refuses a literal query-suffixed one, and the
+     * copy is typed as the module it is. The reading moves before the first uptime read, so a start reading taken at the first call rather than at load reads zero.
+     */
+    let reading = 1000;
+
+    t.mock.method(systemClock, "monotonic", (): number => reading);
+
+    const fresh = await import(new URL("./timing.ts?uptime", import.meta.url).href) as typeof TimingModule;
+
+    reading += 2500;
+
+    assert.equal(fresh.getProcessUptime(), 2.5, "2500 ms past the reading taken at load reads 2.5 seconds");
   });
 });

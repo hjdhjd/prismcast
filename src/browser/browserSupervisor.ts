@@ -12,8 +12,8 @@ import type { Nullable } from "../types/index.ts";
  * says it can no longer start one. It is deliberately pure of Chrome I/O - the actual launch (spawn Chrome, verify the capture extension, capture display/version)
  * is injected as the `launch` port, and the impure adapter in browser/index.ts provides it. That inversion makes the riskiest logic - the gate, the loop-safe
  * governor, and the lifecycle transitions - fully unit-testable with a fake launch and a fake clock, which is exactly the logic the original outage proved must be
- * tested. The supervisor never reads the wall clock, never logs, and never touches Chrome directly; it threads an injected now() and reports transitions through an
- * optional callback so the adapter can log and alarm.
+ * tested. The supervisor never reads the wall clock, never logs, and never touches Chrome directly; it threads injected now() and monotonic() readings and reports
+ * transitions through an optional callback so the adapter can log and alarm.
  *
  * The lifecycle is one explicit discriminated union (no parallel booleans or scattered nullables): the breaker's OPEN/HALF-OPEN are the `degraded`/`trialing`
  * states, so there is exactly one state machine. acquire() is the single entry point that lazily launches and gates: it returns a ready browser, joins an in-flight
@@ -24,7 +24,7 @@ import type { Nullable } from "../types/index.ts";
 
 /**
  * The record of a browser that can no longer start a capture while the captures it is already running continue. `reason` is the text of the failure that produced
- * the verdict - the probe's message or the description of the wedge - and `since` is the supervisor's clock at the moment the mark was recorded.
+ * the verdict - the probe's message or the description of the wedge - and `since` is the supervisor's wall reading at the moment the mark was recorded.
  */
 export interface CaptureImpairment {
 
@@ -60,10 +60,12 @@ export type BrowserLifecycle =
 
 /**
  * The injected dependencies. `launch` performs the real, gated launch - it must resolve only with a capture-ready browser and reject otherwise (the adapter runs
- * the readiness gate inside it). `now` is the time source (the system clock's `now` in production, a fake in tests). `policy` bounds the governor; it is a
- * getter, read fresh at each governor decision, so the adapter can source the bounds from live configuration and an operator's change takes effect without
- * reconstructing the supervisor. `onStateChange` is an optional observer the adapter uses to log transitions and raise the loud degraded alarm; the supervisor
- * itself stays log-free.
+ * the readiness gate inside it). `monotonic` is the reading the launch time is stamped from (the system clock's monotonic reading in production, a fake in
+ * tests), so the browser's age, a difference from a later monotonic reading, moves with no system clock change. `now` is the time source for every other stamp,
+ * the impairment's `since`, every `until` and retry horizon, and the governor's window and hold (the system clock's `now` in production, a fake in tests),
+ * because the adapter reads the degraded state's `until` against a wall reading of its own. `policy` bounds the governor; it is a getter, read fresh at each
+ * governor decision, so the adapter can source the bounds from live configuration and an operator's change takes effect without reconstructing the supervisor.
+ * `onStateChange` is an optional observer the adapter uses to log transitions and raise the loud degraded alarm; the supervisor itself stays log-free.
  */
 export interface BrowserSupervisorPorts {
 
@@ -76,6 +78,7 @@ export interface BrowserSupervisorPorts {
   readonly isShuttingDown: () => boolean;
 
   readonly launch: () => Promise<Browser>;
+  readonly monotonic: () => number;
   readonly now: () => number;
   readonly onStateChange?: (next: BrowserLifecycle, previous: BrowserLifecycle) => void;
   readonly policy: () => LaunchGovernorPolicy;
@@ -99,7 +102,8 @@ export interface BrowserSupervisor {
   // The ready browser, or null when not ready. Does not launch.
   readonly current: () => Nullable<Browser>;
 
-  // The timestamp at which the current browser became ready, or null when not ready. Consumed by the adapter's age-based scheduled-restart check.
+  // The monotonic reading at which the current browser became ready, or null when not ready. Consumed by the adapter's age-based scheduled-restart check and the
+  // restart's logged uptime, each a difference from a later monotonic reading.
   readonly currentLaunchTime: () => Nullable<number>;
 
   // The current lifecycle state. For the adapter (to map degraded -> 503 / alarm) and for tests.
@@ -256,7 +260,7 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
     }
 
     noteCaptureReady(governor, ports.now());
-    transition({ browser, impairment: null, kind: "ready", launchTime: ports.now() });
+    transition({ browser, impairment: null, kind: "ready", launchTime: ports.monotonic() });
 
     return browser;
   }

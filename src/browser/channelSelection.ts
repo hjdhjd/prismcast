@@ -512,7 +512,6 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
 
   const entry = strategies[channelSelection.strategy];
 
-
   if(!entry) {
 
     LOG.warn("Unknown channel selection strategy: %s.", channelSelection.strategy);

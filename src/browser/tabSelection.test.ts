@@ -806,7 +806,7 @@ describe("withTabSelected", () => {
 
       // eslint-disable-next-line no-await-in-loop -- Each shape is its own hold and has to settle before the next is set up.
       await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) }),
-        (error: unknown) => (error instanceof Error) && (error.message === TAB_NOT_FOUND_MESSAGE), "an unidentifiable tab fails the hold");
+        { constructor: Error, message: TAB_NOT_FOUND_MESSAGE }, "an unidentifiable tab fails the hold");
 
       assert.equal(fixture.timeline.filter((entry) => entry.startsWith("update:")).length, 0, "nothing was selected");
       assert.deepEqual(fixture.pageEvaluates, [ "title:set", "title:restore" ], "and the page's own title came back");
@@ -838,7 +838,7 @@ describe("withTabSelected", () => {
       };
 
     await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) }),
-      (error: unknown) => (error instanceof Error) && (error.message === TAB_NOT_SELECTED_MESSAGE), "an unconfirmed selection fails the hold");
+      { constructor: Error, message: TAB_NOT_SELECTED_MESSAGE }, "an unconfirmed selection fails the hold");
 
     assert.equal(fixture.timeline.at(-1), "get:42", "the give-back ran, and its re-read is the last thing the hold did");
     assert.equal(fixture.timeline.filter((entry) => entry === "update:7").length, 0, "no redundant update: the tab that had the selection never lost it");
@@ -901,7 +901,7 @@ describe("withTabSelected", () => {
 
     resolve();
 
-    await assert.rejects(failing, (error: unknown) => (error instanceof Error) && (error.message === "The first hold's body failed."));
+    await assert.rejects(failing, { constructor: Error, message: "The first hold's body failed." });
     await queued;
 
     assert.deepEqual(order, [ "first:body", "second:body" ], "the bodies ran one after the other");
@@ -1035,7 +1035,7 @@ describe("withTabSelected", () => {
 
     lapsingClock.advance(CONFIG.streaming.navigationTimeout);
 
-    await assert.rejects(held, (error: unknown) => (error instanceof Error) && error.message.includes("held longer than"), "the hold ends with its own lapse");
+    await assert.rejects(held, { constructor: Error, message: /held longer than/ }, "the hold ends with its own lapse");
     await queued;
 
     assert.equal(bodyRan, false, "before its body ever ran");
@@ -1067,7 +1067,7 @@ describe("withTabSelected", () => {
 
       // eslint-disable-next-line no-await-in-loop -- Each shape is its own hold and has to settle before the next is set up.
       await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(fixture) }),
-        (error: unknown) => (error instanceof Error) && (error.message === TAB_NOT_FOUND_MESSAGE), "a read missing " + missing + " cannot be selected against");
+        { constructor: Error, message: TAB_NOT_FOUND_MESSAGE }, "a read missing " + missing + " cannot be selected against");
 
       assert.equal(fixture.timeline.filter((entry) => entry.startsWith("update:")).length, 0, "nothing was updated");
     }
@@ -1182,8 +1182,7 @@ describe("withTabSelected", () => {
     let bodyRan = false;
 
     await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => { bodyRan = true; }, { clock, deps: makeDeps(fixture, (): boolean => true) }),
-      (error: unknown) => (error instanceof LoginOnScreenError) && (error.message === "A login is on screen, so PrismCast did not switch tabs."),
-      "the hold is refused with the login's own error");
+      { constructor: LoginOnScreenError, message: "A login is on screen, so PrismCast did not switch tabs." }, "the hold is refused with the login's own error");
 
     await withTabSelected(later.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(later) });
 
@@ -1217,7 +1216,7 @@ describe("withTabSelected", () => {
       };
 
     await assert.rejects(withTabSelected(fixture.page, async (): Promise<void> => { fixture.timeline.push("body"); },
-      { clock, deps: makeDeps(fixture, (): boolean => login) }), (error: unknown) => error instanceof LoginOnScreenError, "the hold is refused");
+      { clock, deps: makeDeps(fixture, (): boolean => login) }), LoginOnScreenError, "the hold is refused");
 
     await withTabSelected(after.page, async (): Promise<void> => undefined, { clock, deps: makeDeps(after) });
 
@@ -1796,8 +1795,13 @@ describe("openSharedWindowTab", () => {
       clock.advance(BOUND_MS);
     }
 
-    await assert.rejects(opening, (error: unknown) => (error instanceof Error) && (error.message === "Evaluate timed out after " + String(BOUND_MS) + "ms."),
-      "the turn gives up the create at its bound");
+    await assert.rejects(opening, (error: unknown) => {
+
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, "Evaluate timed out after " + String(BOUND_MS) + "ms.");
+
+      return true;
+    }, "the turn gives up the create at its bound");
 
     const late = creates.map((create) => {
 

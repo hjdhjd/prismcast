@@ -189,4 +189,3 @@ describe("channel customization preservation (catches the 1c549e8 family)", () =
     assert.equal(channelsAfter, channelsBefore, "channels.json must be byte-for-byte identical before and after the config save");
   });
 });
-

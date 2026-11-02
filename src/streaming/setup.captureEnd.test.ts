@@ -232,7 +232,7 @@ describe("createPageWithCapture - a replacement's tune races its deaths", () => 
 
     assert.equal(settled(), true, "the replacement fails the moment its recording's end lands");
 
-    await assert.rejects(establishment, (error: unknown) => (error instanceof Error) && (error.message === "The capture's recording ended on its own."),
+    await assert.rejects(establishment, { constructor: Error, message: "The capture's recording ended on its own." },
       "the replacement fails with the recording's end as its reason");
 
     assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "precondition: the tune was navigating to the persisted hint when the recording ended");
@@ -302,7 +302,7 @@ describe("createPageWithCapture - a replacement's tune races its deaths", () => 
 
     assert.equal(settled(), true, "the static replacement fails the moment its recording's end lands");
 
-    await assert.rejects(establishment, (error: unknown) => (error instanceof Error) && (error.message === "The capture's recording ended on its own."),
+    await assert.rejects(establishment, { constructor: Error, message: "The capture's recording ended on its own." },
       "the static replacement fails with the recording's end as its reason");
 
     assert.deepEqual(gotoUrls, [GUIDE_URL], "precondition: the static branch was navigating when the recording ended");
@@ -345,8 +345,14 @@ describe("createPageWithCapture - a first tune takes no race", () => {
 
     stub?.rejectNavigation(new Error("navigation refused"));
 
-    await assert.rejects(establishment, (error: unknown) => (error instanceof Error) && error.message.includes("navigation refused") &&
-      !error.message.includes("recording ended"), "the tune fails on its navigation's own failure");
+    await assert.rejects(establishment, (error: unknown) => {
+
+      assert.ok(error instanceof Error);
+      assert.ok(error.message.includes("navigation refused"));
+      assert.ok(!error.message.includes("recording ended"));
+
+      return true;
+    }, "the tune fails on its navigation's own failure");
 
     await immediate();
     restore();

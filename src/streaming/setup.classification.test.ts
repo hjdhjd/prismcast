@@ -447,7 +447,7 @@ describe("createPageWithCapture - the one hand-off to the capture verdict", () =
     onHeldNavigation = (): void => { recording.resolve(undefined); };
 
     await assert.rejects(createPageWithCapture(makeOptions({ profile: makeProfile({ staticCapture: true }), tabReplacement: true }), deps),
-      (error: unknown) => (error instanceof Error) && (error.message === "The capture's recording ended on its own."), "precondition: the capture's end ended the tune");
+      { constructor: Error, message: "The capture's recording ended on its own." }, "precondition: the capture's end ended the tune");
 
     assert.deepEqual(handedOff, [], "and nothing was handed to the capture verdict");
 
@@ -461,7 +461,7 @@ describe("createPageWithCapture - the one hand-off to the capture verdict", () =
     navigationFailure = new Error("navigation refused");
 
     await assert.rejects(createPageWithCapture(makeOptions({ profile: makeProfile({ channelSelection: { strategy: "hboGrid" }, channelSelector: "HBO" }) }), deps),
-      (error: unknown) => error instanceof DirectUrlEstablishmentError, "precondition: the failure left typed");
+      DirectUrlEstablishmentError, "precondition: the failure left typed");
 
     assert.deepEqual(handedOff, [], "and nothing was handed to the capture verdict");
   });

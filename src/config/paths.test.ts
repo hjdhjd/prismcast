@@ -260,7 +260,6 @@ describe("getResumeFilePath", () => {
   });
 });
 
-
 describe("getServerPidFilePath", () => {
 
   test("returns dataDir + prismcast.pid", async () => {

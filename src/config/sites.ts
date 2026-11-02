@@ -286,7 +286,6 @@ export const PROVIDER_PROFILES: Record<string, SiteProfile> = {
   }
 };
 
-
 /* This mapping associates domain keys with site profiles, service display names, and service filter tags. Most keys are concise second-level domains
  * (e.g., "nbc.com", "foodnetwork.com") matching the output of extractDomain(). Keys can also be full hostnames (e.g., "tv.youtube.com") for subdomain-specific
  * overrides - domain resolution in profiles.ts tries the full hostname first, then falls back to the concise domain, so "tv.youtube.com" takes precedence over

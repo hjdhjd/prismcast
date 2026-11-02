@@ -528,7 +528,6 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
 
     const canonical = channels[canonicalKey];
 
-
     if(!canonical) {
 
       continue;

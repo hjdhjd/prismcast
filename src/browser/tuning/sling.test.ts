@@ -590,8 +590,8 @@ describe("Sling's profile screen", () => {
     const settle = mockPagePauses(t);
     const screen = makeSlingScreenPage({ profileLocked: true, startOnScreen: true });
 
-    await assert.rejects(settle(slingProvider.strategy.execute(screen.fake.page, alphaProfile())), (error: unknown) => (error instanceof ProfilePickerError) &&
-      (error.message === SLING_STAYED_OPEN), "the pass's own error leaves the strategy");
+    await assert.rejects(settle(slingProvider.strategy.execute(screen.fake.page, alphaProfile())), { constructor: ProfilePickerError, message: SLING_STAYED_OPEN },
+      "the pass's own error leaves the strategy");
     assert.ok(lines.includes(SLING_STAYED_OPEN), "the pass's warning is logged");
     assert.deepEqual(screen.fake.navigations, [], "and nothing was loaded back");
   });

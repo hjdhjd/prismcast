@@ -70,9 +70,10 @@ import { startOverlayHandling } from "./consent.ts";
  * The guide walks of the precache cycle and of that endpoint run on it through withProviderGuidePage, the one place the empty-walk retry policy lives, so no
  * provider carries a retry of its own.
  *
- * Every timer and deadline this module arms - the settle delay before a cycle, the busy re-check, the periodic tick, the deferred re-attempt, and each walk's
- * ceiling - runs on the clock its dependencies carry, and so does every timer a walk's login watch and a page's classification arm, so one injected clock drives
- * the whole schedule.
+ * Every timer and deadline this module arms - the settle delay before a cycle, the busy re-check, the periodic tick, the deferred re-attempt, a login check's
+ * wait for its provider's other page, and each walk's ceiling - runs on the clock its dependencies carry, and so does every timer a walk's login watch, a
+ * page's classification and the discovery-phase overlay poll arm, so one injected clock drives the whole schedule. The module's stopwatches, which time each
+ * read and each cycle for their log lines, read that clock beside the timers.
  */
 
 // The settle delay in milliseconds before a requested cycle walks its first guide. It gives a browser that just launched time to settle, and every request that
@@ -400,8 +401,8 @@ function releasePrecacheGuard(deps: PrecachingDeps, holder: GuardHolder = "backg
  */
 export interface PrecachingDeps {
 
-  // The clock every timer, deadline and cadence the module arms, or hands a callee to arm, runs on. Production wires the system clock; a test wires a virtual
-  // clock and drives the whole schedule from one advance.
+  // The module's clock: every timer, deadline and cadence the module arms, or hands a callee to arm, runs on it, and the module's stopwatches read it beside them
+  // for each read's and each cycle's logged duration. Production wires the system clock; a test wires a virtual clock and drives the whole schedule from one advance.
   readonly clock: Clock;
 
   readonly createDiscoveryPage: typeof createDiscoveryPage;
@@ -1690,7 +1691,7 @@ export function joinBackgroundRead(slug: string): Nullable<Promise<GuideRead>> {
  */
 async function readServiceGuide(provider: ProviderModule, { signal }: PrecacheServiceOptions, deps: PrecachingDeps): Promise<GuideRead> {
 
-  const serviceElapsed = startTimer();
+  const serviceElapsed = startTimer(deps.clock);
 
   // The recorder's verdict on the walk. A walk that returns with its signal unstopped ran its afterWalk unstopped, so the recorder has given the verdict by then.
   let verdict: LoginVerdict = "unconfirmed";
@@ -2657,7 +2658,7 @@ async function runPrecacheCycle(scope: PrecacheScope, deps: PrecachingDeps): Pro
 
   precacheInProgress = true;
 
-  const cycleElapsed = startTimer();
+  const cycleElapsed = startTimer(deps.clock);
 
   // The services whose read failed and earned the deferred re-attempt; the completion line reports how many.
   const failed: string[] = [];

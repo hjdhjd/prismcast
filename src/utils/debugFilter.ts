@@ -275,4 +275,3 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   { category: "tuning:xfinity", description: "Xfinity Stream: channelmap API interception, SPA channel switching, Watch Now modal dismissal." },
   { category: "tuning:yttv", description: "YouTube TV EPG grid navigation." }
 ];
-

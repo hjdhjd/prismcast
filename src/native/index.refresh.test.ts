@@ -13,6 +13,7 @@ import type { NativeProxy } from "./proxy.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import type { RefreshedFeedMetadata } from "./index.ts";
+import { TIMER_DELAY_MAX_MS } from "homebridge-plugin-utils";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { noop } from "../testing.helpers.ts";
@@ -545,15 +546,12 @@ describe("refreshNativeManifest", () => {
     assert.equal(hooks.lastRefreshDelayMs, 600000, "reschedule leads the boundary by TOKEN_REFRESH_MARGIN");
   });
 
-  test("clamps a boundary beyond the platform timer ceiling to the largest delay a timer can carry", async () => {
+  test("schedules a boundary beyond the platform timer ceiling at its full delay", async () => {
 
-    /* setTimeout carries its delay as a 32-bit signed millisecond count, and a delay past that ceiling wraps to a value the platform fires immediately - which
-     * turns a distant expiry into a refresh cycle running at the speed of the network rather than a timer aimed weeks out. A token good for weeks must therefore
-     * schedule at the ceiling, where the refresh fires early and re-derives the boundary from the URLs it holds.
+    /* The clock carries a delay past the platform timer's 32-bit ceiling in full, so a token good for weeks schedules one refresh aimed at its own boundary rather
+     * than one per ceiling interval. The expiry sits 3000000 s out, so the delay the refresh means, the 300 s margin lead taken off, lies past TIMER_DELAY_MAX_MS.
      */
-
-    // Mirrors MAX_TIMER_DELAY_MS in index.ts, which is module-private, so the assertion restates the same ceiling. The expiry sits roughly 34 days out, well past it.
-    const MAX_TIMER_DELAY_MS = 2147483647;
+    const fullDelayMs = (3000000 * 1000) - 300000;
     const expirySeconds = Math.floor(BASE_TIME_MS / 1000) + 3000000;
     const masterUrl = "https://cdn.test/far-future-master.m3u8?exp=" + String(expirySeconds);
 
@@ -585,7 +583,8 @@ describe("refreshNativeManifest", () => {
 
     assert.equal(result, true, "direct refresh succeeds");
     assert.equal(hooks.setTokenRefreshTimerCalls, 1, "exactly one refresh scheduled");
-    assert.equal(hooks.lastRefreshDelayMs, MAX_TIMER_DELAY_MS, "the reschedule is clamped to the timer ceiling rather than overflowing it");
+    assert.ok(fullDelayMs > TIMER_DELAY_MAX_MS, "precondition: the delay the refresh means lies past the timer ceiling");
+    assert.equal(hooks.lastRefreshDelayMs, fullDelayMs, "the reschedule carries the boundary's full delay rather than stopping at the timer ceiling");
   });
 
   test("holds a boundary that has already passed at the floor delay instead of firing back-to-back", async () => {

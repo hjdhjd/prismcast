@@ -94,7 +94,6 @@ describe("parseServicePack", () => {
 
     const result = parseServicePack({
 
-
       name: "test",
       profiles: {
 
@@ -111,7 +110,6 @@ describe("parseServicePack", () => {
   test("includes domains in the pack when valid", () => {
 
     const result = parseServicePack({
-
 
       domains: {
 
@@ -133,7 +131,6 @@ describe("parseServicePack", () => {
 
     const result = parseServicePack({
 
-
       channels: {
 
         "broken-ch": { other: "stuff" }
@@ -152,7 +149,6 @@ describe("parseServicePack", () => {
   test("includes channels when each entry has name and url", () => {
 
     const result = parseServicePack({
-
 
       channels: {
 
@@ -176,7 +172,6 @@ describe("parseServicePack", () => {
     // failing later at tune time. The message is composed in this file's per-channel shape so it reads like every other channel error the pack can produce.
     const result = parseServicePack({
 
-
       channels: {
 
         "bad-scheme": { name: "Bad", url: "ftp://example.com/live" }
@@ -197,7 +192,6 @@ describe("parseServicePack", () => {
 
     // The complement of the rejection case: adding the URL check must not narrow what already imports. Two well-formed channels, both kept, no errors.
     const result = parseServicePack({
-
 
       channels: {
 
@@ -224,7 +218,6 @@ describe("parseServicePack", () => {
      * A service pack is a curated artifact imported as a unit, and this file already treats a missing name or url the same way.
      */
     const result = parseServicePack({
-
 
       channels: {
 
@@ -255,7 +248,6 @@ describe("parseServicePack", () => {
      */
     const result = parseServicePack({
 
-
       channels: {
 
         "bad-scheme": { name: "Bad", url: "ftp://example.com/live" }
@@ -280,7 +272,6 @@ describe("parseServicePack", () => {
     // flag is still refused in full.
     const result = parseServicePack({
 
-
       channels: {
 
         "bad-scheme": { name: "Bad", url: "ftp://example.com/live" }
@@ -302,7 +293,6 @@ describe("parseServicePack", () => {
     // Skipping is about what the caller asked to import, not about whether the channels were any good, so a pack of perfectly valid channels loses them just
     // the same. What must survive is everything the caller did ask for.
     const result = parseServicePack({
-
 
       channels: {
 
@@ -415,7 +405,6 @@ describe("parseServicePack", () => {
   test("propagates profile validation errors from validateImportedProfiles", () => {
 
     const result = parseServicePack({
-
 
       name: "test",
       profiles: {

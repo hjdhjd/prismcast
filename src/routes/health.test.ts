@@ -265,7 +265,7 @@ describe("setupHealthEndpoint - GET /health response shape", () => {
     assert.ok(body.memory.rss > 0, "rss should be positive");
   });
 
-  test("uptime is a non-negative number (the process.uptime guarantee)", async () => {
+  test("uptime is a non-negative number (the monotonic clock's guarantee)", async () => {
 
     const res = await fetch(urlFor("/health"));
     const body = await res.json() as HealthBody;

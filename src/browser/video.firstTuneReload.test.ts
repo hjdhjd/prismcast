@@ -756,7 +756,7 @@ describe("initializePlayback - a first tune's reload", () => {
     const { page } = makeTunePage([lapseAfterTimeout(clock, makeTimeoutError("Waiting for selector `video` failed"))]);
 
     await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
-      (error: unknown) => (error instanceof Error) && error.message.includes("needs you to log in"), "the wall's actionable error is thrown");
+      { constructor: Error, message: /needs you to log in/ }, "the wall's actionable error is thrown");
 
     assert.deepEqual(events, [ "classify", "readiness" ], "the page is classified, never reloaded, and the readiness warning follows the classification");
     assert.deepEqual(readinessLines(warn.mock.calls), [[ READINESS_WARNING, VIDEO_TIMEOUT, ELEMENT_PHRASE ]], "written once");
@@ -774,7 +774,7 @@ describe("initializePlayback - a first tune's reload", () => {
     const { page } = makeTunePage([lapseAfterTimeout(clock, makeTimeoutError("Waiting for selector `video` failed"))]);
 
     await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
-      (error: unknown) => (error instanceof Error) && error.message.includes("is displaying a consent or cookie prompt"), "the overlay's actionable error is thrown");
+      { constructor: Error, message: /is displaying a consent or cookie prompt/ }, "the overlay's actionable error is thrown");
 
     assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
   });
@@ -837,7 +837,7 @@ describe("initializePlayback - a profile selection screen during the video wait"
     const clock = new TestClock();
     const { page, videoWaits } = makeTunePage([pendUntilAborted], makeScreenSite(PARAMOUNT_PIN_URL));
     const rejection = assert.rejects(initializePlayback(page, makeTuneProfile(), { requestedUrl: PARAMOUNT_URL }, makeDeps(clock)),
-      (error: unknown) => (error instanceof ProfilePickerError) && (error.message === PARAMOUNT_STAYED_OPEN), "the pass's error, carrying its warning, ends the tune");
+      { constructor: ProfilePickerError, message: PARAMOUNT_STAYED_OPEN }, "the pass's error, carrying its warning, ends the tune");
 
     await finish(clock);
     await rejection;

@@ -96,7 +96,7 @@ describe("createPageWithCapture - closed-page turn recursion", () => {
     await assert.rejects(
       createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile, settings: makeStreamSettings(), signal: new AbortController().signal,
         skipManifestInterception: true, surface: { height: 1080, width: 1920 }, url: "https://closed.example/live" }, deps),
-      (error: unknown) => (error instanceof Error) && (error.message === "Browser crashed too many times during capture initialization."),
+      { constructor: Error, message: "Browser crashed too many times during capture initialization." },
       "the closed-page recursion exhausts the retry cap and throws the terminal error"
     );
 
@@ -178,8 +178,13 @@ describe("createPageWithCapture - the capture start's signal", () => {
 
       t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
 
-      await assert.rejects(establishing, (error: unknown) => (error instanceof Error) && (error.message === STREAM_INIT_TIMEOUT_MESSAGE),
-        "the caller's deadline is the tune's failure");
+      await assert.rejects(establishing, (error: unknown) => {
+
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, STREAM_INIT_TIMEOUT_MESSAGE);
+
+        return true;
+      }, "the caller's deadline is the tune's failure");
 
       assert.equal(signals.length, 1, "one start was made");
       assert.equal(handed.aborted, true, "and the signal it was handed is the lock's, which the deadline aborted");

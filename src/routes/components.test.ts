@@ -462,4 +462,3 @@ describe("generatePanelHeader", () => {
     assert.match(html, /<h2>&lt;X&gt;<\/h2>/);
   });
 });
-

@@ -555,4 +555,3 @@ function connectMpegTsClient({ beforeCatchup, endDelivery, extraCleanup, logLabe
 
   return cleanup;
 }
-

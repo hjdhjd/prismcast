@@ -114,7 +114,6 @@ describe("computePrerollWindow", () => {
     // index is 0.
     const start = computePrerollWindow({
 
-
       currentSegmentIndex: 3,
       maxSegments: 10,
       prerollSegmentCount: 0,
@@ -129,7 +128,6 @@ describe("computePrerollWindow", () => {
 
     // currentSegmentIndex 20, total available 15 (5 preroll + 10 real), max 10. Window size = min(15, 10) = 10. Start should be 20 - 10 = 10.
     const start = computePrerollWindow({
-
 
       currentSegmentIndex: 20,
       maxSegments: 10,
@@ -147,7 +145,6 @@ describe("computePrerollWindow", () => {
     // fresh stream, guards against this.
     const start = computePrerollWindow({
 
-
       currentSegmentIndex: 2,
       maxSegments: 10,
       prerollSegmentCount: 0,
@@ -164,7 +161,6 @@ describe("computePrerollWindow", () => {
     // explicit cap that prevents clients from playing through a long tail of preroll before reaching live content.
     const start = computePrerollWindow({
 
-
       currentSegmentIndex: 8,
       maxSegments: 100,
       prerollSegmentCount: 10,
@@ -179,7 +175,6 @@ describe("computePrerollWindow", () => {
 
     // Boundary: with prerollSegmentCount = 2, the cap calculation is max(2 - 3, 0) = 0. The cap effectively disappears for short preroll sequences.
     const start = computePrerollWindow({
-
 
       currentSegmentIndex: 1,
       maxSegments: 100,
@@ -217,7 +212,6 @@ describe("buildPrerollEntries", () => {
     // Boundary: the loop condition is `i < options.prerollSegmentCount`, so equal start and end produces zero iterations.
     const entries = buildPrerollEntries({
 
-
       baseUrl: "http://example.test:5589",
       prerollSegmentCount: 5,
       startIndex: 5,
@@ -231,7 +225,6 @@ describe("buildPrerollEntries", () => {
 
     // With no variant generated, getPrerollSegmentDuration returns the 2-second fallback; we lock the URL construction here.
     const entries = buildPrerollEntries({
-
 
       baseUrl: "http://example.test:5589",
       prerollSegmentCount: 4,
@@ -249,7 +242,6 @@ describe("buildPrerollEntries", () => {
 
     const entries = buildPrerollEntries({
 
-
       baseUrl: "http://example.test:5589",
       prerollSegmentCount: 1,
       startIndex: 0,
@@ -263,7 +255,6 @@ describe("buildPrerollEntries", () => {
 
     // With no variant cached, every entry gets the 2s fallback. Locks that buildPrerollEntries does not invent a duration.
     const entries = buildPrerollEntries({
-
 
       baseUrl: "http://example.test:5589",
       prerollSegmentCount: 3,
@@ -679,8 +670,7 @@ describe("spawnAndCollect", () => {
     // A binary that does not exist never becomes a child at all, so the rejection is the platform's own spawn error rather than an exit code or a timeout.
     const clock = new TestClock();
 
-    await assert.rejects(spawnAndCollect("/nonexistent/prismcast-preroll-ffmpeg", [], { clock, timeoutMs: 5000 }),
-      (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT");
+    await assert.rejects(spawnAndCollect("/nonexistent/prismcast-preroll-ffmpeg", [], { clock, timeoutMs: 5000 }), { code: "ENOENT" });
 
     assert.equal(clock.pending, 0, "the deadline is disposed when the spawn fails");
   });

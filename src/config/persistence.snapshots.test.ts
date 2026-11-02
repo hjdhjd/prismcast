@@ -159,7 +159,6 @@ describe("FileStore.snapshot - pruning under retention", () => {
      */
     const backend = makeMemoryStorageBackend({
 
-
       readdir: async (): Promise<string[]> => {
 
         throw new Error("synthetic-readdir-failure");

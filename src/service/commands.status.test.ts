@@ -147,4 +147,3 @@ describe("handleStatus (literal context)", () => {
     assert.match(text, /Stream 7/, "malformed URL fell back to 'Stream <id>'");
   });
 });
-

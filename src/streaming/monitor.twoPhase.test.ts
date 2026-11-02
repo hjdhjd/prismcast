@@ -2195,4 +2195,3 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
     assert.deepEqual(reasons, ["recovery kept failing"], "and ended the stream naming the failures");
   });
 });
-

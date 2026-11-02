@@ -136,11 +136,11 @@ export function setupGracefulShutdown(deps: GracefulShutdownDeps = defaultGracef
  * slow-request rule - derive from it. A single stamp is what lets the two agree: a rule that consulted a different clock than the line it decides to print could
  * hold back a request the line would have reported as slow.
  *
- * process.hrtime.bigint() is the monotonic source, so a system clock adjustment mid-request cannot produce a negative or wildly inflated elapsed reading. The
- * stamps are held in a WeakMap keyed on the request object rather than on a property of it, so a request that never reaches the logger is collected with no
- * bookkeeping and no risk of a stale entry outliving its connection.
+ * The stamp and the finish each read systemClock.monotonic(), so a system clock adjustment mid-request cannot produce a negative or wildly inflated elapsed
+ * reading. The stamps are held in a WeakMap keyed on the request object rather than on a property of it, so a request that never reaches the logger is collected
+ * with no bookkeeping and no risk of a stale entry outliving its connection.
  */
-const requestStartStamps = new WeakMap<IncomingMessage, bigint>();
+const requestStartStamps = new WeakMap<IncomingMessage, number>();
 
 // Requests slower than this are always logged in filtered mode, whatever their path. A second is the threshold at which a response stops feeling immediate to a
 // client, which is the point at which it is worth a log line even on an endpoint the filter otherwise suppresses.
@@ -164,7 +164,7 @@ const FILTERED_IMPORTANT_PATTERNS = [ "/stream", "/streams", "/config", "/playli
  */
 export function stampRequestStart(req: IncomingMessage, _res: unknown, next: () => void): void {
 
-  requestStartStamps.set(req, process.hrtime.bigint());
+  requestStartStamps.set(req, systemClock.monotonic());
 
   next();
 }
@@ -197,7 +197,7 @@ function elapsedMillisValue(req: IncomingMessage): Nullable<number> {
     return null;
   }
 
-  return Number(process.hrtime.bigint() - startedAt) / 1000000;
+  return systemClock.monotonic() - startedAt;
 }
 
 /**

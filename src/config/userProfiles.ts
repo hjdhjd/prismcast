@@ -45,7 +45,6 @@ const ALL_STRATEGIES = new Set([ "foxGrid", "guideGrid", "hboGrid", "none", "sli
 // Strategies that require a matchSelector to identify channel elements.
 const STRATEGIES_REQUIRING_MATCH_SELECTOR = new Set([ "thumbnailRow", "tileClick" ]);
 
-
 /**
  * Extracts a typed record from an unknown parsed value. Validates that the value is a plain object (not null, not an array) and that each entry is also a plain
  * object. Non-object entries are silently skipped.

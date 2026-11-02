@@ -557,8 +557,8 @@ describe("guide channel list", () => {
     const settle = mockPagePauses(t);
     const guide = makeGuidePage(AFFILIATE_LINEUP, { profileScreen: "stays" });
 
-    await assert.rejects(settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"))), (error: unknown) => (error instanceof ProfilePickerError) &&
-      (error.message === HULU_STAYED_OPEN), "the pass's own error leaves the strategy");
+    await assert.rejects(settle(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"))), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
+      "the pass's own error leaves the strategy");
 
     assert.ok(captured.includes(HULU_STAYED_OPEN), "the pass's warning is the one logged");
     assert.ok(!captured.some((message) => message.includes("Could not click channel list selector")), "nothing is warned about the tab");
@@ -1337,8 +1337,8 @@ describe("Hulu channel discovery", () => {
     const settle = mockPagePauses(t);
     const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "hub", clears: false } });
 
-    await assert.rejects(settle(huluProvider.discoverChannels(fake.page)), (error: unknown) => (error instanceof ProfilePickerError) &&
-      (error.message === HULU_STAYED_OPEN), "the pass's own error leaves the walk");
+    await assert.rejects(settle(huluProvider.discoverChannels(fake.page)), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
+      "the pass's own error leaves the walk");
     assert.ok(!fake.selectorWaits.some((call) => call.args[0] === "#CHANNELS"), "before the walk reached the Channels tab");
   });
 
@@ -1347,8 +1347,8 @@ describe("Hulu channel discovery", () => {
     const settle = mockPagePauses(t);
     const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "tab", clears: false } });
 
-    await assert.rejects(settle(huluProvider.discoverChannels(fake.page)), (error: unknown) => (error instanceof ProfilePickerError) &&
-      (error.message === HULU_STAYED_OPEN), "the pass's own error leaves the walk");
+    await assert.rejects(settle(huluProvider.discoverChannels(fake.page)), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
+      "the pass's own error leaves the walk");
     assert.ok(!fake.selectorWaits.some((call) => call.args[0] === GUIDE_ROW_SELECTOR), "before the walk waited for any row");
   });
 });

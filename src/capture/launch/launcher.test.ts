@@ -308,9 +308,14 @@ describe("launchWithCaptureExtension", () => {
     const foreignId = "abcdefghijklmnopabcdefghijklmnop";
     const double = makeBrowser({ install: async (): Promise<string> => foreignId, targets: () => [] });
 
-    await assert.rejects(launchWithCaptureExtension(async (): Promise<Browser> => double.browser, {}),
-      (error: unknown) => (error instanceof Error) && error.message.includes("capture extension") && error.message.includes(foreignId),
-      "the refusal names the id Chrome answered and carries the capture-extension phrase the classifier reads");
+    await assert.rejects(launchWithCaptureExtension(async (): Promise<Browser> => double.browser, {}), (error: unknown) => {
+
+      assert.ok(error instanceof Error);
+      assert.ok(error.message.includes("capture extension"));
+      assert.ok(error.message.includes(foreignId));
+
+      return true;
+    }, "the refusal names the id Chrome answered and carries the capture-extension phrase the classifier reads");
 
     double.disconnect();
 
@@ -388,8 +393,7 @@ describe("launchWithCaptureExtension", () => {
 
     double.disconnect();
 
-    await assert.rejects(waiting, (error: unknown) => (error instanceof Error) && (error.message === CAPTURE_EXTENSION_GONE_MESSAGE),
-      "a handshake waiting on a browser that disconnected ends at once");
+    await assert.rejects(waiting, { constructor: Error, message: CAPTURE_EXTENSION_GONE_MESSAGE }, "a handshake waiting on a browser that disconnected ends at once");
 
     // The control's closed settles once the server's own close has finished, so the port is free by the time it does.
     await capture.extension.closed;
@@ -577,7 +581,7 @@ describe("the capture extension handle", () => {
       targets = [];
 
       await assert.rejects(capture.extension.evaluate(NEVER_ABORTS, () => "query"),
-        (error: unknown) => (error instanceof Error) && (error.message === CAPTURE_WORKER_ABSENT_MESSAGE), "a worker that has gone is reported with the absent message");
+        { constructor: Error, message: CAPTURE_WORKER_ABSENT_MESSAGE }, "a worker that has gone is reported with the absent message");
 
       targets = [makeTarget(CAPTURE_WORKER_URL, restarted)];
 
@@ -651,7 +655,7 @@ describe("the capture extension handle", () => {
 
     double.disconnect();
 
-    await assert.rejects(evaluating, (error: unknown) => (error instanceof Error) && (error.message === CAPTURE_EXTENSION_GONE_MESSAGE),
+    await assert.rejects(evaluating, { constructor: Error, message: CAPTURE_EXTENSION_GONE_MESSAGE },
       "the wait ends with the disconnect rather than holding the evaluate open");
   });
 
@@ -719,7 +723,7 @@ describe("getCaptureExtension", () => {
     try {
 
       assert.equal(getCaptureExtension(double.browser), capture, "the launch's own capture answers for its browser");
-      assert.throws(() => getCaptureExtension({} as Browser), (error: unknown) => (error instanceof Error) && (error.message === CAPTURE_EXTENSION_ABSENT_MESSAGE),
+      assert.throws(() => getCaptureExtension({} as Browser), { constructor: Error, message: CAPTURE_EXTENSION_ABSENT_MESSAGE },
         "a browser no launch registered has no capture extension");
     } finally {
 

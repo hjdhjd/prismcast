@@ -224,7 +224,6 @@ describe("isCaptureInfrastructureError", () => {
     assert.equal(isCaptureInfrastructureError(""), false);
   });
 
-
   test("the three production capture-timeout messages are exact and classify as capture-infrastructure errors", () => {
 
     // Assert the actual production constants (not restated literals) so a message change that would silently break the "timed out" classification is caught here. The

@@ -35,10 +35,11 @@ import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceFilte
 import { LOG, extractDomain, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { LoginCheck, PrecachingDeps } from "./precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { clearLoginState, endLoginMode, setLoginDeps, setLoginModeEndObserver, startLoginMode } from "./login.ts";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { getEnabledServices, mutateEnabledServices, setEnabledServices, setServiceFilterObserver } from "../config/services.ts";
+import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import type { BlockedPageClassification } from "./blockedPage.ts";
 import type { CaptureImpairment } from "./index.ts";
@@ -46,15 +47,16 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigStore } from "../config/index.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { StartOverlayHandlingOptions } from "./consent.ts";
+import { TMPDIR_PREFIX } from "../testing.helpers.ts";
 import assert from "node:assert/strict";
 import express from "express";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
 import os from "node:os";
+import path from "node:path";
 import { providerNeedsLogin } from "./channelSelection.ts";
 import { setupServicesEndpoint } from "../routes/services.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
-import { withTempDir } from "../testing.helpers.ts";
 
 // Mutable state the deps stubs read, so each test can shape the provider registry and browser behavior without re-registering stubs.
 let mockGuideUrls: Record<string, string> = {};
@@ -989,6 +991,52 @@ describe("the deferred discovery re-attempt", () => {
       }
     }, deps);
   }
+
+  test("a read's timing line logs the seconds the module's clock moved while the walk ran", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+    enable(deferredProvider("read-timing", async (): Promise<DiscoveredChannel[]> => gate.promise));
+    startPrecaching(deps);
+
+    await fire(PRECACHE_DELAY);
+
+    // The walk stands at its gate with the read's stopwatch running while the row's clock moves 1500 ms, and no real time is made to pass.
+    await fire(1500);
+
+    gate.resolve(ONE_CHANNEL);
+
+    await settle(SETTLE_TURNS);
+
+    const read = info.mock.calls.find((call) => String(call.arguments[0]).startsWith("Precached"));
+
+    assert.ok(read, "the read logged its timing line");
+    assert.equal(read.arguments[3], "1.5", "the read's line logs the seconds the module's clock moved");
+  });
+
+  test("a cycle's completion line logs the seconds the module's clock moved while the cycle ran", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+    enable(deferredProvider("cycle-timing", async (): Promise<DiscoveredChannel[]> => gate.promise));
+    startPrecaching(deps);
+
+    await fire(PRECACHE_DELAY);
+
+    // The cycle stands at its one walk with the cycle's stopwatch running while the row's clock moves 1500 ms, and no real time is made to pass.
+    await fire(1500);
+
+    gate.resolve(ONE_CHANNEL);
+
+    await settle(SETTLE_TURNS);
+
+    const done = info.mock.calls.find((call) => String(call.arguments[0]).includes("Channel lineup precaching complete"));
+
+    assert.ok(done, "the cycle logged its completion line");
+    assert.equal(done.arguments[5], "1.5", "the cycle's line logs the seconds the module's clock moved");
+  });
 
   test("re-attempts only the services the cycle left empty, armed the moment each read failed", async () => {
 
@@ -2515,25 +2563,31 @@ describe("the deferred discovery re-attempt", () => {
     // The line a requested read logs when a login session on screen holds the queue.
     const HOLDING = "Holding the requested guide reads: a login session is on screen.";
 
+    /* The directory each row's own data directory is made in, made before the rows and removed after them. The health store flushes at a row's end into the
+     * data directory current then, so a row's directory stays until this one is removed, and that flush lands inside it.
+     */
+    let rowsDir: string;
+
+    before(async () => {
+
+      rowsDir = await mkdtemp(path.join(os.tmpdir(), TMPDIR_PREFIX));
+    });
+
+    after(async () => {
+
+      await rm(rowsDir, { force: true, recursive: true });
+    });
+
     /**
-     * Runs a row's saves of the service list in a data directory of its own, so the process write reaches a real file store, and points the data directory back
-     * at os.tmpdir() once the row ends and its directory is removed.
+     * Runs a row's saves of the service list in a data directory of its own, so the process write reaches a real file store, and leaves the data directory there
+     * once the row ends.
      * @param row - The row's saves.
      */
     async function inDataDir(row: () => Promise<void>): Promise<void> {
 
-      await withTempDir(async (dir) => {
+      initializeDataDir(await mkdtemp(path.join(rowsDir, "row-")));
 
-        initializeDataDir(dir);
-
-        try {
-
-          await row();
-        } finally {
-
-          initializeDataDir(os.tmpdir());
-        }
-      });
+      await row();
     }
 
     /**

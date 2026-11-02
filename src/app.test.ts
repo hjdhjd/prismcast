@@ -46,6 +46,7 @@ import { hasConfigChangeHandler } from "./config/reactivity.ts";
 import { initDebugFilter } from "./utils/debugFilter.ts";
 import { join } from "node:path";
 import { startHdhrServer } from "./hdhr/index.ts";
+import { systemClock } from "homebridge-plugin-utils";
 
 /* startServer is not run here. It launches Chrome via puppeteer-core, binds the configured port, registers process-level signal handlers, spawns ffmpeg
  * children, and may call process.exit on failure - any of which is incompatible with a unit-test context - and no automated suite exercises it, because it
@@ -682,11 +683,11 @@ describe("createRequestLogger", () => {
 
   test("under filtered, a fast success on a polling endpoint writes no line and a slow one writes one", async (t) => {
 
-    // The arrival stamp and the finish reading each come from process.hrtime.bigint(), so the row holds that reading, through its own context so no other row
+    // The arrival stamp and the finish reading each come from systemClock.monotonic(), so the row holds that reading, through its own context so no other row
     // reads the held clock, and moves it past the slow threshold between the held request's arrival and its finish.
-    let reading = 0n;
+    let reading = 0;
 
-    t.mock.method(process.hrtime, "bigint", (): bigint => reading);
+    t.mock.method(systemClock, "monotonic", (): number => reading);
     CONFIG.logging.httpLogLevel = "filtered";
 
     await requestAndFinish("/logs");
@@ -697,7 +698,7 @@ describe("createRequestLogger", () => {
 
     await entered.promise;
 
-    reading += 1001000000n;
+    reading += 1001;
     release.resolve(null);
 
     await (await response).text();

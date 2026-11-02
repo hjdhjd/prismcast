@@ -75,24 +75,24 @@
     "compression": "1.8.2",
     "express": "5.3.0",
     "ffmpeg-for-homebridge": "2.2.2",
-    "homebridge-plugin-utils": "2.4.0",
+    "homebridge-plugin-utils": "2.5.0",
     "morgan": "1.12.1",
-    "puppeteer-core": "25.14.0",
+    "puppeteer-core": "25.16.0",
     "ws": "8.22.0"
   },
   "devDependencies": {
     "@stylistic/eslint-plugin": "5.10.0",
-    "@types/chrome": "0.3.5",
+    "@types/chrome": "0.3.6",
     "@types/compression": "1.8.1",
     "@types/express": "5.0.6",
     "@types/morgan": "1.9.10",
     "@types/node": "26.6.5",
     "@types/ws": "8.18.2",
     "eslint": "9.39.2",
-    "happy-dom": "21.0.3",
+    "happy-dom": "21.0.4",
     "nodemon": "3.1.14",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.71.2"
+    "typescript-eslint": "8.72.0"
   },
   "allowScripts": {
     "ffmpeg-for-homebridge": true

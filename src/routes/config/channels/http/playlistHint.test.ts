@@ -125,7 +125,6 @@ describe("playlistHintForDelta", () => {
 
 describe("playlistHintForChange", () => {
 
-
   test("returns PLAYLIST_HINT for an add (no previous channel)", () => {
 
     // Boundary: a new channel is inherently a new M3U entry, so an add always triggers the hint regardless of which fields are populated.

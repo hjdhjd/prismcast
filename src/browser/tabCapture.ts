@@ -50,13 +50,13 @@ export interface TabCaptureDeps {
 }
 
 /**
- * Per-call context for an acquisition: the clock its elapsed measurement and its recording's wall read go through, the collaborators it talks through, and the
- * signal that bounds it.
+ * Per-call context for an acquisition: the clock its elapsed measurement and its recording's clock reading go through, the collaborators it talks through, and
+ * the signal that bounds it.
  */
 export interface AcquireCaptureStreamContext {
 
-  // The time port the elapsed measurements read and the recording's start reads its wall clock through, for the host's clock reading. Defaults to the system
-  // clock; tests inject a virtual clock.
+  // The time port the elapsed measurements read and the recording's start reads its monotonic and wall clocks through, for the host's clock reading. Defaults to
+  // the system clock; tests inject a virtual clock.
   readonly clock?: Clock;
 
   // The capture module's functions and the tab identification. Defaults to the real ones.

@@ -492,7 +492,13 @@ describe("retryOperation over the library's retry loop", () => {
         },
         timeoutMs: 1000
       }),
-      (error: unknown): boolean => (error instanceof Error) && error.message.includes("attempts"),
+      (error: unknown): boolean => {
+
+        assert.ok(error instanceof Error);
+        assert.ok(error.message.includes("attempts"));
+
+        return true;
+      },
       "the rejection is an Error naming the attempt budget"
     );
 
