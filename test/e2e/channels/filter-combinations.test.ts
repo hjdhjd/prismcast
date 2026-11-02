@@ -13,7 +13,8 @@
  * Each test seeds a non-default value on each axis it cares about (via mutateEnabledServices / mutateChannelDisplayPrefs), renders the panel, and asserts
  * structural reflection of the dimension. The "preservation" tests mutate one axis after another and assert the previously-set axis is unchanged at render time.
  *
- * The fixtures are the Hulu service filter chip and the predefined channel catalog the panel renders; no user channels are seeded.
+ * The fixtures are the Hulu service filter chip, the filter naming the channel websites alone, and the predefined channel catalog the panel renders; no user
+ * channels are seeded.
  */
 import { OPTIONAL_COLUMNS, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
@@ -147,6 +148,32 @@ describe("generateChannelsPanel - filter / sort / column visibility combinations
 
     assert.equal(tableClasses.includes("hide-col-stationid"), true, "stationId hide class survives a clear-filter mutation (column was hidden before)");
     assert.equal(tableClasses.includes("hide-col-chnum"), false, "channelNumber visibility survives a clear-filter mutation (column was visible before)");
+  });
+
+  test("a filter naming the channel websites alone beside a sort: the button reads Channel websites only, no chip renders, and the sort holds", async () => {
+
+    /* The channel websites alone save as ["direct"], a filter the toolbar names with its own label rather than as Filtered, and the chips leave out the channel
+     * websites, so none renders. A sort set beside it holds, as it does beside a filter naming services. The filter is cleared at the end, since it outlives
+     * the context.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    await mutateEnabledServices(["direct"]);
+    await mutateChannelDisplayPrefs({ channelSortField: "name" });
+
+    try {
+
+      const html = generateChannelsPanel();
+
+      assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Channel websites only/, "the filter button reads 'Channel websites only'");
+      assert.doesNotMatch(html, /<span class="provider-chip" data-tag=/, "no provider-chip element renders for the channel websites");
+      assert.match(html, /data-sort-field="name"/, "the sort holds beside the filter");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
   });
 
   test("hiding all optional columns does not crash the renderer; the table renders with every hide-col-* class", async () => {

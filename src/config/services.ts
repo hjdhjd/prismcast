@@ -4,7 +4,7 @@
  */
 import type { BuiltinDomainConfig, Channel, ChannelMap, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
-import { LOG, extractDomain, formatError } from "../utils/index.ts";
+import { LOG, extractDomain, formatError, ownEntry } from "../utils/index.ts";
 import { DOMAIN_CONFIG } from "./sites.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
 import type { ProcessWriteResult } from "./index.ts";
@@ -108,7 +108,7 @@ function resolveServiceTag(channel: Channel): string {
  */
 function resolveLookupChannel(key: string): ResolvedChannel | Channel | undefined {
 
-  return getResolvedChannel(key) ?? PREDEFINED_CHANNELS[key];
+  return getResolvedChannel(key) ?? ownEntry(PREDEFINED_CHANNELS, key);
 }
 
 /**
@@ -478,7 +478,7 @@ export function isChannelAvailableByService(canonicalKey: string): boolean {
  */
 function isUserOverride(key: string, channels: ChannelMap): boolean {
 
-  const predefined = PREDEFINED_CHANNELS[key];
+  const predefined = ownEntry(PREDEFINED_CHANNELS, key);
 
   // A channel is an override if: (1) a predefined version exists, and (2) the merged map has a different object reference.
   return Boolean(predefined) && (channels[key] !== predefined);
@@ -526,7 +526,8 @@ export function buildServiceGroups(channels: Record<string, ResolvedChannel>): s
   // Pass 2: Build groups from the collected variants.
   for(const [ canonicalKey, variantKeys ] of variantsByCanonical) {
 
-    const canonical = channels[canonicalKey];
+    // canonicalKey is a stored field, so the lookup takes only an own entry of the map.
+    const canonical = ownEntry(channels, canonicalKey);
 
     if(!canonical) {
 
@@ -1033,12 +1034,14 @@ export function getResolvedChannel(key: string): ResolvedChannel | undefined {
   // suffix is only meaningful for canonical keys, so the lookup target is structurally a CanonicalChannel (which is a valid ResolvedChannel).
   if(hasPredefinedSuffix(key)) {
 
-    const predefined = PREDEFINED_CHANNELS[stripPredefinedSuffix(key)];
+    const baseKey = stripPredefinedSuffix(key);
+    const predefined = ownEntry(PREDEFINED_CHANNELS, baseKey);
 
     return (predefined && (predefined.canonicalKey === undefined)) ? predefined : undefined;
   }
 
-  return channelsRef[key];
+  // A key reaches here from a stream URL or a request body, so only an own entry of the map is a channel: an inherited name such as constructor answers none.
+  return ownEntry(channelsRef, key);
 }
 
 /**
@@ -1051,7 +1054,7 @@ export function getResolvedChannel(key: string): ResolvedChannel | undefined {
  */
 export function resolvePredefinedVariant(key: string): ResolvedChannel | undefined {
 
-  const entry = PREDEFINED_CHANNELS[key];
+  const entry = ownEntry(PREDEFINED_CHANNELS, key);
 
   if(!entry) {
 
@@ -1066,7 +1069,7 @@ export function resolvePredefinedVariant(key: string): ResolvedChannel | undefin
 
   // Predefined variant: identity inherits from the canonical, binding comes from the variant. We start with canonical identity ONLY (via pickIdentity) so the
   // canonical service's binding does not leak into a different service's variant. The variant's own binding fields then populate via spread.
-  const canonical = PREDEFINED_CHANNELS[entry.canonicalKey];
+  const canonical = ownEntry(PREDEFINED_CHANNELS, entry.canonicalKey);
 
   if(!canonical || (canonical.canonicalKey !== undefined)) {
 

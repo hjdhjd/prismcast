@@ -12,6 +12,9 @@ import type { LoginAlertView } from "./loginAlert.ts";
 import { escapeHtml } from "../../utils/index.ts";
 import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 
+// A sentence naming several services lists them as English does, "A and B" or "A, B, and C", so every such note joins its names through this one formatter.
+const SERVICE_LIST_FORMAT = new Intl.ListFormat("en", { type: "conjunction" });
+
 /**
  * Generates the active streams table for the Overview tab.
  * @returns HTML content for the active streams section.
@@ -182,7 +185,7 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "<p>Sites where PrismCast navigates a live TV guide to find and select the channel. The first tune for a given channel is slower because the ",
     "guide grid must be searched. Examples: " + providerInfo.map((p) => escapeHtml(p.label)).sort().join(", ") + ".</p>",
     ...(slowProviderLabels.length > 0 ? [
-      "<p class=\"description-hint\">Note: " + slowProviderLabels.join(" and ") +
+      "<p class=\"description-hint\">Note: " + SERVICE_LIST_FORMAT.format(slowProviderLabels) +
       " players are slow to initialize &mdash; expect 15&ndash;30 seconds for channel changes. " +
       "This is a limitation of the web player, not PrismCast.</p>"] : []),
 
@@ -191,7 +194,7 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     providerInfo.filter((p) => !p.noDirectTuneOptimization).map((p) => escapeHtml(p.label)).sort().join(", ") +
     "</strong>. Subsequent tunes skip guide navigation entirely and are comparable to direct URL channels. " +
     "If cached data becomes stale, PrismCast falls back to guide navigation transparently." +
-    (slowProviderLabels.length > 0 ? " " + slowProviderLabels.join(" and ") +
+    (slowProviderLabels.length > 0 ? " " + SERVICE_LIST_FORMAT.format(slowProviderLabels) +
     " do not benefit from this optimization &mdash; each tune requires a full page load of the player." : "") + "</p>",
 
     "<h4>Idle Window</h4>",
@@ -678,7 +681,8 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/service-filter</code></td>",
-    "<td>Set enabled service tags. Body: <code>{ \"enabledServices\": [\"hulu\", \"yttv\"] }</code>. Empty array disables filter. " +
+    "<td>Set enabled service tags. Body: <code>{ \"enabledServices\": [\"hulu\", \"yttv\"] }</code>. An empty array enables every service, and " +
+    "<code>[\"direct\"]</code> the channel websites alone. " +
     "Each service the new list adds has its channel guide read at once, even while a stream runs.</td>",
     "</tr>",
     "<tr>",

@@ -6,6 +6,7 @@ import { PENDING_PATH_ATTRIBUTE, RESTART_SETTINGS_SENTENCE, SAVE_SETTINGS_LABEL 
 import { ACTIONS } from "../../clientActions.ts";
 import { ICON_FILTER } from "../../icons.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../../config/presets.ts";
+import { generateServiceFilterLabelDeclaration } from "./serviceFilterLabel.ts";
 
 /**
  * Generates the configuration subtab script block containing the form handling, preset auto-fill, and import/export client-side logic. Functions are exposed on
@@ -1048,7 +1049,11 @@ export function generateConfigSubtabScript(): string {
     "    input.addEventListener('blur', () => { if(!saving) save(); });",
     "  };",
 
-    // Toggle HDHR lineup inclusion for a channel via inline checkbox. Uses the inline-edit endpoint with hdhrEnabled field.
+    /* Toggle HDHR lineup inclusion for a channel via inline checkbox. Uses the inline-edit endpoint with hdhrEnabled field. A save that lands renders the row
+     * again from the server's answer. A save the server refuses, or one whose request fails, shows why and sets the box, while it is still the row's, to the
+     * state the row was last rendered with, the one the server last accepted, so overlapping saves end in step with the server. A box a newer render has taken
+     * out of the page is left alone, because that render already shows the server's state.
+     */
     "  window.toggleHdhr = async (checkbox) => {",
     "    const key = checkbox.getAttribute('data-key');",
     "    try {",
@@ -1060,15 +1065,14 @@ export function generateConfigSubtabScript(): string {
     "      const d = await res.json();",
     "      if(res.ok && d.success) {",
     "        if(d.patch) { channelTable.applyPatch(d.patch); }",
-    "      } else {",
-    "        checkbox.checked = !checkbox.checked;",
-    "        showToast(extractErrorMessage(d, 'Failed to update HDHR setting.'), 'error');",
+    "        return;",
     "      }",
+    "      showToast(extractErrorMessage(d, 'Failed to update HDHR setting.'), 'error');",
     "    } catch(err) {",
     "      console.error('HDHR setting update failed.', err);",
-    "      checkbox.checked = !checkbox.checked;",
     "      showToast('Failed to update HDHR setting: ' + err.message, 'error');",
     "    }",
+    "    if(checkbox.isConnected) checkbox.checked = checkbox.defaultChecked;",
     "  };",
 
     /* Submit channel form via AJAX (add or edit). An edit made while its row's form loads again on a new render waits for that load, whatever it settles to, and
@@ -1397,7 +1401,46 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    // Save the service filter to the server and update the UI on success.
+    /* The service filter the server last accepted: the one the served menu describes as the page loads, and then the one each save that lands sent. As the page
+     * loads, the chips name the services of any filter that names one, and the boxes are read only when no chip shows, to tell the empty filter from the channel
+     * websites alone. A filter naming every service checks every box, as the empty filter does, so the boxes alone would record it as the empty filter. This
+     * seed is the page's one read of the chips and its one read of the accepted filter from the boxes: after it, every read of the accepted filter goes through
+     * this record, here or through window.readSavedServiceFilter, the page-load pass and channelTable.refilter among them, and the boxes are read only to compose
+     * the filter a click saves.
+     */
+    "  const servedChipTags = Array.from(document.querySelectorAll('#provider-chips .provider-chip[data-tag]'), (chip) => chip.getAttribute('data-tag'));",
+    "  let savedServiceFilter = (servedChipTags.length > 0) ? servedChipTags : channelTable.getEnabledFilterTags();",
+
+    // The services the filter last accepted names, the channel websites aside, which are the services its chips show. The answer is a new array, so a caller
+    // can extend it into the filter it saves without changing the record.
+    "  function savedFilterServices() {",
+    "    return savedServiceFilter.filter((tag) => tag !== 'direct');",
+    "  }",
+
+    /* Show a service filter the server has saved, record it as the filter last accepted, and apply the patch its save answered with. Every box in the menu is
+     * set to the filter first, so a save made from outside the menu checks the boxes of the services it names, and then the chips, the rows, the bulk select and
+     * the button follow. The patch applies last, once the record holds the filter, so a refilter it runs reads the saved filter rather than the one before it.
+     * This is the one function a landed filter save goes through: the menu's own save calls it once its save lands, and so does the Setup Wizard's service step,
+     * which saves the filter itself.
+     */
+    "  window.applySavedServiceFilter = (enabledTags, patch) => {",
+    "    savedServiceFilter = enabledTags;",
+    "    channelTable.setEnabledFilterTags(enabledTags);",
+    "    updateServiceChips(enabledTags);",
+    "    channelTable.filter(enabledTags);",
+    "    updateBulkAssignOptions(enabledTags);",
+    "    updateServiceFilterButton(enabledTags);",
+    "    if(patch) { channelTable.applyPatch(patch); }",
+    "  };",
+
+    // Read the service filter last accepted. Exposed on window so the channels script reads the same filter: the Setup Wizard checks the services it names as it
+    // opens, and Browse Channels offers them. The answer is a copy, so a caller's change to it never reaches the record.
+    "  window.readSavedServiceFilter = () => [ ...savedServiceFilter ];",
+
+    /* Save the service filter. A save that lands shows the filter it saved, so a save made from outside the menu, the filter warning's Enable action among them,
+     * checks its service's box. A save the server refuses, or one whose request fails, shows why and sets every box back to the filter last accepted, the one the
+     * chips and the button still show, so the next save starts from that filter rather than carrying the change that failed.
+     */
     "  async function saveServiceFilter(enabledTags) {",
     "    try {",
     "      const r = await fetch('/config/service-filter', {",
@@ -1407,31 +1450,30 @@ export function generateConfigSubtabScript(): string {
     "      });",
     "      const result = await r.json();",
     "      if(result.success) {",
-    "        updateServiceChips(enabledTags);",
-    "        channelTable.filter(enabledTags);",
-    "        updateBulkAssignOptions(enabledTags);",
-    "        updateServiceFilterButton(enabledTags);",
-    "        if(result.patch) { channelTable.applyPatch(result.patch); }",
+    "        applySavedServiceFilter(enabledTags, result.patch);",
     "        showToast('Service filter updated.' + PLAYLIST_HINT, 'success');",
     "        if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
+    "        return;",
     "      }",
+    "      showToast(extractErrorMessage(result, 'Failed to update the service filter.'), 'error');",
     "    } catch(err) {",
     "      console.error('Service filter update failed.', err);",
-    "      showToast('Failed to update filter: ' + err.message, 'error');",
+    "      showToast('Failed to update the service filter: ' + err.message, 'error');",
     "    }",
+    "    channelTable.setEnabledFilterTags(savedServiceFilter);",
     "  };",
 
-    // Show a toast warning when a newly added channel's service isn't in the active filter. Offers a one-click action to enable the service tag.
-    "  function showServiceFilterWarning(warning) {",
+    // Show a toast warning when a newly added channel's service isn't in the active filter. Offers a one-click action to enable the service tag. Exposed on
+    // window so Browse Channels, which the channels script runs, warns through the same toast as the add form.
+    "  window.showServiceFilterWarning = (warning) => {",
     "    showToast(warning.serviceLabel + ' is not in your active service filter. Channels won\\'t appear in the playlist until enabled.', 'warning', 10000,",
     "      { label: 'Enable ' + warning.serviceLabel, onclick: () => { enableServiceInFilter(warning.serviceTag); } });",
-    "  }",
+    "  };",
 
-    // Enable a service tag in the filter by adding it to the current set and saving. Called by the service filter warning toast action button.
+    // Enable a service tag in the filter by adding it to the services the filter last accepted names and saving. Called by the service filter warning toast
+    // action button.
     "  async function enableServiceInFilter(tag) {",
-    "    const chips = document.querySelectorAll('#provider-chips .provider-chip[data-tag]');",
-    "    const enabledTags = [];",
-    "    for(const chip of chips) { enabledTags.push(chip.getAttribute('data-tag')); }",
+    "    const enabledTags = savedFilterServices();",
     "    if(!enabledTags.includes(tag)) { enabledTags.push(tag); }",
     "    await saveServiceFilter(enabledTags);",
     "  }",
@@ -1441,30 +1483,29 @@ export function generateConfigSubtabScript(): string {
     "    saveServiceFilter(channelTable.getEnabledFilterTags());",
     "  };",
 
-    // Remove a service chip (uncheck the tag and update). Orphaned tags (no checkbox in the dropdown) are removed by rebuilding the list from the remaining chips.
+    // Remove a service chip (uncheck the tag and update). Orphaned tags (no checkbox in the dropdown) are removed by rebuilding the list from the services the
+    // filter last accepted names.
     "  window.removeServiceChip = (tag) => {",
     "    const menu = document.querySelector('.provider-dropdown-menu');",
     "    if(!menu) return;",
     "    const cb = menu.querySelector('input[data-tag=\"' + tag + '\"]');",
     "    if(cb) { cb.checked = false; toggleServiceTag(cb); return; }",
 
-    // No checkbox exists for this tag - it is an orphaned entry with no corresponding service. Build the enabled list from the remaining chips and POST directly.
-    "    const chips = document.querySelectorAll('#provider-chips .provider-chip[data-tag]');",
-    "    const enabledTags = [];",
-    "    for(const chip of chips) {",
-    "      const ct = chip.getAttribute('data-tag');",
-    "      if(ct && (ct !== tag)) enabledTags.push(ct);",
-    "    }",
-    "    saveServiceFilter(enabledTags);",
+    // No checkbox exists for this tag - it is an orphaned entry with no corresponding service. Build the enabled list from the services the filter last accepted
+    // names, less this one, and POST directly. While a filter is active each service it names that has a box has that box checked, so with no service left every
+    // service box is unchecked, the state the dropdown saves as ['direct'], the channel websites alone, rather than the empty filter, which enables every service.
+    "    const enabledTags = savedFilterServices().filter((service) => service !== tag);",
+    "    saveServiceFilter((enabledTags.length > 0) ? enabledTags : ['direct']);",
     "  };",
 
-    // Update the service filter button text, led by the server's own filter icon.
+    // Update the service filter button text, led by the server's own filter icon and named by the label function the server's toolbar calls, installed here
+    // from its source text so the page's label and the server's never read apart.
     "  const filterIcon = " + JSON.stringify(ICON_FILTER) + ";",
+    generateServiceFilterLabelDeclaration(),
     "  function updateServiceFilterButton(enabledTags) {",
     "    const btn = document.getElementById('provider-filter-btn');",
     "    if(!btn) return;",
-    "    const label = (enabledTags.length > 0) ? 'Filtered' : 'All Services';",
-    "    btn.innerHTML = filterIcon + ' ' + label + ' &#9662;';",
+    "    btn.innerHTML = filterIcon + ' ' + serviceFilterLabel(enabledTags) + ' &#9662;';",
     "  };",
 
     // Rebuild the service chips from the enabled tags.
@@ -1588,24 +1629,49 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    // Toggle visibility of an optional column and persist via background POST.
-    "  window.toggleColumn = (checkbox) => {",
+    // The column picker's checkboxes, none when the page has no picker.
+    "  function columnBoxes() {",
+    "    return document.querySelector('.column-picker-menu')?.querySelectorAll('input[type=\"checkbox\"][data-col-field]') ?? [];",
+    "  }",
+
+    // The optional columns the picker checks.
+    "  function checkedColumns() {",
+    "    const cols = [];",
+    "    for(const cb of columnBoxes()) {",
+    "      if(cb.checked) cols.push(cb.getAttribute('data-col-field'));",
+    "    }",
+    "    return cols;",
+    "  }",
+
+    // The optional columns the server last accepted: the ones the served picker checks as the page loads, and then the ones each save that lands sent.
+    "  let savedColumns = checkedColumns();",
+
+    /* Toggle visibility of an optional column and persist via background POST. Each answer sets every picker checkbox to the columns the server last accepted,
+     * a save that lands recording the columns it sent, and every column and the Quick Action sections they gate follow their checkboxes, so overlapping saves
+     * end on the columns of the answer that lands last rather than on a refused change. A save whose request fails keeps the change, unless an earlier save's
+     * answer has already set its box back: a column clicked while another column's save is still out has its box reset by that save's answer, and its own
+     * failed request then leaves it reset with no toast saying so.
+     */
+    "  window.toggleColumn = async (checkbox) => {",
     "    const table = document.querySelector('.channel-table');",
     "    if(!table || !checkbox) return;",
+    "    showColumn(table, checkbox);",
+    "    const cols = checkedColumns();",
+    "    const outcome = await persistDisplayPrefs({ visibleColumns: cols });",
+    "    if(outcome === 'failed') return;",
+    "    if(outcome === 'saved') savedColumns = cols;",
+    "    for(const cb of columnBoxes()) {",
+    "      cb.checked = savedColumns.includes(cb.getAttribute('data-col-field'));",
+    "      showColumn(table, cb);",
+    "    }",
+    "  };",
+
+    // Show or hide an optional column as its picker checkbox reads, with the Quick Action sections gated on that column's visibility.
+    "  function showColumn(table, checkbox) {",
     "    const colClass = checkbox.getAttribute('data-col-class');",
     "    const hideClass = 'hide-' + colClass;",
     "    if(checkbox.checked) { table.classList.remove(hideClass); }",
     "    else { table.classList.add(hideClass); }",
-    // Collect all currently checked columns from the picker menu.
-    "    const menu = document.querySelector('.column-picker-menu');",
-    "    const cols = [];",
-    "    if(menu) {",
-    "      const cbs = menu.querySelectorAll('input[type=\"checkbox\"][data-col-field]');",
-    "      for(const cb of cbs) {",
-    "        if(cb.checked) cols.push(cb.getAttribute('data-col-field'));",
-    "      }",
-    "    }",
-    // Show or hide Quick Action sections gated on column visibility.
     "    const colField = checkbox.getAttribute('data-col-field');",
     "    const qaMap = { channelNumber: 'quick-action-autonumber', hdhrEnabled: 'quick-action-hdhr' };",
     "    const qaId = qaMap[colField];",
@@ -1617,8 +1683,7 @@ export function generateConfigSubtabScript(): string {
     "        (document.getElementById('quick-action-hdhr')?.style.display !== 'none');",
     "      if(divider) divider.style.display = anyVisible ? '' : 'none';",
     "    }",
-    "    persistDisplayPrefs({ visibleColumns: cols });",
-    "  };",
+    "  }",
 
     // Populate channel selector datalist based on the URL field value. First populates from server-rendered data (predefined channels and cached provider
     // discovery), then asynchronously fetches from the provider discovery endpoint to pick up any channels not yet in the static data.
@@ -1747,9 +1812,9 @@ export function generateConfigSubtabScript(): string {
     "    for(const tagToggle of tagToggles) tagToggle.indeterminate = true;",
 
     // Run channelTable.filter() on page load when a service filter is active. The server renders filtered options with the hidden attribute, but Safari ignores it on
-    // option elements. This initial pass removes those options from the channel rows' selects and from the bulk assign select to enforce the filter.
-    "    const initFilterTags = channelTable.getEnabledFilterTags();",
-    "    if(initFilterTags.length > 0) { channelTable.filter(initFilterTags); updateBulkAssignOptions(initFilterTags); }",
+    // option elements. This initial pass removes those options from the channel rows' selects and from the bulk assign select to enforce the filter the record
+    // holds.
+    "    if(savedServiceFilter.length > 0) { channelTable.filter(savedServiceFilter); updateBulkAssignOptions(savedServiceFilter); }",
     "    const addUrlInput = document.getElementById('add-url');",
     "    if(addUrlInput) {",
     "      addUrlInput.addEventListener('input', () => {",

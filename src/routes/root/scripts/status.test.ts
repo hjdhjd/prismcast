@@ -119,16 +119,29 @@ describe("generateStatusScript", () => {
     assert.match(script, /level >= 4/);
   });
 
-  test("exposes the popover toggle, copy URL helper, and restart status callback on window", () => {
+  test("exposes the popover toggles, copy URL helper, and restart status callback on window", () => {
 
-    // toggleStreamPopover is triggered by the project-wide action dispatcher via data-click-action on the header stream-count button, and copyOverviewPlaylistUrl
-    // is dispatched the same way from the Quick Start copy button. updateRestartDialogStatus is referenced by the streamRemoved handler to advance a deferred
-    // restart, via ctx.externals.updateRestartDialogStatus?.(). The optional-chain expression encodes "call only if present" semantics.
+    // toggleStreamPopover is triggered by the project-wide action dispatcher via data-click-action on the header stream-count button, toggleHealthPopover from
+    // the header's health indicator, and copyOverviewPlaylistUrl is dispatched the same way from the Quick Start copy button. updateRestartDialogStatus is
+    // referenced by the streamRemoved handler to advance a deferred restart, via ctx.externals.updateRestartDialogStatus?.(). The optional-chain expression
+    // encodes "call only if present" semantics.
     const script = generateStatusScript();
 
     assert.match(script, /window\.toggleStreamPopover\s*=/);
+    assert.match(script, /window\.toggleHealthPopover\s*=/);
     assert.match(script, /window\.copyOverviewPlaylistUrl\s*=/);
     assert.match(script, /externals\.updateRestartDialogStatus\?\.\(\)/);
+  });
+
+  test("reads the Browse window's login card hook through a guarded getter and hands it each login check view", () => {
+
+    // channels.ts binds updateBrowseLoginCard on window, and the loginCheck handler hands it each view through ctx.externals.updateBrowseLoginCard?.(data). The
+    // getter reads the binding each time the handler reaches for the hook, and its typeof guard answers undefined on a page without the channels script, so
+    // the optional call skips it there.
+    const script = generateStatusScript();
+
+    assert.match(script, /get updateBrowseLoginCard\(\) \{ return \(typeof updateBrowseLoginCard !== 'undefined'\) \? updateBrowseLoginCard : undefined; \}/);
+    assert.match(script, /externals\.updateBrowseLoginCard\?\.\(data\)/);
   });
 
   test("publishes the active stream count on window as a getter over the live state", () => {

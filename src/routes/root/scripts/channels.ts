@@ -6,6 +6,7 @@ import { LOGIN_NEEDED, LOGIN_STATUS_HEADER } from "../../services.ts";
 import { ACTIONS } from "../../clientActions.ts";
 import { formatNewStreamsWarning } from "../loginVocabulary.ts";
 import { generateBadge } from "../../components.ts";
+import { normalizeChannelName } from "../../../utils/channelName.ts";
 
 /**
  * Generates the channels subtab script block containing the service profile wizard, the browse channels wizard, the tag manager, and the setup wizard, plus the
@@ -741,17 +742,11 @@ export function generateChannelsSubtabScript(): string {
     // Open the browse modal. If only one service is available (or in the filter), skip step 1 and open directly on step 2 with the service pre-selected.
     "  window.openBrowseModal = () => {",
 
-    // Determine which services to show. Filter to services that are enabled in the service filter if a filter is active.
-    "    const enabledFilter = [];",
-    "    const chips = document.querySelectorAll('.provider-chip');",
-    "    for(const chip of chips) {",
-    "      const tag = chip.getAttribute('data-tag');",
-    "      if(tag) enabledFilter.push(tag);",
-    "    }",
-    "    let available = browseServices;",
-    "    if(enabledFilter.length > 0) {",
-    "      available = browseServices.filter((p) => enabledFilter.includes(p.slug));",
-    "    }",
+    // Determine which services to show: the ones the service filter last accepted names, read from the configuration script's record, as the Setup Wizard reads
+    // it. The reader is the configuration script's, reached through window because each page script keeps its own scope, and a page without that script reads
+    // as the empty filter.
+    "    const savedFilter = window.readSavedServiceFilter ? window.readSavedServiceFilter() : [];",
+    "    let available = browseServices.filter((p) => savedFilter.includes(p.slug));",
 
     // If no discoverable services match the filter, show all services.
     "    if(available.length === 0) available = browseServices;",
@@ -787,10 +782,11 @@ export function generateChannelsSubtabScript(): string {
     "    browseWizard.hide('browse-add-btn');",
 
     // Step 1: Service picker grid. Clear the service selection so the user must pick again (prevents the step indicator from jumping to step 2 with a stale
-    // service after navigating back).
+    // service after navigating back), and the login card's service with it, since the picker replaces the card and a login check must not draw over the grid.
     "    if(step === 1) {",
     "      browseWizard.state.slug = null;",
     "      browseWizard.state.label = null;",
+    "      browseWizard.state.loginCardSlug = null;",
     "      const available = browseWizard.state.available;",
     "      let html = '<p class=\"wizard-hint\">Select a service to see its available channels.</p>';",
     "      html += '<div class=\"wizard-provider-grid\">';",
@@ -819,8 +815,10 @@ export function generateChannelsSubtabScript(): string {
 
     // Read a service's channels from the service endpoint into step 2, under a spinner. A refresh reads the guide whatever the server holds, which is how Check
     // again reads a service the server answered as needing a login. An answer that lands after the user picked another service is dropped, an empty answer
-    // carrying the login header renders the login card, and every other answer renders the channel list.
+    // carrying the login header renders the login card, and every other answer renders the channel list. The spinner and the error each replace any login card,
+    // so each clears the card's service, and a login check that answers while the read runs leaves the view to the read.
     "  function loadBrowseChannels(slug, label, refresh) {",
+    "    browseWizard.state.loginCardSlug = null;",
     "    const content = document.getElementById('browse-content');",
     "    content.innerHTML = '<div class=\"wizard-spinner\">Discovering channels from ' + escapeHtml(label) + '...</div>';",
     "    (async () => {",
@@ -837,6 +835,7 @@ export function generateChannelsSubtabScript(): string {
     "      } catch(err) {",
     "        console.error('Channel discovery request failed.', err);",
     "        if(browseWizard.state.slug !== slug) return;",
+    "        browseWizard.state.loginCardSlug = null;",
     "        content.innerHTML = '<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">Could not discover channels.</div>' +",
     "          escapeHtml(err.message || 'Check that the browser is running and you are logged in to ' + label + '.') + '</div>';",
     "      }",
@@ -844,8 +843,12 @@ export function generateChannelsSubtabScript(): string {
     "  }",
 
     // Render the login card for a service the server answered as needing a login. Log in carries the login alert's own action and the service's slug, so the
-    // project-wide dispatcher opens the same login window the alert does, and Check again reads the guide anyway through a refresh.
+    // project-wide dispatcher opens the same login window the alert does, and Check again reads the guide anyway through a refresh. The card's service is
+    // recorded on the wizard's state, which the controller resets on close, and every render of the window's content other than the card and the check's
+    // Checking, which stands in the card's place, clears it. So the service's login check reaches the card only while the window shows the card or its
+    // Checking, and a read answering after another read drew the card leaves no record under its own answer.
     "  function renderBrowseLoginNeeded(slug, label) {",
+    "    browseWizard.state.loginCardSlug = slug;",
     "    document.getElementById('browse-content').innerHTML =",
     "      '<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">' + escapeHtml(label) + ' needs a login.</div>' +",
     "      '<div class=\"wizard-step-centered-compact\">' +",
@@ -854,11 +857,38 @@ export function generateChannelsSubtabScript(): string {
     "      '<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.checkBrowseAgain + "\">Check again</button></div></div>';",
     "  }",
 
+    // Follow the login check of the service whose login card the window shows, rather than the login box closing: every way a login ends runs that check,
+    // and its verdict is the one answer to whether the login worked. The status script hands each of the check's views here, and also word that a check whose
+    // Checking the page held ended while the page was away. An update for another service, or one that lands while the window shows neither the card nor its
+    // Checking, changes nothing. Checking replaces the card with the check's own text, a verdict other than confirmed puts the card back, and a confirmed login
+    // or an ended check reads the channels, so the server's answer, the list or the card, decides what the window shows. The read asks without a refresh: the
+    // server normally answers from the read the check just made, and reads the guide again only when the provider did not keep that read as a complete lineup,
+    // or the browser relaunched between the check and the read.
+    "  function updateBrowseLoginCard(update) {",
+    "    if(update.service !== browseWizard.state.loginCardSlug) return;",
+    "    switch(update.state) {",
+    "      case 'checking':",
+    "        document.getElementById('browse-content').innerHTML = '<div class=\"wizard-spinner\">' + escapeHtml(update.message) + '</div>';",
+    "        break;",
+    "      case 'confirmed':",
+    "      case 'ended':",
+    "        loadBrowseChannels(update.service, browseWizard.state.label, false);",
+    "        break;",
+    "      default:",
+    "        renderBrowseLoginNeeded(update.service, browseWizard.state.label);",
+    "    }",
+    "  }",
+    "  window.updateBrowseLoginCard = updateBrowseLoginCard;",
+
+    // The browse search compares in the form every layer compares channel names in, shipped through toString() so the two cannot drift apart.
+    "  const normalizeChannelName = " + normalizeChannelName.toString() + ";",
+
     // Render the channel list with three-state checkboxes. Each discovered channel carries an optional lineup field from the server's annotation layer.
     // When lineup is present but the entry is disabled, the channel is "disabled" regardless of currentTag. Otherwise, when lineup.currentTag matches the
     // browsed service slug, the channel is "current" (checked); when it differs, the channel is "switch" (indeterminate). When lineup is absent, the
-    // channel is "new" (empty).
+    // channel is "new" (empty). The list and the empty answer each take any login card's place, so the card's service is cleared first.
     "  function renderBrowseChannelList(channels, slug, label) {",
+    "    browseWizard.state.loginCardSlug = null;",
     "    if(!channels || channels.length === 0) {",
     "      document.getElementById('browse-content').innerHTML =",
     "        '<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">No channels found.</div>' +",
@@ -904,7 +934,7 @@ export function generateChannelsSubtabScript(): string {
     "      }",
 
     "      const itemClass = 'browse-channel-item browse-state-' + state;",
-    "      const searchName = ((lu && lu.displayName) ? lu.displayName : ch.name).toLowerCase();",
+    "      const searchName = normalizeChannelName((lu && lu.displayName) ? lu.displayName : ch.name);",
     "      html += '<label class=\"' + itemClass + '\" data-name=\"' + escapeHtml(searchName) + '\">';",
 
     // Checkbox with data attributes for state tracking and submission.
@@ -999,7 +1029,7 @@ export function generateChannelsSubtabScript(): string {
 
     // Filter the channel list by search text. Hides rows whose channel name does not contain the search term.
     "  function filterBrowseChannels() {",
-    "    const query = (document.getElementById('browse-search').value || '').toLowerCase();",
+    "    const query = normalizeChannelName(document.getElementById('browse-search').value || '');",
     "    const rows = document.querySelectorAll('.browse-channel-item');",
     "    for(const row of rows) {",
     "      const name = row.getAttribute('data-name') || '';",
@@ -1092,7 +1122,8 @@ export function generateChannelsSubtabScript(): string {
     "          browseWizard.close();",
     "          showToast(data.message || 'Channels added.', 'success');",
     "          if(data.patch) { channelTable.applyPatch(data.patch); }",
-    "          if(data.serviceWarning && typeof showServiceFilterWarning === 'function') { showServiceFilterWarning(data.serviceWarning); }",
+    // The service filter warning is the configuration script's, reached through window because each page script keeps its own scope.
+    "          if(data.serviceWarning && window.showServiceFilterWarning) { window.showServiceFilterWarning(data.serviceWarning); }",
     "          if(data.persistenceWarning) { showToast(data.persistenceWarning, 'warning'); }",
     "        } else {",
     "          btn.disabled = false;",
@@ -1116,7 +1147,8 @@ export function generateChannelsSubtabScript(): string {
     "  } catch(e) { console.warn('Embedded setup services data failed to parse.', e); }",
 
     // Validate the current setup step. Step 1 collects selected services, validates at least one is selected, and saves the service filter to the server
-    // asynchronously. Returns a Promise that resolves to an error string or empty string. Step 2+ always passes (no validation needed).
+    // asynchronously. A save the server refuses resolves to the refusal's reason, so the wizard stays on the step and shows it. Returns a Promise that resolves
+    // to an error string or empty string. Step 2+ always passes (no validation needed).
     "  async function validateSetupStep(step) {",
     "    if(step === 1) {",
     "      const selected = [];",
@@ -1132,9 +1164,13 @@ export function generateChannelsSubtabScript(): string {
     "          method: 'POST'",
     "        });",
     "        const result = await res.json();",
+    "        if(!res.ok || !result.success) { return extractErrorMessage(result, 'Failed to save the service selection.'); }",
     "        if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
+    // The step's save is the service filter's save, so one that lands shows its filter in the filter menu, the chips and the rows, and applies the counts it
+    // answers with, through the configuration script's own function, as the menu's save does, whichever way the wizard is left afterward.
+    "        if(window.applySavedServiceFilter) { window.applySavedServiceFilter(selected, result.patch); }",
     "        return '';",
-    "      } catch(e) { console.error('Service selection save failed.', e); return 'Failed to save service selection.'; }",
+    "      } catch(e) { console.error('Service selection save failed.', e); return 'Failed to save the service selection.'; }",
     "    }",
     "    return '';",
     "  }",
@@ -1154,10 +1190,12 @@ export function generateChannelsSubtabScript(): string {
     "    titleId: 'setup-title'",
     "  });",
 
-    // Open the setup wizard and render the first step. Pre-populate selected services from the embedded enabled state so re-running the wizard shows the
-    // current service filter as pre-checked.
+    // Open the setup wizard and render the first step, each service the current service filter names pre-checked, so re-running the wizard shows that filter.
+    // The filter is the configuration script's record of the one the server last accepted, which a save in this page updates. Before that script runs, as when
+    // a first visit opens the wizard, or without it, the embedded enabled state the page loaded with stands in, marking the same services for the same filter.
     "  window.openSetupWizard = () => {",
-    "    const preSelected = setupServices.filter((p) => p.enabled).map((p) => p.tag);",
+    "    const savedFilter = window.readSavedServiceFilter ? window.readSavedServiceFilter() : null;",
+    "    const preSelected = setupServices.filter((p) => (savedFilter ? savedFilter.includes(p.tag) : p.enabled)).map((p) => p.tag);",
     "    setupWizard.state = { selectedServices: preSelected, authIndex: 0 };",
     "    setupWizard.open();",
     "  };",

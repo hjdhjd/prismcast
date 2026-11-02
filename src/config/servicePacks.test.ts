@@ -3,10 +3,17 @@
  * servicePacks.test.ts: Unit tests for the service-pack import/export module. The pure parseServicePack pipeline does heavy validation and sanitization;
  * tests cover the version gate, missing-field detection, channel sub-validation, and the legacy flag normalization that runs before profile validation.
  * exportServicePack is also exercised against the loaded user-profile state - which in unit tests is empty - so the test focuses on the null-return contract.
+ * One group stands up the channel and profile stores on a temporary data directory, where a pack's held keys are read against what the stores hold.
  */
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { countNewKeys, exportServicePack, parseServicePack } from "./servicePacks.ts";
-import { describe, test } from "node:test";
+import { initializeUserChannels, mutateChannels } from "./userChannels.ts";
+import { initializeUserProfiles, mutateProfiles } from "./userProfiles.ts";
+import { mkdtemp, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
+import { initializeDataDir } from "./paths.ts";
+import os from "node:os";
+import path from "node:path";
 
 describe("parseServicePack", () => {
 
@@ -14,69 +21,69 @@ describe("parseServicePack", () => {
 
     const result = parseServicePack(null);
 
-    assert.match(result.errors[0] ?? "", /expected a JSON object/);
+    assert.deepEqual(result.errors, ["A service pack must be a JSON object."]);
   });
 
   test("rejects array input", () => {
 
     const result = parseServicePack([]);
 
-    assert.match(result.errors[0] ?? "", /expected a JSON object/);
+    assert.deepEqual(result.errors, ["A service pack must be a JSON object."]);
   });
 
   test("rejects primitive input", () => {
 
-    assert.match((parseServicePack(42).errors[0] ?? ""), /expected a JSON object/);
-    assert.match((parseServicePack("string").errors[0] ?? ""), /expected a JSON object/);
+    assert.deepEqual(parseServicePack(42).errors, ["A service pack must be a JSON object."]);
+    assert.deepEqual(parseServicePack("string").errors, ["A service pack must be a JSON object."]);
   });
 
   test("rejects missing name field", () => {
 
     const result = parseServicePack({ profiles: { p: { extends: "fullscreenApi" } }, version: 1 });
 
-    assert.match(result.errors.join(" "), /Missing or empty 'name' field/);
+    assert.deepEqual(result.errors, ["A service pack must have a name."]);
   });
 
   test("rejects empty name field", () => {
 
     const result = parseServicePack({ name: "   ", profiles: { p: { extends: "fullscreenApi" } }, version: 1 });
 
-    assert.match(result.errors.join(" "), /Missing or empty 'name' field/);
+    assert.deepEqual(result.errors, ["A service pack must have a name."]);
   });
 
   test("rejects missing version field", () => {
 
     const result = parseServicePack({ name: "test", profiles: { p: { extends: "fullscreenApi" } } });
 
-    assert.match(result.errors.join(" "), /Missing or invalid 'version' field/);
+    assert.deepEqual(result.errors, ["A service pack's version must be an integer."]);
   });
 
   test("rejects non-integer version field", () => {
 
     const result = parseServicePack({ name: "test", profiles: { p: { extends: "fullscreenApi" } }, version: 1.5 });
 
-    assert.match(result.errors.join(" "), /must be an integer/);
+    assert.deepEqual(result.errors, ["A service pack's version must be an integer."]);
   });
 
   test("rejects unsupported version (newer than CURRENT_VERSION)", () => {
 
     const result = parseServicePack({ name: "test", profiles: { p: { extends: "fullscreenApi" } }, version: 999 });
 
-    assert.match(result.errors.join(" "), /Unsupported version/);
+    assert.deepEqual(result.errors, ["A service pack's version must be at most 1."]);
   });
 
   test("rejects missing profiles field", () => {
 
     const result = parseServicePack({ name: "test", version: 1 });
 
-    assert.match(result.errors.join(" "), /Missing or empty 'profiles' field/);
+    assert.deepEqual(result.errors, ["A service pack must hold at least one profile."]);
   });
 
   test("rejects empty profiles object (must contain at least one)", () => {
 
     const result = parseServicePack({ name: "test", profiles: {}, version: 1 });
 
-    assert.match(result.errors.join(" "), /at least one profile is required/);
+    assert.deepEqual(result.errors, ["A service pack must hold at least one profile."]);
   });
 
   test("accepts a minimal valid pack", () => {
@@ -143,7 +150,7 @@ describe("parseServicePack", () => {
       version: 1
     });
 
-    assert.match(result.errors.join(" "), /requires 'name' and 'url' fields/);
+    assert.deepEqual(result.errors, ["Channel 'broken-ch': A channel needs a name and a URL."]);
   });
 
   test("includes channels when each entry has name and url", () => {
@@ -343,10 +350,10 @@ describe("parseServicePack", () => {
     assert.equal(channels["non-object"], undefined, "non-object value dropped");
   });
 
-  test("rejects an array-shape channels value with the explicit 'expected an object' error", () => {
+  test("rejects an array-shape channels value with the channels field-shape error", () => {
 
     /* Boundary: the channels-field type guard in parseServicePack explicitly rejects arrays via Array.isArray, not just non-object values. A pack with an array
-     * for the channels field must surface the named error rather than silently iterate a numeric-keyed shape.
+     * for the channels field must surface the field-shape error rather than silently iterate a numeric-keyed shape.
      */
     const result = parseServicePack({
 
@@ -359,7 +366,7 @@ describe("parseServicePack", () => {
       version: 1
     });
 
-    assert.match(result.errors.join(" "), /Invalid 'channels' field/, "array-shape channels rejected with the named error");
+    assert.deepEqual(result.errors, ["A service pack's channels must be a JSON object."], "array-shape channels rejected with the field-shape error");
   });
 
   test("sanitizes non-printable characters in channel string fields before storing", () => {
@@ -414,8 +421,72 @@ describe("parseServicePack", () => {
       version: 1
     });
 
-    assert.ok(result.errors.length > 0);
-    assert.match(result.errors.join(" "), /non-existent builtin profile/);
+    assert.deepEqual(result.errors, ["Profile 'p': A custom profile must extend one of PrismCast's builtin profiles."]);
+  });
+
+  test("refuses a pack whose channel key is __proto__ or falls outside the channel key rule, naming the key rule", () => {
+
+    /* A pack's channel keys meet the channel key rule unless the store holds them, and no store holds these. Object.fromEntries makes __proto__ an own key, as
+     * the JSON body parser does, so the row reaches the check that runs before the channel is assigned.
+     */
+    const channel = { name: "Pack Channel", url: "https://example.com/live" };
+    const keyRule = "Channel key must contain only lowercase letters, numbers, and hyphens.";
+
+    for(const key of [ "__proto__", "My_Channel" ]) {
+
+      const result = parseServicePack({ channels: Object.fromEntries([[ key, { ...channel } ]]), name: "test", profiles: { p: { extends: "fullscreenApi" } },
+        version: 1 });
+
+      assert.equal(result.pack, undefined, key + " refuses the pack");
+      assert.deepEqual(result.errors, ["Channel '" + key + "': " + keyRule], key + " answers the key rule");
+    }
+  });
+});
+
+describe("parseServicePack over held stores (temporary data directory)", () => {
+
+  let dir: string;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-pack-test-"));
+
+    initializeDataDir(dir);
+    await initializeUserChannels();
+    await initializeUserProfiles();
+  });
+
+  // Each row loads its stores from its own directory, and the reload after the removal reads missing files, which leaves the channel and profile stores empty
+  // again for the rows that rely on a fresh process.
+  afterEach(async () => {
+
+    await rm(dir, { force: true, recursive: true });
+    await initializeUserChannels();
+    await initializeUserProfiles();
+  });
+
+  test("accepts a channel and a profile whose keys the stores hold outside their key rules", async () => {
+
+    // The key rules govern a new name, so a pack re-imports a channel or a profile saved before the rule under the key its store holds.
+    const channelKey = "My_Channel";
+    const profileKey = "My_Profile";
+
+    await mutateChannels((data) => {
+
+      data.channels[channelKey] = { name: "Legacy", url: "https://example.com/legacy" };
+    });
+
+    await mutateProfiles((data) => {
+
+      data.profiles[profileKey] = { extends: "fullscreenApi" };
+    });
+
+    const result = parseServicePack({ channels: Object.fromEntries([[ channelKey, { name: "Legacy", url: "https://example.com/legacy" } ]]), name: "test",
+      profiles: Object.fromEntries([[ profileKey, { extends: "fullscreenApi" } ]]), version: 1 });
+
+    assert.deepEqual(result.errors, [], "the pack parses");
+    assert.ok(result.pack?.channels?.[channelKey], "the held channel key is kept");
+    assert.ok(result.pack.profiles[profileKey], "the held profile key is kept");
   });
 });
 

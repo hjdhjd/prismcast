@@ -179,4 +179,29 @@ describe("empty-state rendering across tabs", () => {
     assert.match(html, /<table class="[^"]*channel-table/, "table element is still rendered when most rows are filtered out");
     assert.match(html, /<div class="channel-summary">/, "channel summary is rendered so the user sees the new count");
   });
+
+  test("service filter naming the channel websites alone: the panel renders, its button reads Channel websites only, and no service box is checked", async () => {
+
+    /* The emptiest filter a user can save. Unchecking every service saves ["direct"], which enables the channel websites alone, so every channel with no
+     * channel-website source is filtered out. The toolbar still renders, its button naming that filter and every service box unchecked beside the channel
+     * websites' checked and disabled one, so the user can widen it again, and so does the table. The filter is cleared at the end, since it outlives the context.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await mutateEnabledServices(["direct"]);
+
+    try {
+
+      const html = generateChannelsPanel();
+
+      assert.match(html, /<button [^>]*id="provider-filter-btn"[^>]*>[\s\S]*Channel websites only/, "the filter button names the channel websites alone");
+      assert.match(html, /<input type="checkbox" data-tag="direct" checked disabled/, "the channel websites' box renders checked and disabled");
+      assert.doesNotMatch(html, /<input type="checkbox" data-tag="(?!direct")[^"]+" checked/, "no service box renders checked");
+      assert.match(html, /<table class="[^"]*channel-table/, "table element is still rendered");
+    } finally {
+
+      await mutateEnabledServices([]);
+    }
+  });
 });

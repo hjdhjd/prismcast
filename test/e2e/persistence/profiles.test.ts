@@ -260,8 +260,7 @@ describe("profile-derived accessors", () => {
     // format and required-field branches, but not this duplicate branch, which needs loaded module state to have a key to collide with.
     const message = validateProfileKey("existingUserProfile", true);
 
-    assert.ok(message, "a duplicate key returns an error message");
-    assert.match(message, /already exists/, "the duplicate-key message states that the key already exists");
+    assert.equal(message, "A new profile's key must differ from every custom profile's key.", "the duplicate-key message states the rule the key breaks");
   });
 });
 
@@ -423,11 +422,12 @@ describe("profile resolution over stored user profiles", () => {
     assert.equal(resolved.waitForNetworkIdle, false, "flags no collected profile sets fall back to the default");
   });
 
-  test("validateProfile names the user-to-user extends rule when the target is a profile in the store", async () => {
+  test("validateProfile states the builtin-extends rule when the target is a profile in the store and when it is nothing at all", async () => {
 
     /* The reporting half of the same story: resolution degrades quietly, validation is what tells the user which rule the stored profile breaks. A target that
-     * exists as a user profile is the hop every cycle is built from, and calling it non-existent would send the user looking for a profile they can plainly
-     * see. validateProfile is called directly here because initializeUserProfiles does not invoke it - that wiring lives in validateProfiles on the boot path.
+     * exists as a user profile is the hop every cycle is built from, and the refusal states the rule it breaks rather than calling it missing, which would send
+     * the user looking for a profile they can plainly see. validateProfile is called directly here because initializeUserProfiles does not invoke it - that
+     * wiring lives in validateProfiles on the boot path.
      */
     await using ctx = await createIntegrationContext();
 
@@ -442,14 +442,14 @@ describe("profile resolution over stored user profiles", () => {
 
     const userTargetErrors = validateProfile("childProfile", { extends: "parentProfile" });
 
-    assert.equal(userTargetErrors.length, 1, "a user-profile extends target produces exactly one error");
-    assert.match(firstOf(userTargetErrors), /extends references user profile 'parentProfile'/, "the message names the target as a user profile");
-    assert.match(firstOf(userTargetErrors), /must extend a builtin profile/, "the message states the rule that was broken");
+    assert.deepEqual(userTargetErrors, ["Profile 'childProfile': A custom profile must extend one of PrismCast's builtin profiles."],
+      "a user-profile extends target produces the rule alone");
 
-    // A target that exists in neither the builtin tables nor the store keeps the not-found message, so the sharper wording is scoped to the case it describes.
+    // A target that exists in neither the builtin tables nor the store breaks the same rule, so it draws the same sentence.
     const missingTargetErrors = validateProfile("childProfile", { extends: "noSuchProfileAnywhere" });
 
-    assert.match(firstOf(missingTargetErrors), /non-existent builtin profile 'noSuchProfileAnywhere'/, "an unresolvable target keeps the not-found message");
+    assert.deepEqual(missingTargetErrors, ["Profile 'childProfile': A custom profile must extend one of PrismCast's builtin profiles."],
+      "an unresolvable target produces the same rule");
   });
 });
 
@@ -511,8 +511,8 @@ describe("validateProfileKey grandfathering of keys already in the store", () =>
 
     await initializeUserProfiles();
 
-    assert.match(validateProfileKey("disneyNow", true) ?? "", /^A builtin profile already uses this key\. Choose a different name\.$/, "the create framing is rejected");
-    assert.match(validateProfileKey("disneyNow", false) ?? "", /^A builtin profile already uses this key\. Choose a different name\.$/, "the import framing is rejected");
+    assert.equal(validateProfileKey("disneyNow", true), "A custom profile's key must differ from every builtin profile's key.", "the create framing is rejected");
+    assert.equal(validateProfileKey("disneyNow", false), "A custom profile's key must differ from every builtin profile's key.", "the import framing is rejected");
   });
 });
 

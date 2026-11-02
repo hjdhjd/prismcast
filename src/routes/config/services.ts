@@ -5,19 +5,19 @@
 import type { DomainConfig, SiteProfile } from "../../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { ICON_ADD, ICON_DELETE, ICON_EDIT, ICON_EXPORT, ICON_IMPORT } from "../icons.ts";
-import { LOG, escapeHtml, evaluateWithAbort, sanitizeString, sanitizeStringFields, stringifySorted } from "../../utils/index.ts";
+import { LOG, escapeHtml, evaluateWithAbort, formatError, isPlainObject, sanitizeString, sanitizeStringFields, stringifySorted } from "../../utils/index.ts";
 import { categorizeProfiles, getProfiles } from "../../config/profiles.ts";
-import { deleteUserProfile, getUserDomains, getUserProfiles, mutateProfiles, validateDomain, validateProfile,
+import { deleteUserProfile, getUserDomains, getUserProfiles, isKnownProfile, isUserProfile, mutateProfiles, validateDomain, validateProfile,
   validateProfileKey } from "../../config/userProfiles.ts";
 import { endLoginMode, getLoginPage, startLoginMode } from "../../browser/index.ts";
 import { exportServicePack, importServicePack, parseServicePack } from "../../config/servicePacks.ts";
 import { getChannelListing, validateChannelUrl } from "../../config/userChannels.ts";
-import { readRequestBody, sendErrorResponse, sendNotFoundError, sendSuccess, sendValidationError } from "./http/envelope.ts";
+import { readRequestBody, readTextField, sendConflictError, sendErrorResponse, sendNotFoundError, sendSuccess, sendValidationError } from "./http/envelope.ts";
 import { ACTIONS } from "../clientActions.ts";
+import { FileStoreRefusalError } from "../../config/persistence.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
 import type { ProfileInfo } from "../../config/profiles.ts";
 import { generateWizardModal } from "../components.ts";
-import { getBuiltinProfile } from "../../config/sites.ts";
 
 /**
  * One field the profile wizard renders and round-trips. The same descriptor shape types both the per-strategy field lists (WIZARD_STRATEGIES) and the flat
@@ -83,11 +83,23 @@ function countChannelsByProfile(profileKeys: Set<string>): Record<string, number
 
     if(prof && profileKeys.has(prof)) {
 
-      counts[prof] = (counts[prof] ?? 0) + 1;
+      counts[prof] = countOf(counts, prof) + 1;
     }
   }
 
   return counts;
+}
+
+/**
+ * Reads a profile's channel count from a count record. A profile name is user data, so only an own entry is a count: a profile named toString that no channel
+ * uses counts zero rather than reading the inherited function.
+ * @param counts - The record countChannelsByProfile answered.
+ * @param key - The profile key.
+ * @returns The profile's channel count, zero when the record holds none.
+ */
+function countOf(counts: Record<string, number>, key: string): number {
+
+  return (Object.hasOwn(counts, key) ? counts[key] : undefined) ?? 0;
 }
 
 /**
@@ -167,7 +179,9 @@ export function generateCustomProfilesPanel(): string {
 
   for(const [ domain, config ] of Object.entries(userDomains)) {
 
-    if(config.profile && (config.profile in userProfiles)) {
+    // A mapping's profile is stored data, so only a profile the store holds as its own gathers the domain: a mapping onto an inherited name such as toString
+    // would otherwise push onto the inherited function and throw before the panel renders.
+    if(config.profile && isUserProfile(config.profile)) {
 
       (profileDomains[config.profile] ??= []).push({ domain, service: config.service, serviceTag: config.serviceTag });
     }
@@ -201,7 +215,7 @@ export function generateCustomProfilesPanel(): string {
 
     const domains = profileDomains[key] ?? [];
     const strategy = profile.channelSelection?.strategy ?? "inherited";
-    const count = channelCounts[key] ?? 0;
+    const count = countOf(channelCounts, key);
 
     // Service name: use the first non-empty service name from domain mappings, or a placeholder if none.
     const serviceName = domains.find((d) => d.service)?.service;
@@ -399,7 +413,7 @@ export function setupProfileRoutes(app: Express): void {
 
         return {
 
-          channelCount: profileChannelCounts[key] ?? 0,
+          channelCount: countOf(profileChannelCounts, key),
           domains: profileDomains,
           extends: profile.extends ?? "default",
           key,
@@ -418,7 +432,7 @@ export function setupProfileRoutes(app: Express): void {
   // POST /config/profiles - Create or update a user-defined profile with domain mappings.
   app.post("/config/profiles", async (req: Request, res: Response): Promise<void> => {
 
-    const body = readRequestBody<{ domains?: Record<string, DomainConfig>; key?: string; profile?: SiteProfile }>(req, res);
+    const body = readRequestBody<{ domains?: unknown; key?: unknown; profile?: unknown }>(req, res);
 
     if(!body) {
 
@@ -427,9 +441,9 @@ export function setupProfileRoutes(app: Express): void {
 
     try {
 
-      const key = sanitizeString(body.key ?? "");
-      const profile = body.profile;
-      const domainMappings = body.domains;
+      const key = sanitizeString(readTextField(body.key));
+      const submittedProfile = body.profile;
+      const submittedDomains = body.domains;
 
       // Validate key.
       if(!key) {
@@ -439,13 +453,48 @@ export function setupProfileRoutes(app: Express): void {
         return;
       }
 
-      // Validate profile object.
-      if(!profile || (typeof profile !== "object")) {
+      // Validate profile object. An array is an object to typeof, so the check is the plain-object predicate.
+      if(!isPlainObject(submittedProfile)) {
 
         sendValidationError(res, "Profile definition is required.");
 
         return;
       }
+
+      /* The sanitize sweep below assigns into every object it is handed, so the channel selection, the domain mappings and each mapping are checked before it.
+       * Each is optional, but one that is present - neither undefined nor null - and not a JSON object answers its own sentence rather than reaching the sweep,
+       * where a string would throw and a number would be dropped or stored as sent.
+       */
+      const channelSelection = submittedProfile["channelSelection"];
+
+      if((channelSelection !== undefined) && (channelSelection !== null) && !isPlainObject(channelSelection)) {
+
+        sendValidationError(res, "A profile's channel selection must be a JSON object.");
+
+        return;
+      }
+
+      // One typed view of the domain mappings serves the checks and the save. It exists only for a JSON object, so a present value with no view is refused.
+      const domainMappings = isPlainObject(submittedDomains) ? (submittedDomains as Record<string, DomainConfig>) : undefined;
+
+      if((submittedDomains !== undefined) && (submittedDomains !== null) && !domainMappings) {
+
+        sendValidationError(res, "Domain mappings must be a JSON object.");
+
+        return;
+      }
+
+      const malformedDomain = domainMappings ? Object.entries(domainMappings).find(([ , config ]) => !isPlainObject(config))?.[0] : undefined;
+
+      if(malformedDomain !== undefined) {
+
+        sendValidationError(res, "Domain '" + malformedDomain + "': The mapping must be a JSON object.");
+
+        return;
+      }
+
+      // The checks above leave an object wherever the save reads one, and the validators below check each field the profile and its mappings carry.
+      const profile = submittedProfile as SiteProfile;
 
       /* Sanitize every string the submitted profile carries, one nesting level at a time: the profile's own members, then its channelSelection block, which
        * carries its own free-text selectors. Sweeping a whole object beats naming its string fields, because the shape grows as new sites need new selectors,
@@ -478,8 +527,7 @@ export function setupProfileRoutes(app: Express): void {
       }
 
       // Check if this is a new profile or an update to an existing one.
-      const existingProfiles = getUserProfiles();
-      const isNew = !(key in existingProfiles);
+      const isNew = !isUserProfile(key);
 
       // Validate the key format and builtin conflict.
       const keyError = validateProfileKey(key, isNew);
@@ -506,12 +554,12 @@ export function setupProfileRoutes(app: Express): void {
       // or a provider module's registered profile - neither appears in the UI profile catalog.
       if(domainMappings && (Object.keys(domainMappings).length > 0)) {
 
-        const isKnownProfile = (name: string): boolean => Boolean(getBuiltinProfile(name)) || (name in existingProfiles) || (name === key);
+        const isKnownToSave = (name: string): boolean => isKnownProfile(name) || (name === key);
         const domainErrors: string[] = [];
 
         for(const [ domain, config ] of Object.entries(domainMappings)) {
 
-          domainErrors.push(...validateDomain(domain, config, isKnownProfile));
+          domainErrors.push(...validateDomain(domain, config, isKnownToSave));
         }
 
         if(domainErrors.length > 0) {
@@ -573,11 +621,9 @@ export function setupProfileRoutes(app: Express): void {
       }
 
       // Verify the profile exists as a user profile.
-      const userProfiles = getUserProfiles();
+      if(!isUserProfile(key)) {
 
-      if(!(key in userProfiles)) {
-
-        sendNotFoundError(res, "Profile '" + key + "' not found.");
+        sendNotFoundError(res, "Only a custom profile can be deleted.");
 
         return;
       }
@@ -615,17 +661,32 @@ export function setupProfileRoutes(app: Express): void {
 
       if(!parseResult.pack) {
 
-        sendValidationError(res, "Validation errors:\n" + parseResult.errors.join("\n"));
+        sendValidationError(res, "A service pack imports only when every part of it is valid.\n" + parseResult.errors.join("\n"));
 
         return;
       }
 
-      // Import the validated pack. Profile/domain save failures are fatal; channel import failures are non-fatal warnings included in the response.
+      /* Import the validated pack. Channel import failures are non-fatal warnings included in the response, and a failed profile save is fatal, answered by
+       * the error's class the way the caught-exception envelope answers it. A store refusal is a conflict with the file's current state: the request is valid
+       * and the file is unusable until someone repairs it, so it answers 409 with no log line, because the store's read has already warned once for the file.
+       * Any other failure is the server's own, so it answers 500 and is logged. Each answer carries the sentence with the error's own message on the next line.
+       */
       const importResult = await importServicePack(parseResult.pack, { skipChannels });
 
       if(!importResult.success) {
 
-        sendValidationError(res, "Import failed:\n" + importResult.errors.join("\n"));
+        const { error } = importResult;
+        const message = "PrismCast could not save the service pack's profiles.\n" + ((error instanceof Error) ? error.message : String(error));
+
+        if(error instanceof FileStoreRefusalError) {
+
+          sendConflictError(res, message);
+
+          return;
+        }
+
+        LOG.error("Failed to save the service pack's profiles: %s.", formatError(error));
+        sendErrorResponse(res, { error: message }, 500);
 
         return;
       }
@@ -652,9 +713,9 @@ export function setupProfileRoutes(app: Express): void {
       LOG.info("%s", summary);
 
       // Include any non-fatal warnings (e.g., channel import failures) so the client can report what succeeded and what didn't.
-      if(importResult.errors.length > 0) {
+      if(importResult.warnings.length > 0) {
 
-        for(const warning of importResult.errors) {
+        for(const warning of importResult.warnings) {
 
           LOG.warn("Import warning: %s.", warning);
         }
@@ -662,7 +723,7 @@ export function setupProfileRoutes(app: Express): void {
 
       sendSuccess(res, {
 
-        data: { panelHtml: generateCustomProfilesPanel(), summary: importResult, warnings: importResult.errors },
+        data: { panelHtml: generateCustomProfilesPanel(), summary: importResult, warnings: importResult.warnings },
         message: summary
       });
     } catch(error) {
@@ -676,10 +737,12 @@ export function setupProfileRoutes(app: Express): void {
 
     try {
 
-      const profileParam = req.query["profile"] as string | undefined;
+      // A query value repeats into an array when its name repeats, so each text value is read only when it is a string: a profile list that is not one answers
+      // the required sentence, and a name that is empty or not text, read through readTextField, leaves the pack its default name.
+      const profileParam = (typeof req.query["profile"] === "string") ? req.query["profile"] : "";
       const includeDomains = req.query["domains"] !== "0";
       const includeChannels = req.query["channels"] === "1";
-      const name = req.query["name"] as string | undefined;
+      const name = readTextField(req.query["name"]) || undefined;
 
       if(!profileParam) {
 
@@ -732,16 +795,9 @@ export function setupProfileRoutes(app: Express): void {
 
     try {
 
-      const url = body.url?.trim();
+      const url = readTextField(body.url);
 
-      if(!url) {
-
-        sendValidationError(res, "URL is required.");
-
-        return;
-      }
-
-      // Validate URL format before opening the browser.
+      // The URL validator refuses an empty, malformed or non-web URL before the route opens a browser tab.
       const urlError = validateChannelUrl(url);
 
       if(urlError) {

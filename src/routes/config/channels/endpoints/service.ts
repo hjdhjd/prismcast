@@ -6,7 +6,7 @@
  * service tags participate in the playlist and table. Bulk assign/restore operate on all channels at once for fast switching across a provider.
  */
 import type { Express, Request, Response } from "express";
-import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { UNSAVED_CHANGE_WARNING, readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { getAllServiceTags, getCanonicalKey, getChannelServiceLabel, getEnabledServices, getResolvedChannel, getServiceGroup, getServiceSelection,
   getServiceTagForChannel, hasPredefinedSuffix, mutateEnabledServices } from "../../../../config/services.ts";
 import { getChannelListing, mutateServiceSelections, setServiceSelection } from "../../../../config/userChannels.ts";
@@ -14,6 +14,9 @@ import { LOG } from "../../../../utils/index.ts";
 import type { Nullable } from "../../../../types/index.ts";
 import { buildChannelTableState } from "../table.ts";
 import { route } from "../http/handler.ts";
+
+// The sentence the service filter endpoint refuses a service with when it is neither one PrismCast offers nor one the saved filter already names.
+export const UNKNOWN_SERVICE_MESSAGE = "Each enabled service must be one PrismCast offers.";
 
 /**
  * Registers the service-selection, service-filter, and bulk service-assignment endpoints on the Express application.
@@ -33,7 +36,7 @@ export function registerServiceRoutes(app: Express): void {
 
     const params = req.params as { key?: string };
     const channelKey = params.key?.trim();
-    const serviceKey = body.service?.trim();
+    const serviceKey = readTextField(body.service);
 
     if(!channelKey) {
 
@@ -55,7 +58,7 @@ export function registerServiceRoutes(app: Express): void {
 
     if(!serviceGroup) {
 
-      sendValidationError(res, "Channel '" + canonicalKey + "' does not have multiple services.");
+      sendValidationError(res, "Only a channel offered by more than one service has a service to choose.");
 
       return;
     }
@@ -64,7 +67,7 @@ export function registerServiceRoutes(app: Express): void {
 
     if(!validServiceKeys.includes(serviceKey)) {
 
-      sendValidationError(res, "Invalid service '" + serviceKey + "' for channel '" + canonicalKey + "'.");
+      sendValidationError(res, "The service must be one of the channel's services.");
 
       return;
     }
@@ -109,7 +112,7 @@ export function registerServiceRoutes(app: Express): void {
 
       if(!knownTags.has(tag) && !currentTags.has(tag)) {
 
-        sendValidationError(res, "Unknown service tag: " + tag);
+        sendValidationError(res, UNKNOWN_SERVICE_MESSAGE);
 
         return;
       }
@@ -135,7 +138,7 @@ export function registerServiceRoutes(app: Express): void {
       return;
     }
 
-    const serviceTag = body.service?.trim();
+    const serviceTag = readTextField(body.service);
 
     if(!serviceTag) {
 

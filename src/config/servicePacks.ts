@@ -3,9 +3,9 @@
  * servicePacks.ts: Service pack import/export logic for PrismCast.
  */
 import type { ChannelMap, DomainConfig, ProfilesValidationResult, ServicePack, SiteProfile } from "../types/index.ts";
-import { getChannelListing, mutateChannels, validateChannelUrl } from "./userChannels.ts";
+import { getChannelListing, isUserChannel, mutateChannels, validateChannelKey, validateChannelUrl } from "./userChannels.ts";
 import { getUserDomains, getUserProfiles, mutateProfiles, normalizeLegacyProfileFlags, validateImportedProfiles } from "./userProfiles.ts";
-import { sanitizeString } from "../utils/index.ts";
+import { ownEntry, sanitizeString } from "../utils/index.ts";
 
 /* Service packs bundle a profile, domain mapping(s), and optionally channels into a single JSON file for distribution. On import, the contents are validated
  * and split into profiles.json and channels.json. On export, a user profile and its associated domain mappings and channels are packaged for sharing.
@@ -27,26 +27,44 @@ export interface ParseResult {
 }
 
 /**
- * Summary of what was imported from a service pack. The primary import (profiles and domains) is tracked separately from the secondary channel import so that
- * callers can report partial success accurately - profiles may save while channels fail.
+ * The outcome of a service pack import, a union on success. The primary import (profiles and domains) decides which: a profile save that throws fails the
+ * import, while the secondary channel import is tracked separately so that callers can report partial success accurately - profiles may save while channels
+ * fail.
  */
-export interface ImportSummary {
+export type ImportSummary = ImportFailure | ImportSuccess;
+
+/**
+ * A service pack import whose profile save threw. The channel import never runs.
+ */
+export interface ImportFailure {
+
+  // The error the profile save threw, kept whole so the caller can answer by its class.
+  readonly error: unknown;
+
+  // The tag that marks a failed import.
+  readonly success: false;
+}
+
+/**
+ * A service pack import whose profiles and domains saved.
+ */
+export interface ImportSuccess {
 
   // Number of net-new channels added, computed before the channel write; zero when there are no channels in the pack or every channel key already existed
-  // and was overwritten. If the write itself fails after this count is computed, it reflects the pre-failure count rather than zero (see errors).
-  channelsAdded: number;
+  // and was overwritten. If the write itself fails after this count is computed, it reflects the pre-failure count rather than zero (see warnings).
+  readonly channelsAdded: number;
 
   // Number of net-new domain mappings added (overwrites of existing domain keys are not counted).
-  domainsAdded: number;
-
-  // Non-fatal warnings from secondary operations (e.g., channel import failure). Empty when everything succeeds.
-  errors: string[];
+  readonly domainsAdded: number;
 
   // Number of net-new profiles added (overwrites of existing profile keys are not counted).
-  profilesAdded: number;
+  readonly profilesAdded: number;
 
-  // True if the primary import (profiles and domains) succeeded. Channel import warnings do not affect this flag.
-  success: boolean;
+  // The tag that marks a saved import. Channel import warnings do not affect it.
+  readonly success: true;
+
+  // Non-fatal warnings from secondary operations (e.g., channel import failure). Empty when everything succeeds.
+  readonly warnings: readonly string[];
 }
 
 /**
@@ -63,7 +81,7 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
 
   if((typeof data !== "object") || (data === null) || Array.isArray(data)) {
 
-    return { errors: ["Invalid format: expected a JSON object."] };
+    return { errors: ["A service pack must be a JSON object."] };
   }
 
   const raw = data as Record<string, unknown>;
@@ -71,7 +89,7 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
   // Validate required fields. Sanitize the pack name after the type check.
   if((typeof raw["name"] !== "string") || (raw["name"].trim() === "")) {
 
-    errors.push("Missing or empty 'name' field.");
+    errors.push("A service pack must have a name.");
   } else {
 
     raw["name"] = sanitizeString(raw["name"]);
@@ -79,15 +97,15 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
 
   if((typeof raw["version"] !== "number") || !Number.isInteger(raw["version"])) {
 
-    errors.push("Missing or invalid 'version' field (must be an integer).");
+    errors.push("A service pack's version must be an integer.");
   } else if(raw["version"] > CURRENT_VERSION) {
 
-    errors.push("Unsupported version " + String(raw["version"]) + ". This version of PrismCast supports up to version " + String(CURRENT_VERSION) + ".");
+    errors.push("A service pack's version must be at most " + String(CURRENT_VERSION) + ".");
   }
 
   if(!raw["profiles"] || (typeof raw["profiles"] !== "object") || Array.isArray(raw["profiles"]) || (Object.keys(raw["profiles"]).length === 0)) {
 
-    errors.push("Missing or empty 'profiles' field (at least one profile is required).");
+    errors.push("A service pack must hold at least one profile.");
   }
 
   // If basic structure checks failed, return early.
@@ -125,7 +143,7 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
 
     if((typeof raw["channels"] !== "object") || Array.isArray(raw["channels"])) {
 
-      errors.push("Invalid 'channels' field: expected an object.");
+      errors.push("A service pack's channels must be a JSON object.");
     } else {
 
       // Basic channel structure validation - detailed validation happens during importServicePack.
@@ -159,6 +177,19 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
               errors.push("Channel '" + key + "': " + urlError);
             }
 
+            /* A channel's key meets the channel key rule unless the store already holds it, so a pack stores no key another route would refuse to create, and a
+             * held key saved before the rule re-imports. The check runs before the assignment below, because assigning a key such as __proto__ replaces the
+             * map's prototype rather than adding a channel.
+             */
+            const keyError = validateChannelKey(key, false);
+
+            if(keyError && !isUserChannel(key)) {
+
+              errors.push("Channel '" + key + "': " + keyError);
+
+              continue;
+            }
+
             if(typeof ch["channelSelector"] === "string") {
 
               ch["channelSelector"] = sanitizeString(ch["channelSelector"]);
@@ -177,7 +208,7 @@ export function parseServicePack(data: unknown, options: { skipChannels?: boolea
             channels[key] = value as ChannelMap[string];
           } else {
 
-            errors.push("Channel '" + key + "': requires 'name' and 'url' fields.");
+            errors.push("Channel '" + key + "': A channel needs a name and a URL.");
           }
         }
       }
@@ -227,14 +258,13 @@ export function countNewKeys(incoming: Record<string, unknown>, existing: Record
 }
 
 /**
- * Imports a validated service pack by writing its contents to profiles.json and optionally channels.json. Returns a summary of what was added.
+ * Imports a validated service pack by writing its contents to profiles.json and optionally channels.json. It answers what was added when the profiles save,
+ * and the error the profile save threw when they do not.
  * @param pack - The validated service pack to import.
  * @param options - Import options. Set skipChannels to true to skip importing channels even if the pack contains them.
- * @returns Summary of what was imported.
+ * @returns The import's outcome: the counts and warnings when the profiles saved, or the error the profile save threw when they did not.
  */
 export async function importServicePack(pack: ServicePack, options: { skipChannels?: boolean } = {}): Promise<ImportSummary> {
-
-  const errors: string[] = [];
 
   // We report net-new counts, not the raw pack size, so that re-importing a pack that overwrites existing keys reports zero additions rather than over-counting. The
   // diff is computed inside each mutate callback against the live store state via countNewKeys, before Object.assign overwrites the matching keys.
@@ -253,13 +283,13 @@ export async function importServicePack(pack: ServicePack, options: { skipChanne
     });
   } catch(error) {
 
-    errors.push("Failed to save profiles: " + ((error instanceof Error) ? error.message : String(error)));
-
-    return { channelsAdded: 0, domainsAdded: 0, errors, profilesAdded: 0, success: false };
+    return { error, success: false };
   }
 
   // Import channels if present and not skipped. Channel import is secondary - failures here produce warnings but do not mark the overall import as failed since
   // profiles and domains were already saved successfully above.
+  const warnings: string[] = [];
+
   let channelsAdded = 0;
 
   if(!options.skipChannels && pack.channels && (Object.keys(pack.channels).length > 0)) {
@@ -276,7 +306,7 @@ export async function importServicePack(pack: ServicePack, options: { skipChanne
       });
     } catch(error) {
 
-      errors.push("Failed to save channels: " + ((error instanceof Error) ? error.message : String(error)));
+      warnings.push("Failed to save channels: " + ((error instanceof Error) ? error.message : String(error)));
     }
   }
 
@@ -284,9 +314,9 @@ export async function importServicePack(pack: ServicePack, options: { skipChanne
 
     channelsAdded,
     domainsAdded,
-    errors,
     profilesAdded,
-    success: true
+    success: true,
+    warnings
   };
 }
 
@@ -307,7 +337,8 @@ export function exportServicePack(
 
   for(const key of profileKeys) {
 
-    const profile = userProfiles[key];
+    // The keys come from the request, so only an own entry of the copy is a profile the store holds.
+    const profile = ownEntry(userProfiles, key);
 
     if(profile) {
 

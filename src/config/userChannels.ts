@@ -6,7 +6,7 @@ import { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS, DELTA_ELIGIBLE_BINDING_KEY
 import { CONFIG, writeProcessFields } from "./index.ts";
 import type { Channel, ChannelDelta, ChannelListingEntry, ChannelMap, ChannelSortField, CustomizableField, ResolvedChannel, ResolvedChannelMap,
   SortDirection, StoredChannel, StoredChannelMap } from "../types/index.ts";
-import { LOG, containsNonPrintable, extractDomain, sanitizeString } from "../utils/index.ts";
+import { LOG, containsNonPrintable, extractDomain, ownEntry, sanitizeString } from "../utils/index.ts";
 import type { Migration, ValidationIssue } from "./persistence.ts";
 import { PREDEFINED_CHANNELS, PREDEFINED_TAGS } from "../channels/index.ts";
 import { applyServiceFilter, buildServiceGroups, getResolvedChannel, isChannelAvailableByService, isServiceVariant, resolveServiceKey,
@@ -231,7 +231,15 @@ function parseChannelsFile(raw: string): ChannelsFileData {
       }
     } else if((typeof value === "object") && (value !== null) && !Array.isArray(value)) {
 
-      // It is a channel definition or delta override.
+      // It is a channel definition or delta override. An entry named __proto__ is skipped with a warning, because assigning that name replaces the map's
+      // prototype rather than adding a channel, so the map keeps Object.prototype and every other channel.
+      if(key === "__proto__") {
+
+        LOG.warn("PrismCast skips the channel named __proto__ in the channels file, because that name cannot be a channel key.");
+
+        continue;
+      }
+
       channels[key] = value;
     }
   }
@@ -376,7 +384,9 @@ type EntryClassification =
  */
 function classifyEntry(key: string, stored: StoredChannel | undefined): EntryClassification {
 
-  const predefined = PREDEFINED_CHANNELS[key];
+  // A channel key is user data, so every read of the catalog by one takes only an own entry: a stored channel keyed with an inherited name such as constructor
+  // would otherwise classify against the Object constructor.
+  const predefined = ownEntry(PREDEFINED_CHANNELS, key);
   const userCanonicalKey = stored ? (stored as Channel).canonicalKey : undefined;
   const canonicalKey = userCanonicalKey ?? predefined?.canonicalKey;
 
@@ -725,7 +735,7 @@ export function inferTargetVariant(canonicalKey: string, submittedUrl: string | 
     // Effective URL: user override (when string-valued) takes precedence over the predefined variant's URL. A null delta value clears the field, falling back
     // to the predefined; an absent field inherits, also falling back. Both collapse to "use the predefined URL."
     const stored = channels[siblingKey];
-    const predefined = PREDEFINED_CHANNELS[siblingKey];
+    const predefined = ownEntry(PREDEFINED_CHANNELS, siblingKey);
     const storedUrl = stored ? (stored as ChannelDelta).url : undefined;
     const effectiveUrl = (typeof storedUrl === "string") ? storedUrl : predefined?.url;
 
@@ -845,7 +855,7 @@ function normalizeChannelDeltas(data: ChannelsFileData): void {
 
       if(targetVariantKey) {
 
-        const targetPredefinedVariant = PREDEFINED_CHANNELS[targetVariantKey];
+        const targetPredefinedVariant = ownEntry(PREDEFINED_CHANNELS, targetVariantKey);
 
         // For predefined siblings, diff the canonical's binding against the predefined variant's binding so only divergent fields land on the variant entry.
         // For user-only siblings (no predefined entry), the matched variant already has its own binding from when the user created it; the canonical's
@@ -905,7 +915,7 @@ function normalizeChannelDeltas(data: ChannelsFileData): void {
     // canonical, binding from variant. Without the pickIdentity strip, the canonical service's binding would leak into the normalization base and stored
     // overrides matching the canonical's binding would be incorrectly stripped as no-ops. A dangling canonical falls back to standalone-style normalization so
     // the user does not silently lose data.
-    const canonical = resolvedCanonicals[classification.canonicalKey];
+    const canonical = ownEntry(resolvedCanonicals, classification.canonicalKey);
 
     if(!canonical) {
 
@@ -1116,7 +1126,7 @@ function detectIdentityFieldLoss(before: StoredChannelMap, after: StoredChannelM
 
   for(const [ key, beforeEntry ] of Object.entries(before)) {
 
-    const afterEntry = after[key];
+    const afterEntry = ownEntry(after, key);
 
     // Whole entry removed - this is intentional deletion (deleteUserChannel etc.), not a silent drop.
     if(!afterEntry) {
@@ -1127,7 +1137,7 @@ function detectIdentityFieldLoss(before: StoredChannelMap, after: StoredChannelM
     // Determine the canonical fallback. For variants the canonicalKey field points at it; for overrides of predefined channels the entry's key is the
     // canonical. For standalones (no predefined match, no canonicalKey) there is no fallback - any drop is a loss.
     const canonicalKey = (afterEntry as Channel).canonicalKey ?? key;
-    const canonical = PREDEFINED_CHANNELS[canonicalKey];
+    const canonical = ownEntry(PREDEFINED_CHANNELS, canonicalKey);
 
     for(const field of CHANNEL_IDENTITY_KEYS) {
 
@@ -1328,7 +1338,9 @@ export function clearChannelOverrides(channels: StoredChannelMap, canonicalKey: 
 
   // Canonical takes precedence for the returned entry because the canonical entry is the editing target; the variant entry is secondary cleanup. Falls back
   // to the variant entry only when canonical is absent so callers still see a non-undefined result for variant-only revert cases.
-  const stored = channels[canonicalKey] ?? (activeVariantKey ? channels[activeVariantKey] : undefined);
+  const canonicalStored = ownEntry(channels, canonicalKey);
+  const variantStored = activeVariantKey ? ownEntry(channels, activeVariantKey) : undefined;
+  const stored = canonicalStored ?? variantStored;
 
   Reflect.deleteProperty(channels, canonicalKey);
 
@@ -1341,9 +1353,9 @@ export function clearChannelOverrides(channels: StoredChannelMap, canonicalKey: 
 }
 
 /**
- * Merges a partial ChannelDelta into a stored entry. Returns a new entry with the existing fields preserved and the delta's fields layered on top. Used by
- * bulk operations that update one or more delta fields across many channels - the helper handles both the "no entry exists yet" case (uses an empty record)
- * and the "entry exists with prior overrides" case (preserves them) without forcing each call site to write the spread + assign manually.
+ * Merges a partial ChannelDelta into a stored entry. Returns a new entry with the existing fields preserved and the delta's fields layered on top. It handles
+ * the "no entry exists yet" case (uses an empty record) and the "entry exists with prior overrides" case (preserves them), so no call site writes the spread +
+ * assign by hand.
  *
  * The merged entry is returned in StoredChannel shape; callers assign it back to data.channels[key]. The post-mutation normalizer (filterToDeltaSurface +
  * normalizeEntryAgainstBase) handles delta minimization and shape enforcement, so callers can pass arbitrary ChannelDelta keys without pre-validating them.
@@ -1414,7 +1426,7 @@ function collectLegacyVariantStamps(channels: StoredChannelMap): string[] {
     }
 
     const prefix = key.substring(0, hyphenIndex);
-    const canonical = PREDEFINED_CHANNELS[prefix];
+    const canonical = ownEntry(PREDEFINED_CHANNELS, prefix);
 
     if(!canonical) {
 
@@ -1662,7 +1674,7 @@ function overlayVariantBinding(base: ResolvedChannel, stored: StoredChannel): Re
  */
 export function resolveStoredChannel(key: string, stored: StoredChannel): ResolvedChannel {
 
-  const predefined = PREDEFINED_CHANNELS[key];
+  const predefined = ownEntry(PREDEFINED_CHANNELS, key);
 
   if(predefined) {
 
@@ -1702,7 +1714,7 @@ function getMergedChannelMap(): ResolvedChannelMap {
       continue;
     }
 
-    const canonical = result[classification.canonicalKey];
+    const canonical = ownEntry(result, classification.canonicalKey);
 
     if(canonical) {
 
@@ -1771,8 +1783,8 @@ export function getChannelListing(): ChannelListingEntry[] {
       continue;
     }
 
-    const isPredefined = key in PREDEFINED_CHANNELS;
-    const isUser = key in loadedUserChannels;
+    const isPredefined = isPredefinedChannel(key);
+    const isUser = isUserChannel(key);
 
     // Determine source classification. User channel data takes precedence on key conflicts.
     let source: "override" | "predefined" | "user";
@@ -1790,9 +1802,9 @@ export function getChannelListing(): ChannelListingEntry[] {
 
     // For user entries (including overrides), resolve the stored delta/definition into a full Channel. The resolved object is a new reference, which preserves
     // the isUserOverride() contract in services.ts (reference comparison against PREDEFINED_CHANNELS[key]). Predefined-only entries keep the original reference.
-    const userEntry = loadedUserChannels[key];
-    const predefinedEntry = PREDEFINED_CHANNELS[key];
-    const resolvedBase = isUser && userEntry ? resolveStoredChannel(key, userEntry) : predefinedEntry;
+    const userEntry = isUser ? loadedUserChannels[key] : undefined;
+    const predefinedEntry = isPredefined ? PREDEFINED_CHANNELS[key] : undefined;
+    const resolvedBase = userEntry ? resolveStoredChannel(key, userEntry) : predefinedEntry;
 
     if(!resolvedBase) {
 
@@ -2006,7 +2018,7 @@ function computeResetValue(field: string, storedIn: CustomizationStoredIn, prede
 export function getChannelCustomizations(canonicalKey: string): ChannelCustomizations {
 
   const customizations = new Map<CustomizableField, ChannelCustomizationEntry>();
-  const predefinedCanonical = PREDEFINED_CHANNELS[canonicalKey];
+  const predefinedCanonical = ownEntry(PREDEFINED_CHANNELS, canonicalKey);
 
   // Determine the active variant via the service resolver. resolveServiceKey returns the canonical key itself when the canonical service is selected (no
   // override is needed) and the variant key otherwise (whether via stored selection or filter fallback).
@@ -2043,7 +2055,7 @@ export function getChannelCustomizations(canonicalKey: string): ChannelCustomiza
   };
 
   // Pass 1: canonical-stored customizations. The canonical entry's allowed shape is the full delta surface (identity + binding delta-eligible).
-  const canonicalStored = loadedUserChannels[canonicalKey];
+  const canonicalStored = ownEntry(loadedUserChannels, canonicalKey);
 
   if(canonicalStored) {
 
@@ -2054,11 +2066,11 @@ export function getChannelCustomizations(canonicalKey: string): ChannelCustomiza
   // name (last-overlay-wins matches resolution semantics).
   if(activeVariantKey) {
 
-    const variantStored = loadedUserChannels[activeVariantKey];
+    const variantStored = ownEntry(loadedUserChannels, activeVariantKey);
 
     if(variantStored) {
 
-      const predefinedVariant = PREDEFINED_CHANNELS[activeVariantKey];
+      const predefinedVariant = ownEntry(PREDEFINED_CHANNELS, activeVariantKey);
 
       recordCustomizations(activeVariantKey, variantStored, "variant", predefinedVariant);
     }
@@ -2244,7 +2256,7 @@ export async function transformChannelTags(
 
       // Set the new tags on the stored entry. Callers use null uniformly for "clear/empty" - the normalizer in mutateChannels() handles the storage
       // conventions: delta normalization for predefined channels (comparing against raw definitions), null-stripping for user channels.
-      const existing = data.channels[entry.key] ?? {};
+      const existing = ownEntry(data.channels, entry.key) ?? {};
 
       (existing as Record<string, unknown>)["tags"] = (newTags.length > 0) ? newTags : null;
       data.channels[entry.key] = existing;
@@ -2277,7 +2289,7 @@ const warnedMissingCanonicalForPredefined = new Set<string>();
  */
 export function getPredefinedChannel(key: string): ResolvedChannel | undefined {
 
-  const entry = PREDEFINED_CHANNELS[key];
+  const entry = ownEntry(PREDEFINED_CHANNELS, key);
 
   if(!entry) {
 
@@ -2293,7 +2305,7 @@ export function getPredefinedChannel(key: string): ResolvedChannel | undefined {
 
   // Predefined variant: overlay its binding fields onto the canonical so callers see the resolved view with canonical identity. Variant overlays apply
   // binding fields only per the architectural principle - matches resolveVariant's behavior so callers get the same view regardless of which path produced it.
-  const canonical = PREDEFINED_CHANNELS[entry.canonicalKey];
+  const canonical = ownEntry(PREDEFINED_CHANNELS, entry.canonicalKey);
 
   if(!canonical) {
 
@@ -2314,13 +2326,14 @@ export function getPredefinedChannel(key: string): ResolvedChannel | undefined {
 }
 
 /**
- * Checks if a channel key exists in the predefined channels.
+ * Checks if a channel key exists in the predefined channels. A key is user data, so membership is an own entry of the catalog: an inherited name such as
+ * constructor or toString names no predefined channel.
  * @param key - The channel key to check.
  * @returns True if the channel is predefined.
  */
 export function isPredefinedChannel(key: string): boolean {
 
-  return key in PREDEFINED_CHANNELS;
+  return Object.hasOwn(PREDEFINED_CHANNELS, key);
 }
 
 /**
@@ -2392,7 +2405,7 @@ export function getChannelStationId(channelKey: string): string | undefined {
   const effectiveKey = getEastCanonicalKey(channelKey) ?? channelKey;
 
   // User channels take precedence - resolveStoredChannel merges deltas with the predefined base, so overrides that change the stationId are reflected here.
-  const userEntry = loadedUserChannels[effectiveKey];
+  const userEntry = ownEntry(loadedUserChannels, effectiveKey);
 
   if(userEntry) {
 
@@ -2402,7 +2415,7 @@ export function getChannelStationId(channelKey: string): string | undefined {
   // PREDEFINED_CHANNELS is a discriminated union; only canonicals carry stationId. The lookup here is by canonical-equivalent key (Pacific resolved to East),
   // so a hit is structurally a canonical. Narrow via the canonicalKey field that marks the kind: a defined canonicalKey marks a VariantChannel, which has no
   // stationId.
-  const predefined = PREDEFINED_CHANNELS[effectiveKey];
+  const predefined = ownEntry(PREDEFINED_CHANNELS, effectiveKey);
 
   if(!predefined || (predefined.canonicalKey !== undefined)) {
 
@@ -2431,13 +2444,27 @@ export function getChannelLogo(channelKey: string): string | undefined {
 }
 
 /**
- * Checks if a channel key exists in the user channels.
+ * Checks if a channel key exists in the user channels. A key is user data, so membership is an own entry of the store: an inherited name such as constructor or
+ * toString names no channel the store holds.
  * @param key - The channel key to check.
- * @returns True if the channel is user-defined.
+ * @returns True if the channel store holds an entry under the key: a channel a user added, a predefined channel a user changed, or a selector entry a tune stored.
  */
 export function isUserChannel(key: string): boolean {
 
-  return key in loadedUserChannels;
+  return Object.hasOwn(loadedUserChannels, key);
+}
+
+/**
+ * Checks if PrismCast holds a channel under a key: the predefined catalog or a channel map holds it as its own entry. A write passes the map its mutation reads,
+ * so the answer reflects every write the store's queue ran before it, and a channel a concurrent delete removed reads as not held; a read outside a write passes
+ * the stored map it reads.
+ * @param key - The channel key to check.
+ * @param channels - The channel map to read, as the caller's write or read holds it.
+ * @returns True if the catalog or the map holds a channel under the key.
+ */
+export function isHeldChannel(key: string, channels: Readonly<Record<string, unknown>>): boolean {
+
+  return isPredefinedChannel(key) || Object.hasOwn(channels, key);
 }
 
 /* Users can disable predefined channels to exclude them from the playlist and block streaming. Disabled channels appear grayed out in the UI with an option to
@@ -2635,14 +2662,14 @@ function filterPredefinedKeysByTimezone(side: "east" | "pacific"): string[] {
     if(side === "pacific") {
 
       // Pacific: key ends in "p" and the East counterpart exists.
-      if(key.endsWith("p") && ((key.slice(0, -1)) in PREDEFINED_CHANNELS)) {
+      if(key.endsWith("p") && isPredefinedChannel(key.slice(0, -1))) {
 
         keys.push(key);
       }
     } else {
 
       // East: key does NOT end in "p" and the Pacific counterpart exists.
-      if(!key.endsWith("p") && ((key + "p") in PREDEFINED_CHANNELS)) {
+      if(!key.endsWith("p") && isPredefinedChannel(key + "p")) {
 
         keys.push(key);
       }
@@ -2702,7 +2729,7 @@ export function getPredefinedScopeCounts(): { all: { enabled: number; total: num
  */
 export function isChannelAvailable(key: string): boolean {
 
-  return key in getAllChannels();
+  return Object.hasOwn(getAllChannels(), key);
 }
 
 /* These functions validate channel data before saving.
@@ -2714,7 +2741,8 @@ const CHANNEL_KEY_EXPRESSION = new RegExp("^" + CHANNEL_KEY_PATTERN + "$");
 /**
  * Validates a channel key for format and uniqueness.
  * @param key - The channel key to validate.
- * @param isNew - True if this is a new channel (checks for duplicates among user channels).
+ * @param isNew - True for a new channel, whose key is then checked against every entry the channel store holds: the channels a user added, the predefined
+ * channels a user changed, and the selector entries a tune stores.
  * @returns Error message if invalid, undefined if valid.
  */
 export function validateChannelKey(key: string, isNew: boolean): string | undefined {
@@ -2740,7 +2768,7 @@ export function validateChannelKey(key: string, isNew: boolean): string | undefi
   // Check for duplicates when adding new channel.
   if(isNew && isUserChannel(key)) {
 
-    return "A new channel's key must differ from every custom channel's key.";
+    return "A new channel's key must differ from the key of every channel you have added or changed.";
   }
 
   return undefined;
@@ -2778,7 +2806,7 @@ export function validateChannelNumber(value: string, excludeKey: string): string
   return undefined;
 }
 
-// The one sentence PrismCast sends for an empty URL wherever it requires one.
+// The sentence that refuses an empty URL where one is required.
 export const URL_REQUIRED_MESSAGE = "URL is required.";
 
 // The sentence the URL validators share for a URL the URL parser refuses.
@@ -2900,8 +2928,9 @@ export function validateImportedChannels(data: unknown, isKnownProfile: (name: s
 
   for(const [ key, value ] of entries) {
 
-    // Validate key format.
-    const keyError = validateChannelKey(key, false);
+    // Validate key format. A key the store already holds is accepted whatever its form, so a channel saved before the key rule stays importable, and a store
+    // that holds one re-imports its own export.
+    const keyError = isUserChannel(key) ? undefined : validateChannelKey(key, false);
 
     if(keyError) {
 
@@ -3065,10 +3094,22 @@ export function sortTags(tags: Iterable<string>): string[] {
 }
 
 /**
- * Parses a comma-separated tag input string into a normalized tag array. Trims whitespace, drops empty entries, deduplicates case-sensitively via Set (so
- * distinct casings survive as distinct tags), then sorts via sortTags so every caller produces identical normalized arrays.
- * @param raw - The comma-separated tag input from a form field or inline editor. An empty or whitespace-only string returns an empty array.
- * @returns Sorted, case-sensitively-deduplicated array of trimmed tag strings.
+ * Normalizes a list of submitted tags into the stored form. Reads each tag through sanitizeString, which strips its invisible characters and trims it, drops
+ * empty ones, deduplicates case-sensitively via Set (so distinct casings survive as distinct tags), then sorts via sortTags. parseTagInput calls it for the
+ * channel form's comma-separated input and PATCH /config/channels/:key for the inline editor's tag list, so every tag list a channel edit stores takes the same
+ * normalized form.
+ * @param tags - The submitted tags, in any order.
+ * @returns Sorted, case-sensitively-deduplicated array of sanitized, non-empty tags.
+ */
+export function normalizeTags(tags: Iterable<string>): string[] {
+
+  return sortTags(new Set(Array.from(tags, sanitizeString).filter((t) => t.length > 0)));
+}
+
+/**
+ * Parses a comma-separated tag input string into a normalized tag array through normalizeTags.
+ * @param raw - The channel form's comma-separated tag input, read by POST and PUT on /config/channels. An empty or whitespace-only string returns an empty array.
+ * @returns Sorted, case-sensitively-deduplicated array of sanitized tag strings.
  */
 export function parseTagInput(raw: string): string[] {
 
@@ -3077,7 +3118,7 @@ export function parseTagInput(raw: string): string[] {
     return [];
   }
 
-  return sortTags(new Set(raw.split(",").map((t) => t.trim()).filter((t) => t.length > 0)));
+  return normalizeTags(raw.split(","));
 }
 
 /* Test-only export barrel. The helpers below are intentionally file-private for production code - the resolver, normalizer, and migration classifier are

@@ -15,12 +15,10 @@
  * Adding a new check is a single function returning ConsistencyIssue[]; collectConsistencyIssues calls each registered check function and aggregates the
  * results into one array.
  */
-import { getUserDomains, getUserProfiles } from "./userProfiles.ts";
+import { getStoredUserChannels, isHeldChannel } from "./userChannels.ts";
+import { getUserDomains, isKnownProfile } from "./userProfiles.ts";
 import type { Channel } from "../types/index.ts";
 import { LOG } from "../utils/index.ts";
-import { PREDEFINED_CHANNELS } from "../channels/index.ts";
-import { getBuiltinProfile } from "./sites.ts";
-import { getStoredUserChannels } from "./userChannels.ts";
 
 /**
  * A single consistency issue detected by the probe. Each carries enough metadata for the probe runner to log it uniformly.
@@ -56,7 +54,7 @@ function checkVariantCanonicals(): ConsistencyIssue[] {
       continue;
     }
 
-    if(PREDEFINED_CHANNELS[canonicalKey] || stored[canonicalKey]) {
+    if(isHeldChannel(canonicalKey, stored)) {
 
       continue;
     }
@@ -73,13 +71,12 @@ function checkVariantCanonicals(): ConsistencyIssue[] {
 }
 
 /**
- * Validates that every user domain mapping references a profile that exists - either a builtin profile (getBuiltinProfile) or a user-defined one (getUserProfiles).
+ * Validates that every user domain mapping references a profile that exists, a builtin profile or a user-defined one, as isKnownProfile answers.
  */
 function checkDomainProfiles(): ConsistencyIssue[] {
 
   const issues: ConsistencyIssue[] = [];
   const userDomains = getUserDomains();
-  const userProfiles = getUserProfiles();
 
   for(const [ domain, config ] of Object.entries(userDomains)) {
 
@@ -91,8 +88,8 @@ function checkDomainProfiles(): ConsistencyIssue[] {
     }
 
     // A domain mapping may target either a builtin profile or a user-defined one - the save-path validator (validateDomain) accepts both - so we consult both
-    // tables here. Checking only builtins would raise a false "missing profile" warning for a perfectly valid mapping onto a user-created profile.
-    if(getBuiltinProfile(profileKey) || userProfiles[profileKey]) {
+    // sources here. Checking only builtins would raise a false "missing profile" warning for a perfectly valid mapping onto a user-created profile.
+    if(isKnownProfile(profileKey)) {
 
       continue;
     }

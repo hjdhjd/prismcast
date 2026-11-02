@@ -100,6 +100,16 @@ describe("POST /config/channels/toggle-predefined", () => {
     assert.match(body["error"] as string, /Channel key is required/);
   });
 
+  test("a key that is not text reads as empty, answering 400 with the required-key sentence", async () => {
+
+    const { json, req, res, status } = makeReqRes({ body: { enabled: true, key: 7 } });
+
+    await toggle(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Channel key is required.");
+  });
+
   test("rejects when enabled is not a boolean", async () => {
 
     const { json, req, res, status } = makeReqRes({ body: { enabled: "yes", key: "abc" } });
@@ -123,7 +133,7 @@ describe("POST /config/channels/toggle-predefined", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /not a predefined channel/);
+    assert.equal(body["error"], "Only a predefined channel can be enabled or disabled.");
   });
 
   test("succeeds when toggling a real predefined channel (enable path)", async () => {

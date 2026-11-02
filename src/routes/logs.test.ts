@@ -200,7 +200,7 @@ describe("setupLogsEndpoint - GET /logs (file mode, no log file)", () => {
     const body = await res.json() as LevelRejection;
 
     assert.equal(res.status, 400);
-    assert.equal(body.error, "Invalid log level: BOGUS.");
+    assert.equal(body.error, "The log level must be one the log viewer offers.");
     assert.deepEqual(body.validLevels, VALID_LEVELS);
     assert.equal(body.success, false, "the rejection carries the envelope failure marker");
   });
@@ -224,7 +224,7 @@ describe("setupLogsEndpoint - GET /logs (file mode, no log file)", () => {
     const body = await res.json() as LevelRejection;
 
     assert.equal(res.status, 400);
-    assert.match(body.error, /^Invalid log level: /);
+    assert.equal(body.error, "The log level must be one the log viewer offers.");
     assert.deepEqual(body.validLevels, VALID_LEVELS);
   });
 });
@@ -311,7 +311,7 @@ describe("setupLogsEndpoint - GET /logs/stream (SSE handshake)", () => {
     const body = await invalidRes.json() as LevelRejection;
 
     assert.equal(invalidRes.status, 400);
-    assert.equal(body.error, "Invalid log level: BOGUS.");
+    assert.equal(body.error, "The log level must be one the log viewer offers.");
     assert.deepEqual(body.validLevels, VALID_LEVELS);
     assert.doesNotMatch(invalidRes.headers.get("content-type") ?? "", /text\/event-stream/, "a rejected request must not be answered as an event stream");
   });
@@ -443,7 +443,7 @@ describe("setupLogsEndpoint - GET /logs/stream (direct-handler wire bytes)", () 
     assert.equal(status.mock.callCount(), 1, "the handler set a status");
     assert.deepEqual(status.mock.calls[0]?.arguments, [400]);
     assert.deepEqual(json.mock.calls[0]?.arguments,
-      [{ error: "Invalid log level: BOGUS.", success: false, validLevels: VALID_LEVELS }]);
+      [{ error: "The log level must be one the log viewer offers.", success: false, validLevels: VALID_LEVELS }]);
 
     assert.equal(setHeader.mock.callCount(), 0, "no SSE header may be set on a rejected request");
     assert.equal(flushHeaders.mock.callCount(), 0, "the headers must never be flushed on a rejected request");

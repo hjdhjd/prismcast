@@ -93,9 +93,9 @@ describe("generateLandingPageStyles", () => {
 
     /* At phone width the header and its left group wrap, and the status group wraps, keeps the end of its line and sets each line it wraps onto against its end;
      * each header menu is as wide as its content and no wider than the body, the stream popover's show name giving way first and truncating, and the login
-     * alert's menu anchoring to the status group's end, its service name wrapping; a channel toolbar's group wraps, as the Browse Channels legend does; the scroll box
-     * the reference and profiles tables sit in scrolls sideways, as the streams container does; and the column hiding reaches the channel table inside its
-     * wrapper alone. Each phone block sits on one line of the sheet, so each assertion reads the line its block opens.
+     * alert's menu and the health panel anchoring to the status group's end, their text wrapping; a channel toolbar's group wraps, as the Browse Channels legend
+     * does; the scroll box the reference and profiles tables sit in scrolls sideways, as the streams container does; and the column hiding reaches the channel
+     * table inside its wrapper alone. Each phone block sits on one line of the sheet, so each assertion reads the line its block opens.
      */
     const lines = generateLandingPageStyles().split("\n");
     const rule = (opening: string): string => lines.find((line) => line.startsWith("@media (max-width: 768px) { " + opening)) ?? "";
@@ -108,12 +108,12 @@ describe("generateLandingPageStyles", () => {
       "the stream popover is as wide as its content, up to the body's width");
     assert.ok(rule(".stream-popover").includes(".stream-popover-show { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }"),
       "the stream popover's show name takes only the room its row leaves and truncates");
-    assert.ok(rule(".login-alert").includes(".login-alert .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; width: max-content; }"),
-      "the login alert's menu is as wide as its content, with no floor, up to the body's width");
-    assert.ok(rule(".login-alert").includes(".header-status { position: relative; } .header-status .login-alert { position: static; }"),
-      "the status group positions the login alert's menu, the alert's own position static under a selector that outranks the dropdown rule");
-    assert.ok(rule(".login-alert").includes(".login-alert-row .login-alert-service span { white-space: normal; overflow-wrap: anywhere; }"),
-      "the login alert's service name wraps, breaking within a word only when that word alone is too wide");
+    assert.ok(rule(".login-alert").includes(".login-alert .dropdown-menu, .health-popover .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; " +
+      "width: max-content; }"), "the login alert's menu and the health panel are as wide as their content, with no floor, up to the body's width");
+    assert.ok(rule(".login-alert").includes(".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover { position: static; }"),
+      "the status group positions the login alert's menu and the health panel, each dropdown's own position static under a selector that outranks the dropdown rule");
+    assert.ok(rule(".login-alert").includes(".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; }"),
+      "the login alert's service name and the health panel's rows wrap, breaking within a word only when that word alone is too wide");
     assert.ok(rule(".channel-toolbar").includes(".channel-toolbar .toolbar-group { flex-wrap: wrap; }"), "a channel toolbar's group wraps");
     assert.ok(rule(".browse-legend").includes(".browse-legend { flex-wrap: wrap; }"), "the Browse Channels legend wraps");
     assert.ok(rule(".table-scroll").includes(".table-scroll { overflow-x: auto; }"), "the tables' scroll box scrolls sideways");
@@ -136,6 +136,27 @@ describe("generateLandingPageStyles", () => {
 
     assert.ok(block.includes(".stream-popover-row .stream-popover-channel { white-space: normal; overflow-wrap: anywhere; }"),
       "the channel text wraps, breaking within a word only when that word alone is too wide");
+  });
+
+  test("styles the login alert badge as the status group's other items and opens the health panel on hover only where the device has a pointer", () => {
+
+    /* The badge is a plain button in the group's own color, its orange dot drawn by the stylesheet, so the badge's element holds only the server's text and the
+     * alert's hide rule still reads it empty while it names no service. The health panel takes the stream popover's right-edge anchor and row form from the
+     * rules it shares with it, and its hover rule sits inside the pointer query alone, since a tap's emulated hover would otherwise hold the panel open.
+     */
+    const lines = generateLandingPageStyles().split("\n");
+
+    assert.ok(lines.includes("#login-alert-badge { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }"),
+      "the badge is a plain button in the group's own color");
+    assert.ok(lines.includes("#login-alert-badge::before { content: \"\\25CF\"; color: var(--stream-recovering); margin-right: 4px; }"),
+      "the stylesheet draws the badge's orange dot before its text");
+    assert.ok(lines.includes(".login-alert-service { color: var(--text-primary); font-weight: 600; }"), "the menu's service names take the primary text color");
+    assert.ok(lines.includes(".stream-popover .dropdown-menu, .health-popover .dropdown-menu { right: 0; left: auto; min-width: 220px; }"),
+      "the health panel drops from its button's right edge as the stream popover does");
+    assert.ok(lines.some((line) => line.startsWith(".stream-popover-row, .health-popover-row { display: flex;")),
+      "the health panel's rows take the stream popover's row form");
+    assert.deepEqual(lines.filter((line) => line.includes(".health-popover:hover")),
+      ["@media (hover: hover) { .health-popover:hover .dropdown-menu { display: block; } }"], "the panel opens on hover only inside the pointer query");
   });
 
   test("includes streams table styling for the overview tab", () => {

@@ -21,6 +21,7 @@ import { CONFIG } from "../../../config/index.ts";
 import { PREDEFINED_CHANNELS } from "../../../channels/index.ts";
 import { PROFILE_CATEGORIES } from "../../../types/index.ts";
 import type { ProfileInfo } from "../../../config/profiles.ts";
+import { serviceFilterLabel } from "../../root/scripts/serviceFilterLabel.ts";
 
 // Optional column definitions for the channels table. These columns can be shown or hidden by the user via the column picker. The order here determines the
 // column order in the table, slotted between Service and Actions. Every optional column is sortable, so each field is one of the server's sort fields.
@@ -1421,7 +1422,9 @@ export function generateServiceFilterToolbar(): string {
   lines.push("<div class=\"toolbar-group\">");
   lines.push("<div class=\"dropdown provider-dropdown\">");
 
-  const buttonText = hasFilter ? "Filtered" : "All Services";
+  // The label names the state the filter saves through the one label function the configuration script also ships, so the page's relabel after a save reads
+  // as this render does.
+  const buttonText = serviceFilterLabel(enabled);
 
   lines.push("<button type=\"button\" class=\"btn btn-sm toolbar-icon-btn\" id=\"provider-filter-btn\" " +
     "title=\"Filter channels by streaming service\" data-click-action=\"" + ACTIONS.toggleDropdown + "\">" + ICON_FILTER + " " + buttonText + " &#9662;</button>");

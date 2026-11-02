@@ -199,7 +199,7 @@ describe("parseM3U", () => {
 
   test("reports an error for an EXTINF line that is not followed by a URL", () => {
 
-    // Negative test: a stray EXTINF without a URL should generate a "Missing URL" error.
+    // Negative test: a stray EXTINF without a URL should generate the error that an #EXTINF line must be followed by its URL, anchored at its line.
     const content = [
       "#EXTM3U",
       "#EXTINF:-1 tvg-name=\"CNN\",CNN"
@@ -209,7 +209,7 @@ describe("parseM3U", () => {
 
     assert.equal(result.channels.length, 0);
     assert.equal(result.errors.length, 1);
-    assert.match(result.errors[0]!, /Line 2.*Missing URL/);
+    assert.equal(result.errors[0], "Line 2: An #EXTINF line must be followed by its URL.");
   });
 
   test("reports an error when one EXTINF is followed by another EXTINF (missing URL)", () => {
@@ -225,7 +225,7 @@ describe("parseM3U", () => {
 
     assert.equal(result.channels.length, 1, "BBC still parses successfully");
     assert.equal(result.errors.length, 1, "the orphaned CNN EXTINF generates one error");
-    assert.match(result.errors[0]!, /Line 2/);
+    assert.equal(result.errors[0], "Line 2: An #EXTINF line must be followed by its URL.");
   });
 
   test("reports an error when EXTINF has neither tvg-name nor a comma suffix", () => {
@@ -241,7 +241,7 @@ describe("parseM3U", () => {
 
     assert.equal(result.channels.length, 0);
     assert.equal(result.errors.length, 1);
-    assert.match(result.errors[0]!, /Could not extract channel name/);
+    assert.equal(result.errors[0], "Line 2: An #EXTINF line must carry a channel name.");
   });
 
   test("silently skips a URL line that has no preceding EXTINF", () => {
@@ -324,7 +324,7 @@ describe("parseM3U", () => {
     const result = parseM3U(content);
 
     assert.equal(result.errors.length, 1);
-    assert.match(result.errors[0]!, /Missing URL/);
+    assert.equal(result.errors[0], "Line 2: An #EXTINF line must be followed by its URL.");
   });
 });
 

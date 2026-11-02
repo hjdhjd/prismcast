@@ -5,7 +5,7 @@
 import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, RECOGNIZED_CODECS, VIDEO_BITRATE_MODES } from "../types/index.ts";
 import type { Config, Nullable, ProcessFieldReactivity, ReactivityClass } from "../types/index.ts";
 import { DEFAULT_PRESET, getValidPresetIds } from "./presets.ts";
-import { LOG, assertNever, generateDeviceId, isPlainObject, sanitizeString, validateDeviceId } from "../utils/index.ts";
+import { LOG, assertNever, generateDeviceId, isPlainObject, ownEntry, sanitizeString, validateDeviceId } from "../utils/index.ts";
 import type { CliOverrides } from "./index.ts";
 import type { Migration } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
@@ -2427,7 +2427,7 @@ export type ProcessFieldPath = {
  */
 function getProcessField(fieldPath: string): ProcessField | undefined {
 
-  return Object.hasOwn(PROCESS_FIELDS, fieldPath) ? PROCESS_FIELDS[fieldPath] : undefined;
+  return ownEntry(PROCESS_FIELDS, fieldPath);
 }
 
 /**

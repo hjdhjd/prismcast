@@ -33,6 +33,8 @@ import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.ts");
+const { UNKNOWN_SORT_FIELD_MESSAGE } = await import("../../../src/config/channelSort.ts");
+const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/prefs.ts");
 const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
 
 /**
@@ -405,6 +407,34 @@ describe("shared.ts: persistDisplayPrefs", () => {
     assert.equal(call.contentType, "application/json");
     assert.equal(call.body, JSON.stringify({ sortDirection: "asc", sortField: "name" }));
   });
+
+  /* The answer each row stubs is the envelope the route sends: a refusal carries UNKNOWN_COLUMN_MESSAGE, the validator's sentence for a column it does not know,
+   * and a success carries nothing the page shows, while a request that fails never answers. The promise the call returns is read back through the page, as
+   * the column toggle awaits it.
+   */
+  for(const { answer, name, outcome, toasts } of [
+    { answer: "Promise.resolve({ json: () => Promise.resolve(" + JSON.stringify({ error: UNKNOWN_COLUMN_MESSAGE, success: false }) + "), ok: false })",
+      name: "the server refuses", outcome: "refused", toasts: [{ error: true, text: UNKNOWN_COLUMN_MESSAGE }] },
+    { answer: "Promise.resolve({ json: () => Promise.resolve({ success: true }), ok: true })", name: "the server accepts", outcome: "saved", toasts: [] },
+    { answer: "Promise.reject(new Error('The request failed.'))", name: "whose request fails", outcome: "failed", toasts: [] }
+  ]) {
+
+    test("a save " + name + " shows " + ((toasts.length > 0) ? "its refusal as an error toast" : "nothing") + " and resolves to '" + outcome + "'",
+      async () => {
+
+        await using ctx = await setupSharedRuntime();
+
+        ctx.evaluate("window.fetch = () => " + answer + ";");
+        ctx.evaluate("window.persistDisplayPrefs({ visibleColumns: ['channelNumber'] }).then((outcome) => { window.harnessOutcome = outcome; });");
+        await ctx.flushAsync();
+
+        const shown = ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ error: toast.classList.contains('error'), " +
+          "text: toast.firstChild.textContent }))") as { error: boolean; text: string }[];
+
+        assert.deepEqual(shown, toasts, (toasts.length > 0) ? "the refusal should show as an error toast" : "no toast should show");
+        assert.equal(ctx.evaluate("window.harnessOutcome"), outcome, "the call should resolve to the save's outcome");
+      });
+  }
 });
 
 describe("shared.ts: createSubtabSwitcher", () => {
@@ -1320,6 +1350,37 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.deepEqual(ctx.evaluateJson("window.channelTable.getEnabledFilterTags()"), [ "a", "c" ]);
   });
 
+  test("getEnabledFilterTags reads the server's menu as the filter it saves, with every service checked, some, and none", async () => {
+
+    /* The server renders the channel websites' box checked and disabled beside a box per service, and the read skips the disabled box. Every service checked
+     * is the empty filter, which enables every service, including any a later release adds; some checked is the checked tags; and none checked is ['direct'],
+     * the channel websites alone, a state the disabled box cannot describe by itself.
+     */
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("document.querySelectorAll('.provider-dropdown-menu').forEach((el) => el.remove());");
+    ctx.evaluate(
+      "document.body.insertAdjacentHTML('beforeend', " +
+      "'<div class=\"provider-dropdown-menu\">' + " +
+      "'<input type=\"checkbox\" data-tag=\"direct\" checked disabled>' + " +
+      "'<input type=\"checkbox\" id=\"filter-cb-a\" data-tag=\"a\" checked>' + " +
+      "'<input type=\"checkbox\" id=\"filter-cb-b\" data-tag=\"b\" checked>' + " +
+      "'</div>');"
+    );
+
+    const read = (): unknown => ctx.evaluateJson("window.channelTable.getEnabledFilterTags()");
+
+    assert.deepEqual(read(), [], "every service checked is the empty filter");
+
+    ctx.evaluate("document.getElementById('filter-cb-a').checked = false;");
+
+    assert.deepEqual(read(), ["b"], "some checked is the checked tags");
+
+    ctx.evaluate("document.getElementById('filter-cb-b').checked = false;");
+
+    assert.deepEqual(read(), ["direct"], "none checked is the channel websites alone");
+  });
+
   test("sort on a different field sets ascending; clicking the same field again flips to descending", async () => {
 
     /* Sort interaction is direction-toggling on the SAME field, ascending-resetting when the field changes. We seed the table with a known starting state
@@ -1353,6 +1414,26 @@ describe("shared.ts: window.channelTable namespace", () => {
     assert.equal(first.sortDirection, "asc", "first sort on a new field should set ascending");
     assert.equal(second.sortField, "name");
     assert.equal(second.sortDirection, "desc", "second click on the same field should flip direction to desc");
+  });
+
+  test("a sort the server refuses shows its refusal as an error toast and keeps the table sorted as clicked", async () => {
+
+    /* The sort persists through persistDisplayPrefs, so a refusal shows as an error toast, carrying UNKNOWN_SORT_FIELD_MESSAGE, the sentence the route sends for
+     * a field it does not sort by. The sort is the page's own state, so the table stays sorted as clicked rather than reordering its rows under the user again.
+     */
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("document.querySelector('.channel-table').setAttribute('data-sort-field', 'channelNumber');");
+    ctx.evaluate("window.fetch = () => Promise.resolve({ json: () => Promise.resolve(" + JSON.stringify({ error: UNKNOWN_SORT_FIELD_MESSAGE, success: false }) +
+      "), ok: false });");
+    ctx.evaluate("window.channelTable.sort('name');");
+    await ctx.flushAsync();
+
+    const shown = ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'), (toast) => ({ error: toast.classList.contains('error'), " +
+      "text: toast.firstChild.textContent }))") as { error: boolean; text: string }[];
+
+    assert.deepEqual(shown, [{ error: true, text: UNKNOWN_SORT_FIELD_MESSAGE }], "the refusal should show as an error toast");
+    assert.equal(ctx.evaluate("document.querySelector('.channel-table').getAttribute('data-sort-field')"), "name", "the table should stay sorted as clicked");
   });
 
   test("processLogos renders channelDisplayHtml into td[data-logo] cells and marks them processed", async () => {

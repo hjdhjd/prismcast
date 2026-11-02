@@ -6,7 +6,7 @@ import type { Express, Request, Response } from "express";
 import { endLoginMode, getLoginStatus, startLoginMode } from "../browser/index.ts";
 import { getAllServiceTags, getResolvedChannel, resolveServiceKey } from "../config/services.ts";
 import { getProviderBySlug, resolveProviderAuthDomain } from "../browser/channelSelection.ts";
-import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
+import { readRequestBody, readTextField, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
 import type { Nullable } from "../types/index.ts";
 import { clearDomainAuthRequirement } from "../config/health.ts";
 import { getDomainConfig } from "../config/profiles.ts";
@@ -32,27 +32,27 @@ import { getDomainConfig } from "../config/profiles.ts";
  */
 
 /**
- * Request body for POST /auth/dismiss.
+ * Request body for POST /auth/dismiss, as the client's JSON carries it. Its field reads as unknown, and the route reads it through readTextField.
  */
 interface DismissRequest {
 
   // The service tag whose login alert to dismiss (e.g., "fios"), a provider's slug.
-  service?: string;
+  service?: unknown;
 }
 
 /**
- * Request body for POST /auth/login.
+ * Request body for POST /auth/login, as the client's JSON carries it. Each field reads as unknown, and the route reads each through readTextField.
  */
 interface LoginRequest {
 
   // The channel key to log in to (e.g., "nbc", "cnn"). Either channel, service or url must be provided.
-  channel?: string;
+  channel?: unknown;
 
   // The service tag to log in to (e.g., "fios", "hulu"), whose page the server chooses. Either channel, service or url must be provided.
-  service?: string;
+  service?: unknown;
 
   // The URL to navigate to for login. Either channel, service or url must be provided.
-  url?: string;
+  url?: unknown;
 }
 
 /**
@@ -100,15 +100,21 @@ export function setupAuthEndpoint(app: Express): void {
       return;
     }
 
+    // Each field is read through readTextField: a value that is not a string reads as empty, so a request naming nothing usable answers the required sentence
+    // below.
+    const channelKey = readTextField(body.channel);
+    const serviceTag = readTextField(body.service);
+    const requestedUrl = readTextField(body.url);
+
     // Resolve URL from channel or service, or use provided URL. A login by service also carries its tag into the session, which the check after the login names;
     // a login by channel or by URL carries none.
     let service: Nullable<string> = null;
     let url: string | undefined;
 
-    if(body.channel) {
+    if(channelKey) {
 
       // Resolve service selection and get the channel. This respects both user-defined channel overrides and service selections (e.g., Disney+ vs ESPN.com).
-      const resolvedKey = resolveServiceKey(body.channel);
+      const resolvedKey = resolveServiceKey(channelKey);
       const channel = getResolvedChannel(resolvedKey);
 
       if(!channel) {
@@ -119,11 +125,11 @@ export function setupAuthEndpoint(app: Express): void {
       }
 
       url = channel.url;
-    } else if(body.service) {
+    } else if(serviceTag) {
 
       // The server chooses a service's page because it holds the provider registry and the service list, so every client that logs in by service opens the
       // same page.
-      const serviceUrl = resolveServiceLoginUrl(body.service);
+      const serviceUrl = resolveServiceLoginUrl(serviceTag);
 
       if(!serviceUrl) {
 
@@ -132,11 +138,11 @@ export function setupAuthEndpoint(app: Express): void {
         return;
       }
 
-      service = body.service;
+      service = serviceTag;
       url = serviceUrl;
-    } else if(body.url) {
+    } else if(requestedUrl) {
 
-      url = body.url;
+      url = requestedUrl;
     }
 
     if(!url) {
@@ -195,14 +201,17 @@ export function setupAuthEndpoint(app: Express): void {
       return;
     }
 
-    if(!body.service) {
+    // The service is read through readTextField as the login's is, so a value that is not a string answers the required sentence.
+    const service = readTextField(body.service);
+
+    if(!service) {
 
       sendValidationError(res, "A service must be provided.");
 
       return;
     }
 
-    const provider = getProviderBySlug(body.service);
+    const provider = getProviderBySlug(service);
 
     if(!provider) {
 

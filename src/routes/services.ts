@@ -557,7 +557,7 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
 
     if(!provider) {
 
-      sendNotFoundError(res, "Unknown service: " + slug + ".");
+      sendNotFoundError(res, "The service must be one PrismCast can discover channels from.");
 
       return;
     }

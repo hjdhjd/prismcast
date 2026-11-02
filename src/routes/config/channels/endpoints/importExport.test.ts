@@ -6,7 +6,7 @@
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getUserChannels, initializeUserChannels } from "../../../../config/userChannels.ts";
+import { getUserChannels, initializeUserChannels, mutateChannels } from "../../../../config/userChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
@@ -172,7 +172,8 @@ describe("POST /config/channels/import", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /Validation errors/);
+    assert.match(body["error"] as string, /^A channels file imports only when every channel in it is valid\.\nChannel 'foo': /,
+      "the lead, then each item behind its channel prefix");
   });
 
   test("succeeds for a valid import payload (single user channel)", async () => {
@@ -237,7 +238,36 @@ describe("POST /config/channels/import", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /Unknown profile: noSuchProfileAnywhere\./);
+    assert.equal(body["error"], "A channels file imports only when every channel in it is valid.\nChannel 'bogus': The profile must be a builtin or custom profile.");
+  });
+
+  test("re-imports a key the store holds outside the channel key rule, and refuses one the store does not hold", async () => {
+
+    // The key rule governs a new name, so a channel saved before the rule re-imports under the key the store holds, and a store re-imports its own export.
+    const heldKey = "My_Channel";
+    const channel = { name: "Legacy", url: "https://example.com/legacy.m3u8" };
+
+    await mutateChannels((data) => {
+
+      data.channels[heldKey] = channel;
+    });
+
+    const held = makeReqRes({ body: Object.fromEntries([[ heldKey, channel ]]) });
+
+    await importer(held.req, held.res, () => undefined);
+
+    const heldBody = held.json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(heldBody["success"], true, "the held key imports; error: " + String(heldBody["error"]));
+    assert.ok(Object.hasOwn(getUserChannels(), heldKey), "the store still holds the key");
+
+    const unheld = makeReqRes({ body: Object.fromEntries([[ "Other_Channel", channel ]]) });
+
+    await importer(unheld.req, unheld.res, () => undefined);
+
+    assert.equal(unheld.status.mock.calls[0]?.arguments[0], 400);
+    assert.equal((unheld.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "A channels file imports only when every channel in it is valid.\n" +
+      "Channel 'Other_Channel': Channel key must contain only lowercase letters, numbers, and hyphens.");
   });
 });
 
@@ -313,7 +343,34 @@ describe("POST /config/channels/import-m3u", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /No channels found/);
+    assert.equal(body["error"], "An M3U file must hold at least one channel PrismCast can read.");
+  });
+
+  test("a file whose only entry has no URL is refused with the rule and the parse error on its own line", async () => {
+
+    const { json, req, res, status } = makeReqRes({ body: { content: "#EXTM3U\n#EXTINF:-1,Orphan" } });
+
+    await importM3u(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(body["error"], "An M3U file must hold at least one channel PrismCast can read.\nLine 2: An #EXTINF line must be followed by its URL.");
+  });
+
+  test("an entry whose name makes no channel key is reported under its channel prefix while its sibling imports", async () => {
+
+    const m3u = "#EXTM3U\n#EXTINF:-1,!!!\nhttps://example.com/nokey\n#EXTINF:-1,Good Channel\nhttps://example.com/good";
+    const { json, req, res } = makeReqRes({ body: { content: m3u } });
+
+    await importM3u(req, res, () => undefined);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(body["success"], true);
+    assert.equal(body["imported"], 1, "the sibling imports");
+    assert.deepEqual(body["errors"], ["Channel '!!!': PrismCast could not make a channel key from its name."]);
   });
 
   test("succeeds for a valid M3U payload (single channel)", async () => {

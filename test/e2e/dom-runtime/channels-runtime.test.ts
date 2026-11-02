@@ -30,6 +30,7 @@
  */
 import type { DisposableDomTestContext, DomTestContextOptions } from "../../helpers/dom.helpers.ts";
 import { describe, test } from "node:test";
+import type { BrowseLoginCardUpdate } from "../../../src/routes/root/scripts/status.handlers.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 
@@ -37,8 +38,10 @@ import { usePageTestCatalog } from "../../helpers/catalog.helpers.ts";
 usePageTestCatalog();
 
 const { ACTIONS } = await import("../../../src/routes/clientActions.ts");
+const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../src/routes/config/channels/endpoints/service.ts");
 const { createDomTestContext } = await import("../../helpers/dom.helpers.ts");
 const { generateBadge } = await import("../../../src/routes/components.ts");
+const { renderLoginCheck } = await import("../../../src/routes/root/loginAlert.ts");
 
 /**
  * Shared bootstrap for the suite. Boots a DOM context, flips the setup-modal's data-setup-completed attribute to 'true' so the channels.ts IIFE does not auto-open
@@ -241,18 +244,18 @@ const LOGIN_STEP_SERVICES = [
 ];
 
 /**
- * Opens the Setup Wizard, installs the fetch spy, advances to the login step through the Next button, and clears the captured calls, so a test reads only the
- * requests the login step makes. Every request answers responseBody, the service filter save the service selection step makes included.
+ * Opens the Setup Wizard and advances to the login step through the Next button, the service filter save the service selection step makes answering a success,
+ * then installs the fetch spy afresh, so a test reads only the requests the login step makes and every one of them answers responseBody.
  * @param ctx - The DOM context, booted with the services the test offers.
- * @param responseBody - The body every captured request answers with.
+ * @param responseBody - The body every request the login step makes answers with.
  */
 async function openSetupLoginStep(ctx: DisposableDomTestContext, responseBody: Record<string, unknown> = { success: true }): Promise<void> {
 
   ctx.evaluate("window.openSetupWizard()");
-  installFetchSpy(ctx, responseBody);
+  installFetchSpy(ctx);
   clickWizardNext(ctx, "setup-modal");
   await ctx.flushAsync();
-  ctx.evaluate("window.harnessFetchCalls = [];");
+  installFetchSpy(ctx, responseBody);
 }
 
 /**
@@ -1054,9 +1057,9 @@ describe("channels.ts: openBrowseModal", () => {
 
   test("opens the browse-modal and renders content (either a service grid for multi-service or the discovery spinner for single-service)", async () => {
 
-    /* openBrowseModal reads embedded service data from the #browse-services-data script tag, applies the provider-chip filter, and opens the wizard. We
-     * confirm the modal is visible and that browse-content is non-empty. We do not assert specific service tags or grid count because the embedded data depends
-     * on the production provider registry which evolves over time.
+    /* openBrowseModal reads embedded service data from the #browse-services-data script tag, applies the service filter the configuration script records, which
+     * this harness runs without and so reads as the empty filter, and opens the wizard. We confirm the modal is visible and that browse-content is non-empty. We
+     * do not assert specific service tags or grid count because the embedded data depends on the production provider registry which evolves over time.
      */
     await using ctx = await setupChannelsRuntime();
 
@@ -1088,12 +1091,31 @@ describe("channels.ts: openBrowseModal", () => {
     assert.ok(freeMeta.includes(badge), "the badge sits in the free channel's metadata");
     assert.equal(paidMeta.includes("badge"), false, "a channel without a tier carries no badge");
   });
+
+  test("the search box finds a name the guide writes with a curly apostrophe from one typed with a straight one", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openBrowseAndSelectFirstService(ctx, [ { channelSelector: "KIM", name: "Kim’s Corner" }, { channelSelector: "ZULU", name: "Zulu" } ]);
+
+    ctx.evaluate("const search = document.getElementById('browse-search'); search.value = 'KIM\\'S'; search.dispatchEvent(new Event('input'));");
+
+    assert.deepEqual(ctx.evaluateJson("Array.from(document.querySelectorAll('.browse-channel-item')).map((row) => row.style.display)"), [ "", "none" ],
+      "the matching row stays shown and the other hides");
+  });
 });
 
 /* The services route marks an answer for a service that needs a login with the X-PrismCast-Login header, and the browse view renders an empty answer carrying it
  * as a login card: the service's name with "needs a login.", a Log in button carrying the login alert's own action and the service, and a Check again button
  * that reads the guide anyway. An empty answer without the header keeps the "No channels found." text. Each row reads the service the stub was asked for off
  * the URL it recorded, and the service's label off the browse view's embedded service data.
+ *
+ * While the card shows, the service's login check drives it through window.updateBrowseLoginCard, the hook the status script's loginCheck handler hands each
+ * view to, and its snapshot reconcile word that a check whose Checking the page held ended while the page was away: Checking replaces the card with the
+ * check's own text, a confirmed login or an ended check reads the channels without a refresh, and any other verdict puts the card back. The rows hand the hook
+ * the server's own renders of the check's views, as that handler does, and an update for another service, or one after the window closed or went back to the
+ * service picker, changes nothing. Every render of the window's content but the card and its Checking clears the card's record, so a read that answers after
+ * another read drew the card leaves the service's next Checking off what it drew.
  */
 describe("channels.ts: the browse view's login card", () => {
 
@@ -1109,6 +1131,93 @@ describe("channels.ts: the browse view's login card", () => {
     const services = ctx.evaluateJson("JSON.parse(document.getElementById('browse-services-data').textContent)") as { label: string; slug: string }[];
 
     return { label: services.find((service) => service.slug === slug)?.label ?? "", slug };
+  }
+
+  /**
+   * Reads the browse view's content as markup.
+   * @param ctx - The DOM context.
+   * @returns The content's markup.
+   */
+  function browseContent(ctx: DisposableDomTestContext): string {
+
+    return ctx.document.getElementById("browse-content")?.innerHTML ?? "";
+  }
+
+  /**
+   * Opens the browse view on the first service's login card.
+   * @param ctx - The DOM context.
+   * @returns The card's service, its slug and label, and the card's markup as first rendered.
+   */
+  async function openLoginCard(ctx: DisposableDomTestContext): Promise<{ card: string; label: string; slug: string }> {
+
+    await openBrowseAndSelectFirstService(ctx, [], { "X-PrismCast-Login": "needed" });
+
+    const service = browsedService(ctx);
+
+    assert.equal(ctx.evaluate("document.querySelector('#browse-content .wizard-empty-title').textContent"), service.label + " needs a login.",
+      "precondition: the browse view shows the service's login card");
+
+    return { ...service, card: browseContent(ctx) };
+  }
+
+  /**
+   * Hands the browse view an update of a login check through the hook the status script calls.
+   * @param ctx - The DOM context.
+   * @param update - One of the check's views, or word that the check ended.
+   */
+  function sendLoginCheck(ctx: DisposableDomTestContext, update: BrowseLoginCardUpdate): void {
+
+    ctx.evaluate("window.updateBrowseLoginCard(" + JSON.stringify(update) + ");");
+  }
+
+  /**
+   * Lists the updates a service's login check can hand the card, the Checking first: each view the check sends, then word that the check ended.
+   * @param slug - The checked service's slug.
+   * @returns The updates, in the order a row hands them over.
+   */
+  function loginCardUpdates(slug: string): BrowseLoginCardUpdate[] {
+
+    return [ ...([ "checking", "confirmed", "loggedOut" ] as const).map((state) => renderLoginCheck({ service: slug, state })), { service: slug, state: "ended" } ];
+  }
+
+  /**
+   * Reads a service the browse view offers besides the given one.
+   * @param ctx - The DOM context.
+   * @param slug - The service to pass over.
+   * @returns Another service's slug, or the empty string when the view offers no other.
+   */
+  function anotherService(ctx: DisposableDomTestContext, slug: string): string {
+
+    const services = ctx.evaluateJson("JSON.parse(document.getElementById('browse-services-data').textContent)") as { slug: string }[];
+
+    return services.find((service) => service.slug !== slug)?.slug ?? "";
+  }
+
+  /**
+   * Hands the card each update in turn and reads the window once each has settled, so an update that reached the window fails the row on what it drew, before
+   * any later update could fail it some other way. An update that reached a closed window's card throws on the label the reset state lacks, so the hand-off
+   * itself is asserted not to throw, and that failure reads as the row's own.
+   * @param ctx - The DOM context.
+   * @param options - content, the window's markup every update must leave standing; slug, the card's service, whose one read every update must leave the only
+   *   one; updates, the updates in the order they are handed over; and what, the name of what the content shows, for the assertion messages.
+   */
+  async function assertUpdatesChangeNothing(ctx: DisposableDomTestContext, options: {
+    readonly content: string;
+    readonly slug: string;
+    readonly updates: readonly BrowseLoginCardUpdate[];
+    readonly what: string;
+  }): Promise<void> {
+
+    for(const update of options.updates) {
+
+      assert.doesNotThrow(() => sendLoginCheck(ctx, update), "the " + update.state + " update reaches nothing that throws");
+      // eslint-disable-next-line no-await-in-loop -- each update settles before the window is read, as the status script hands them over one at a time.
+      await ctx.flushAsync();
+
+      assert.equal(browseContent(ctx), options.content, options.what + " stands as it was after the " + update.state + " update");
+      assert.deepEqual(ctx.evaluateJson("window.harnessBrowseUrls"), ["/services/" + encodeURIComponent(options.slug) + "/channels?lineup=true"],
+        "and the " + update.state + " update made no read");
+    }
   }
 
   test("an empty answer carrying the login header renders the service's login card with Log in and Check again", async () => {
@@ -1162,6 +1271,249 @@ describe("channels.ts: the browse view's login card", () => {
     assert.ok(content.includes("No channels found."), "the empty-list text is shown");
     assert.ok(!content.includes("needs a login."), "and no login card");
     assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.checkBrowseAgain + "\"]"), null, "with no Check again button");
+  });
+
+  test("a Checking view for the card's service replaces the card with the check's text, with no Log in or Check again button", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+    const { slug } = await openLoginCard(ctx);
+    const checking = renderLoginCheck({ service: slug, state: "checking" });
+
+    sendLoginCheck(ctx, checking);
+
+    assert.equal(ctx.evaluate("document.querySelector('#browse-content .wizard-spinner').textContent"), checking.message, "the spinner holds the check's text");
+    assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.startServiceLogin + "\"]"), null, "with no Log in button");
+    assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.checkBrowseAgain + "\"]"), null, "and no Check again button");
+
+    sendLoginCheck(ctx, { ...checking, message: "<b>Checking</b> & waiting" });
+
+    assert.equal(ctx.evaluate("document.querySelector('#browse-content .wizard-spinner').textContent"), "<b>Checking</b> & waiting",
+      "a message carrying markup shows as its text");
+    assert.equal(ctx.document.querySelector("#browse-content .wizard-spinner b"), null, "and draws no element");
+  });
+
+  test("a confirmed view for the card's service reads the channels without refresh=true and renders the list", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+    const { slug } = await openLoginCard(ctx);
+
+    // The read the confirmed login makes answers a channel and no login header, as the server answers once the check has read the guide.
+    ctx.evaluate("window.fetch = (url) => { window.harnessBrowseUrls.push(url); return Promise.resolve({ headers: { get: () => null }, " +
+      "json: () => Promise.resolve([{ channelSelector: 'CONFIRMED1', name: 'Confirmed One' }]), ok: true }); };");
+    sendLoginCheck(ctx, renderLoginCheck({ service: slug, state: "checking" }));
+    sendLoginCheck(ctx, renderLoginCheck({ service: slug, state: "confirmed" }));
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessBrowseUrls"), [ "/services/" + encodeURIComponent(slug) + "/channels?lineup=true",
+      "/services/" + encodeURIComponent(slug) + "/channels?lineup=true" ], "the confirmed login asked for the service's channels without refresh=true");
+    assert.ok(ctx.document.querySelector(".browse-channel-cb[data-selector=\"CONFIRMED1\"]"), "and the channel list renders the channels the read answered");
+
+    // The read that drew the list took the card's place, so a later view of the service's login check leaves the list standing.
+    sendLoginCheck(ctx, renderLoginCheck({ service: slug, state: "loggedOut" }));
+    await ctx.flushAsync();
+
+    assert.ok(ctx.document.querySelector(".browse-channel-cb[data-selector=\"CONFIRMED1\"]"), "a later view of the service's check leaves the list standing");
+  });
+
+  for(const state of [ "loggedOut", "unconfirmed" ] as const) {
+
+    test("a check's " + state + " verdict for the card's service puts the card back as it was, with no read", async () => {
+
+      await using ctx = await setupChannelsRuntime();
+      const { card, slug } = await openLoginCard(ctx);
+
+      sendLoginCheck(ctx, renderLoginCheck({ service: slug, state: "checking" }));
+
+      assert.notEqual(browseContent(ctx), card, "precondition: the Checking view shows in the card's place");
+
+      sendLoginCheck(ctx, renderLoginCheck({ service: slug, state }));
+      await ctx.flushAsync();
+
+      assert.equal(browseContent(ctx), card, "the card shows again as it first rendered");
+      assert.deepEqual(ctx.evaluateJson("window.harnessBrowseUrls"), ["/services/" + encodeURIComponent(slug) + "/channels?lineup=true"],
+        "and no read is made");
+    });
+  }
+
+  test("an ended check for the card's service reads the channels without refresh=true, and a Checking landing during the read leaves the window to it", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+    const { slug } = await openLoginCard(ctx);
+
+    // The read the ended check makes is held until a new check's Checking has landed, then answers a channel and no login header, as the server answers once
+    // a check it confirmed has read the guide.
+    ctx.evaluate("window.fetch = (url) => { window.harnessBrowseUrls.push(url); const read = Promise.withResolvers(); " +
+      "window.harnessReleaseRead = () => read.resolve({ headers: { get: () => null }, json: () => Promise.resolve([{ channelSelector: 'ENDED1', " +
+      "name: 'Ended One' }]), ok: true }); return read.promise; };");
+    sendLoginCheck(ctx, renderLoginCheck({ service: slug, state: "checking" }));
+    sendLoginCheck(ctx, { service: slug, state: "ended" });
+
+    const reading = browseContent(ctx);
+
+    assert.ok(reading.includes("Discovering channels from"), "precondition: the ended check's read shows its spinner");
+
+    sendLoginCheck(ctx, renderLoginCheck({ service: slug, state: "checking" }));
+
+    assert.equal(browseContent(ctx), reading, "a Checking landing while the read runs leaves the window to the read");
+
+    ctx.evaluate("window.harnessReleaseRead();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessBrowseUrls"), [ "/services/" + encodeURIComponent(slug) + "/channels?lineup=true",
+      "/services/" + encodeURIComponent(slug) + "/channels?lineup=true" ], "the ended check asked for the service's channels without refresh=true");
+    assert.ok(ctx.document.querySelector(".browse-channel-cb[data-selector=\"ENDED1\"]"), "and the channel list renders the channels the read answered");
+  });
+
+  test("an ended check for the card's service reads the channels without refresh=true and draws the card again on a login-header answer", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    // The discovery stub openLoginCard installs answers every read empty with the login header, as the server answers a service whose check found no login.
+    const { card, slug } = await openLoginCard(ctx);
+
+    sendLoginCheck(ctx, renderLoginCheck({ service: slug, state: "checking" }));
+
+    assert.notEqual(browseContent(ctx), card, "precondition: the Checking view shows in the card's place");
+
+    sendLoginCheck(ctx, { service: slug, state: "ended" });
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessBrowseUrls"), [ "/services/" + encodeURIComponent(slug) + "/channels?lineup=true",
+      "/services/" + encodeURIComponent(slug) + "/channels?lineup=true" ], "the ended check asked for the service's channels without refresh=true");
+    assert.equal(browseContent(ctx), card, "and the card the server's answer calls for shows as it first rendered");
+
+    sendLoginCheck(ctx, renderLoginCheck({ service: slug, state: "checking" }));
+
+    assert.notEqual(browseContent(ctx), card, "and it follows the service's next check, as the first card did");
+  });
+
+  test("an update for another service changes nothing", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+    const { card, slug } = await openLoginCard(ctx);
+    const other = anotherService(ctx, slug);
+
+    assert.ok(other.length > 0, "precondition: the browse view offers another service");
+
+    await assertUpdatesChangeNothing(ctx, { content: card, slug, updates: loginCardUpdates(other), what: "the card" });
+  });
+
+  test("an update after the window closed changes nothing", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+    const { card, slug } = await openLoginCard(ctx);
+
+    ctx.evaluate("document.querySelector('#browse-modal .wizard-close').click();");
+
+    assert.equal(getDisplay(ctx, "browse-modal"), "none", "precondition: the window closed");
+
+    await assertUpdatesChangeNothing(ctx, { content: card, slug, updates: loginCardUpdates(slug), what: "the closed window's content" });
+  });
+
+  test("an update after the window went back to the service picker changes nothing", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+    const { slug } = await openLoginCard(ctx);
+
+    ctx.evaluate("document.querySelector('#browse-modal [data-wizard-role=\"back\"]').click();");
+
+    assert.ok(ctx.document.querySelector("#browse-content .wizard-provider-card"), "precondition: the window shows the service picker");
+
+    await assertUpdatesChangeNothing(ctx, { content: browseContent(ctx), slug, updates: loginCardUpdates(slug), what: "the service picker" });
+  });
+
+  /* Reads of the card's service overlap when the user goes back and picks the service again while its first read runs. The first answers that the service
+   * needs a login and draws the card, and the later one draws its own answer over it, which clears the card's record, so the service's next Checking leaves
+   * that answer standing. Each row holds the reads and releases them in that order, one row for each answer the later read can draw.
+   */
+  const LATER_ANSWERS = [
+    { answer: "{ headers: { get: () => null }, json: () => Promise.resolve([{ channelSelector: 'LATER1', name: 'Later One' }]), ok: true }",
+      drawn: "data-selector=\"LATER1\"", name: "channel list" },
+    { answer: "{ headers: { get: () => null }, json: () => Promise.resolve([]), ok: true }", drawn: "No channels found.", name: "empty list" },
+    { answer: "{ headers: { get: () => null }, json: () => Promise.resolve({ error: 'The guide could not be read.' }), ok: false }",
+      drawn: "Could not discover channels.", name: "error" }
+  ];
+
+  for(const { answer, drawn, name } of LATER_ANSWERS) {
+
+    test("overlapping reads of the card's service leave the " + name + " the later read drew standing under the service's next Checking", async () => {
+
+      await using ctx = await setupChannelsRuntime();
+
+      ctx.evaluate("window.harnessReads = []; window.fetch = () => { const read = Promise.withResolvers(); window.harnessReads.push(read); return read.promise; };");
+      ctx.evaluate("window.openBrowseModal()");
+
+      const slug = ctx.evaluate("document.querySelector('#browse-content .wizard-provider-card').getAttribute('data-slug')") as string;
+
+      ctx.evaluate("document.querySelector('#browse-content .wizard-provider-card[data-slug=\"" + slug + "\"]').click();");
+      await ctx.flushAsync();
+      ctx.evaluate("document.querySelector('#browse-modal [data-wizard-role=\"back\"]').click();");
+      ctx.evaluate("document.querySelector('#browse-content .wizard-provider-card[data-slug=\"" + slug + "\"]').click();");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate("window.harnessReads.length"), 2, "precondition: the service's first read is still in flight as its second starts");
+
+      ctx.evaluate("window.harnessReads[0].resolve({ headers: { get: (name) => (name.toLowerCase() === 'x-prismcast-login') ? 'needed' : null }, " +
+        "json: () => Promise.resolve([]), ok: true });");
+      await ctx.flushAsync();
+
+      assert.ok(browseContent(ctx).includes("needs a login."), "precondition: the first read draws the login card");
+
+      ctx.evaluate("window.harnessReads[1].resolve(" + answer + ");");
+      await ctx.flushAsync();
+
+      const later = browseContent(ctx);
+
+      assert.ok(later.includes(drawn), "precondition: the later read draws the " + name);
+
+      sendLoginCheck(ctx, renderLoginCheck({ service: slug, state: "checking" }));
+
+      assert.equal(browseContent(ctx), later, "the service's next Checking leaves the " + name + " standing");
+    });
+  }
+
+  /* The user picks a service, goes back and picks another while the first service's read runs. The second read answers that its service needs a login and
+   * draws the card, and the first read then fails. The stale-answer check drops that failure before it reaches the card's record, so the card still follows
+   * its own service's login check...a failure that cleared the record would leave the card on its login prompt after a login that worked.
+   */
+  test("a failed read of a service the user left, landing after another service drew its login card, leaves that card following its service's check", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    ctx.evaluate("window.harnessReads = []; window.fetch = () => { const read = Promise.withResolvers(); window.harnessReads.push(read); return read.promise; };");
+    ctx.evaluate("window.openBrowseModal()");
+
+    const [ first, second ] = ctx.evaluateJson("Array.from(document.querySelectorAll('#browse-content .wizard-provider-card'), " +
+      "(card) => card.getAttribute('data-slug'))") as string[];
+
+    assert.ok(first && second && (first !== second), "precondition: the service picker offers a second service to switch to");
+
+    ctx.evaluate("document.querySelector('#browse-content .wizard-provider-card[data-slug=\"" + first + "\"]').click();");
+    await ctx.flushAsync();
+    ctx.evaluate("document.querySelector('#browse-modal [data-wizard-role=\"back\"]').click();");
+    ctx.evaluate("document.querySelector('#browse-content .wizard-provider-card[data-slug=\"" + second + "\"]').click();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("window.harnessReads.length"), 2, "precondition: the first service's read is still in flight as the second's starts");
+
+    ctx.evaluate("window.harnessReads[1].resolve({ headers: { get: (name) => (name.toLowerCase() === 'x-prismcast-login') ? 'needed' : null }, " +
+      "json: () => Promise.resolve([]), ok: true });");
+    await ctx.flushAsync();
+
+    const card = browseContent(ctx);
+
+    assert.ok(card.includes("needs a login."), "precondition: the second service's read draws its login card");
+
+    ctx.evaluate("window.harnessReads[0].reject(new Error('The guide could not be read.'));");
+    await ctx.flushAsync();
+
+    assert.equal(browseContent(ctx), card, "precondition: the first service's late failure is dropped");
+
+    const checking = renderLoginCheck({ service: second, state: "checking" });
+
+    sendLoginCheck(ctx, checking);
+
+    assert.equal(ctx.document.querySelector("#browse-content .wizard-spinner")?.textContent, checking.message, "the second service's Checking still reaches its card");
   });
 });
 
@@ -1859,6 +2211,72 @@ describe("channels.ts: setup wizard handlers", () => {
     assert.equal(getDisplay(ctx, "setup-modal"), "none");
     assert.equal(ctx.document.getElementById("total-count")?.textContent, "7", "patch.counts.total must land in #total-count");
     assert.equal(ctx.document.getElementById("user-count")?.textContent, ", 2 user", "patch.counts.user must land in #user-count with the 'user' suffix");
+  });
+
+  test("a service selection the server refuses keeps the service step and shows the refusal's reason", async () => {
+
+    // The service filter save answers 400 with its refusal, so the step's validation resolves to the server's reason rather than advancing to the login step.
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve(" + JSON.stringify({ error: UNKNOWN_SERVICE_MESSAGE, success: false }) +
+      ") });");
+    clickWizardNext(ctx, "setup-modal");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.document.getElementById("setup-error")?.textContent, UNKNOWN_SERVICE_MESSAGE, "the step shows the server's reason");
+    assert.equal(getDisplay(ctx, "setup-error"), "", "the reason is visible");
+    assert.ok(ctx.document.querySelector("#setup-content .wizard-provider-grid"), "the service step stays");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name"), null, "the login step is not rendered");
+  });
+
+  test("a service selection the server refuses without a reason keeps the service step and shows the fallback reason", async () => {
+
+    // The service filter save answers with a refusal that carries no reason, so the step's validation resolves to the refusal path's own fallback sentence.
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.fetch = () => Promise.resolve({ ok: false, json: () => Promise.resolve({ success: false }) });");
+    clickWizardNext(ctx, "setup-modal");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save the service selection.", "the step shows the fallback reason");
+    assert.equal(getDisplay(ctx, "setup-error"), "", "the reason is visible");
+    assert.ok(ctx.document.querySelector("#setup-content .wizard-provider-grid"), "the service step stays");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name"), null, "the login step is not rendered");
+  });
+
+  test("a service selection whose save never reaches the server keeps the service step and shows the fallback reason", async () => {
+
+    // The service filter save rejects before any answer arrives, so the step's validation resolves to its own fallback sentence rather than advancing.
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    ctx.evaluate("window.openSetupWizard()");
+    ctx.evaluate("window.fetch = () => Promise.reject(new Error('Network down.'));");
+    clickWizardNext(ctx, "setup-modal");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.document.getElementById("setup-error")?.textContent, "Failed to save the service selection.", "the step shows the fallback reason");
+    assert.equal(getDisplay(ctx, "setup-error"), "", "the reason is visible");
+    assert.ok(ctx.document.querySelector("#setup-content .wizard-provider-grid"), "the service step stays");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name"), null, "the login step is not rendered");
+  });
+
+  test("a saved service selection with a persistence warning advances to the login step and toasts the warning", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    ctx.evaluate("window.openSetupWizard()");
+    installFetchSpy(ctx, { persistenceWarning: "The service selection could not be saved to disk.", success: true });
+    clickWizardNext(ctx, "setup-modal");
+    await ctx.flushAsync();
+
+    const toast = ctx.document.querySelector("#toast-container .toast");
+
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Fios TV", "the wizard advances to the login step");
+    assert.ok(toast, "the persistence warning is toasted");
+    assert.ok(toast.classList.contains("warning"), "as a warning");
+    assert.match(toast.textContent, /The service selection could not be saved to disk\./);
   });
 });
 

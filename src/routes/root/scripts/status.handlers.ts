@@ -106,6 +106,12 @@ export interface StreamRemovedPayload {
 }
 
 /**
+ * What the Browse window's login card hears about a login check: each view the check sends, or word that a check whose Checking the page held ended while the
+ * page was away, its verdict never reaching the page. The state field tells them apart, so the card's one switch handles every kind.
+ */
+export type BrowseLoginCardUpdate = LoginCheckView | { readonly service: string; readonly state: "ended" };
+
+/**
  * Mutable client state. The IIFE shell constructs one of these at startup; every handler reads and writes it via ctx.state. Handlers mutate ctx.state fields
  * directly; mutation methods would add no value over field assignment.
  */
@@ -122,13 +128,14 @@ export interface ClientState {
 }
 
 /**
- * Readonly handle to sibling-script window.* APIs. Resolved at IIFE construction time; tests pass stub literals. updateRestartDialogStatus is read via a getter
- * in the IIFE because config.ts's script loads before status.ts's, so the function is already registered by the time this script runs; the typeof guard
- * behind the getter is defensive in case that load order ever changes.
+ * Readonly handle to sibling-script window.* APIs. Resolved at IIFE construction time; tests pass stub literals. The optional hooks, config.ts's
+ * updateRestartDialogStatus, which advances its restart dialog, and channels.ts's updateBrowseLoginCard, which moves the Browse window's login card through a
+ * login check, are each read via a getter in the IIFE because those scripts load before status.ts's, so each function is already registered by the time this
+ * script runs; the typeof guard behind each getter is defensive in case that load order ever changes.
  *
  * What belongs here versus a bare global: ClientExternals holds the collaborators tests need to stub or observe - the channelTable patch sink, the channelDisplayHtml
  * renderer (asserted for delegation), dropdowns.close, copyToClipboard, showToast and dismissToast, through which shared.ts's one toast owner shows and dismisses
- * every pop-up, processServiceDisplays, shared.ts's one pass that draws each service display span's icon, and the optional config.ts trampoline. The shared
+ * every pop-up, processServiceDisplays, shared.ts's one pass that draws each service display span's icon, and the optional hooks named above. The shared
  * client-escape SSOT (window.escapeHtml, installed by shared.ts) is deliberately NOT here: it is a pure, stateless primitive that is always used for real, never
  * stubbed, and it is needed by the pure formatters below (renderDetailCodec, formatLastIssue, formatClients) which take only their StreamSummary - threading a
  * context into them just to reach an escaper would violate the "pure formatters, literal inputs, no externals plumbing" rule. So escapeHtml is referenced as a
@@ -144,6 +151,7 @@ export interface ClientExternals {
   readonly dropdowns: { readonly close: () => void };
   readonly processServiceDisplays: () => void;
   readonly showToast: (message: string, type: "error" | "info" | "success" | "warning", duration?: number) => HTMLElement | null;
+  readonly updateBrowseLoginCard: ((update: BrowseLoginCardUpdate) => void) | undefined;
   readonly updateRestartDialogStatus: (() => void) | undefined;
 }
 
@@ -554,10 +562,46 @@ function renderDetailStarted(s: StreamSummary): string {
 // DOM mutators. Each takes a HandlerContext (and any per-call inputs) and reads/writes ctx.document and ctx.state. Tests call them directly against happy-dom
 // or stub documents.
 
+/**
+ * A state of the browser health indicator as the script writes it.
+ */
+interface BrowserHealthView {
+
+  // The dot's color.
+  readonly color: string;
+
+  // The markup the indicator shows after the dot, empty when the dot stands alone.
+  readonly label: string;
+
+  // The state's name, which the health panel's state line shows.
+  readonly name: string;
+}
+
+// Write the browser health indicator and its panel's state line in the same turn, so the panel names the state the indicator shows. Every write of the
+// indicator goes through here, and a page without the indicator gets neither write.
+function writeBrowserHealth(view: BrowserHealthView, ctx: HandlerContext): void {
+
+  const healthEl = ctx.document.getElementById("system-health");
+
+  if(!healthEl) {
+
+    return;
+  }
+
+  healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: " + view.color + ";\">&#9679;</span>" + view.label;
+
+  const stateEl = ctx.document.getElementById("health-popover-state");
+
+  if(stateEl) {
+
+    stateEl.textContent = view.name;
+  }
+}
+
 // Update the system-status display in the page header. The browser's indicator shows one state at a time, in precedence order: disconnected, which outranks
 // everything else and shows a red dot with "Browser offline"; connected but marked unable to start a capture, re-checked periodically and waiting to relaunch,
 // which shows the recovering-state dot and a "Browser relaunch pending" label whose tooltip explains why a tune is being refused and what ends it; and connected
-// and able to start captures, which shows the plain green dot. A stream count summary follows it.
+// and able to start captures, which shows the plain green dot, the panel naming it Ready. A stream count summary follows it.
 function updateSystemStatus(ctx: HandlerContext): void {
 
   if(!ctx.state.systemData) {
@@ -575,15 +619,19 @@ function updateSystemStatus(ctx: HandlerContext): void {
 
   if(!ctx.state.systemData.browser.connected) {
 
-    healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: var(--stream-error);\">&#9679;</span> Browser offline";
+    writeBrowserHealth({ color: "var(--stream-error)", label: " Browser offline", name: "Browser offline" }, ctx);
   } else if(ctx.state.systemData.browser.captureImpaired) {
 
-    healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: var(--stream-recovering);\">&#9679;</span> <span title=\"The browser could not start a " +
-      "capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes are refused until it can start one." +
-      "\">Browser relaunch pending</span>";
+    writeBrowserHealth({
+
+      color: "var(--stream-recovering)",
+      label: " <span title=\"The browser could not start a capture. It is re-checked periodically and relaunches as soon as no stream is active, and new tunes " +
+        "are refused until it can start one.\">Browser relaunch pending</span>",
+      name: "Browser relaunch pending"
+    }, ctx);
   } else {
 
-    healthEl.innerHTML = "<span class=\"status-dot\" style=\"color: var(--stream-healthy);\">&#9679;</span>";
+    writeBrowserHealth({ color: "var(--stream-healthy)", label: "", name: "Ready" }, ctx);
   }
 
   const active = ctx.state.systemData.streams.active;
@@ -1026,25 +1074,28 @@ function handleLoginCheck(data: LoginCheckView, ctx: HandlerContext): void {
     ctx.state.loginCheckToasts.delete(data.service);
   }
 
-  if(data.state !== "checking") {
+  if(data.state === "checking") {
+
+    const toast = ctx.externals.showToast(data.message, data.type, 0);
+
+    if(toast) {
+
+      ctx.state.loginCheckToasts.set(data.service, toast);
+    }
+  } else {
 
     ctx.externals.showToast(data.message, data.type);
-
-    return;
   }
 
-  const toast = ctx.externals.showToast(data.message, data.type, 0);
-
-  if(toast) {
-
-    ctx.state.loginCheckToasts.set(data.service, toast);
-  }
+  // The Browse window's login card follows the check as well, handed every view once its pop-up is shown, so a Checking the reconcile shows reaches the card
+  // the same way a live one does.
+  ctx.externals.updateBrowseLoginCard?.(data);
 }
 
 /* Reconciles the login check pop-ups the client holds with the checks a connecting page's snapshot lists in progress. A held pop-up whose service the list
- * leaves out belongs to a check that ended while the page was away, so it is dismissed and its hold dropped, and a listed check whose service holds nothing
- * shows its Checking through handleLoginCheck, the one place a pop-up is shown and held. The reconcile reads the client's holds rather than the pop-ups on
- * screen, so a Checking the user closed stays closed while its check runs.
+ * leaves out belongs to a check that ended while the page was away, so it is dismissed, its hold dropped and the Browse window's login card told the check
+ * ended, and a listed check whose service holds nothing shows its Checking through handleLoginCheck, the one place a pop-up is shown and held. The reconcile
+ * reads the client's holds rather than the pop-ups on screen, so a Checking the user closed stays closed while its check runs.
  */
 function reconcileLoginChecks(views: readonly LoginCheckView[], ctx: HandlerContext): void {
 
@@ -1056,6 +1107,11 @@ function reconcileLoginChecks(views: readonly LoginCheckView[], ctx: HandlerCont
 
       ctx.externals.dismissToast(toast);
       ctx.state.loginCheckToasts.delete(service);
+
+      // The check's verdict never reached the page, so a login card showing the check's Checking would keep it, with neither of the card's buttons, until the
+      // user closed the window or went back. Told the check ended, the card reads its service again and shows the server's answer, and with the hold dropped
+      // this runs once per check.
+      ctx.externals.updateBrowseLoginCard?.({ service, state: "ended" });
     }
   }
 
@@ -1068,16 +1124,11 @@ function reconcileLoginChecks(views: readonly LoginCheckView[], ctx: HandlerCont
   }
 }
 
-// onerror handler for the EventSource. Replaces the system-health badge with a stalled-color dot and "Updates paused" label so operators see the connection
-// problem immediately.
+// onerror handler for the EventSource. Replaces the system-health badge with a stalled-color dot and "Updates paused" label, and the health panel's state line
+// with the same state, so operators see the connection problem immediately.
 function handleSseError(ctx: HandlerContext): void {
 
-  const el = ctx.document.getElementById("system-health");
-
-  if(el) {
-
-    el.innerHTML = "<span class=\"status-dot\" style=\"color: var(--stream-stalled);\">&#9679;</span> Updates paused";
-  }
+  writeBrowserHealth({ color: "var(--stream-stalled)", label: " Updates paused", name: "Updates paused" }, ctx);
 }
 
 // Window-bound trampolines and lifecycle helpers. These are invoked from the IIFE either via window.* assignment or directly.
@@ -1106,6 +1157,28 @@ function toggleStreamPopover(ctx: HandlerContext): void {
   if(!isOpen) {
 
     buildStreamPopoverContent(menu, ctx);
+    menu.classList.add("show");
+  }
+}
+
+// Toggle the browser health panel open or closed. Triggered by the project-wide action dispatcher via data-click-action on the header's health indicator. The
+// panel always holds its state line and the colors' meaning, so it opens in every state; every other dropdown closes first, as the stream popover's toggle
+// closes them.
+function toggleHealthPopover(ctx: HandlerContext): void {
+
+  const menu = ctx.document.getElementById("health-popover-menu");
+
+  if(!menu) {
+
+    return;
+  }
+
+  const isOpen = menu.classList.contains("show");
+
+  ctx.externals.dropdowns.close();
+
+  if(!isOpen) {
+
     menu.classList.add("show");
   }
 }
@@ -1237,10 +1310,11 @@ type EmittableFn = (...args: never[]) => unknown;
 
 /**
  * The script-side function registry. generateStatusScript() emits each entry's .toString() output in order. Order is hoisting-irrelevant for function
- * declarations but reflects the logical groups: pure formatters, state-derived renderers, DOM mutators (updateSystemStatus / buildStreamPopoverContent /
- * updateStreamPopover), the render-scheduler pair, more DOM mutators (renderStreamsTable / updateStreamRow / toggleStreamDetails / updateDurations /
- * applyLoginAlert), SSE handlers with reconcileLoginChecks, the login check catch-up handleSnapshot runs, trampolines and lifecycle helpers, then the shipped
- * badge builder, the attribute serializer it calls, the capture codec label's composer, the megabit formatter and the capture rate formatter that calls it.
+ * declarations but reflects the logical groups: pure formatters, state-derived renderers, DOM mutators (writeBrowserHealth / updateSystemStatus /
+ * buildStreamPopoverContent / updateStreamPopover), the render-scheduler pair, more DOM mutators (renderStreamsTable / updateStreamRow / toggleStreamDetails /
+ * updateDurations / applyLoginAlert), SSE handlers with reconcileLoginChecks, the login check catch-up handleSnapshot runs, trampolines and lifecycle helpers,
+ * then the shipped badge builder, the attribute serializer it calls, the capture codec label's composer, the megabit formatter and the capture rate formatter
+ * that calls it.
  * Adding a function defined in this file means appending here and using its identifier in the IIFE; nothing else changes. An imported entry ships its defining
  * module's source, so that body is bound by the same rule: it may reference only its parameters, the other shipped functions, a registered constant by the name
  * the constant registry emits, escapeHtml and browser builtins.
@@ -1263,6 +1337,7 @@ export const HANDLER_FUNCTIONS: readonly EmittableFn[] = [
   renderHealthCellContent,
   renderDetailCodec,
   renderDetailStarted,
+  writeBrowserHealth,
   updateSystemStatus,
   buildStreamPopoverContent,
   updateStreamPopover,
@@ -1284,6 +1359,7 @@ export const HANDLER_FUNCTIONS: readonly EmittableFn[] = [
   reconcileLoginChecks,
   handleSseError,
   toggleStreamPopover,
+  toggleHealthPopover,
   toggleLoginAlert,
   copyOverviewPlaylistUrl,
   handleVisibilityChange,
@@ -1332,6 +1408,7 @@ export {
   renderStreamsTable,
   schedulePopoverRender,
   scheduleTableRender,
+  toggleHealthPopover,
   toggleLoginAlert,
   toggleStreamDetails,
   toggleStreamPopover,

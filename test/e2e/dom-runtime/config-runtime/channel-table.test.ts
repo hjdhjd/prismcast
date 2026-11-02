@@ -5,8 +5,8 @@
  * table's look against the base sheet, the column and disabled-channel visibility, the stream URL copy, and the outside-click closer. The harness and the
  * guidance for adding tests sit in config-runtime.helpers.ts.
  */
+import type { CapturedFetchCall, HeldRequest } from "./config-runtime.helpers.ts";
 import { describe, test } from "node:test";
-import type { CapturedFetchCall } from "./config-runtime.helpers.ts";
 import type { DisposableDomTestContext } from "../../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";
 import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
@@ -14,9 +14,12 @@ import { usePageTestCatalog } from "../../../helpers/catalog.helpers.ts";
 // The page-test catalog is swapped in before any PrismCast module loads, so every PrismCast value import below is dynamic (test/helpers/catalog.helpers.ts).
 usePageTestCatalog();
 
-const { EDIT_FORM_REQUEST, advancedLabel, advancedOpen, clickRowAction, excludeFromHdhr, getDisplay, hdhrBoxChecked, heldRequestCount, holdRequests, installFetchSpy,
-  isFocused, openEditForm, releaseHeld, rowHdhrRendered, saveCellEditor, settled, setupConfigRuntime, valueOf } = await import("./config-runtime.helpers.ts");
+const { EDIT_FORM_REQUEST, SERVICE_BOXES, advancedLabel, advancedOpen, clickRowAction, excludeFromHdhr, getDisplay, hdhrBoxChecked, heldRequestCount, holdRequests,
+  installFetchSpy, isFocused, openEditForm, releaseHeld, routeFetch, rowHdhrRendered, saveCellEditor, settled, setupConfigRuntime, valueOf } =
+  await import("./config-runtime.helpers.ts");
 const { ACTIONS } = await import("../../../../src/routes/clientActions.ts");
+const { UNKNOWN_COLUMN_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/prefs.ts");
+const { UNKNOWN_SERVICE_MESSAGE } = await import("../../../../src/routes/config/channels/endpoints/service.ts");
 
 describe("config.ts: window.revertChannel", () => {
 
@@ -78,8 +81,8 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
 
   test("server failure reverts the checkbox to its prior state and surfaces an error toast", async () => {
 
-    /* The optimistic UX: the click already toggled the checkbox; on server failure the handler flips it back. We seed checked=true, return a failure envelope,
-     * and assert the box ends false (and a toast appeared).
+    /* The optimistic UX: the click already toggled the checkbox; on server failure the handler sets it back to the state the box was rendered with. We seed
+     * checked=true over a box rendered unchecked, return a failure envelope, and assert the box ends false (and a toast appeared).
      */
     await using ctx = await setupConfigRuntime();
 
@@ -101,6 +104,62 @@ describe("config.ts: window.toggleHdhr (per-row inline checkbox)", () => {
     assert.ok(toast, "an error toast must surface on persist failure");
     assert.match(toast.textContent, /Persist failed\./);
   });
+
+  test("a save whose request fails shows why and sets the box back to the state its row was rendered with", async () => {
+
+    // The abc row's box is served checked, so the click unchecks it into a request the routed stub fails.
+    await using ctx = await setupConfigRuntime();
+
+    const box = "document.querySelector('#display-row-abc .col-hdhr input')";
+
+    assert.equal(ctx.evaluate(box + ".checked"), true, "precondition: the served row includes the channel");
+
+    routeFetch(ctx, { "/config/channels/abc": { throws: true } });
+    ctx.evaluate("(() => { const cb = " + box + "; cb.checked = false; window.toggleHdhr(cb); })();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: "Failed to update HDHR setting: The request failed.", type: "error" }], "the failure should show as an error toast");
+    assert.equal(ctx.evaluate(box + ".checked"), true, "the box should read as its row was rendered");
+  });
+
+  /* Two saves of the abc row's box overlap through the held-answer harness: the box is unchecked and then checked again, so the booted server keeps the channel
+   * in the lineup, and the first answer is released as a refusal and the second as the server answered it, in each order. The box reads as the server keeps it
+   * after each answer, because a refusal sets a box that is still the row's to the state its render carries and an acceptance renders the row again.
+   */
+  const hdhrSave: HeldRequest = { method: "PATCH", urlEnd: "/config/channels/abc" };
+
+  for(const refusalFirst of [ true, false ]) {
+
+    test("two overlapping saves of the box, the first refused, leave it as the server keeps it when the " + (refusalFirst ? "refusal" : "acceptance") +
+      " lands first", async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      const box = "document.querySelector('#display-row-abc .col-hdhr input')";
+      const answers = [ { name: "refusal", release: "window.harnessHeld.shift().release('The channel could not be saved.');" },
+        { name: "acceptance", release: "window.harnessHeld.pop().release(null);" } ];
+
+      assert.equal(ctx.evaluate(box + ".checked"), true, "precondition: the served row includes the channel");
+
+      holdRequests(ctx, [hdhrSave]);
+      ctx.evaluate("(() => { const cb = " + box + "; cb.checked = false; window.toggleHdhr(cb); cb.checked = true; window.toggleHdhr(cb); })();");
+      await ctx.flushAsync();
+
+      assert.equal(heldRequestCount(ctx, hdhrSave), 2, "precondition: both saves are held");
+
+      for(const { name, release } of refusalFirst ? answers : answers.toReversed()) {
+
+        ctx.evaluate(release);
+
+        // eslint-disable-next-line no-await-in-loop -- each answer settles before the box is read and the next answer lands.
+        await ctx.flushAsync();
+
+        assert.equal(ctx.evaluate(box + ".checked"), true, "the box should read as the server keeps it after the " + name);
+      }
+
+      assert.equal(rowHdhrRendered(ctx, "abc"), true, "the row's render should include the channel");
+    });
+  }
 });
 
 describe("config.ts: window.startInlineEdit (channel number / station ID)", () => {
@@ -1325,11 +1384,17 @@ describe("the channel table's look against the base sheet", () => {
     assert.equal(read(showName, "flexBasis"), "0px", "the show name should start from no width, so it gives way first");
     assert.equal(read(showName, "overflow"), "hidden", "the show name should clip the text that passes its room");
     assert.equal(read(showName, "textOverflow"), "ellipsis", "the show name should end in an ellipsis");
-    assert.equal(read(byId("system-status"), "position"), "relative", "the status group should position the login alert's menu");
+    assert.equal(read(byId("system-status"), "position"), "relative", "the status group should position the login alert's menu and the health panel");
     assert.equal(read(byId("login-alert"), "position"), "static", "the login alert should leave its menu to the status group");
     assert.equal(read(byId("login-alert-menu"), "maxWidth"), "calc(600px - 40px)", "the login alert's menu should be no wider than the body");
     assert.equal(read(byId("login-alert-menu"), "width"), "max-content", "the login alert's menu should be as wide as its content");
     assert.equal(read(byId("login-alert-menu"), "minWidth"), "0", "the login alert's menu should carry no floor");
+    assert.equal(read(byId("health-popover-menu") + ".parentElement", "position"), "static", "the health indicator should leave its panel to the status group");
+    assert.equal(read(byId("health-popover-menu"), "maxWidth"), "calc(600px - 40px)", "the health panel should be no wider than the body");
+    assert.equal(read(byId("health-popover-menu"), "width"), "max-content", "the health panel should be as wide as its content");
+    assert.equal(read(byId("health-popover-menu"), "minWidth"), "0", "the health panel should carry no floor");
+    assert.equal(read("document.querySelector('#health-popover-menu .health-popover-row:has(> .status-dot)')", "whiteSpace"), "normal",
+      "the health panel's rows should wrap");
     assert.equal(read(serviceName, "whiteSpace"), "normal", "the login alert's service name should wrap");
     assert.equal(read(serviceName, "overflowWrap"), "anywhere", "the service name should break within a word only when that word alone is too wide");
     assert.notEqual(read("document.querySelector('" + profilesPanel + " .channel-table tbody td')", "display"), "none", "the profiles table's first cell should show");
@@ -1417,6 +1482,156 @@ describe("config.ts: window.toggleColumn", () => {
     const body = JSON.parse(persistCall.body ?? "{}") as { visibleColumns: string[] };
 
     assert.deepEqual(body.visibleColumns, ["channelNumber"], "visibleColumns must reflect the checked column-picker entries");
+  });
+
+  test("a column save the server refuses shows the refusal and sets the column, its checkbox and its Quick Action back", async () => {
+
+    /* The picker's channel number checkbox is the one fixture, as in the row above. A save that lands shows its column and its Quick Action, and the next click
+     * unchecks it into a refusal, which carries UNKNOWN_COLUMN_MESSAGE, the sentence the route sends for a column it does not know.
+     */
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("for(const menu of document.querySelectorAll('.column-picker-menu')) menu.remove();");
+    ctx.evaluate("document.body.insertAdjacentHTML('beforeend', '<div class=\"column-picker-menu\"><input type=\"checkbox\" id=\"tc-cb\" " +
+      "data-col-class=\"channelNumber\" data-col-field=\"channelNumber\"></div>');");
+    ctx.evaluate("document.getElementById('tc-cb').checked = true;");
+    installFetchSpy(ctx);
+    ctx.evaluate("window.toggleColumn(document.getElementById('tc-cb'))");
+    await ctx.flushAsync();
+
+    assert.equal(getDisplay(ctx, "quick-action-autonumber"), "", "precondition: the save that lands shows the column's Quick Action");
+
+    ctx.evaluate("document.getElementById('tc-cb').checked = false;");
+    routeFetch(ctx, { "/config/channels/display-prefs": { body: { error: UNKNOWN_COLUMN_MESSAGE, success: false }, ok: false } });
+    ctx.evaluate("window.toggleColumn(document.getElementById('tc-cb'))");
+    await ctx.flushAsync();
+
+    assert.deepEqual(settled(ctx).toasts, [{ text: UNKNOWN_COLUMN_MESSAGE, type: "error" }], "the refusal should show as an error toast");
+    assert.equal(ctx.evaluate("document.getElementById('tc-cb').checked"), true, "the checkbox should read shown again");
+    assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-channelNumber')"), false, "the column should show again");
+    assert.equal(getDisplay(ctx, "quick-action-autonumber"), "", "the column's Quick Action should show again");
+  });
+
+  test("a column save whose request fails leaves the column, its checkbox and its Quick Action as clicked", async () => {
+
+    // The served picker hides the channel number column, so the click checks it into a request the routed stub fails.
+    await using ctx = await setupConfigRuntime();
+
+    const box = "document.querySelector('.column-picker-menu input[data-col-field=\"channelNumber\"]')";
+
+    assert.equal(ctx.evaluate(box + ".checked"), false, "precondition: the served picker hides the column");
+    assert.equal(getDisplay(ctx, "quick-action-autonumber"), "none", "precondition: the served page hides the column's Quick Action");
+
+    routeFetch(ctx, { "/config/channels/display-prefs": { throws: true } });
+    ctx.evaluate("(() => { const cb = " + box + "; cb.checked = true; window.toggleColumn(cb); })();");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate(box + ".checked"), true, "the checkbox should keep the click");
+    assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-col-chnum')"), false, "the column should show");
+    assert.equal(getDisplay(ctx, "quick-action-autonumber"), "", "the column's Quick Action should show");
+  });
+
+  /* Two saves of the served picker's channel number column overlap: the column is shown and then hidden again, so the server keeps it hidden, and the first
+   * answer is released as a refusal and the second as a save that lands, in each order. A stub holds each answer until the row releases it, and the checkbox
+   * and the column read as the server keeps them after each answer.
+   */
+  for(const refusalFirst of [ true, false ]) {
+
+    test("two overlapping saves of a column, the first refused, leave it as the server keeps it when the " + (refusalFirst ? "refusal" : "acceptance") +
+      " lands first", async () => {
+
+      await using ctx = await setupConfigRuntime();
+
+      const box = "document.querySelector('.column-picker-menu input[data-col-field=\"channelNumber\"]')";
+      const refusal = "({ json: () => Promise.resolve(" + JSON.stringify({ error: UNKNOWN_COLUMN_MESSAGE, success: false }) + "), ok: false })";
+      const answers = [ { name: "refusal", release: "window.harnessAnswers.shift()(" + refusal + ");" },
+        { name: "acceptance", release: "window.harnessAnswers.pop()({ json: () => Promise.resolve({ success: true }), ok: true });" } ];
+
+      assert.equal(ctx.evaluate(box + ".checked"), false, "precondition: the served picker hides the column");
+
+      ctx.evaluate("window.harnessAnswers = []; window.fetch = () => new Promise((resolve) => { window.harnessAnswers.push(resolve); });");
+      ctx.evaluate("(() => { const cb = " + box + "; cb.checked = true; window.toggleColumn(cb); cb.checked = false; window.toggleColumn(cb); })();");
+      await ctx.flushAsync();
+
+      assert.equal(ctx.evaluate("window.harnessAnswers.length"), 2, "precondition: both saves are held");
+
+      for(const { name, release } of refusalFirst ? answers : answers.toReversed()) {
+
+        ctx.evaluate(release);
+
+        // eslint-disable-next-line no-await-in-loop -- each answer settles before the column is read and the next answer lands.
+        await ctx.flushAsync();
+
+        assert.equal(ctx.evaluate(box + ".checked"), false, "the checkbox should read hidden after the " + name);
+        assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-col-chnum')"), true,
+          "the column should be hidden after the " + name);
+      }
+    });
+  }
+});
+
+describe("config.ts: the columns and the service filter a page is served with", () => {
+
+  test("a refused column save and a refused filter save each set their boxes back to the state the page was served with", async () => {
+
+    /* A page served the default configuration shows no optional column and an empty filter, so setting its boxes back to an empty column list and an empty
+     * filter reads the same as setting them back to what the page was served with. This row serves a saved configuration instead: the saves write the
+     * configuration, which the next page's boot serves, so a second page context stands in for the reload, its picker checking the channel number column and
+     * its filter menu one service alone. A column save and then a filter save each check one more box and are refused, and each sets its boxes back to the
+     * state the page was served with, the one the server last accepted. The configuration outlives the page context, so the row clears the saved columns and
+     * the saved filter at its end. The second boot also leaves the first-run setup marked done, the channels.setupCompleted flag the saved filter implies, which
+     * the reset cannot clear because no writer clears it, so it stays set for the rows after this one.
+     */
+    const save = async (page: DisposableDomTestContext, path: string, body: Record<string, unknown>): Promise<void> => {
+
+      await fetch(page.urlFor(path), { body: JSON.stringify(body), headers: { "Content-Type": "application/json" }, method: "POST" });
+    };
+
+    let tag = "";
+
+    {
+
+      await using saving = await setupConfigRuntime();
+
+      tag = saving.evaluate("document.querySelector(" + SERVICE_BOXES + ").getAttribute('data-tag')") as string;
+      await save(saving, "/config/channels/display-prefs", { visibleColumns: ["channelNumber"] });
+      await save(saving, "/config/service-filter", { enabledServices: [tag] });
+    }
+
+    await using ctx = await setupConfigRuntime();
+
+    const checkedColumns = (): string[] => ctx.evaluateJson("Array.from(document.querySelectorAll('.column-picker-menu input[data-col-field]'))" +
+      ".filter((box) => box.checked).map((box) => box.getAttribute('data-col-field'))") as string[];
+    const checkedServices = (): string[] => ctx.evaluateJson("Array.from(document.querySelectorAll(" + SERVICE_BOXES + "))" +
+      ".filter((box) => box.checked).map((box) => box.getAttribute('data-tag'))") as string[];
+
+    try {
+
+      assert.deepEqual(checkedColumns(), ["channelNumber"], "precondition: the served picker checks the saved column alone");
+      assert.deepEqual(checkedServices(), [tag], "precondition: the served menu checks the saved service alone");
+
+      routeFetch(ctx, { "/config/channels/display-prefs": { body: { error: UNKNOWN_COLUMN_MESSAGE, success: false }, ok: false },
+        "/config/service-filter": { body: { error: UNKNOWN_SERVICE_MESSAGE, success: false }, ok: false } });
+      ctx.evaluate("(() => { const cb = document.querySelector('.column-picker-menu input[data-col-field=\"stationId\"]'); cb.checked = true;" +
+        " window.toggleColumn(cb); })();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(settled(ctx).toasts, [{ text: UNKNOWN_COLUMN_MESSAGE, type: "error" }], "the column refusal should show as an error toast");
+      assert.deepEqual(checkedColumns(), ["channelNumber"], "the picker should check the served column alone again");
+      assert.equal(ctx.evaluate("document.querySelector('.channel-table').classList.contains('hide-col-chnum')"), false, "the served column should still show");
+
+      ctx.evaluate("(() => { const box = Array.from(document.querySelectorAll(" + SERVICE_BOXES + ")).find((b) => !b.checked); box.checked = true;" +
+        " window.toggleServiceTag(box); })();");
+      await ctx.flushAsync();
+
+      assert.deepEqual(settled(ctx).toasts, [ { text: UNKNOWN_COLUMN_MESSAGE, type: "error" }, { text: UNKNOWN_SERVICE_MESSAGE, type: "error" } ],
+        "the filter refusal should show as an error toast");
+      assert.deepEqual(checkedServices(), [tag], "the menu should check the served service alone again");
+    } finally {
+
+      await save(ctx, "/config/channels/display-prefs", { visibleColumns: [] });
+      await save(ctx, "/config/service-filter", { enabledServices: [] });
+    }
   });
 });
 

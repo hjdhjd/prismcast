@@ -146,16 +146,44 @@ describe("setupRootEndpoint", () => {
     assert.match(body, /id="stream-count"/);
   });
 
-  test("renders the login alert left of the stream count with an empty badge and menu while no domain needs login", async () => {
+  test("renders the browser health indicator as a button opening the panel that explains it, its state line naming the Connecting state", async () => {
+
+    // The indicator's dot and text sit inside the button the panel's action is on, so a tap on the dot or the text reaches the toggle, and the server renders
+    // the Connecting state in the indicator and in the panel's state line, which the status script rewrites with each state it writes.
+    const body = await (await fetch(urlFor("/"))).text();
+    const button = "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" data-click-action=\"" +
+      ACTIONS.toggleHealthPopover + "\">" +
+      "<span id=\"system-health\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span> Connecting...</span></button>";
+    const menu = body.slice(body.indexOf("<div class=\"dropdown-menu\" id=\"health-popover-menu\">"), body.indexOf("<div class=\"dropdown stream-popover\">"));
+    const text = menu.replaceAll(/<[^>]*>/g, "").split("\n").filter((line) => line.length > 0);
+
+    assert.ok(body.includes("<div class=\"dropdown health-popover\">\n" + button), "the health dropdown opens with its button holding the indicator");
+    assert.ok(menu.includes("Current status: <span id=\"health-popover-state\">Connecting</span>"), "the state line names the Connecting state");
+    // The markup is read with its tags taken out, so each legend row opens with its dot's character reference.
+    assert.deepEqual(text, [ "PrismCast Chrome browser health", "Current status: Connecting", "&#9679;Chrome is connected and ready to capture.",
+      "&#9679;Chrome could not start a capture, and new tunes are refused until it relaunches.", "&#9679;Chrome is offline, or this page's live updates have paused.",
+      "&#9679;This page is connecting to PrismCast." ],
+    "the panel reads its title, its state line and what each color means");
+
+    for(const color of [ "var(--stream-healthy)", "var(--stream-recovering)", "var(--stream-error)", "var(--text-muted)" ]) {
+
+      assert.ok(menu.includes("<span class=\"status-dot\" style=\"color: " + color + ";\">&#9679;</span>"), "a legend row's dot takes " + color);
+    }
+  });
+
+  test("renders the login alert first in the status group with an empty badge and menu while no domain needs login", async () => {
 
     // The badge renders with nothing between its tags, which is what lets the stylesheet hide the alert while the badge is empty, and the Overview's lines
-    // container renders empty, so the status script has every place to write a later view into.
+    // container renders empty, so the status script has every place to write a later view into. The group reads the login alert, then the browser's health,
+    // then the stream count.
     const body = await (await fetch(urlFor("/"))).text();
     const alert = "<div id=\"login-alert\" class=\"dropdown login-alert\">\n<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need " +
       "login\" data-click-action=\"" + ACTIONS.toggleLoginAlert + "\"></button>\n<div class=\"dropdown-menu\" id=\"login-alert-menu\"></div>\n</div>";
+    const order = [ "id=\"system-status\"", "id=\"login-alert\"", "id=\"system-health\"", "id=\"stream-count\"" ].map((marker) => body.indexOf(marker));
 
     assert.ok(body.includes(alert), "the alert renders its empty badge and menu");
-    assert.ok(body.indexOf("id=\"login-alert\"") < body.indexOf("id=\"stream-count\""), "the alert sits left of the stream count");
+    assert.ok(order.every((index) => index !== -1), "every item of the group renders");
+    assert.deepEqual(order, order.toSorted((left, right) => left - right), "the group reads the login alert, the browser's health, then the stream count");
     assert.ok(body.includes("<div id=\"login-alert-lines\"></div>"), "the Overview's lines container renders empty");
   });
 

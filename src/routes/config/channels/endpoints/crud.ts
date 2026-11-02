@@ -15,39 +15,51 @@
  */
 import type { ChannelDelta, ResolvedChannel, StoredChannel } from "../../../../types/index.ts";
 import type { Express, Request, Response } from "express";
-import { LOG, sanitizeString } from "../../../../utils/index.ts";
+import { LOG, ownEntry, sanitizeString } from "../../../../utils/index.ts";
 import { M3U_FIELDS, playlistHintForChange, playlistHintForDelta, playlistHintForStored } from "../http/playlistHint.ts";
+import { NotFoundRefusalError, readRequestBody, readTextField, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { applyChannelDelta, clearChannelOverrides, getPredefinedChannel, inferTargetVariant, intersectBindingDeltas, isHeldChannel, isPredefinedChannel,
+  isUserChannel, mutateChannels, normalizeTags, parseTagInput, replaceVariantBinding, validateChannelKey, validateChannelName, validateChannelNumber,
+  validateChannelProfile, validateChannelUrl } from "../../../../config/userChannels.ts";
 import { channelMatches, computePredefinedDelta, findMatchingVariant } from "../../../../config/channelForm.ts";
-import { clearChannelOverrides, getPredefinedChannel, inferTargetVariant, intersectBindingDeltas, isPredefinedChannel, isUserChannel, mutateChannels,
-  parseTagInput, replaceVariantBinding, sortTags, validateChannelKey, validateChannelName, validateChannelNumber, validateChannelProfile,
-  validateChannelUrl } from "../../../../config/userChannels.ts";
 import { getResolvedChannel, resolveServiceKey } from "../../../../config/services.ts";
 import { pickBindingFields, pickIdentityFields } from "../../../../config/channelIdentity.ts";
-import { readRequestBody, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { ChannelFormValues } from "../../../../config/channelForm.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildServiceFilterWarning } from "../http/serviceWarning.ts";
 import { generateChannelEditRow } from "../table.ts";
-import { getBuiltinProfile } from "../../../../config/sites.ts";
 import { getProfiles } from "../../../../config/profiles.ts";
-import { getUserProfiles } from "../../../../config/userProfiles.ts";
+import { isKnownProfile } from "../../../../config/userProfiles.ts";
 import { route } from "../http/handler.ts";
 import { updateChannelLogo } from "../../../../streaming/showInfo.ts";
 
 /* Single source of truth for fields that PATCH /config/channels/:key accepts. The tuple is the one place an inline-editable field is declared; the InlineEditBody
- * shape and INLINE_EDIT_LABELS record both derive from it. Adding a new inline-editable field is a single-line change to the tuple plus a label entry. The
- * `satisfies` constraint validates every entry is a real ChannelDelta key (PATCH writes through the delta model), so renaming or removing a field surfaces here
- * at compile time rather than silently orphaning the allowlist.
+ * shape and the INLINE_EDIT_LABELS record each derive from it. Adding a new inline-editable field is a single-line change to the tuple plus a label entry and the
+ * field's case in readInlineEdit, which the compiler requires because that switch answers every field. The `satisfies` constraint validates every entry is a
+ * real ChannelDelta key (PATCH writes through the delta model), so renaming or removing a field surfaces here at compile time rather than silently orphaning
+ * the allowlist.
  */
 const INLINE_EDIT_FIELDS = [ "channelNumber", "hdhrEnabled", "stationId", "tags" ] as const satisfies readonly (keyof ChannelDelta)[];
 
 type InlineEditField = (typeof INLINE_EDIT_FIELDS)[number];
 
-/* Inline-edit body shape accepted by PATCH /config/channels/:key. Derived from INLINE_EDIT_FIELDS + ChannelDelta so adding a field to the tuple automatically
- * extends the accepted body without a separate manual update. Each field is optional; the handler requires exactly one to be present per request.
+/* Inline-edit body shape accepted by PATCH /config/channels/:key. Derived from INLINE_EDIT_FIELDS so adding a field to the tuple automatically extends the
+ * accepted body without a separate manual update. Each field is optional and reads as unknown, because the body is the client's JSON: the handler requires
+ * exactly one to be present per request and checks its type before storing it as the field's ChannelDelta type.
  */
-type InlineEditBody = { [K in InlineEditField]?: ChannelDelta[K] };
+type InlineEditBody = Partial<Record<InlineEditField, unknown>>;
+
+// The value each inline-editable field stores: its ChannelDelta type, a value to set or null to clear the field.
+type InlineEditValues = { readonly [F in InlineEditField]: Exclude<ChannelDelta[F], undefined> };
+
+/* One valid inline edit: its field and the one-field delta the write stores, with a member per inline-editable field, so the delta always holds its field. The
+ * field is carried beside the delta because the compiler relates a key to its value only within one member, which is how storedValueOf reads the stored value.
+ */
+type InlineEdit<F extends InlineEditField = InlineEditField> = { [K in F]: { readonly field: K; readonly update: Readonly<Record<K, InlineEditValues[K]>> } }[F];
+
+// The sentence PUT and PATCH on /config/channels/:key answer when neither the predefined catalog nor the channel store holds the key as its own entry.
+const UNHELD_CHANNEL_MESSAGE = "Only a channel in the channel list can be changed.";
 
 // Human-readable labels for inline-edit fields, used in the success message and log line. Record<InlineEditField, ...> enforces completeness at compile time.
 const INLINE_EDIT_LABELS: Record<InlineEditField, string> = {
@@ -58,46 +70,149 @@ const INLINE_EDIT_LABELS: Record<InlineEditField, string> = {
   tags: "Tags"
 };
 
+/* The optional fields of the channel form that POST and PUT on /config/channels read, the checkboxes and the tag list among them. The page posts every field as text,
+ * so an optional field present as anything else is a malformed request the routes refuse before the parse, which would read it as absent and so leave it off a
+ * new channel or clear its stored value on an edit. The `satisfies` constraint holds every entry to a real form field or the tag list, so renaming a field
+ * surfaces here at compile time.
+ */
+const CHANNEL_FORM_OPTIONAL_FIELDS = [
+
+  "channelNumber", "channelSelector", "forceCapture", "guideTitle", "hdhrEnabled", "logoUrl", "profile", "stationId", "tags"
+] as const satisfies readonly (keyof ChannelFormValues | "tags")[];
+
 /**
- * Parses and sanitizes submitted form fields into the normalized ChannelFormValues shape plus the tag array.
+ * Answers 400 for a channel form body carrying an optional field that is present - neither undefined nor null - and not text. POST and PUT call it after the
+ * key's own check and before the parse, so a key, name or URL that is not text still answers its own required sentence.
+ * @param body - The request body.
+ * @param res - The response the refusal is answered on.
+ * @returns True when the refusal has been answered.
+ */
+function refuseNonTextOptionalField(body: Readonly<Record<string, unknown>>, res: Response): boolean {
+
+  const isNonText = (value: unknown): boolean => (value !== undefined) && (value !== null) && (typeof value !== "string");
+
+  if(!CHANNEL_FORM_OPTIONAL_FIELDS.some((field) => isNonText(body[field]))) {
+
+    return false;
+  }
+
+  sendValidationError(res, "Each channel field must be text.");
+
+  return true;
+}
+
+/**
+ * Parses and sanitizes submitted form fields into the normalized ChannelFormValues shape plus the tag array. Each text field is read through readTextField, so a
+ * required field that is not a string reads as empty and answers its required sentence; the routes refuse an optional field that is not text before the parse,
+ * so each optional field here is text or absent.
  * @param body - The raw request body as a string-keyed record.
  * @returns The normalized form values and tag array ready for validation and comparison.
  */
-function parseFormBody(body: Record<string, string | undefined>): { formValues: ChannelFormValues; tags: string[] } {
+function parseFormBody(body: Readonly<Record<string, unknown>>): { formValues: ChannelFormValues; tags: string[] } {
 
-  const channelNumberStr = sanitizeString(body["channelNumber"] ?? "");
+  const channelNumberStr = sanitizeString(readTextField(body["channelNumber"]));
 
   const formValues: ChannelFormValues = {
 
     channelNumber: channelNumberStr ? parseInt(channelNumberStr, 10) : undefined,
-    channelSelector: sanitizeString(body["channelSelector"] ?? ""),
+    channelSelector: sanitizeString(readTextField(body["channelSelector"])),
 
     // The force-capture checkbox carries value="true" and has no hidden-input partner, so an unchecked box posts nothing at all. Testing for the exact "true"
     // the markup emits keeps the parse and the markup a single contract - a value-less checkbox would post "on" and silently read as unchecked here.
     forceCapture: body["forceCapture"] === "true",
-    guideTitle: sanitizeString(body["guideTitle"] ?? ""),
+    guideTitle: sanitizeString(readTextField(body["guideTitle"])),
     hdhrEnabled: body["hdhrEnabled"] !== "false",
-    logoUrl: sanitizeString(body["logoUrl"] ?? ""),
-    name: sanitizeString(body["name"] ?? ""),
-    profile: sanitizeString(body["profile"] ?? ""),
-    stationId: sanitizeString(body["stationId"] ?? ""),
-    url: sanitizeString(body["url"] ?? "")
+    logoUrl: sanitizeString(readTextField(body["logoUrl"])),
+    name: sanitizeString(readTextField(body["name"])),
+    profile: sanitizeString(readTextField(body["profile"])),
+    stationId: sanitizeString(readTextField(body["stationId"])),
+    url: sanitizeString(readTextField(body["url"]))
   };
 
-  const tags = parseTagInput(sanitizeString(body["tags"] ?? ""));
+  const tags = parseTagInput(readTextField(body["tags"]));
 
   return { formValues, tags };
 }
 
 /**
- * Answers whether a profile name exists, consulting the single builtin lookup and the user's own profiles. Profile existence questions go through that lookup
- * rather than the UI profile catalog, which omits the provider profiles a channel may legitimately reference.
- * @param name - The profile name to test.
- * @returns True when the name resolves to a builtin or a user-defined profile.
+ * Reads PATCH's one inline-edit field into the one-field delta the write stores, or the sentence that refuses it. The inline editors send each field in its own
+ * type - a whole number, a boolean, text, a list of text - and null to clear it, so a value of any other type is a malformed request, refused before the write.
+ * A cleared field is stored as null, the delta model's clear.
+ * @param field - The inline-edit field the request carries.
+ * @param value - The field's value as the request carries it, which the presence check has read as defined.
+ * @param key - The channel key being edited, which the channel number's duplicate check excludes.
+ * @returns The field with the one-field delta to store, or the refusal sentence.
  */
-function isKnownProfile(name: string): boolean {
+function readInlineEdit(field: InlineEditField, value: unknown, key: string): { readonly error: string } | InlineEdit {
 
-  return Boolean(getBuiltinProfile(name)) || (name in getUserProfiles());
+  switch(field) {
+
+    case "channelNumber": {
+
+      if(value === null) {
+
+        return { field, update: { channelNumber: null } };
+      }
+
+      if((typeof value !== "number") || !Number.isInteger(value)) {
+
+        return { error: "Channel number must be a whole number." };
+      }
+
+      // The shared validator takes the number as the form's text and range- and duplicate-checks it.
+      const numberError = validateChannelNumber(String(value), key);
+
+      return numberError ? { error: numberError } : { field, update: { channelNumber: value } };
+    }
+
+    case "hdhrEnabled": {
+
+      if((value !== null) && (typeof value !== "boolean")) {
+
+        return { error: "HDHomeRun inclusion (true/false) is required." };
+      }
+
+      // Included is the default, so false is stored as the explicit exclusion and true or null clears the override.
+      return { field, update: { hdhrEnabled: (value === false) ? false : null } };
+    }
+
+    case "stationId": {
+
+      if((value !== null) && (typeof value !== "string")) {
+
+        return { error: "Station ID must be text." };
+      }
+
+      const stationId = (value === null) ? "" : sanitizeString(value);
+
+      return { field, update: { stationId: stationId || null } };
+    }
+
+    case "tags": {
+
+      if((value !== null) && !(Array.isArray(value) && value.every((tag): tag is string => (typeof tag === "string")))) {
+
+        return { error: "Tags must be a list of text." };
+      }
+
+      // The tags take the channel form's normalization, which sorts them, so the normalizer's isDeepStrictEqual comparison, which collapses redundant deltas,
+      // sees a canonical order regardless of the order the client submitted the list in.
+      const tags = (value === null) ? [] : normalizeTags(value);
+
+      return { field, update: { tags: (tags.length > 0) ? tags : null } };
+    }
+  }
+}
+
+/**
+ * Reads the value an inline edit's delta stores under its field. The edit's field and delta come from one member of InlineEdit, so the value is the field's type
+ * and is never absent.
+ * @param edit - The inline edit.
+ * @returns The value the write stores: the field's value to set, or null for a clear.
+ */
+function storedValueOf<F extends InlineEditField>(edit: InlineEdit<F>): InlineEditValues[F] {
+
+  return edit.update[edit.field];
 }
 
 /**
@@ -105,10 +220,9 @@ function isKnownProfile(name: string): boolean {
  * @param formValues - The normalized form values.
  * @param key - The channel key being created or edited.
  * @param isCreate - True for create (validate key), false for edit (key already exists).
- * @param isKnownProfile - Predicate answering whether the submitted profile name exists.
  * @returns Map of field name to error message. Empty when valid.
  */
-function validateFormValues(formValues: ChannelFormValues, key: string, isCreate: boolean, isKnownProfile: (name: string) => boolean): Record<string, string> {
+function validateFormValues(formValues: ChannelFormValues, key: string, isCreate: boolean): Record<string, string> {
 
   const errors: Record<string, string> = {};
 
@@ -303,7 +417,7 @@ async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel
 
     await mutateChannels((data) => {
 
-      variantRevertHint = playlistHintForStored(data.channels[key]);
+      variantRevertHint = playlistHintForStored(ownEntry(data.channels, key));
 
       Reflect.deleteProperty(data.channels, key);
 
@@ -333,7 +447,7 @@ async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel
   await mutateChannels((data) => {
 
     const targetVariantKey = activeVariantKey ?? inferTargetVariant(key, formValues.url, data.channels);
-    const targetPredefinedVariant = targetVariantKey ? PREDEFINED_CHANNELS[targetVariantKey] : undefined;
+    const targetPredefinedVariant = targetVariantKey ? ownEntry(PREDEFINED_CHANNELS, targetVariantKey) : undefined;
 
     if(targetVariantKey && targetPredefinedVariant) {
 
@@ -365,7 +479,7 @@ async function handlePredefinedEdit(key: string, predefinedBase: ResolvedChannel
       // Variant entry: replaceVariantBinding (authoritative-replace semantic) wipes any prior binding fields on the variant entry and applies the new delta -
       // the user's submission is authoritative for the variant's binding state. Non-binding fields (notably canonicalKey) on the existing entry are preserved.
       // Returns null when the result would be empty, signalling deletion.
-      const next = replaceVariantBinding(data.channels[targetVariantKey], variantEntryDelta);
+      const next = replaceVariantBinding(ownEntry(data.channels, targetVariantKey), variantEntryDelta);
 
       if(next) {
 
@@ -413,14 +527,14 @@ export function registerCrudRoutes(app: Express): void {
   // POST /config/channels - Create a new user channel.
   app.post("/config/channels", route("save channel", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<Record<string, string | undefined>>(req, res);
+    const body = readRequestBody<Record<string, unknown>>(req, res);
 
     if(!body) {
 
       return;
     }
 
-    const key = body["key"]?.trim();
+    const key = readTextField(body["key"]);
 
     if(!key) {
 
@@ -429,8 +543,13 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
+    if(refuseNonTextOptionalField(body, res)) {
+
+      return;
+    }
+
     const { formValues, tags } = parseFormBody(body);
-    const errors = validateFormValues(formValues, key, true, isKnownProfile);
+    const errors = validateFormValues(formValues, key, true);
 
     if(Object.keys(errors).length > 0) {
 
@@ -484,7 +603,7 @@ export function registerCrudRoutes(app: Express): void {
 
     if(!editRow) {
 
-      sendNotFoundError(res, "Only a channel in the channel list has an edit form, and the list holds no channel '" + key + "'.");
+      sendNotFoundError(res, "Only a channel in the channel list has an edit form.");
 
       return;
     }
@@ -496,7 +615,7 @@ export function registerCrudRoutes(app: Express): void {
   // (direct replacement) based on whether a predefined base exists.
   app.put("/config/channels/:key", route("save channel", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<Record<string, string | undefined>>(req, res);
+    const body = readRequestBody<Record<string, unknown>>(req, res);
 
     if(!body) {
 
@@ -512,8 +631,13 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
+    if(refuseNonTextOptionalField(body, res)) {
+
+      return;
+    }
+
     const { formValues, tags } = parseFormBody(body);
-    const errors = validateFormValues(formValues, key, false, isKnownProfile);
+    const errors = validateFormValues(formValues, key, false);
 
     if(Object.keys(errors).length > 0) {
 
@@ -537,9 +661,18 @@ export function registerCrudRoutes(app: Express): void {
 
     await mutateChannels((data) => {
 
+      /* An edit changes a channel PrismCast holds and creates none, so once the form is valid the key reaches this write, which refuses it before any read when
+       * neither the catalog nor the map it writes holds the key as its own entry. The map is the file as the writes queued before this one left it, so a channel
+       * a concurrent delete removed is refused too: the store writes nothing and the edit answers 404.
+       */
+      if(!isHeldChannel(key, data.channels)) {
+
+        throw new NotFoundRefusalError(UNHELD_CHANNEL_MESSAGE);
+      }
+
       // User-only path: the entry is structurally a CanonicalChannel (no predefined exists for this key), which assigns to ResolvedChannel for the
       // playlistHintForChange comparison below.
-      const oldChannel = (key in data.channels) ? data.channels[key] as ResolvedChannel : undefined;
+      const oldChannel = ownEntry(data.channels, key) as ResolvedChannel | undefined;
 
       data.channels[key] = channel;
       playlistHint = playlistHintForChange(oldChannel, channel);
@@ -574,7 +707,7 @@ export function registerCrudRoutes(app: Express): void {
 
     if(!isUserChannel(key)) {
 
-      sendValidationError(res, "Cannot delete '" + key + "': it is not a user-defined channel.");
+      sendValidationError(res, "Only a channel you added or changed can be deleted.");
 
       return;
     }
@@ -612,7 +745,7 @@ export function registerCrudRoutes(app: Express): void {
 
     if(!isPredefinedChannel(key)) {
 
-      sendValidationError(res, "Cannot revert '" + key + "': it is not a predefined channel.");
+      sendValidationError(res, "Only a predefined channel can be reverted to its defaults.");
 
       return;
     }
@@ -627,7 +760,7 @@ export function registerCrudRoutes(app: Express): void {
 
     if(!hasCanonicalEntry && !hasVariantEntry) {
 
-      sendValidationError(res, "Cannot revert '" + key + "': no override exists.");
+      sendValidationError(res, "Only a predefined channel you changed can be reverted to its defaults.");
 
       return;
     }
@@ -696,85 +829,48 @@ export function registerCrudRoutes(app: Express): void {
       return;
     }
 
-    const value = body[field];
+    // The field's type check and its channel number validation answer before the write, so a malformed or invalid value never reaches the store.
+    const edit = readInlineEdit(field, body[field], key);
 
-    // channelNumber validation uses the shared validator, which takes a string and re-parses. Feed it the numeric value rendered as a string.
-    if(field === "channelNumber") {
+    if("error" in edit) {
 
-      const rendered = (value === null) ? "" : String(value);
-      const numberError = validateChannelNumber(rendered, key);
+      sendValidationError(res, edit.error);
 
-      if(numberError) {
-
-        sendValidationError(res, numberError);
-
-        return;
-      }
+      return;
     }
 
     await mutateChannels((data) => {
 
-      // The inline-edit endpoint writes override fields drawn from INLINE_EDIT_FIELDS that all align with ChannelDelta's nullable shape. Reuse the stored entry
-      // when present so existing fields survive, otherwise start from an empty delta. mutateChannels() persists the resulting record either way.
-      const stored: ChannelDelta = data.channels[key] ?? {};
-      const delta = stored;
+      /* An inline edit changes a channel PrismCast holds, a predefined channel with no stored entry among them, and creates none, so once the field is valid the
+       * key reaches this write, which refuses it before any read when neither the catalog nor the map it writes holds the key as its own entry. A key such as
+       * __proto__ is refused before the entry is read or assigned, and the map is the file as the writes queued before this one left it, so a channel a
+       * concurrent delete removed is refused too: the store writes nothing and the edit answers 404.
+       */
+      if(!isHeldChannel(key, data.channels)) {
 
-      // Each case below casts value to the ChannelDelta type of the field it assigns. The cast is safe because the switch branches on the same field
-      // that determined body[field]'s actual runtime type, mirroring the presentFields narrowing that established field itself above.
-      switch(field) {
-
-        case "channelNumber": {
-
-          delta.channelNumber = (value === null) ? null : (value as number);
-
-          break;
-        }
-
-        case "hdhrEnabled": {
-
-          // The existing behavior: store false when disabling, null to revert to the default (included). true is equivalent to "clear the override".
-          delta.hdhrEnabled = (value === false) ? false : null;
-
-          break;
-        }
-
-        case "stationId": {
-
-          delta.stationId = ((value === null) || (value === "")) ? null : (value as string);
-
-          break;
-        }
-
-        case "tags": {
-
-          const nextTags = (value === null) ? [] : (value as string[]);
-
-          // Sort before storing so the normalizer's isDeepStrictEqual comparison (used to collapse redundant deltas) sees a canonical order regardless of the
-          // order the client submitted the array in.
-          delta.tags = (nextTags.length > 0) ? sortTags(nextTags) : null;
-
-          break;
-        }
+        throw new NotFoundRefusalError(UNHELD_CHANNEL_MESSAGE);
       }
 
-      data.channels[key] = stored;
+      // The field merges into the stored entry when the store holds one as its own, so the entry's other fields survive, and into an empty delta otherwise.
+      data.channels[key] = applyChannelDelta(ownEntry(data.channels, key), edit.update);
     });
 
     const fieldLabel = INLINE_EDIT_LABELS[field];
+    const storedValue = storedValueOf(edit);
 
-    // hdhrEnabled gets its own branch below because its cleared value (null) displays the same as its explicit true ("included"); it never falls into the
-    // generic null/empty-string/empty-array "(cleared)" case that the other fields share.
+    // The log line names the value the write stored. hdhrEnabled gets its own branch because its cleared value (null) displays the same as its explicit true
+    // ("included"); every other field stores a clear as null.
     let displayValue: string;
 
     if(field === "hdhrEnabled") {
 
-      displayValue = (value === false) ? "excluded" : "included";
-    } else if((value === null) || (value === "") || (Array.isArray(value) && (value.length === 0))) {
+      displayValue = (storedValue === false) ? "excluded" : "included";
+    } else if(storedValue === null) {
 
       displayValue = "(cleared)";
     } else {
 
-      displayValue = String(value);
+      displayValue = String(storedValue);
     }
 
     LOG.info("Inline edit: %s for '%s' set to '%s'.", fieldLabel, key, displayValue);

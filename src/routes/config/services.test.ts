@@ -2,17 +2,26 @@
  *
  * services.test.ts: Unit tests for the user-profile UI generators and the route-aggregator wiring in services.ts. The two HTML generators are pure
  * functions of the user-profile registry and the channel listing - both empty in a fresh test process - so we exercise them through the public exports
- * and verify the rendered HTML shape, escaping, and embedded JSON shapes. The route-aggregator setupProfileRoutes registers handlers whose pre-I/O
- * validation branches we exercise directly via the Express stub; only the disk-mutating continuations (mutateProfiles, deleteUserProfile,
- * importServicePack) remain untested here.
+ * and verify the rendered HTML shape, escaping, and embedded JSON shapes. Of the handlers the route-aggregator setupProfileRoutes registers, we invoke the
+ * listing, and the save, delete, import, export and test routes up to a pre-I/O validation branch, directly via the Express stub. A final group stands up a
+ * profile store on a temporary data directory, where the save route runs through its write (mutateProfiles) and the Custom Profiles panel renders what the
+ * store holds. The other continuations past those branches remain untested here: the disk-mutating ones (deleteUserProfile, importServicePack), the export's
+ * (exportServicePack) and the test route's browser one (startLoginMode). The test check and test done routes have no row here, so their continuations (the
+ * selector evaluate on getLoginPage's page, and endLoginMode) are untested too.
  */
-import { describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { generateCustomProfilesPanel, generateProfileWizardModal, setupProfileRoutes } from "./services.ts";
+import { initializeUserProfiles, mutateProfiles, validateProfile } from "../../config/userProfiles.ts";
+import { makeExpressStub, makeReqRes } from "../express.helpers.ts";
+import { mkdtemp, rm } from "node:fs/promises";
 import type { ChannelSelectionConfig } from "../../types/index.ts";
 import { PROFILE_CATEGORIES } from "../../types/index.ts";
+import { URL_REQUIRED_MESSAGE } from "../../config/userChannels.ts";
 import assert from "node:assert/strict";
-import { makeExpressStub } from "../express.helpers.ts";
-import { validateProfile } from "../../config/userProfiles.ts";
+import { initializeDataDir } from "../../config/paths.ts";
+import os from "node:os";
+import path from "node:path";
+import { resolveProfile } from "../../config/profiles.ts";
 
 /* Extracts a serialized wizard registry from the modal HTML by slicing the JSON between its assignment marker and the next statement boundary. The data block is
  * `window.__wizardCategories = [...];window.__wizardProfiles = {...};window.__wizardStrategies = [...];window.__wizardFields = [...];</script>`, so each
@@ -281,8 +290,8 @@ describe("generateProfileWizardModal", () => {
   test("every wizard profile field is a SiteProfile field accepted by validateProfile", () => {
 
     /* The registry-subset rule: the wizard must never render a field the validator would reject, or a complete-object resave would 400. Each field id is fed
-     * through the real validateProfile as a single-field profile; the "unrecognized flag" rejection must never name it. This is the guard that keeps the blessed
-     * complete-object round-trip from surfacing a builder-authored field as a validation error.
+     * through the real validateProfile as a single-field profile on a builtin base, which must come back with no error at all. This is the guard that keeps
+     * the blessed complete-object round-trip from surfacing a builder-authored field as a validation error.
      */
     const html = generateProfileWizardModal();
     const fields = extractRegistry(html, "window.__wizardFields = ", ";</script>") as { id: string; type: string }[];
@@ -290,10 +299,9 @@ describe("generateProfileWizardModal", () => {
     for(const field of fields) {
 
       const value = (field.type === "boolean") ? true : "x";
-      const errors = validateProfile("wizard-subset-test", { extends: "default", [field.id]: value });
-      const rejection = errors.find((error) => error.includes("unrecognized flag '" + field.id + "'"));
+      const errors = validateProfile("wizard-subset-test", { extends: "fullscreenApi", [field.id]: value });
 
-      assert.ok(!rejection, "wizard field '" + field.id + "' must be a valid SiteProfile field: " + (rejection ?? ""));
+      assert.deepEqual(errors, [], "wizard field '" + field.id + "' must be a valid SiteProfile field");
     }
   });
 
@@ -418,7 +426,7 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
 
   test("POST /config/profiles - rejects a non-object profile with 400", async () => {
 
-    // The handler checks (typeof profile === "object"). A string or number for the profile field is a structural rejection.
+    // The handler checks the profile with the plain-object predicate. A string or number for the profile field is a structural rejection.
     const { app, invoke } = makeExpressStub();
 
     setupProfileRoutes(app as never);
@@ -453,7 +461,7 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
     const result = await invoke("delete", "/config/profiles/:key", { params: { key: "nonexistent-profile" } });
 
     assert.equal(result.statusCode, 404);
-    assert.match((result.body as { error: string }).error, /Profile 'nonexistent-profile' not found/);
+    assert.equal((result.body as { error: string }).error, "Only a custom profile can be deleted.");
   });
 
   test("POST /config/profiles/import - rejects malformed pack data with 400 and includes parser errors", async () => {
@@ -462,11 +470,48 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
 
     setupProfileRoutes(app as never);
 
-    // An empty body fails parseServicePack validation. The handler concatenates the parser's error list into the envelope.
+    // An empty body fails parseServicePack validation. The handler sends its lead sentence with the parser's error list after it, one item per line.
     const result = await invoke("post", "/config/profiles/import", { body: {} });
 
     assert.equal(result.statusCode, 400);
-    assert.match((result.body as { error: string }).error, /Validation errors/);
+    assert.equal((result.body as { error: string }).error, "A service pack imports only when every part of it is valid.\nA service pack must have a name.\n" +
+      "A service pack's version must be an integer.\nA service pack must hold at least one profile.");
+  });
+
+  test("POST /config/profiles/test - refuses a request with no URL, answering 400 with the required-URL sentence", async () => {
+
+    // The URL validator refuses the empty URL before the route opens a browser tab, so the row needs no login-mode double.
+    const { app, invoke } = makeExpressStub();
+
+    setupProfileRoutes(app as never);
+
+    const result = await invoke("post", "/config/profiles/test", { body: {} });
+
+    assert.equal(result.statusCode, 400);
+    assert.deepEqual(result.body, { error: URL_REQUIRED_MESSAGE, success: false });
+  });
+
+  test("a text field that is not text reads as empty, answering the route's required sentence with 400", async () => {
+
+    // The save's key, the test's URL and the export's profile list are each read as text, so a value of another type reaches no string method.
+    const { app, invoke } = makeExpressStub();
+
+    setupProfileRoutes(app as never);
+
+    const save = await invoke("post", "/config/profiles", { body: { key: 7, profile: { extends: "fullscreenApi" } } });
+
+    assert.equal(save.statusCode, 400, "the save answers 400");
+    assert.deepEqual(save.body, { error: "Profile key is required.", success: false });
+
+    const profileTest = await invoke("post", "/config/profiles/test", { body: { url: 7 } });
+
+    assert.equal(profileTest.statusCode, 400, "the test answers 400");
+    assert.deepEqual(profileTest.body, { error: URL_REQUIRED_MESSAGE, success: false });
+
+    const exported = await invoke("get", "/config/profiles/export", { query: { profile: [ "first", "second" ] } });
+
+    assert.equal(exported.statusCode, 400, "the export answers 400");
+    assert.deepEqual(exported.body, { error: "Profile key is required (use ?profile=key).", success: false });
   });
 
   test("POST /config/profiles - every string the profile carries is sanitized before validation, channelSelection included", async () => {
@@ -527,6 +572,47 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
     assert.equal(mapping.profile, "no-such-profile", "and the profile reference is sanitized before it is looked up");
   });
 
+  test("POST /config/profiles - refuses an array for the profile with the required sentence", async () => {
+
+    // An array is an object to typeof, so only the plain-object predicate tells it from a profile.
+    const { app, invoke } = makeExpressStub();
+
+    setupProfileRoutes(app as never);
+
+    const result = await invoke("post", "/config/profiles", { body: { key: "myprofile", profile: [{ extends: "fullscreenApi" }] } });
+
+    assert.equal(result.statusCode, 400);
+    assert.deepEqual(result.body, { error: "Profile definition is required.", success: false });
+  });
+
+  // The sanitize sweep assigns into each object it is handed, so each part of the save that must be an object answers its own sentence when it is not one.
+  for(const [ description, body, sentence ] of [
+
+    [ "a channel selection that is text", { key: "myprofile", profile: { channelSelection: "tileClick", extends: "fullscreenApi" } },
+      "A profile's channel selection must be a JSON object." ],
+    [ "a channel selection that is a list", { key: "myprofile", profile: { channelSelection: ["tileClick"], extends: "fullscreenApi" } },
+      "A profile's channel selection must be a JSON object." ],
+    [ "domain mappings that are text", { domains: "example.test", key: "myprofile", profile: { extends: "fullscreenApi" } }, "Domain mappings must be a JSON object." ],
+    [ "domain mappings that are a number", { domains: 5, key: "myprofile", profile: { extends: "fullscreenApi" } }, "Domain mappings must be a JSON object." ],
+    [ "a mapping that is null", { domains: { "example.test": null }, key: "myprofile", profile: { extends: "fullscreenApi" } },
+      "Domain 'example.test': The mapping must be a JSON object." ],
+    [ "a mapping that is a number", { domains: { "example.test": 5 }, key: "myprofile", profile: { extends: "fullscreenApi" } },
+      "Domain 'example.test': The mapping must be a JSON object." ]
+  ] as const) {
+
+    test("POST /config/profiles - refuses " + description + " with 400 and its sentence", async () => {
+
+      const { app, invoke } = makeExpressStub();
+
+      setupProfileRoutes(app as never);
+
+      const result = await invoke("post", "/config/profiles", { body });
+
+      assert.equal(result.statusCode, 400);
+      assert.deepEqual(result.body, { error: sentence, success: false });
+    });
+  }
+
   test("GET /config/profiles - returns success: true with empty arrays in a fresh test process", async () => {
 
     const { app, invoke } = makeExpressStub();
@@ -540,4 +626,103 @@ describe("setupProfileRoutes - validation handlers (invoked via Express stub)", 
     assert.ok(Array.isArray((result.body as { profiles: unknown[] }).profiles), "profiles is an array");
     assert.equal(typeof (result.body as { domains: unknown }).domains, "object", "domains is an object");
   });
+});
+
+describe("setupProfileRoutes and generateCustomProfilesPanel over a profile store (temporary data directory)", () => {
+
+  let dir: string;
+
+  beforeEach(async () => {
+
+    dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-profile-routes-test-"));
+
+    initializeDataDir(dir);
+    await initializeUserProfiles();
+  });
+
+  // Each row loads its profiles from its own directory, and the reload after the removal reads a missing file, which leaves the store empty again for any row
+  // that relies on a fresh process.
+  afterEach(async () => {
+
+    await rm(dir, { force: true, recursive: true });
+    await initializeUserProfiles();
+  });
+
+  test("POST /config/profiles - saves a new profile named toString as created, and resolution applies its flags", async () => {
+
+    // A profile name is user data, so a name every object inherits is neither a builtin profile nor a custom one the store holds.
+    const { app, invoke } = makeExpressStub();
+
+    setupProfileRoutes(app as never);
+
+    const result = await invoke("post", "/config/profiles", { body: { key: "toString", profile: { extends: "fullscreenApi", selectReadyVideo: true } } });
+
+    assert.equal(result.statusCode, 200, "the save succeeds: " + JSON.stringify(result.body));
+    assert.equal((result.body as { message: string }).message, "Profile 'toString' created successfully.");
+    assert.equal(resolveProfile("toString").selectReadyVideo, true, "the saved profile's flag applies at resolution");
+  });
+
+  test("generateCustomProfilesPanel - a domain mapped onto toString leaves the panel rendering", async () => {
+
+    // The mapping names a profile the store does not hold, beside one it does, so the panel reaches its domain grouping rather than the empty state.
+    await mutateProfiles((data) => {
+
+      data.domains["example.com"] = { profile: "toString" };
+      data.profiles["myService"] = { extends: "fullscreenApi" };
+    });
+
+    const html = generateCustomProfilesPanel();
+
+    assert.match(html, /<strong>myService<\/strong>/, "the panel lists the profile the store holds");
+  });
+
+  test("POST /config/profiles - saves a held profile whose key falls outside the key rule as updated", async () => {
+
+    // The key rule governs a new name, so a profile saved before the rule stays editable under the key the store holds.
+    const key = "My_Profile";
+
+    await mutateProfiles((data) => {
+
+      data.profiles[key] = { extends: "fullscreenApi" };
+    });
+
+    const { app, invoke } = makeExpressStub();
+
+    setupProfileRoutes(app as never);
+
+    const result = await invoke("post", "/config/profiles", { body: { key, profile: { extends: "fullscreenApi", selectReadyVideo: true } } });
+
+    assert.equal(result.statusCode, 200, "the save succeeds: " + JSON.stringify(result.body));
+    assert.equal((result.body as { message: string }).message, "Profile 'My_Profile' updated successfully.");
+    assert.equal(resolveProfile(key).selectReadyVideo, true, "the update is what resolution reads");
+  });
+
+  // The export answers the pack as a download rather than in the envelope, so each row reads the body the handler sends.
+  const exportNames: [string, string | string[]][] = [ [ "empty", "" ], [ "only whitespace", "   " ], [ "a repeated query value", [ "first", "second" ] ] ];
+
+  for(const [ description, name ] of exportNames) {
+
+    test("GET /config/profiles/export - a name that is " + description + " leaves the pack its default name", async () => {
+
+      await mutateProfiles((data) => {
+
+        data.profiles["myService"] = { extends: "fullscreenApi" };
+      });
+
+      const { app, routes } = makeExpressStub();
+
+      setupProfileRoutes(app as never);
+
+      const exportRoute = routes.find((route) => (route.method === "get") && (route.path === "/config/profiles/export"));
+      const { req, res, send } = makeReqRes();
+
+      assert.ok(exportRoute, "the export route is registered");
+
+      req.query = { name, profile: "myService" };
+
+      await exportRoute.handler(req, res);
+
+      assert.equal((JSON.parse(send.mock.calls[0]?.arguments[0] as string) as { name: string }).name, "myService");
+    });
+  }
 });

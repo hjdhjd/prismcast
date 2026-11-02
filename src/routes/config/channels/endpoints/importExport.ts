@@ -13,8 +13,7 @@ import { getDefinedChannelKeys, getUserChannels, mutateChannels, resolveStoredCh
 import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildChannelTablePatch } from "../table.ts";
-import { getBuiltinProfile } from "../../../../config/sites.ts";
-import { getUserProfiles } from "../../../../config/userProfiles.ts";
+import { isKnownProfile } from "../../../../config/userProfiles.ts";
 import { route } from "../http/handler.ts";
 
 type ConflictMode = "replace" | "skip";
@@ -54,12 +53,11 @@ export function registerImportExportRoutes(app: Express): void {
 
     // A channel may name any profile that exists: a builtin from any source through the single lookup, or one of the user's own. Profile existence questions go
     // through that lookup rather than the UI profile catalog, which omits the provider profiles a channel may legitimately reference.
-    const isKnownProfile = (name: string): boolean => Boolean(getBuiltinProfile(name)) || (name in getUserProfiles());
     const validationResult = validateImportedChannels(rawData, isKnownProfile);
 
     if(!validationResult.valid) {
 
-      sendValidationError(res, "Validation errors:\n" + validationResult.errors.join("\n"));
+      sendValidationError(res, "A channels file imports only when every channel in it is valid.\n" + validationResult.errors.join("\n"));
 
       return;
     }
@@ -125,7 +123,7 @@ export function registerImportExportRoutes(app: Express): void {
 
     if(parseResult.channels.length === 0) {
 
-      sendValidationError(res, "No channels found in M3U file." + (parseResult.errors.length > 0 ? " Parse errors: " + parseResult.errors.join("; ") : ""));
+      sendValidationError(res, [ "An M3U file must hold at least one channel PrismCast can read.", ...parseResult.errors ].join("\n"));
 
       return;
     }
@@ -151,7 +149,7 @@ export function registerImportExportRoutes(app: Express): void {
 
       if(!key || (key.length === 0)) {
 
-        importErrors.push("Could not generate key for channel '" + m3uChannel.name + "'.");
+        importErrors.push("Channel '" + m3uChannel.name + "': PrismCast could not make a channel key from its name.");
 
         continue;
       }
@@ -201,7 +199,7 @@ export function registerImportExportRoutes(app: Express): void {
 
       for(const { channel, key } of validEntries) {
 
-        if(key in data.channels) {
+        if(Object.hasOwn(data.channels, key)) {
 
           conflicts.push(key);
 

@@ -22,6 +22,8 @@
  *      pre/post.
  *   4. Export determinism. Two consecutive GET requests for the same profile produce byte-identical bodies - a property the persistence layer's stringifySorted
  *      provides for files but the export endpoint must equally provide for HTTP responses, since the export body is what gets re-imported elsewhere.
+ *   5. A failed profile save answers by its class. A valid pack whose profile save the store refuses gets a 409, and one whose save fails any other way gets
+ *      a 500 and a logged error; each error is the route's sentence with the failure's own message on the next line, named once.
  *
  * Why end-to-end through bootApp instead of calling exportServicePack/importServicePack directly: the route layer is where parseServicePack runs, where the
  * content-type and body parsing happen, and where the validation-rejection envelope shape is determined. A unit-level call to importServicePack would skip
@@ -35,10 +37,12 @@
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir, readPersistedJson } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { exportServicePack, importServicePack } from "../../../src/config/servicePacks.ts";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import type { LogEntry } from "../../../src/utils/logEmitter.ts";
 import assert from "node:assert/strict";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
-import { readFile } from "node:fs/promises";
+import { subscribeToLogs } from "../../../src/utils/logEmitter.ts";
 
 /**
  * Seeds a one-profile / one-domain / one-channel fixture and returns the seeded keys for cross-reference. fullscreenApi is the canonical user-extensible base
@@ -297,6 +301,107 @@ describe("service pack import - validation rejection", () => {
   });
 });
 
+describe("service pack import - a failed profile save", () => {
+
+  test("a pack import whose profile save the store refuses answers 409 with the sentence and the store's reason named once", async () => {
+
+    /* The store refuses to write over a profiles file it cannot parse when no usable backup stands beside it, so a corrupt profiles.json with its backup
+     * removed makes the import's profile save throw a store refusal after the pack has passed validation. The request is valid and the file is unusable
+     * until someone repairs it, so the route answers 409, the status every route gives a store refusal, with its sentence and the store's own message on
+     * the next line.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await writeFile(pathInDataDir(ctx, "profiles.json"), "this-is-not-valid-json", "utf-8");
+    await rm(pathInDataDir(ctx, "profiles.json.bak"), { force: true });
+
+    const response = await fetch(urlFor("/config/profiles/import"), {
+
+      body: JSON.stringify({ name: "Save Failure Pack", profiles: { "save-failure": { extends: "fullscreenApi" } }, version: 1 }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST"
+    });
+
+    assert.equal(response.status, 409, "a store refusal answers as a conflict with the file's current state");
+
+    const envelope = await response.json() as { error: string; success: boolean };
+
+    assert.equal(envelope.success, false, "the envelope carries success: false");
+    assert.ok(envelope.error.startsWith("PrismCast could not save the service pack's profiles.\n"), "the error opens with the sentence and a newline");
+    assert.equal(envelope.error.split("file contains invalid JSON").length - 1, 1, "the store's reason is named once");
+  });
+
+  test("a pack import whose profiles file the store cannot read answers 409 with the sentence and the store's reason named once", async () => {
+
+    /* A directory standing where the profiles file belongs makes the store's read fail for a reason other than a missing file, so the import's profile save
+     * throws the store's read refusal after the pack has passed validation. A read refusal is a store refusal just as an unparseable file is, so the route
+     * answers it 409 with its sentence and the store's own message on the next line.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await rm(pathInDataDir(ctx, "profiles.json"), { force: true });
+    await mkdir(pathInDataDir(ctx, "profiles.json"));
+
+    const response = await fetch(urlFor("/config/profiles/import"), {
+
+      body: JSON.stringify({ name: "Read Failure Pack", profiles: { "read-failure": { extends: "fullscreenApi" } }, version: 1 }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST"
+    });
+
+    assert.equal(response.status, 409, "a read refusal answers as a conflict with the file's current state");
+
+    const envelope = await response.json() as { error: string; success: boolean };
+
+    assert.equal(envelope.success, false, "the envelope carries success: false");
+    assert.ok(envelope.error.startsWith("PrismCast could not save the service pack's profiles.\n"), "the error opens with the sentence and a newline");
+    assert.equal(envelope.error.split("could not be read").length - 1, 1, "the store's reason is named once");
+  });
+
+  test("a pack import whose profile save fails any other way answers 500 with the sentence and the failure's message, and logs it", async () => {
+
+    /* A directory standing where the store writes its temporary file makes the atomic write fail with the filesystem's own error after the pack has passed
+     * validation. That failure is the server's rather than the store's refusal, so the route answers 500 with its sentence and the error's message on the
+     * next line, and logs it once at error level, the line an operator reads in prismcast.log.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+
+    await mkdir(pathInDataDir(ctx, "profiles.json.tmp"));
+
+    const logged: LogEntry[] = [];
+    const unsubscribe = subscribeToLogs((entry) => { logged.push(entry); });
+    const response = await fetch(urlFor("/config/profiles/import"), {
+
+      body: JSON.stringify({ name: "Write Failure Pack", profiles: { "write-failure": { extends: "fullscreenApi" } }, version: 1 }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST"
+    }).finally(unsubscribe);
+
+    assert.equal(response.status, 500, "a failure other than a store refusal answers as a server error");
+
+    const envelope = await response.json() as { error: string; success: boolean };
+    const failureLines = logged.filter((entry) => (entry.level === "error") && entry.message.startsWith("Failed to save the service pack's profiles: "));
+
+    assert.equal(envelope.success, false, "the envelope carries success: false");
+    assert.ok(envelope.error.startsWith("PrismCast could not save the service pack's profiles.\n"), "the error opens with the sentence and a newline");
+    assert.equal(envelope.error.split("EISDIR").length - 1, 1, "the filesystem's message is named once");
+    assert.equal(failureLines.length, 1, "the failure is logged once at error level");
+    assert.match(failureLines[0]?.message ?? "", /^Failed to save the service pack's profiles: EISDIR: .+\.$/, "the log line carries the failure's message");
+  });
+});
+
 describe("service pack export - determinism", () => {
 
   test("two consecutive exports of the same profile produce byte-identical response bodies", async () => {
@@ -424,10 +529,10 @@ describe("importServicePack and exportServicePack - direct orchestrator coverage
       version: 1
     }, { skipChannels: true });
 
-    assert.equal(summary.success, true, "primary import succeeded");
+    assert.ok(summary.success, "primary import succeeded");
     assert.equal(summary.profilesAdded, 1, "profile imported");
     assert.equal(summary.channelsAdded, 0, "channel import skipped per options.skipChannels");
-    assert.deepEqual(summary.errors, [], "no errors on the skip path");
+    assert.deepEqual(summary.warnings, [], "no warnings on the skip path");
   });
 
   test("importServicePack with no channels in the pack succeeds without invoking the channels mutator", async () => {
@@ -447,8 +552,8 @@ describe("importServicePack and exportServicePack - direct orchestrator coverage
       version: 1
     });
 
-    assert.equal(summary.success, true);
+    assert.ok(summary.success, "primary import succeeded");
     assert.equal(summary.channelsAdded, 0, "no channels added when pack has none");
-    assert.deepEqual(summary.errors, [], "no warnings when channels are absent");
+    assert.deepEqual(summary.warnings, [], "no warnings when channels are absent");
   });
 });

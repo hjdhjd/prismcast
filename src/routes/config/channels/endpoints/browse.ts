@@ -7,24 +7,48 @@
  * is applied in one request, with the channel and service-selection changes landing as one write.
  */
 import type { Express, Request, Response } from "express";
-import { LOG, generateChannelKey, sanitizeString } from "../../../../utils/index.ts";
-import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { LOG, generateChannelKey, isPlainObject, sanitizeString } from "../../../../utils/index.ts";
+import { UNSAVED_CHANGE_WARNING, readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { getServiceTagForChannel, hasAlternativeService } from "../../../../config/services.ts";
-import { isPredefinedChannel, mutateChannels, updatePredefinedChannels, validateChannelUrl } from "../../../../config/userChannels.ts";
+import { isHeldChannel, isPredefinedChannel, mutateChannels, updatePredefinedChannels, validateChannelKey, validateChannelUrl } from "../../../../config/userChannels.ts";
 import { PREDEFINED_CHANNELS } from "../../../../channels/index.ts";
 import type { UserChannel } from "../../../../config/userChannels.ts";
 import { buildServiceFilterWarning } from "../http/serviceWarning.ts";
 import { route } from "../http/handler.ts";
 
+// The actions a browse batch entry carries. An entry with no action is an add.
+const MODIFY_ACTIONS = [ "add", "enable", "remove", "switch" ] as const;
+
+// One entry of a browse batch as the client's JSON carries it. Each field reads as unknown: the route reads each text field through readTextField and compares the
+// action as sent.
 interface ModifyEntry {
 
-  action?: string;
-  canonicalKey?: string;
-  channelSelector?: string;
-  name?: string;
-  serviceSlug?: string;
-  stationId?: string;
-  url?: string;
+  action?: unknown;
+  canonicalKey?: unknown;
+  channelSelector?: unknown;
+  name?: unknown;
+  serviceSlug?: unknown;
+  stationId?: unknown;
+  url?: unknown;
+}
+
+/**
+ * Answers the sentence a browse entry skips with when its URL cannot tune a channel, or undefined when it can. Every entry that stores its URL as a channel's
+ * tuning - an add, and the service variant a switch or an enable creates - skips on this answer.
+ * @param name - The entry's sanitized name, which the sentence names.
+ * @param url - The entry's sanitized URL.
+ * @returns The skip sentence, or undefined when the URL is usable.
+ */
+function describeUnusableUrl(name: string, url: string): string | undefined {
+
+  if(!url) {
+
+    return "Channel '" + name + "' missing URL.";
+  }
+
+  const urlError = validateChannelUrl(url);
+
+  return urlError ? ("Channel '" + name + "': " + urlError) : undefined;
 }
 
 /**
@@ -67,9 +91,12 @@ function buildUserChannel(entry: ModifyEntry, name: string, url: string, selecto
     url
   };
 
-  if(entry.stationId) {
+  // The station ID is read through readTextField, so a value that is not a string leaves the standalone without one.
+  const stationId = sanitizeString(readTextField(entry.stationId));
 
-    channel.stationId = sanitizeString(entry.stationId);
+  if(stationId) {
+
+    channel.stationId = stationId;
   }
 
   return channel;
@@ -87,7 +114,7 @@ export function registerBrowseRoutes(app: Express): void {
   // are batched into single saves to avoid redundant file I/O.
   app.post("/config/channels/modify", route("apply changes", async (req: Request, res: Response) => {
 
-    const body = readRequestBody<{ channels?: ModifyEntry[] }>(req, res);
+    const body = readRequestBody<{ channels?: unknown }>(req, res);
 
     if(!body) {
 
@@ -103,8 +130,17 @@ export function registerBrowseRoutes(app: Express): void {
       return;
     }
 
+    // The loop reads each entry's fields, so an entry that is not an object refuses the whole batch before the write, as a body that is not an object does.
+    if(!entries.every((entry): entry is ModifyEntry => isPlainObject(entry))) {
+
+      sendValidationError(res, "Each channel entry must be a JSON object.");
+
+      return;
+    }
+
     const affectedKeys = new Set<string>();
     const keysToDisable = new Set<string>();
+    const keysToEnable: string[] = [];
     // Per-entry validation failures are collected here so an invalid entry skips itself without aborting the batch, but they are intentionally not surfaced in
     // the response. The envelope reports only what succeeded (the added/switched/removed counts) and falls back to "No changes made." when nothing applied,
     // matching the no-change behavior of the sibling endpoints.
@@ -112,6 +148,9 @@ export function registerBrowseRoutes(app: Express): void {
     let added = 0;
     let removed = 0;
     let switched = 0;
+
+    // The sanitized URL of the first add the loop applies, which the service-filter warning reads once the write has landed.
+    let firstAddedUrl: string | undefined;
 
     // Process all entries inside a single transactional mutation. Channel changes and service-selection changes go through data.* directly, so that portion of the
     // batch lands as one atomic write - the framework persists exactly what the fn produced. Atomicity covers only the channel and service-selection writes made
@@ -123,20 +162,50 @@ export function registerBrowseRoutes(app: Express): void {
 
       for(const entry of entries) {
 
+        /* Each text field is read through readTextField, so a value that is not a string reads as empty. Every field an action needs is checked before the
+         * entry writes - an add's name and URL, the canonical key and the service of a switch, an enable or a remove, and the URL of a variant a switch or an
+         * enable creates - so an empty one skips the entry. The action is compared as sent, and one the batch does not know skips the entry rather than reading
+         * as an add.
+         */
         const action = entry.action ?? "add";
-        const name = sanitizeString(entry.name?.trim() ?? "");
-        const serviceSlug = entry.serviceSlug?.trim() ?? "";
+        const name = sanitizeString(readTextField(entry.name));
+        const serviceSlug = readTextField(entry.serviceSlug);
+        const canonicalKey = readTextField(entry.canonicalKey);
+        const url = sanitizeString(readTextField(entry.url));
+        const channelSelector = sanitizeString(readTextField(entry.channelSelector));
+
+        if(!MODIFY_ACTIONS.some((known) => (known === action))) {
+
+          errors.push("Entry for '" + name + "' has an unknown action.");
+
+          continue;
+        }
 
         // Enable re-enables a disabled predefined channel, then falls through to switch logic to set the service selection. Switch points the selection at the
         // channel's entry on the browsed service: the canonical itself when the browsed service is the canonical's own, and otherwise the browsed service's variant,
         // created as a user channel if needed.
         if((action === "switch") || (action === "enable")) {
 
-          const canonicalKey = entry.canonicalKey?.trim() ?? "";
-
           if(!canonicalKey) {
 
             errors.push("Entry for '" + name + "' missing canonical key.");
+
+            continue;
+          }
+
+          // A switch or an enable acts on a channel the listing holds, so a canonical key neither the catalog nor the store holds as its own entry skips the
+          // entry before it can write a variant or a selection.
+          if(!isHeldChannel(canonicalKey, data.channels)) {
+
+            errors.push("Entry for '" + name + "' must name a channel in the channel list.");
+
+            continue;
+          }
+
+          // The selection points at the channel's entry on the browsed service, so an entry naming no service skips before it can write a variant or a selection.
+          if(!serviceSlug) {
+
+            errors.push("Entry for '" + name + "' missing service.");
 
             continue;
           }
@@ -153,17 +222,41 @@ export function registerBrowseRoutes(app: Express): void {
 
             const variantKey = canonicalKey + "-" + serviceSlug;
 
+            // Every key browse composes meets the channel key rule, so a held canonical key or a service slug outside that rule skips the entry before it can
+            // store a key no other route creates.
+            if(validateChannelKey(variantKey, false)) {
+
+              errors.push("Could not generate key for channel '" + name + "'.");
+
+              continue;
+            }
+
             // If no variant exists for this service, create one as a user channel. The canonicalKey parameter tells buildUserChannel to produce a variant
-            // (service-specific fields only, no identity fields).
+            // (service-specific fields only, no identity fields). The variant is the channel's tuning on the service, so an entry whose URL cannot tune skips
+            // before it stores the variant or the selection that would point at it; a switch onto an existing variant needs no URL.
             if(!allKeys.has(variantKey)) {
 
-              data.channels[variantKey] = buildUserChannel(entry, name, sanitizeString(entry.url?.trim() ?? ""),
-                sanitizeString(entry.channelSelector?.trim() ?? ""), canonicalKey);
+              const urlRefusal = describeUnusableUrl(name, url);
+
+              if(urlRefusal) {
+
+                errors.push(urlRefusal);
+
+                continue;
+              }
+
+              data.channels[variantKey] = buildUserChannel(entry, name, url, channelSelector, canonicalKey);
               allKeys.add(variantKey);
             }
 
             // Selecting a variant: store the explicit selection. variantKey is canonicalKey + "-" + serviceSlug, so it's never equal to canonicalKey here.
             data.serviceSelections[canonicalKey] = variantKey;
+          }
+
+          // The predefined enable runs after this mutation, so it takes exactly the enable entries the loop applied.
+          if(action === "enable") {
+
+            keysToEnable.push(canonicalKey);
           }
 
           switched++;
@@ -176,11 +269,25 @@ export function registerBrowseRoutes(app: Express): void {
         // predefined channel is disabled or the user channel deleted.
         if(action === "remove") {
 
-          const canonicalKey = entry.canonicalKey?.trim() ?? "";
-
           if(!canonicalKey) {
 
             errors.push("Remove entry for '" + name + "' missing canonical key.");
+
+            continue;
+          }
+
+          // A remove acts on a channel the listing holds, so a canonical key neither the catalog nor the store holds as its own entry skips the entry.
+          if(!isHeldChannel(canonicalKey, data.channels)) {
+
+            errors.push("Remove entry for '" + name + "' must name a channel in the channel list.");
+
+            continue;
+          }
+
+          // A remove reverts the channel away from the browsed service, so an entry naming no service skips before it can clear a selection or disable a channel.
+          if(!serviceSlug) {
+
+            errors.push("Remove entry for '" + name + "' missing service.");
 
             continue;
           }
@@ -213,9 +320,6 @@ export function registerBrowseRoutes(app: Express): void {
         // genuinely new channels (no existing canonical) - channels that match existing canonicals appear as 'switch' state in the modal instead. The
         // canonicalExists check below still defends the server side against a submission that collides with an existing canonical (for example, two entries
         // in the same batch resolving to the same generated key), rather than trusting the client's classification.
-        const url = sanitizeString(entry.url?.trim() ?? "");
-        const channelSelector = sanitizeString(entry.channelSelector?.trim() ?? "");
-
         if(!name) {
 
           errors.push("Channel entry missing name.");
@@ -223,18 +327,11 @@ export function registerBrowseRoutes(app: Express): void {
           continue;
         }
 
-        if(!url) {
+        const urlRefusal = describeUnusableUrl(name, url);
 
-          errors.push("Channel '" + name + "' missing URL.");
+        if(urlRefusal) {
 
-          continue;
-        }
-
-        const urlError = validateChannelUrl(url);
-
-        if(urlError) {
-
-          errors.push("Channel '" + name + "': " + urlError);
+          errors.push(urlRefusal);
 
           continue;
         }
@@ -251,6 +348,15 @@ export function registerBrowseRoutes(app: Express): void {
         const canonicalExists = allKeys.has(baseKey);
         const key = (canonicalExists && serviceSlug) ? baseKey + "-" + serviceSlug : baseKey;
 
+        // Every key browse composes meets the channel key rule, so a service slug outside that rule skips the entry before it can store a key no other route
+        // creates.
+        if(validateChannelKey(key, false)) {
+
+          errors.push("Could not generate key for channel '" + name + "'.");
+
+          continue;
+        }
+
         // The key already exists - unlike the validation failures above, this is not an error to report. The requested channel (or variant) is already
         // present, so there is simply nothing new to add, and the entry is skipped without an error message.
         if(allKeys.has(key)) {
@@ -265,6 +371,7 @@ export function registerBrowseRoutes(app: Express): void {
         data.channels[key] = newChannel;
         allKeys.add(key);
         added++;
+        firstAddedUrl ??= url;
 
         // Variants are not rendered as separate rows in the channel table (getChannelListing() skips them), so when this add created a variant, the key the
         // UI needs to refresh is the canonical baseKey, not the variant key that was actually written to data.channels.
@@ -272,14 +379,10 @@ export function registerBrowseRoutes(app: Express): void {
       }
     });
 
-    // Enable the predefined channels that had the "enable" action and disable the ones the batch reverted, in one configuration write after the channel
+    // Enable the predefined channels whose "enable" entries applied and disable the ones the batch reverted, in one configuration write after the channel
     // mutation, since that write makes an enabled channel visible in the lineup. A key named in each list ends disabled, and a batch with no key to enable or
     // disable writes nothing.
-    const enableKeys = entries
-      .filter((e): e is typeof e & { canonicalKey: string } => (e.action === "enable") && Boolean(e.canonicalKey?.trim()))
-      .map((e) => e.canonicalKey.trim());
-
-    const { persisted } = await updatePredefinedChannels({ disable: [...keysToDisable], enable: enableKeys });
+    const { persisted } = await updatePredefinedChannels({ disable: [...keysToDisable], enable: keysToEnable });
 
     for(const disabledKey of keysToDisable) {
 
@@ -309,9 +412,9 @@ export function registerBrowseRoutes(app: Express): void {
 
     LOG.info("Browse channels completed: %d added, %d switched, %d removed.", added, switched, removed);
 
-    // Check if the browsed service isn't in the active filter. All channels in a browse batch share the same service - derive the tag from the first add entry.
-    const firstAddUrl = (added > 0) ? entries.find((e) => (e.action === "add"))?.url : undefined;
-    const serviceWarning = firstAddUrl ? buildServiceFilterWarning(firstAddUrl) : undefined;
+    // Check if the browsed service isn't in the active filter. All channels in a browse batch share the same service - derive the tag from the sanitized URL of
+    // the first add the batch applied.
+    const serviceWarning = firstAddedUrl ? buildServiceFilterWarning(firstAddedUrl) : undefined;
 
     sendSuccess(res, {
 

@@ -4,7 +4,7 @@
  */
 import { DOMAIN_CONFIG, getBuiltinProfile, isProviderProfile } from "./sites.ts";
 import type { DomainConfig, ProfilesValidationResult, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "../types/index.ts";
-import { LOG, containsNonPrintable } from "../utils/index.ts";
+import { LOG, containsNonPrintable, ownEntry } from "../utils/index.ts";
 import { exceedsPageWaitLimit, formatDisplayQuantity, formatDisplayValue, getSettingByPath } from "./userConfig.ts";
 import type { Migration } from "./persistence.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
@@ -37,21 +37,18 @@ const VALID_PROFILE_FLAGS = new Set([
 // Generic strategies available for user profiles. Service-specific strategies are builtin implementations and cannot be used by user profiles.
 const GENERIC_STRATEGIES = new Set([ "none", "thumbnailRow", "tileClick" ]);
 
-// Curated subset of channel selection strategy names, used only to shape validation error messages: it holds the three generic strategies plus several service
-// strategies, but is not exhaustive. The ChannelSelectionStrategy union in types/profiles.ts is the canonical list; strategies absent here (coxDirect, directvGrid,
-// spectrumGrid, xfinityDirect) fall through to the "unrecognized" message rather than the more specific "builtin service strategy" guidance.
-const ALL_STRATEGIES = new Set([ "foxGrid", "guideGrid", "hboGrid", "none", "slingGrid", "thumbnailRow", "tileClick", "youtubeGrid" ]);
-
 // Strategies that require a matchSelector to identify channel elements.
 const STRATEGIES_REQUIRING_MATCH_SELECTOR = new Set([ "thumbnailRow", "tileClick" ]);
 
 /**
  * Extracts a typed record from an unknown parsed value. Validates that the value is a plain object (not null, not an array) and that each entry is also a plain
- * object. Non-object entries are silently skipped.
+ * object. Non-object entries are silently skipped. An entry named __proto__ is skipped with a warning, because assigning that name replaces the record's
+ * prototype rather than adding an entry, so the record keeps Object.prototype and every other entry.
  * @param raw - The raw parsed value to extract from.
+ * @param noun - The kind of entry the record holds, as the warning names it (e.g., "profile").
  * @returns A record of valid object entries.
  */
-function extractObjectMap<T>(raw: unknown): Record<string, T> {
+function extractObjectMap<T>(raw: unknown, noun: string): Record<string, T> {
 
   const result: Record<string, T> = {};
 
@@ -60,6 +57,13 @@ function extractObjectMap<T>(raw: unknown): Record<string, T> {
     for(const [ key, value ] of Object.entries(raw as Record<string, unknown>)) {
 
       if((typeof value === "object") && (value !== null) && !Array.isArray(value)) {
+
+        if(key === "__proto__") {
+
+          LOG.warn("PrismCast skips the %s named __proto__ in the profiles file, because that name cannot be a %s key.", noun, noun);
+
+          continue;
+        }
 
         result[key] = value as T;
       }
@@ -175,6 +179,18 @@ export function getUserProfiles(): Record<string, SiteProfile> {
 }
 
 /**
+ * Reads the custom profile the store holds under a name. A name is user data, so only an own entry of the store is a profile: an inherited name such as toString
+ * answers none. The read goes to the store itself, so a lookup costs no copy of it, and the profile is the stored object, shared as every reader of the store
+ * shares it.
+ * @param name - The profile name to look up.
+ * @returns The stored custom profile, or undefined when the store holds none under the name.
+ */
+export function getUserProfile(name: string): SiteProfile | undefined {
+
+  return ownEntry(loadedUserProfiles, name);
+}
+
+/**
  * Checks if the user profile store holds a profile under a name. A name is user data, so membership is an own entry of the store: an inherited name such as
  * toString names no custom profile. The answer reads the store itself, so asking costs no copy of it.
  * @param name - The profile name to check.
@@ -262,9 +278,9 @@ function parseProfilesFile(raw: string): ProfilesFileData {
 
   return {
 
-    domains: extractObjectMap<DomainConfig>(parsed["domains"]),
+    domains: extractObjectMap<DomainConfig>(parsed["domains"], "domain mapping"),
     migrationsApplied,
-    profiles: extractObjectMap<SiteProfile>(parsed["profiles"]),
+    profiles: extractObjectMap<SiteProfile>(parsed["profiles"], "profile"),
     schemaVersion
   };
 }
@@ -484,7 +500,7 @@ export async function initializeUserProfiles(): Promise<void> {
 // Validation Functions.
 
 /**
- * Validates a profile key for format, length, and uniqueness against builtin profiles.
+ * Validates a profile key for format, length, and uniqueness against builtin profiles. A key the store already holds meets only the check for a new profile.
  * @param key - The profile key to validate.
  * @param isNew - True if this is a new profile (checks for duplicates among user profiles).
  * @returns Error message if invalid, undefined if valid.
@@ -494,6 +510,16 @@ export function validateProfileKey(key: string, isNew: boolean): string | undefi
   if(!key || (key.trim() === "")) {
 
     return "Profile key is required.";
+  }
+
+  /* The rules below govern a new name, and a key the store already holds is grandfathered past each of them: its format, its length and its shadowing of a
+   * builtin are conditions that already exist, and refusing the key here would leave that profile uneditable behind a message asking for a name the user cannot
+   * change. A held key asked for as a new profile is the one refusal it meets. Deleting a grandfathered profile and later asking for the same name again is a
+   * create, so that name meets every rule.
+   */
+  if(isUserProfile(key)) {
+
+    return isNew ? "A new profile's key must differ from every custom profile's key." : undefined;
   }
 
   // Check format: must start with a letter, then letters, digits, and hyphens. Must not end with a hyphen. Profile keys follow camelCase convention but we also
@@ -511,27 +537,17 @@ export function validateProfileKey(key: string, isNew: boolean): string | undefi
   /* Builtin profile keys are reserved, checked through getBuiltinProfile() so that every source counts - the general table, the provider table, and the profiles
    * that provider modules register at import time. A profile saved under a name that any of those sources already owns is permanently shadowed at resolution,
    * because resolution consults the builtin sources first.
-   *
-   * The reservation applies only to keys that are not already user data. A key that is present in the store is grandfathered: its shadowing is a condition that
-   * already exists, and rejecting the key here would leave that profile uneditable and undeletable behind a message asking for a name the user cannot change.
-   * Deleting a grandfathered profile and later asking for the same name again is a create, so it is rejected.
    */
-  if(getBuiltinProfile(key) && !isUserProfile(key)) {
+  if(getBuiltinProfile(key)) {
 
-    return "A builtin profile already uses this key. Choose a different name.";
-  }
-
-  // Check for duplicates when adding a new profile.
-  if(isNew && isUserProfile(key)) {
-
-    return "A user profile with this key already exists.";
+    return "A custom profile's key must differ from every builtin profile's key.";
   }
 
   return undefined;
 }
 
 /**
- * Validates a user-defined site profile. Checks that extends references a builtin profile, strategy is recognized and generic, matchSelector is present when
+ * Validates a user-defined site profile. Checks that extends names a builtin profile, strategy is one of the generic strategies, matchSelector is present when
  * required, and all flag names are valid SiteProfile fields.
  * @param key - The profile key (for error messages).
  * @param profile - The profile definition to validate.
@@ -541,36 +557,22 @@ export function validateProfile(key: string, profile: SiteProfile): string[] {
 
   const errors: string[] = [];
 
-  // The extends field is required for user profiles - they must build on a builtin profile.
-  if(!profile.extends) {
+  /* A custom profile must extend one of PrismCast's builtin profiles, and that one rule answers a missing extends, a target that names another custom profile
+   * and a target that names nothing at all. Extending only a builtin keeps a custom profile from breaking when a custom profile it built on is deleted, and it
+   * rules out the custom-to-custom hop every profile cycle takes. A profile with no extends at all reports the rule alone. A service's own profile is builtin
+   * but tightly coupled to its streaming service's DOM structure, so it cannot be meaningfully extended and draws its own rule.
+   */
+  if(!profile.extends || !getBuiltinProfile(profile.extends)) {
 
-    errors.push("Profile '" + key + "': extends is required. User profiles must extend a builtin profile.");
+    errors.push("Profile '" + key + "': A custom profile must extend one of PrismCast's builtin profiles.");
 
-    return errors;
-  }
+    if(!profile.extends) {
 
-  // extends must reference a builtin general profile (not another user profile or a service-specific profile). Service-specific profiles are tightly coupled to
-  // a streaming service's DOM structure and cannot be meaningfully extended by user profiles.
-  if(!getBuiltinProfile(profile.extends)) {
-
-    /* Name the rule that was actually broken. A target that exists in the user store is a user-to-user extends hop - the shape every user profile cycle takes -
-     * and telling the user that a profile they can see does not exist sends them looking for the wrong problem. A target that exists nowhere is a typo or a
-     * reference to a deleted profile.
-     *
-     * Profiles arriving together in one import batch are validated against the store as it stands before the write, so a batch-internal reference to a sibling
-     * reads as not-found and draws the not-found message. Either message rejects, so the outcome is the same.
-     */
-    if(profile.extends in loadedUserProfiles) {
-
-      errors.push("Profile '" + key + "': extends references user profile '" + profile.extends + "'. User profiles must extend a builtin profile.");
-    } else {
-
-      errors.push("Profile '" + key + "': extends references non-existent builtin profile '" + profile.extends + "'.");
+      return errors;
     }
   } else if(isProviderProfile(profile.extends)) {
 
-    errors.push("Profile '" + key + "': '" + profile.extends + "' is a service-specific profile and cannot be extended. " +
-      "Use the predefined channels for this service instead.");
+    errors.push("Profile '" + key + "': A service's own profile works only through its predefined channels.");
   }
 
   // Validate channel selection configuration if present.
@@ -578,19 +580,15 @@ export function validateProfile(key: string, profile: SiteProfile): string[] {
 
     const strategy = profile.channelSelection.strategy;
 
-    if(!ALL_STRATEGIES.has(strategy)) {
+    if(!GENERIC_STRATEGIES.has(strategy)) {
 
-      errors.push("Profile '" + key + "': unrecognized channel selection strategy '" + strategy + "'.");
-    } else if(!GENERIC_STRATEGIES.has(strategy)) {
-
-      errors.push("Profile '" + key + "': strategy '" + strategy + "' is a builtin service strategy and cannot be used by user profiles. " +
-        "Use 'tileClick', 'thumbnailRow', or 'none'.");
+      errors.push("Profile '" + key + "': A custom profile's channel selection strategy must be tileClick, thumbnailRow, or none.");
     }
 
     // matchSelector is required for tileClick and thumbnailRow strategies.
     if(STRATEGIES_REQUIRING_MATCH_SELECTOR.has(strategy) && !profile.channelSelection.matchSelector) {
 
-      errors.push("Profile '" + key + "': matchSelector is required when using the '" + strategy + "' strategy.");
+      errors.push("Profile '" + key + "': matchSelector is required for the tileClick and thumbnailRow strategies.");
     }
   }
 
@@ -602,7 +600,7 @@ export function validateProfile(key: string, profile: SiteProfile): string[] {
 
     if(!handledFields.has(field) && !VALID_PROFILE_FLAGS.has(field)) {
 
-      errors.push("Profile '" + key + "': unrecognized flag '" + field + "'.");
+      errors.push("Profile '" + key + "', flag '" + field + "': A flag must be one of the site profile flags PrismCast supports.");
     }
   }
 
@@ -633,7 +631,7 @@ export function validateDomain(domain: string, config: DomainConfig, isKnownProf
   // Basic hostname format check: must have at least one dot and contain only valid characters.
   if(!/^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/.test(domain)) {
 
-    errors.push("Domain '" + domain + "': invalid hostname format.");
+    errors.push("Domain '" + domain + "': The domain must be a hostname, such as example.com.");
   }
 
   /* Reject a domain that is exactly a builtin domain key. Such a mapping shadows the builtin entirely, so the builtin service disappears from the system and
@@ -647,10 +645,9 @@ export function validateDomain(domain: string, config: DomainConfig, isKnownProf
 
   if(collidesWithBuiltin) {
 
-    const builtinService = collidesWithBuiltin.service ?? domain;
+    const mappedTo = collidesWithBuiltin.service ? (" to " + collidesWithBuiltin.service) : "";
 
-    errors.push("Domain '" + domain + "' is already mapped to builtin service '" + builtinService +
-      "'. Set the profile field on individual channels to use your custom profile instead.");
+    errors.push("Domain '" + domain + "': PrismCast already maps this domain" + mappedTo + ", so a custom profile reaches it through each channel's profile field.");
   }
 
   // dismissSelector must be a non-empty string if specified.
@@ -669,7 +666,7 @@ export function validateDomain(domain: string, config: DomainConfig, isKnownProf
   // that - so the caller's predicate decides, and it asks the single builtin lookup rather than reading any one table.
   if(config.profile && !isKnownProfile(config.profile)) {
 
-    errors.push("Domain '" + domain + "': references non-existent profile '" + config.profile + "'.");
+    errors.push("Domain '" + domain + "': The profile must be a builtin or custom profile.");
   }
 
   // service must be non-empty if specified.
@@ -702,7 +699,7 @@ export function validateDomain(domain: string, config: DomainConfig, isKnownProf
         }
       } catch {
 
-        errors.push("Domain '" + domain + "': loginUrl is not a valid URL.");
+        errors.push("Domain '" + domain + "': loginUrl must be a valid URL.");
       }
     }
   }
@@ -747,7 +744,7 @@ export function validateImportedProfiles(data: unknown): ProfilesValidationResul
 
   if((typeof data !== "object") || (data === null) || Array.isArray(data)) {
 
-    return { domains: {}, errors: ["Invalid format: expected an object with profiles and/or domains."], profiles: {}, valid: false };
+    return { domains: {}, errors: ["A service pack's profiles and domains must be a JSON object."], profiles: {}, valid: false };
   }
 
   const parsed = data as UserProfilesFile;
@@ -757,7 +754,7 @@ export function validateImportedProfiles(data: unknown): ProfilesValidationResul
 
     if((typeof parsed.profiles !== "object") || Array.isArray(parsed.profiles)) {
 
-      errors.push("Invalid profiles field: expected an object.");
+      errors.push("A service pack's profiles must be a JSON object.");
     } else {
 
       for(const [ key, profile ] of Object.entries(parsed.profiles)) {
@@ -798,7 +795,7 @@ export function validateImportedProfiles(data: unknown): ProfilesValidationResul
 
     if((typeof parsed.domains !== "object") || Array.isArray(parsed.domains)) {
 
-      errors.push("Invalid domains field: expected an object.");
+      errors.push("A service pack's domains must be a JSON object.");
     } else {
 
       for(const [ domain, config ] of Object.entries(parsed.domains)) {

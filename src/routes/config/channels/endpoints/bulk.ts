@@ -9,7 +9,7 @@ import type { Express, Request, Response } from "express";
 import { UNKNOWN_SORT_FIELD_MESSAGE, compareChannelSort, isChannelSortField } from "../../../../config/channelSort.ts";
 import { applyChannelDelta, getEffectiveHdhrEnabled, getVisibleChannels, isInVocabulary, isVisibleChannel, mutateChannels, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
-import { readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { LOG } from "../../../../utils/index.ts";
 import { route } from "../http/handler.ts";
 
@@ -175,7 +175,7 @@ export function registerBulkRoutes(app: Express): void {
     }
 
     const action = body.action;
-    const tag = typeof body.tag === "string" ? body.tag.trim() : "";
+    const tag = readTextField(body.tag);
 
     if((action !== "add") && (action !== "remove")) {
 
@@ -193,7 +193,7 @@ export function registerBulkRoutes(app: Express): void {
 
     if(!isInVocabulary(tag)) {
 
-      sendValidationError(res, "Unknown tag: " + tag + ".");
+      sendValidationError(res, "The tag must be one of the tags in the tag manager.");
 
       return;
     }

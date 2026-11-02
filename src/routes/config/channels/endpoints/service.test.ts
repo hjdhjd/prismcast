@@ -6,17 +6,17 @@
  * the unsaved-change warning a success carries when the configuration file refuses the write.
  */
 import type { Express, RequestHandler } from "express";
-import { PREDEFINED_SUFFIX, getServiceGroup, getServiceSelection } from "../../../../config/services.ts";
+import { PREDEFINED_SUFFIX, getEnabledServices, getServiceGroup, getServiceSelection } from "../../../../config/services.ts";
+import { UNKNOWN_SERVICE_MESSAGE, registerServiceRoutes } from "./service.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { initializeUserChannels, mutateChannels } from "../../../../config/userChannels.ts";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
-import { registerServiceRoutes } from "./service.ts";
 
 interface CapturedRoute {
 
@@ -117,6 +117,16 @@ describe("PUT /config/channels/:key/service", () => {
     assert.match(body["error"] as string, /Service key is required/);
   });
 
+  test("a service that is not text reads as empty, answering 400 with the required-service sentence", async () => {
+
+    const { json, req, res, status } = makeReqRes({ body: { service: 7 }, params: { key: "abc" } });
+
+    await updateService(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Service key is required.");
+  });
+
   test("rejects when channel does not have multiple services", async () => {
 
     // Use a key that's not in any service group. The handler queries getServiceGroup and rejects with the documented message.
@@ -128,7 +138,7 @@ describe("PUT /config/channels/:key/service", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /does not have multiple services/);
+    assert.equal(body["error"], "Only a channel offered by more than one service has a service to choose.");
   });
 
   test("rejects when service is not a valid variant for the channel", async () => {
@@ -141,7 +151,7 @@ describe("PUT /config/channels/:key/service", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /Invalid service/);
+    assert.equal(body["error"], "The service must be one of the channel's services.");
   });
 
   test("succeeds when given a valid channel key + service variant pair", async () => {
@@ -202,7 +212,7 @@ describe("POST /config/service-filter", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /Unknown service tag/);
+    assert.equal(body["error"], UNKNOWN_SERVICE_MESSAGE);
   });
 
   test("accepts an empty array (no filter, all services visible)", async () => {
@@ -219,6 +229,21 @@ describe("POST /config/service-filter", () => {
 
     assert.ok(patch, "service-bulk-restore success response should include a patch object");
     assert.deepEqual(patch["rows"], [], "counts-only patch (rows empty)");
+  });
+
+  test("saves the channel websites alone as the running filter and in the configuration file", async () => {
+
+    // The filter dropdown saves ["direct"] with every service unchecked, a list distinct from the empty filter, which enables every service.
+    const { json, req, res } = makeReqRes({ body: { enabledServices: ["direct"] } });
+
+    await filter(req, res, () => undefined);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+    const saved = JSON.parse(await readFile(path.join(dir, "config.json"), "utf8")) as { channels?: { enabledServices?: unknown } };
+
+    assert.equal(body["success"], true);
+    assert.deepEqual(getEnabledServices(), ["direct"], "the running filter reads the channel websites alone");
+    assert.deepEqual(saved.channels?.enabledServices, ["direct"], "the configuration file reads them back");
   });
 
   test("accepts an array of known service tags", async () => {
@@ -285,6 +310,16 @@ describe("POST /config/service-bulk-assign", () => {
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
     assert.match(body["error"] as string, /Service tag is required/);
+  });
+
+  test("a service tag that is not text reads as empty, answering 400 with the required-tag sentence", async () => {
+
+    const { json, req, res, status } = makeReqRes({ body: { service: [ "hulu", "sling" ] } });
+
+    await bulkAssign(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Service tag is required.");
   });
 
   test("succeeds with a known service tag (returns counts in data)", async () => {

@@ -243,7 +243,7 @@ describe("setupPlaylistEndpoint - GET /playlist (validation paths)", () => {
 
     const body = await res.json() as { error: string; validTags: string[] };
 
-    assert.match(body.error, /Unknown service tag/);
+    assert.equal(body.error, "Each service in the playlist URL must be one PrismCast offers.");
     assert.ok(Array.isArray(body.validTags), "validTags should be an array of accepted values");
   });
 
@@ -253,9 +253,10 @@ describe("setupPlaylistEndpoint - GET /playlist (validation paths)", () => {
 
     assert.equal(res.status, 400);
 
-    const body = await res.json() as { error: string };
+    const body = await res.json() as { error: string; validTags: string[] };
 
-    assert.match(body.error, /Unknown tag/);
+    assert.equal(body.error, "Each tag in the playlist URL must be one the tag manager holds.");
+    assert.ok(Array.isArray(body.validTags), "validTags should be an array of accepted values");
   });
 
   test("returns 400 when service filter is empty or whitespace-only (boundary)", async () => {
@@ -278,7 +279,7 @@ describe("setupPlaylistEndpoint - GET /playlist (validation paths)", () => {
 
     const body = await res.json() as { error: string; validFields: string[] };
 
-    assert.match(body.error, /Invalid sort field: bogusField/);
+    assert.equal(body.error, "The sort field must be one of the playlist's sort fields.");
     assert.ok(Array.isArray(body.validFields), "validFields should list the accepted sort fields");
   });
 
@@ -290,7 +291,7 @@ describe("setupPlaylistEndpoint - GET /playlist (validation paths)", () => {
 
     const body = await res.json() as { error: string; validDirections: string[] };
 
-    assert.match(body.error, /Invalid sort direction: sideways/);
+    assert.equal(body.error, "The sort direction must be asc or desc.");
     assert.deepEqual(body.validDirections, [ "asc", "desc" ], "valid directions should be exactly asc and desc");
   });
 

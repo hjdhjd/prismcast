@@ -183,7 +183,7 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
 
     LOG.debug("tuning:fox", "discoverFoxChannels threw during category resolution for \"%s\": %s.", selector, formatError(error));
 
-    return { reason: "Fox channel discovery could not complete because the Fox.com page state is unstable. Retry the tune; if the problem persists, restart the " +
+    return { reason: "Fox One channel discovery could not complete because the Fox.com page state is unstable. Retry the tune; if the problem persists, restart the " +
       "browser session." };
   }
 
@@ -311,7 +311,7 @@ async function foxGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
           availableChannels,
           channelName: stationCode,
           guideUrl: "https://www.fox.com/live/channels",
-          providerName: "Fox"
+          providerName: "Fox One"
         });
       }
     } catch {
@@ -537,7 +537,7 @@ export const foxProvider: ProviderModule = {
   discoverChannels: discoverFoxChannels,
   getCachedChannels: foxCache.cached,
   guideUrl: "https://www.fox.com/live/channels",
-  label: "Fox",
+  label: "Fox One",
 
   // Profile for Fox.com live channel guide grid. The guide page presents all channels in a non-virtualized grid with station codes in the channel logo button
   // titles (e.g., FOXD2C, FNC, FS1). The channelSelector property matches against these station codes. Clicking the channel logo button is an SPA state
@@ -549,7 +549,7 @@ export const foxProvider: ProviderModule = {
     channelSelection: { strategy: "foxGrid" },
     description: "Fox.com live channel guide. Set Channel Selector to the station code (e.g., BTN, FOXD2C, FS1).",
     extends: "fullscreenApi",
-    summary: "Fox Live (guide grid, needs selector)"
+    summary: "Fox One (guide grid, needs selector)"
   },
   profileName: "foxLive",
   slug: "foxone",

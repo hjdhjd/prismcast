@@ -104,6 +104,19 @@ describe("validateChannel", () => {
     }
   });
 
+  test("answers 'Channel not found.' for a name every object inherits, constructor among them", () => {
+
+    // The name comes from the request URL, so a name the channel maps hold only through their prototype names no channel at any lookup.
+    for(const name of [ "constructor", "toString", "__proto__" ]) {
+
+      const result = validateChannel(name);
+
+      assert.equal(result.valid, false, name + " is not a valid channel");
+      assert.equal(result.statusCode, 404, name + " answers 404");
+      assert.equal(result.body, "Channel not found.", name + " answers the not-found body");
+    }
+  });
+
   test("returns valid: false with status 404 'Channel is disabled.' when the predefined channel is in disabledPredefined", () => {
 
     /* The disabled-channel arm of the discriminated union. We mutate CONFIG.channels.disabledPredefined to include a known predefined channel ("abc") and call

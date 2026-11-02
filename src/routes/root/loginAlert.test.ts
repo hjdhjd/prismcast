@@ -37,7 +37,7 @@ const FIOS_SERVICE_DOMAIN = "tv.verizon.com";
 const HULU_ICON_URL = "https://www.hulu.com/static/icons/apple-touch-icon.png";
 const HULU_SERVICE_DOMAIN = "hulu.com";
 
-// The warning sign the badge and each line open with.
+// The warning sign each line opens with.
 const WARNING_SIGN = "\u26A0";
 
 let dispose: () => Promise<void>;
@@ -149,11 +149,12 @@ describe("collectLoginAlerts", () => {
 
 describe("renderLoginAlert", () => {
 
-  test("renders the singular badge for one service, with no surrounding whitespace", () => {
+  test("renders the singular badge for one service, with no warning sign and no surrounding whitespace", () => {
 
+    // The stylesheet draws the badge's dot, so the badge is the count and its words alone, while each line keeps its warning sign.
     const { badge } = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
 
-    assert.equal(badge, WARNING_SIGN + " 1 service needs login");
+    assert.equal(badge, "1 service needs login");
     assert.equal(badge, badge.trim(), "the badge carries no surrounding whitespace");
   });
 
@@ -161,7 +162,7 @@ describe("renderLoginAlert", () => {
 
     const { badge } = renderLoginAlert([ { name: "Fios TV", tag: "fios" }, { name: "Hulu", tag: "hulu" } ]);
 
-    assert.equal(badge, WARNING_SIGN + " 2 services need login");
+    assert.equal(badge, "2 services need login");
   });
 
   test("renders each line as a warning alert naming the service", () => {
@@ -252,8 +253,8 @@ describe("refreshLoginAlert", () => {
     });
 
     assert.equal(views.length, 2, "one emit for each change, and none for the unchanged refresh between them");
-    assert.equal((views[0] as LoginAlertView).badge, WARNING_SIGN + " 1 service needs login");
-    assert.equal((views[1] as LoginAlertView).badge, WARNING_SIGN + " 2 services need login");
+    assert.equal((views[0] as LoginAlertView).badge, "1 service needs login");
+    assert.equal((views[1] as LoginAlertView).badge, "2 services need login");
   });
 });
 

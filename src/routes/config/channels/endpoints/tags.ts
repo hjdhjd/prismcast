@@ -9,7 +9,7 @@
 import type { Express, Request, Response } from "express";
 import { TAG_NAME_MAX_LENGTH, TAG_NAME_PATTERN, getActiveTagVocabulary, getPredefinedChannel, getTagRegistry, isInVocabulary, setTagRegistry, tagsMatch,
   transformChannelTags } from "../../../../config/userChannels.ts";
-import { readRequestBody, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { readRequestBody, readTextField, sendConflictError, sendNotFoundError, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { LOG } from "../../../../utils/index.ts";
 import { PREDEFINED_TAGS } from "../../../../channels/index.ts";
 import { route } from "../http/handler.ts";
@@ -72,7 +72,7 @@ export function registerTagRoutes(app: Express): void {
       return;
     }
 
-    const tag = typeof body.tag === "string" ? body.tag.trim() : "";
+    const tag = readTextField(body.tag);
 
     const nameError = validateTagName(tag);
 
@@ -85,7 +85,7 @@ export function registerTagRoutes(app: Express): void {
 
     if(isInVocabulary(tag)) {
 
-      sendConflictError(res, "Tag '" + tag + "' already exists.");
+      sendConflictError(res, "A tag's name must differ from every other tag's name, ignoring case.");
 
       return;
     }
@@ -94,7 +94,7 @@ export function registerTagRoutes(app: Express): void {
 
     if(registry.deletedTags.some((t) => tagsMatch(t, tag))) {
 
-      sendConflictError(res, "Tag '" + tag + "' is a deleted predefined tag. Use restore instead of creating a new one.");
+      sendConflictError(res, "A deleted predefined tag comes back through its Restore tag button in the tag manager.");
 
       return;
     }
@@ -126,7 +126,7 @@ export function registerTagRoutes(app: Express): void {
 
     if(!isPredefined && !isUserTag) {
 
-      sendNotFoundError(res, "Tag '" + tag + "' not found.");
+      sendNotFoundError(res, "Only a tag in the tag manager can be deleted.");
 
       return;
     }
@@ -174,7 +174,7 @@ export function registerTagRoutes(app: Express): void {
       return;
     }
 
-    const tag = typeof body.tag === "string" ? body.tag.trim() : "";
+    const tag = readTextField(body.tag);
 
     if(tag.length === 0) {
 
@@ -187,7 +187,7 @@ export function registerTagRoutes(app: Express): void {
 
     if(!registry.deletedTags.some((t) => tagsMatch(t, tag))) {
 
-      sendNotFoundError(res, "Tag '" + tag + "' is not a deleted predefined tag.");
+      sendNotFoundError(res, "Only a deleted predefined tag can be restored.");
 
       return;
     }
@@ -228,8 +228,8 @@ export function registerTagRoutes(app: Express): void {
       return;
     }
 
-    const oldTag = typeof body.oldTag === "string" ? body.oldTag.trim() : "";
-    const newTag = typeof body.newTag === "string" ? body.newTag.trim() : "";
+    const oldTag = readTextField(body.oldTag);
+    const newTag = readTextField(body.newTag);
 
     if(!oldTag || !newTag) {
 
@@ -256,7 +256,7 @@ export function registerTagRoutes(app: Express): void {
 
     if(!isInVocabulary(oldTag)) {
 
-      sendNotFoundError(res, "Tag '" + oldTag + "' not found.");
+      sendNotFoundError(res, "Only a tag in the tag manager can be renamed.");
 
       return;
     }
@@ -264,7 +264,7 @@ export function registerTagRoutes(app: Express): void {
     // Collision check: allow case-only renames of the same identity, reject collisions with a different existing tag.
     if(isInVocabulary(newTag) && !tagsMatch(oldTag, newTag)) {
 
-      sendConflictError(res, "Tag '" + newTag + "' already exists.");
+      sendConflictError(res, "A tag's new name must differ from every other tag's name, ignoring case.");
 
       return;
     }

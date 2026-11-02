@@ -1,11 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * userProfiles.accessors.test.ts: Unit tests for the user-profile module's snapshot accessors. Asserts the shallow-copy contract for getUserProfiles / getUserDomains
- * (callers can mutate the returned record without affecting module-internal state) and the boolean shape of hasProfilesParseError.
+ * (callers can mutate the returned record without affecting module-internal state), the boolean shape of hasProfilesParseError, and getUserProfile's read of
+ * an own entry only, the last on a temporary data directory.
  */
 import { describe, test } from "node:test";
-import { getUserDomains, getUserProfiles, hasProfilesParseError } from "./userProfiles.ts";
+import { getUserDomains, getUserProfile, getUserProfiles, hasProfilesParseError, mutateProfiles } from "./userProfiles.ts";
+import { mkdtemp, rm } from "node:fs/promises";
 import assert from "node:assert/strict";
+import { initializeDataDir } from "./paths.ts";
+import os from "node:os";
+import path from "node:path";
 
 describe("getUserProfiles", () => {
 
@@ -61,5 +66,37 @@ describe("hasProfilesParseError", () => {
     const result = hasProfilesParseError();
 
     assert.equal(typeof result, "boolean", "always boolean even before initialization");
+  });
+});
+
+describe("getUserProfile", () => {
+
+  test("answers no profile for a name every object inherits, and a held profile's stored entry", async () => {
+
+    // A bare read of the empty store would answer an inherited member, a function, for each of these names.
+    assert.deepEqual(getUserProfiles(), {}, "precondition: the store holds no profile");
+    assert.equal(getUserProfile("toString"), undefined, "toString names no profile");
+    assert.equal(getUserProfile("constructor"), undefined, "constructor names no profile");
+
+    // This row loads a profile into the module's store and points the data directory at a removed one, so it runs last.
+    const dir = await mkdtemp(path.join(os.tmpdir(), "prismcast-profile-accessor-test-"));
+
+    try {
+
+      initializeDataDir(dir);
+
+      await mutateProfiles((data) => {
+
+        data.profiles["held-profile"] = { extends: "fullscreenApi" };
+      });
+
+      const held = getUserProfile("held-profile");
+
+      assert.deepEqual(held, { extends: "fullscreenApi" }, "a held profile answers its stored entry");
+      assert.equal(held, getUserProfiles()["held-profile"], "the entry is the object the store holds");
+    } finally {
+
+      await rm(dir, { force: true, recursive: true });
+    }
   });
 });

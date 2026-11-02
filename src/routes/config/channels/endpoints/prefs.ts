@@ -12,6 +12,9 @@ import { VALID_OPTIONAL_COLUMNS, buildChannelTableState } from "../table.ts";
 import { markSetupCompleted, mutateChannelDisplayPrefs } from "../../../../config/userChannels.ts";
 import { route } from "../http/handler.ts";
 
+// The sentence the display-prefs endpoint refuses a visible column outside VALID_OPTIONAL_COLUMNS with.
+export const UNKNOWN_COLUMN_MESSAGE = "Each visible column must be one of the channel table's optional columns.";
+
 /**
  * Registers the display-preferences and setup-completed endpoints on the Express application.
  * @param app - The Express application.
@@ -43,7 +46,7 @@ export function registerPrefsRoutes(app: Express): void {
 
         if(!VALID_OPTIONAL_COLUMNS.has(col)) {
 
-          sendValidationError(res, "Unknown column: " + col);
+          sendValidationError(res, UNKNOWN_COLUMN_MESSAGE);
 
           return;
         }

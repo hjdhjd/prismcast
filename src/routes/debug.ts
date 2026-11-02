@@ -6,11 +6,11 @@ import { DEBUG_CATEGORIES, LOG, escapeHtml, formatError, getCurrentPattern, init
 import type { Express, Request, Response } from "express";
 import { applyConfigurationChange, describeConfigurationOutcome } from "./config/save.ts";
 import { generateBaseStyles, generatePageWrapper } from "./ui.ts";
+import { readRequestBody, readTextField } from "./config/http/envelope.ts";
 import { ConfigurationRejectedError } from "../config/index.ts";
 import type { DebugCategory } from "../utils/index.ts";
 import { FileStoreRefusalError } from "../config/persistence.ts";
 import { getDebugEnv } from "../config/paths.ts";
-import { readRequestBody } from "./config/http/envelope.ts";
 
 /* This module provides a hidden (undocumented) web page at /debug for runtime control of debug logging categories. Toggling a category enables or disables its
  * debug output immediately; the runtime filter is updated in place and the canonical form is persisted to config.json through the validated save every write to
@@ -577,7 +577,7 @@ export function setupDebugEndpoint(app: Express): void {
       return;
     }
 
-    const pattern = typeof body["pattern"] === "string" ? body["pattern"].trim() : "";
+    const pattern = readTextField(body["pattern"]);
     const previousPattern = getCurrentPattern();
 
     // Apply the filter immediately at runtime. The page is a runtime control, so its primary effect lands first and stands whatever the save below answers.

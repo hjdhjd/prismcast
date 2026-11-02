@@ -6,7 +6,7 @@ import { CAPTURE_SURFACE_REASON_LABELS, resolveChannelCaptureSurface } from "../
 import type { CreatePageWithCaptureResult, StreamSetupResult, TabReplacementHandlerFactory } from "./setup.ts";
 import type { DeliveredSizeEvent, TabReplacementResult } from "./recovery.ts";
 import type { HLSState, SetupFailureStatus, StreamRegistryEntry } from "./registry.ts";
-import { LOG, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortSignal, runWithStreamContext,
+import { LOG, formatCaptureRate, formatError, formatMegabits, formatResolution, formatResolutionLabel, getAbortSignal, ownEntry, runWithStreamContext,
   startTimer } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile } from "../types/index.ts";
 import type { Request, Response } from "express";
@@ -159,8 +159,9 @@ export function validateChannel(channelName: string): ValidateChannelResult {
   // entry (name, stationId).
   const channel = getResolvedChannel(resolvedKey);
 
-  // Fall back to getAllChannels if the resolved channel doesn't exist (e.g., for ad-hoc streams or non-grouped channels).
-  const effectiveChannel = channel ?? getAllChannels()[channelName];
+  // Fall back to getAllChannels if the resolved channel doesn't exist (e.g., for ad-hoc streams or non-grouped channels), building that map only then. The name
+  // comes from the request URL, so only an own entry of the map is a channel: an inherited name such as constructor answers none.
+  const effectiveChannel = channel ?? ownEntry(getAllChannels(), channelName);
 
   // Log a warning if a service selection resolved to a missing variant (e.g., variant was removed from channels after selection was saved).
   if(!channel && (resolvedKey !== channelName)) {

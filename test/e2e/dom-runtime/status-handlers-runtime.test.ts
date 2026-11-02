@@ -16,10 +16,10 @@
  * separates the handlers from the IIFE, the tests call them directly rather than executing script strings.
  *
  * Harness usage: createDomTestContext is reused for the synthetic Document. The bootApp listener is incidental (we don't fetch from these handlers), but the page
- * HTML provides realistic structural fixtures (#streams-tbody, #system-health, #stream-count, #stream-popover-menu, #toast-container) that the DOM mutators rely
- * on. For tests that don't touch the DOM (pure formatters, pure renderers), no context is constructed - the function is called with literal inputs. For tests that
- * exercise the rAF schedulers (updateStreamRow's fall-through, handleStreamHealthChanged's structural-change branch), we install a synchronous-fire stub so the
- * scheduled callback runs inline and post-rAF state is observable on the next assertion line.
+ * HTML provides realistic structural fixtures (#streams-tbody, #system-health, #health-popover-menu, #health-popover-state, #stream-count, #stream-popover-menu,
+ * #toast-container) that the DOM mutators rely on. For tests that don't touch the DOM (pure formatters, pure renderers), no context is constructed - the function
+ * is called with literal inputs. For tests that exercise the rAF schedulers (updateStreamRow's fall-through, handleStreamHealthChanged's structural-change
+ * branch), we install a synchronous-fire stub so the scheduled callback runs inline and post-rAF state is observable on the next assertion line.
  *
  * Pattern guidance for adding tests:
  *
@@ -31,7 +31,8 @@
  *   - When a runtime rule reveals a real bug, assert current (buggy) behavior with a FIX-PENDING comment showing exactly which assertion to flip post-fix.
  *     Do NOT fix the production module in this suite - fixes are a separate authorized arc.
  */
-import type { ClientExternals, ClientState, HandlerContext, SnapshotPayload, StreamSummary } from "../../../src/routes/root/scripts/status.handlers.ts";
+import type { BrowseLoginCardUpdate, ClientExternals, ClientState, HandlerContext, SnapshotPayload,
+  StreamSummary } from "../../../src/routes/root/scripts/status.handlers.ts";
 import { after, before, describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
 import type { LoginAlertView } from "../../../src/routes/root/loginAlert.ts";
@@ -56,6 +57,8 @@ const EMPTY_LOGIN_ALERT: LoginAlertView = { badge: "", lines: "", menu: "" };
 /**
  * Recorded invocation log for the stubbed externals. Tests inspect this to assert that handlers delegated to the right window.* surface with the right arguments.
  * Numeric counters track call counts for shapeless surfaces (close, updateRestartDialogStatus); arrays track argument tuples for surfaces whose shape matters.
+ * updateBrowseLoginCardToasts records how many pop-ups had been shown and dismissed as each login card hook call landed, so a row can read that the hook ran
+ * after its view's pop-up work.
  */
 interface ExternalsRecorder {
 
@@ -66,6 +69,8 @@ interface ExternalsRecorder {
   dropdownsCloseCount: number;
   processServiceDisplaysCalls: { lines: number; menu: number }[];
   showToastCalls: { duration: number | undefined; message: string; toast: HTMLElement; type: string }[];
+  updateBrowseLoginCardCalls: BrowseLoginCardUpdate[];
+  updateBrowseLoginCardToasts: { dismissed: number; shown: number }[];
   updateRestartDialogStatusCount: number;
 }
 
@@ -82,10 +87,11 @@ interface HandlerContextHarness {
  * Builds a HandlerContext literal over the supplied document. Externals are stubbed with recording surfaces so tests can assert on invocation shape. State
  * defaults to handlers.createInitialState(); callers can supply a partial override (most commonly a pre-seeded streamData/systemData/expandedStreams) which is merged on
  * top of the defaults. The optional `updateRestartDialogStatusDefined` flag controls whether the optional config.ts trampoline is wired - set to false to assert
- * the streamRemoved-without-restart-dialog branch.
+ * the streamRemoved-without-restart-dialog branch - and `updateBrowseLoginCardDefined` does the same for channels.ts's login card hook and the loginCheck handler.
  */
 function makeHandlerContext(document: Document, options?: {
   readonly state?: Partial<ClientState>;
+  readonly updateBrowseLoginCardDefined?: boolean;
   readonly updateRestartDialogStatusDefined?: boolean;
 }): HandlerContextHarness {
 
@@ -98,6 +104,8 @@ function makeHandlerContext(document: Document, options?: {
     dropdownsCloseCount: 0,
     processServiceDisplaysCalls: [],
     showToastCalls: [],
+    updateBrowseLoginCardCalls: [],
+    updateBrowseLoginCardToasts: [],
     updateRestartDialogStatusCount: 0
   };
 
@@ -130,6 +138,11 @@ function makeHandlerContext(document: Document, options?: {
       recorder.showToastCalls.push({ duration, message, toast, type });
 
       return toast;
+    },
+    updateBrowseLoginCard: (options?.updateBrowseLoginCardDefined === false) ? undefined : (update): void => {
+
+      recorder.updateBrowseLoginCardCalls.push(update);
+      recorder.updateBrowseLoginCardToasts.push({ dismissed: recorder.dismissToastCalls.length, shown: recorder.showToastCalls.length });
     },
     updateRestartDialogStatus: (options?.updateRestartDialogStatusDefined === false) ? undefined : (): void => { recorder.updateRestartDialogStatusCount++; }
   };
@@ -1159,6 +1172,34 @@ describe("status.handlers: updateSystemStatus (DOM mutator)", () => {
         "popover menu must be closed when streams transition to zero");
     })();
   });
+
+  // Each browser state the indicator shows, with the dot's color and the name the health panel's state line takes for it.
+  for(const { browser, color, name } of [
+    { browser: { captureImpaired: false, connected: true }, color: "var(--stream-healthy)", name: "Ready" },
+    { browser: { captureImpaired: false, connected: false }, color: "var(--stream-error)", name: "Browser offline" },
+    { browser: { captureImpaired: true, connected: true }, color: "var(--stream-recovering)", name: "Browser relaunch pending" }
+  ]) {
+
+    test("names the " + name + " state in the health panel's state line as it writes the indicator's dot", () => {
+
+      // The server renders the line as Connecting, so a write that missed the line would leave it reading Connecting beside a dot that has moved on.
+      return (async (): Promise<void> => {
+
+        await using ctx = await createDomTestContext();
+        const harness = makeHandlerContext(asDomDocument(ctx), { state: { systemData: { browser, streams: { active: 0, limit: 5 } } } });
+
+        assert.equal(ctx.document.getElementById("health-popover-state")?.textContent, "Connecting", "precondition: the server renders the Connecting state");
+
+        handlers.updateSystemStatus(harness.ctx);
+
+        assert.ok((ctx.document.getElementById("system-health")?.innerHTML ?? "").startsWith("<span class=\"status-dot\" style=\"color: " + color + ";\">"),
+          "the indicator's dot takes the state's color");
+        assert.equal(ctx.document.getElementById("health-popover-state")?.textContent, name, "the state line names the state");
+        assert.equal(ctx.document.getElementById("health-popover-state")?.parentElement?.textContent, "Current status: " + name,
+          "the line reads its label, then the state");
+      })();
+    });
+  }
 });
 
 describe("status.handlers: buildStreamPopoverContent (DOM mutator)", () => {
@@ -1969,7 +2010,8 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
   });
 
   /* A page that reconnects reconciles the login check pop-ups it holds with the checks the snapshot lists in progress: a held pop-up the list leaves out is
-   * dismissed and its hold dropped, a listed check holding nothing shows its Checking through handleLoginCheck, and a hold the list keeps is left as it is.
+   * dismissed, its hold dropped and the Browse window's login card told the check ended, a listed check holding nothing shows its Checking through
+   * handleLoginCheck, and a hold the list keeps is left as it is.
    */
   const SYSTEM = { browser: { captureImpaired: false, connected: true }, streams: { active: 0, limit: 5 } };
   const FIOS_CHECKING = renderLoginCheck({ service: "fios", state: "checking" });
@@ -1994,6 +2036,29 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
     })();
   });
 
+  test("tells the Browse window's login card, once and after dismissing the pop-up, that a held check the snapshot does not list has ended", () => {
+
+    /* The check's verdict never reached the page, so the card may still show the check's Checking. The reconcile tells the card the check ended once the held
+     * pop-up is dismissed, and the hold it dropped leaves a later snapshot nothing to tell the card.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck(FIOS_CHECKING, harness.ctx);
+      handlers.handleSnapshot({ loginChecks: [], streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.deepEqual(harness.recorder.updateBrowseLoginCardCalls, [ FIOS_CHECKING, { service: "fios", state: "ended" } ],
+        "the card hears the Checking, then that the check ended");
+      assert.deepEqual(harness.recorder.updateBrowseLoginCardToasts[1], { dismissed: 1, shown: 1 }, "once the held pop-up is dismissed");
+
+      handlers.handleSnapshot({ loginChecks: [], streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.equal(harness.recorder.updateBrowseLoginCardCalls.length, 2, "and a later snapshot, the hold gone, tells the card nothing more");
+    })();
+  });
+
   test("shows a listed login check the page holds nothing for through handleLoginCheck, held open", () => {
 
     return (async (): Promise<void> => {
@@ -2006,6 +2071,19 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
       assert.deepEqual(shownToasts(harness), [{ duration: 0, message: "Checking your Fios TV login...", type: "info" }], "the Checking shows with no auto-dismiss");
       assert.equal(heldToast(harness, "fios"), 0, "and is held for its service");
       assert.deepEqual(dismissedToasts(harness), [], "nothing is dismissed");
+    })();
+  });
+
+  test("hands the Checking of a listed check the page holds nothing for to the Browse window's login card, as a live one is handed", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleSnapshot({ loginChecks: [FIOS_CHECKING], streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.deepEqual(harness.recorder.updateBrowseLoginCardCalls, [FIOS_CHECKING], "the card is handed the listed check's Checking once");
     })();
   });
 
@@ -2022,6 +2100,7 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
       assert.equal(shownToasts(harness).length, 1, "the held pop-up is not shown a second time");
       assert.deepEqual(dismissedToasts(harness), [], "nor dismissed");
       assert.equal(heldToast(harness, "fios"), 0, "and stays held");
+      assert.deepEqual(harness.recorder.updateBrowseLoginCardCalls, [FIOS_CHECKING], "and the card hears nothing past the live Checking");
     })();
   });
 
@@ -2042,6 +2121,29 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
 
       assert.equal(shownToasts(harness).length, 1, "the closed pop-up is not shown again");
       assert.deepEqual(dismissedToasts(harness), [], "and nothing is dismissed");
+    })();
+  });
+
+  test("tells the Browse window's login card that a held check the snapshot does not list has ended when the user closed its Checking", () => {
+
+    /* Closing the pop-up marks it leaving through shared.ts's dismissToast, and the client keeps its hold, so the reconcile still finds the check whose verdict
+     * never reached the page. The row marks the held pop-up as that dismissal does, so a reconcile that told the card only of the pop-ups still on screen would
+     * leave the card on the check's Checking.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck(FIOS_CHECKING, harness.ctx);
+      harness.ctx.state.loginCheckToasts.get("fios")?.classList.add("toast-exit");
+
+      assert.equal(harness.ctx.state.loginCheckToasts.get("fios")?.classList.contains("toast-exit"), true, "precondition: the held Checking is closed");
+
+      handlers.handleSnapshot({ loginChecks: [], streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.deepEqual(harness.recorder.updateBrowseLoginCardCalls, [ FIOS_CHECKING, { service: "fios", state: "ended" } ],
+        "the card hears the Checking, then that the check ended");
     })();
   });
 
@@ -2395,6 +2497,74 @@ describe("status.handlers: handleLoginCheck (SSE handler)", () => {
       assert.equal(harness.ctx.state.loginCheckToasts.size, 0, "nothing stays held");
     })();
   });
+
+  /* The Browse window's login card follows the check through channels.ts's hook, which the handler hands each view once, a checking view and a result alike.
+   * The hook is optional, so a page without the channels script still shows the check's pop-ups.
+   */
+  test("hands a checking view to the Browse window's login card hook once", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+      const checking = renderLoginCheck({ service: "fios", state: "checking" });
+
+      handlers.handleLoginCheck(checking, harness.ctx);
+
+      assert.deepEqual(harness.recorder.updateBrowseLoginCardCalls, [checking], "the hook is handed the checking view once");
+    })();
+  });
+
+  test("hands each result view to the Browse window's login card hook once", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+
+      for(const state of [ "confirmed", "loggedOut", "unconfirmed" ] as const) {
+
+        const harness = makeHandlerContext(asDomDocument(ctx));
+        const result = renderLoginCheck({ service: "fios", state });
+
+        handlers.handleLoginCheck(result, harness.ctx);
+
+        assert.deepEqual(harness.recorder.updateBrowseLoginCardCalls, [result], "the hook is handed the " + state + " result once");
+      }
+    })();
+  });
+
+  test("hands each view to the Browse window's login card hook after the view's pop-up work", () => {
+
+    /* The hook runs last, so a card that threw could not cost a view its pop-up. The recorder reads how many pop-ups had been shown and dismissed as each call
+     * landed: the Checking's call follows its pop-up, and the result's follows the Checking's dismissal and its own pop-up.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "checking" }), harness.ctx);
+      handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "confirmed" }), harness.ctx);
+
+      assert.deepEqual(harness.recorder.updateBrowseLoginCardToasts, [ { dismissed: 0, shown: 1 }, { dismissed: 1, shown: 2 } ],
+        "each call follows its view's pop-up work");
+    })();
+  });
+
+  test("does not throw when externals.updateBrowseLoginCard is undefined (channels.ts not loaded)", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx), { updateBrowseLoginCardDefined: false });
+
+      // Must not throw.
+      handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "checking" }), harness.ctx);
+      handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "confirmed" }), harness.ctx);
+
+      assert.equal(shownToasts(harness).length, 2, "each view's pop-up still shows");
+    })();
+  });
 });
 
 describe("status.handlers: handleSseError (SSE handler)", () => {
@@ -2412,6 +2582,22 @@ describe("status.handlers: handleSseError (SSE handler)", () => {
 
       assert.match(html, /Updates paused/);
       assert.match(html, /var\(--stream-stalled\)/);
+    })();
+  });
+
+  test("names the Updates paused state in the health panel's state line as it writes the indicator", () => {
+
+    // The paused state is the only one the error path writes, and the panel names it with the same write, so the line never reads a state the dot has left.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleSseError(harness.ctx);
+
+      assert.equal(ctx.document.getElementById("health-popover-state")?.textContent, "Updates paused", "the state line names the paused state");
+      assert.equal(ctx.document.getElementById("health-popover-state")?.parentElement?.textContent, "Current status: Updates paused",
+        "the line reads its label, then the state");
     })();
   });
 
@@ -2494,6 +2680,42 @@ describe("status.handlers: toggleStreamPopover (window-bound trampoline)", () =>
         "stub dropdowns.close does not remove .show; the test asserts the no-re-open rule via the absence of buildStreamPopoverContent (no channelDisplayCalls)");
       assert.equal(harness.recorder.channelDisplayCalls.length, 0,
         "buildStreamPopoverContent must NOT fire on the close path");
+    })();
+  });
+});
+
+describe("status.handlers: toggleHealthPopover (window-bound trampoline)", () => {
+
+  test("opens the panel when closed, after closing the stream popover with every other dropdown", () => {
+
+    // The panel always holds its state line and the colors' meaning, so it opens in every state, the stream popover closing first as it does for the popover's
+    // own toggle.
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
+
+      ctx.document.getElementById("stream-popover-menu")?.classList.add("show");
+      handlers.toggleHealthPopover(closing.ctx);
+
+      assert.equal(closing.closes(), 1, "the toggle closes the dropdowns once");
+      assert.equal(ctx.document.getElementById("stream-popover-menu")?.classList.contains("show"), false, "the stream popover is closed");
+      assert.equal(ctx.document.getElementById("health-popover-menu")?.classList.contains("show"), true, "the health panel is open");
+    })();
+  });
+
+  test("closes the panel when already open, and does not reopen it", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const closing = withClosingDropdowns(makeHandlerContext(asDomDocument(ctx)));
+
+      handlers.toggleHealthPopover(closing.ctx);
+      handlers.toggleHealthPopover(closing.ctx);
+
+      assert.equal(closing.closes(), 2, "each toggle closes the dropdowns once");
+      assert.equal(ctx.document.getElementById("health-popover-menu")?.classList.contains("show"), false, "the second toggle leaves the panel closed");
     })();
   });
 });
@@ -2928,6 +3150,7 @@ describe("status.handlers - module export inventory", () => {
     "renderStreamsTable",
     "schedulePopoverRender",
     "scheduleTableRender",
+    "toggleHealthPopover",
     "toggleLoginAlert",
     "toggleStreamDetails",
     "toggleStreamPopover",

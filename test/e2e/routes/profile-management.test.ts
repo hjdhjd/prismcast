@@ -252,8 +252,8 @@ describe("POST /config/profiles - validation rejection", () => {
      * routes/config/services.ts calls validateProfile and short-circuits with status 400 when errors come back. A regression that bypassed the early return (or
      * partial-saved before validating) would corrupt state on every malformed POST.
      *
-     * Validation trip: extends="" - validateProfile in config/userProfiles.ts rejects "extends is required". The same code path also rejects unknown extends
-     * targets, non-generic strategies, and unrecognized flags; the assertion below documents the envelope shape, not the specific error string.
+     * Validation trip: extends="" - validateProfile in config/userProfiles.ts rejects a profile that extends no builtin profile. The same code path also rejects
+     * unknown extends targets, non-generic strategies, and unrecognized flags; the assertion below documents the envelope shape, not the specific error string.
      */
     await using ctx = await createIntegrationContext();
 

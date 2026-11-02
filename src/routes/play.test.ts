@@ -124,7 +124,7 @@ describe("setupPlayEndpoint - GET /play (validation paths)", () => {
       const body = await res.text();
 
       // The body must stay exactly what the deeper path produces - the bare validation reason - so a client sees no difference in where the judgement was made.
-      assert.equal(body, "Unsupported protocol: ftp:", "the rejection body is the bare validation reason");
+      assert.equal(body, "URL must be a web address.", "the rejection body is the bare validation reason");
       assert.equal(attempted.includes(BAD_SCHEME_URL), false, "no outbound request may be addressed to a URL the ingress refuses");
     } finally {
 

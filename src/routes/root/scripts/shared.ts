@@ -190,18 +190,30 @@ export function generateSharedUtilitiesScript(): string {
     "  };",
 
     /* Persist channel table display preferences to the server. Single source of truth for POSTs to /config/channels/display-prefs so every call site (sort,
-     * column visibility, and any future preference) shares one fetch path and one error-handling decision. Fire-and-forget - the caller does not await the
-     * round-trip because the client state is already updated and the persist is a best-effort sync to the server. The response is read for one thing alone, the
-     * unsaved-change warning a success carries when the configuration file refused the write, shown as a warning toast.
+     * column visibility, and any future preference) shares one fetch path and one error-handling decision. The client state is already updated when it runs and
+     * the persist is a best-effort sync to the server, so a failed request changes nothing on the page. The answer is read for a refusal, shown as an error
+     * toast, and for the unsaved-change warning a success carries when the configuration file refused the write, shown as a warning toast. It resolves to the
+     * save's outcome, 'saved', 'refused' or 'failed', the last when the request never answered or its answer's body is not JSON, so a caller that follows the
+     * server's answer awaits it and a caller that keeps its change does not.
      */
-    "  window.persistDisplayPrefs = (body) => {",
-    "    fetch('/config/channels/display-prefs', {",
-    "      body: JSON.stringify(body),",
-    "      headers: { 'Content-Type': 'application/json' },",
-    "      method: 'POST'",
-    "    }).then((res) => res.json()).then((result) => {",
+    "  window.persistDisplayPrefs = async (body) => {",
+    "    try {",
+    "      const res = await fetch('/config/channels/display-prefs', {",
+    "        body: JSON.stringify(body),",
+    "        headers: { 'Content-Type': 'application/json' },",
+    "        method: 'POST'",
+    "      });",
+    "      const result = await res.json();",
+    "      if(!result.success) {",
+    "        showToast(extractErrorMessage(result, 'Failed to save the display preferences.'), 'error');",
+    "        return 'refused';",
+    "      }",
     "      if(result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
-    "    }).catch((err) => { console.warn('Display preferences failed to persist.', err); });",
+    "      return 'saved';",
+    "    } catch(err) {",
+    "      console.warn('Display preferences failed to persist.', err);",
+    "      return 'failed';",
+    "    }",
     "  };",
 
     /* Subtab switching factory. Creates a reusable switch function parameterized by CSS selectors, storage key, and hash format, and attaches click event
@@ -853,9 +865,10 @@ export function generateSharedUtilitiesScript(): string {
     "      }",
     "    },",
 
-    // Returns the currently enabled service filter tags by walking the filter dropdown checkboxes. Returns an empty array when the menu is missing, when all
-    // checkboxes are checked (treated as no filter), or when no checkboxes are checked. The empty-when-all-checked semantics match the server-side filter model:
-    // an empty enabledServices array means "show all services" rather than "show none."
+    // Returns the service filter the dropdown's checkboxes describe, in the server's filter model, by walking the enabled checkboxes; the channel websites' box
+    // is rendered checked and disabled, so it is never read. Every checkbox checked returns an empty array, the filter that enables every service, including any
+    // a later release adds. Every checkbox unchecked returns ['direct'], the channel websites alone. Any other state returns the checked tags. A missing menu
+    // returns an empty array.
     "    getEnabledFilterTags() {",
     "      const menu = document.querySelector('.provider-dropdown-menu');",
     "      if(!menu) return [];",
@@ -866,15 +879,30 @@ export function generateSharedUtilitiesScript(): string {
     "        if(cb.checked) enabledTags.push(cb.getAttribute('data-tag'));",
     "        else allChecked = false;",
     "      }",
-    "      return allChecked ? [] : enabledTags;",
+    "      if(allChecked) return [];",
+    "      return (enabledTags.length > 0) ? enabledTags : ['direct'];",
     "    },",
 
-    // Re-apply the service and tag column filters using the current checkbox state of their dropdown menus, each only while it is active. Called after row
-    // insertions because fresh server HTML contains all service options with hidden attributes (which Safari ignores), so the service filter must be
-    // re-established, and carries no tag-filtered class, which the server never renders, so a rebuilt row the tag column filter hides would show. While every
-    // tag checkbox is checked a rebuilt row is already right, so the tag column filter is not run.
+    // Sets the dropdown's checkboxes to describe a service filter in the server's filter model, the inverse of getEnabledFilterTags: the empty filter checks every
+    // checkbox, and any other filter checks the checkboxes whose tags it names, so ['direct'], the channel websites alone, checks none. The channel websites'
+    // own box keeps the checked and disabled state the server renders it with. A missing menu changes nothing.
+    "    setEnabledFilterTags(enabledTags) {",
+    "      const menu = document.querySelector('.provider-dropdown-menu');",
+    "      if(!menu) return;",
+    "      for(const cb of menu.querySelectorAll('input[type=\"checkbox\"]:not(:disabled)')) {",
+    "        cb.checked = (enabledTags.length === 0) || enabledTags.includes(cb.getAttribute('data-tag'));",
+    "      }",
+    "    },",
+
+    /* Re-apply the service and tag column filters, each only while it is active. Called after row insertions because fresh server HTML contains all service
+     * options with hidden attributes (which Safari ignores), so the service filter must be re-established, and carries no tag-filtered class, which the server
+     * never renders, so a rebuilt row the tag column filter hides would show. The service filter is the one the server last accepted, read through the
+     * configuration script's record as Browse Channels reads it, so a row rebuilt while a filter save is out, or after one is refused, keeps the filter last
+     * saved rather than the one the menu's boxes compose for the next save; a page without the configuration script reads the empty filter. The tag column
+     * filter reads its own menu's checkboxes, and while every tag checkbox is checked a rebuilt row is already right, so it is not run.
+     */
     "    refilter() {",
-    "      const tags = this.getEnabledFilterTags();",
+    "      const tags = window.readSavedServiceFilter ? window.readSavedServiceFilter() : [];",
     "      if(tags.length > 0) this.filter(tags);",
     "      if(document.querySelector('.tag-filter-checkbox:not(:checked)')) this.applyTagColumnFilter();",
     "    },",
@@ -952,7 +980,7 @@ export function generateSharedUtilitiesScript(): string {
     "        if(hField === field) sortLabel.innerHTML = label + ((dir === 'asc') ? ' &#9650;' : ' &#9660;');",
     "        else sortLabel.textContent = label;",
     "      }",
-    "      persistDisplayPrefs({ sortDirection: dir, sortField: field });",
+    "      void persistDisplayPrefs({ sortDirection: dir, sortField: field });",
     "    },",
 
     // Process channel logo data attributes. Finds all td[data-logo] elements and renders their channel-name-cell spans via channelDisplayHtml in 'both' mode.

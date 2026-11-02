@@ -132,9 +132,17 @@ describe("isPredefinedChannel", () => {
     assert.equal(isPredefinedChannel("nonexistent-channel-key"), false);
   });
 
+  test("returns false for a name every object inherits, constructor among them", () => {
+
+    // A channel key is user data, so a name the catalog holds only through its prototype names no predefined channel.
+    assert.equal(isPredefinedChannel("constructor"), false, "constructor names no predefined channel");
+    assert.equal(isPredefinedChannel("toString"), false, "toString names no predefined channel");
+    assert.equal(isPredefinedChannel("__proto__"), false, "__proto__ names no predefined channel");
+  });
+
   test("returns false for an empty string", () => {
 
-    // Boundary: empty string is not a key in PREDEFINED_CHANNELS. The function does not special-case this; the `in` operator returns false naturally.
+    // Boundary: empty string is not a key in PREDEFINED_CHANNELS. The function does not special-case this; the own-entry check returns false naturally.
     assert.equal(isPredefinedChannel(""), false);
   });
 
@@ -316,7 +324,8 @@ describe("hasChannelsParseError / getChannelsParseErrorMessage / getUserChannels
  * tag management, playlist generation) and from unit suites that call the accessor directly once module state is already populated by the boot sequence:
  *
  *   - isUserChannel: exercised by test/e2e/channels/crud.test.ts through the sibling-variant match branch (editing a canonical override so it matches a
- *     sibling predefined variant); the duplicate-key-on-create branch inside validateChannelKey has no dedicated test yet.
+ *     sibling predefined variant), and through the duplicate-key-on-create branch inside validateChannelKey by routes/config/channels/endpoints/crud.test.ts's
+ *     row "rejects a new channel whose key a channel the user added already holds, stating the key rule".
  *   - isPredefinedChannelDisabled: covered by routes/config/channels/endpoints/predefined.test.ts via toggle/bulk-toggle endpoints.
  *   - isInVocabulary, getActiveTagVocabulary: covered by routes/config/channels/endpoints/tags.test.ts via tag-vocabulary endpoints. getChannelEffectiveTags
  *     is covered separately by config/channelForm.test.ts (through channelMatches) and routes/config/channels/table.test.ts (direct calls).

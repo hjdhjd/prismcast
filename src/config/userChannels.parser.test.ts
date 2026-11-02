@@ -12,6 +12,7 @@
  * from migration body tests, which live in userChannels.migration.test.ts.
  */
 import { describe, test } from "node:test";
+import { LOG } from "../utils/index.ts";
 import { __internalForTests } from "./userChannels.ts";
 import assert from "node:assert/strict";
 
@@ -182,6 +183,20 @@ describe("parseChannelsFile", () => {
     const result = parseChannelsFile(raw);
 
     assert.equal("abc" in result.channels, false);
+  });
+
+  test("skips a channel named __proto__ with one warning, keeping every other channel and the map's prototype", (t) => {
+
+    // Object.fromEntries makes __proto__ an own key, so the stringified file carries it as JSON.parse reads it from disk.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const raw = JSON.stringify(Object.fromEntries([ [ "__proto__", { name: "Proto", url: "https://example.com/proto" } ], [ "valid", { name: "OK",
+      url: "https://example.com" } ] ]));
+    const result = parseChannelsFile(raw);
+
+    assert.deepEqual(Object.keys(result.channels), ["valid"], "every other channel is kept");
+    assert.equal(Object.getPrototypeOf(result.channels), Object.prototype, "the map keeps Object.prototype");
+    assert.equal(warn.mock.callCount(), 1, "the loader warns once");
+    assert.equal(warn.mock.calls[0]?.arguments[0], "PrismCast skips the channel named __proto__ in the channels file, because that name cannot be a channel key.");
   });
 });
 

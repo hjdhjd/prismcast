@@ -23,7 +23,7 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 ## Features
 
 ### Channels and Streaming
-- **10 builtin services** - Hulu, YouTube TV, Sling TV, Fox, HBO Max, DirecTV Stream, Spectrum TV, Xfinity Stream, Cox Contour TV, and Fios TV with hundreds of preconfigured channels ready to stream. Just log in to your TV provider and you're ready to go.
+- **10 builtin services** - Hulu, YouTube TV, Sling TV, Fox One, HBO Max, DirecTV Stream, Spectrum TV, Xfinity Stream, Cox Contour TV, and Fios TV with hundreds of preconfigured channels ready to stream. Just log in to your TV provider and you're ready to go.
 - **Native HLS streaming** - For TV Everywhere sites that deliver non-DRMed streams, PrismCast automatically bypasses screen capture and consumes the stream directly — delivering full service quality with significantly lower CPU usage. This is especially valuable for Hulu + Live TV subscribers who can use their TVE credentials to stream channels like A&E, Food Network, HGTV, History, Discovery, and many more at native quality through those networks' own sites. Also works with Fox One, Fox Sports, BET, C-SPAN, VH1, and others. DRM-protected services automatically fall back to screen capture.
 - **User-defined service profiles** - Add support for any streaming site without waiting for a builtin update. A step-by-step builder wizard guides you through profile creation, and shareable service packs let you export and import complete service setups.
 - **Custom channel support** - Easily add your own streaming sources through the web interface, from YouTube live streams to niche international channels. If a site plays video in Chrome, there's a good chance PrismCast can capture it.

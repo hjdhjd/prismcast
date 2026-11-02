@@ -99,6 +99,13 @@ describe("getBuiltinProfile", () => {
     assert.equal(getBuiltinProfile("not-a-profile"), undefined);
   });
 
+  test("returns undefined for a name every object inherits, toString among them", () => {
+
+    // A profile name is user data, so a name the tables hold only through their prototype names no builtin profile.
+    assert.equal(getBuiltinProfile("toString"), undefined, "toString names no builtin profile");
+    assert.equal(getBuiltinProfile("constructor"), undefined, "constructor names no builtin profile");
+  });
+
   test("returns undefined for an empty string", () => {
 
     assert.equal(getBuiltinProfile(""), undefined);

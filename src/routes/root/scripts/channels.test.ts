@@ -81,11 +81,13 @@ describe("generateChannelsSubtabScript", () => {
 
   test("exposes the Browse Channels modal handlers", () => {
 
-    // openBrowseModal opens the modal, submitBrowseChannels submits the chosen channels for batch update.
+    // openBrowseModal opens the modal, submitBrowseChannels submits the chosen channels for batch update, and updateBrowseLoginCard is called by the loginCheck
+    // SSE handler with each of a check's views and by the snapshot's reconcile when a held check ended, so the login card follows its service's login check.
     const script = generateChannelsSubtabScript();
 
     assert.match(script, /window\.openBrowseModal\s*=/);
     assert.match(script, /window\.submitBrowseChannels\s*=/);
+    assert.match(script, /window\.updateBrowseLoginCard\s*=/);
   });
 
   test("carries the browse view's free badge as the server builder's markup and draws it on a free channel", () => {

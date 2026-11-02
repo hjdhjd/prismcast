@@ -3,13 +3,15 @@
  * envelope.test.ts: Unit tests for the response envelope helpers. The envelope is the SSOT for the /config/* endpoint response shape - every endpoint
  * routes its success/failure path through here, so the tests assert the contract: success bodies always carry success: true, error bodies always carry
  * success: false, reserved fields override caller-supplied data on collision, the playlistHint append fires only when both message and the flag are present,
- * every store refusal answers 409 with its own message and no log, a configuration the validation rejects answers 400 rather than a generic 500, the request
- * body reader hands back an object body and answers 400 for a missing, empty or non-object one, and a client error the router or the body parsers raise answers
- * its own status with the sentence for its type while every other error, and a client error arriving once the response has started, goes on to the next handler.
+ * every store refusal answers 409 with its own message and no log, a configuration the validation rejects answers 400 rather than a generic 500, a not-found
+ * refusal thrown inside a store mutation answers 404 with its message and no log, the request body reader hands back an object body and answers 400 for a
+ * missing, empty or non-object one, the text reader trims a string and reads any other value as empty, and a client error the router or the body parsers raise
+ * answers its own status with the sentence for its type while every other error, and a client error arriving once the response has started, goes on to the next
+ * handler.
  */
 import { FileStoreParseError, FileStoreReadError } from "../../../config/persistence.ts";
-import { UNSAVED_CHANGE_WARNING, handleClientRequestError, readRequestBody, recordEmptyRequestBody, sendConflictError, sendError, sendErrorResponse,
-  sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "./envelope.ts";
+import { NotFoundRefusalError, UNSAVED_CHANGE_WARNING, handleClientRequestError, readRequestBody, readTextField, recordEmptyRequestBody, sendConflictError, sendError,
+  sendErrorResponse, sendFormErrors, sendNotFoundError, sendSuccess, sendValidationError } from "./envelope.ts";
 import { describe, mock, test } from "node:test";
 import { ConfigurationRejectedError } from "../../../config/index.ts";
 import { LOG } from "../../../utils/index.ts";
@@ -201,15 +203,15 @@ describe("sendValidationError", () => {
 
   test("sends a 400 with extension fields preserved when called with an ErrorPayload (rich case)", () => {
 
-    // The polymorphic helper accepts either a string or a rich ErrorPayload. Endpoints with diagnostic context (e.g., GET /playlist's "Invalid sort field"
-    // response carrying validFields) pass the rich form; the extension fields are shipped verbatim alongside `error` and the envelope marker.
+    // The polymorphic helper accepts a string or a rich ErrorPayload. An endpoint with diagnostic context, such as a refusal that lists the values it
+    // accepts, passes the rich form; the extension fields are shipped verbatim alongside `error` and the envelope marker.
     const { json, res, status } = makeReqRes();
 
-    sendValidationError(res, { error: "Invalid sort field: foo.", validFields: [ "callSign", "channelNumber", "name" ] });
+    sendValidationError(res, { error: "The value must be one of the listed values.", validValues: [ "alpha", "beta", "gamma" ] });
 
     assert.equal(status.mock.calls[0]?.arguments[0], 400);
     assert.deepEqual(json.mock.calls[0]?.arguments[0],
-      { error: "Invalid sort field: foo.", success: false, validFields: [ "callSign", "channelNumber", "name" ] });
+      { error: "The value must be one of the listed values.", success: false, validValues: [ "alpha", "beta", "gamma" ] });
   });
 
   test("string and ErrorPayload forms produce byte-identical responses when the payload contains only { error }", () => {
@@ -341,6 +343,20 @@ describe("sendErrorResponse", () => {
 
     assert.equal(status.mock.calls[0]?.arguments[0], 400);
     assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "PORT must be at least 1.", success: false });
+  });
+
+  test("answers a not-found refusal 404 with its message and logs nothing", (t) => {
+
+    const error = t.mock.method(LOG, "error", () => undefined);
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const { json, res, status } = makeReqRes();
+
+    sendErrorResponse(res, new NotFoundRefusalError("Only a channel in the channel list can be changed."), "save channel");
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 404, "the record the request names is not held");
+    assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "Only a channel in the channel list can be changed.", success: false });
+    assert.equal(error.mock.callCount(), 0, "a not-found answer is not logged");
+    assert.equal(warn.mock.callCount(), 0, "a not-found answer is not logged at warn");
   });
 
   test("returns a 500 with a formatted error message for a non-parse Error", () => {
@@ -488,6 +504,30 @@ describe("readRequestBody", () => {
       assert.equal(readRequestBody(req, res), null, "nothing is handed back");
       assert.equal(status.mock.calls[0]?.arguments[0], 400);
       assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "The request body must be a JSON object.", success: false });
+    });
+  }
+});
+
+// A route reads a free-text field through the text reader, so its rows read each answer it gives: a string trimmed, and the empty string for anything else.
+describe("readTextField", () => {
+
+  test("answers a string trimmed", () => {
+
+    assert.equal(readTextField("  abc  "), "abc");
+  });
+
+  for(const [ description, value ] of [
+
+    [ "a number", 7 ],
+    [ "null", null ],
+    [ "an array", ["abc"] ],
+    [ "an object", { text: "abc" } ],
+    [ "undefined", undefined ]
+  ] as const) {
+
+    test("answers " + description + " as the empty string", () => {
+
+      assert.equal(readTextField(value), "");
     });
   }
 });

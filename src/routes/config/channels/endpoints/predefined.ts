@@ -7,7 +7,7 @@
  * record itself (a predefined channel has no mutable record to toggle).
  */
 import type { Express, Request, Response } from "express";
-import { UNSAVED_CHANGE_WARNING, readRequestBody, sendSuccess, sendValidationError } from "../../http/envelope.ts";
+import { UNSAVED_CHANGE_WARNING, readRequestBody, readTextField, sendSuccess, sendValidationError } from "../../http/envelope.ts";
 import { disablePredefinedChannels, enablePredefinedChannels, getEastWithPacificPredefinedKeys, getPacificPredefinedKeys, getPredefinedChannels,
   isPredefinedChannel } from "../../../../config/userChannels.ts";
 import { LOG } from "../../../../utils/index.ts";
@@ -31,7 +31,7 @@ export function registerPredefinedRoutes(app: Express): void {
       return;
     }
 
-    const key = body.key?.trim();
+    const key = readTextField(body.key);
     const enabled = body.enabled;
 
     if(!key) {
@@ -50,7 +50,7 @@ export function registerPredefinedRoutes(app: Express): void {
 
     if(!isPredefinedChannel(key)) {
 
-      sendValidationError(res, "Channel '" + key + "' is not a predefined channel.");
+      sendValidationError(res, "Only a predefined channel can be enabled or disabled.");
 
       return;
     }

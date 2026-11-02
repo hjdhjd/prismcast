@@ -217,7 +217,30 @@ describe("POST /config/tags", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /already exists/);
+    assert.equal(body["error"], "A tag's name must differ from every other tag's name, ignoring case.");
+  });
+
+  test("rejects re-creating a deleted predefined tag with the rule that points to its Restore tag button", async () => {
+
+    const { app, routes } = makeMockApp();
+
+    registerTagRoutes(app);
+
+    const deleted = makeReqRes({ params: { tag: "Sports" } });
+
+    await findRoute(routes, "delete", "/config/tags/:tag")(deleted.req, deleted.res, () => undefined);
+
+    assert.equal((deleted.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "precondition: the predefined tag is deleted");
+
+    const { json, req, res, status } = makeReqRes({ body: { tag: "Sports" } });
+
+    await createTag(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 409);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(body["error"], "A deleted predefined tag comes back through its Restore tag button in the tag manager.");
   });
 
   test("succeeds for a valid new tag name and includes the tag UI bundle in the response", async () => {
@@ -280,7 +303,7 @@ describe("DELETE /config/tags/:tag", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /not found/);
+    assert.equal(body["error"], "Only a tag in the tag manager can be deleted.");
   });
 
   test("succeeds when deleting a predefined tag (adds to deletedTags)", async () => {
@@ -341,7 +364,7 @@ describe("POST /config/tags/restore", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /not a deleted predefined tag/);
+    assert.equal(body["error"], "Only a deleted predefined tag can be restored.");
   });
 });
 
@@ -413,7 +436,7 @@ describe("POST /config/tags/rename", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /not found/);
+    assert.equal(body["error"], "Only a tag in the tag manager can be renamed.");
   });
 
   test("rejects when newTag collides with an existing different tag (not a case-only rename)", async () => {
@@ -427,7 +450,7 @@ describe("POST /config/tags/rename", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /already exists/);
+    assert.equal(body["error"], "A tag's new name must differ from every other tag's name, ignoring case.");
   });
 });
 

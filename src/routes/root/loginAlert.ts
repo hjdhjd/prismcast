@@ -66,7 +66,7 @@ export interface LoginAlertEntry extends ServiceDisplay {
  */
 export interface LoginAlertView {
 
-  // The header badge's text: the warning sign and the count of services that need login.
+  // The header badge's text: the count of services that need login, in words. The stylesheet draws the badge's dot, so the text carries no sign of its own.
   readonly badge: string;
 
   // The Overview's lines, one warning per service with its Log in and Dismiss buttons.
@@ -95,7 +95,7 @@ export interface LoginCheckView {
   readonly type: "info" | "success" | "warning";
 }
 
-// The warning sign the badge and every line open with.
+// The warning sign every line opens with.
 const WARNING_SIGN = "\u26A0";
 
 /* The view the open pages hold, which a refresh compares against. Installing the bridge seeds it with the current render, the view a page that connects receives
@@ -194,7 +194,7 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
   }
 
   const count = entries.length;
-  const badge = WARNING_SIGN + " " + String(count) + ((count === 1) ? " service needs login" : " services need login");
+  const badge = String(count) + ((count === 1) ? " service needs login" : " services need login");
 
   // Each line is a warning alert whose title names the service through its span, between the warning sign and the sentence's own words, and whose body is its
   // buttons, so generateAlert takes the title and the body as markup rather than escaping them.

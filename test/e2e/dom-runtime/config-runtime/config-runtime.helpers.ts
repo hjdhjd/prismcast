@@ -37,6 +37,12 @@ import type { SettingsSaveData } from "../../../../src/routes/config/settings.ts
 import { createDomTestContext } from "../../../helpers/dom.helpers.ts";
 
 /**
+ * The served filter menu's service boxes as a script literal, for the selector a row's evaluated script passes to querySelectorAll: every box but the channel
+ * websites' own, which the server renders checked and disabled.
+ */
+export const SERVICE_BOXES = JSON.stringify(".provider-dropdown-menu input[type=\"checkbox\"]:not(:disabled)");
+
+/**
  * Shared bootstrap for the config-runtime suites in this folder. Boots a DOM context, seeds the active stream count (config.ts reads it as a free identifier
  * expecting status.ts to have published it), runs shared.ts (config.ts depends on its window.* utilities), the channelSelectorsByDomain data script (so
  * updateSelectorSuggestions resolves real provider entries instead of degrading to its no-suggestions fallback; the lookup is typeof-guarded, so this block aids

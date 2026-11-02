@@ -86,14 +86,13 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (unknown slug)", 
     assert.equal(res.status, 404);
   });
 
-  test("response body for unknown slug includes the slug name in the error message", async () => {
+  test("response body for an unknown slug states the rule a service must meet", async () => {
 
-    // The error message is "Unknown service: <slug>." - we lock the format so a regression that loses the specific slug surfaces as a real diff.
+    // The refusal states the rule the slug broke in one sentence and repeats nothing the request sent, so the slug is absent from it.
     const res = await fetch(urlFor("/services/madeUpSlug/channels"));
     const body = await res.json() as { error: string };
 
-    assert.match(body.error, /Unknown service/);
-    assert.match(body.error, /madeUpSlug/);
+    assert.equal(body.error, "The service must be one PrismCast can discover channels from.");
   });
 
   test("emits Content-Type application/json for the 404 response", async () => {

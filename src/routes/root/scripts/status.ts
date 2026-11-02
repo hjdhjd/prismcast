@@ -13,8 +13,9 @@
  *      Node's strip-types and to nothing via tsc compilation; the runtime body is identical between test and production.
  *
  *   3. A small IIFE that constructs the initial state, resolves the window.* externals, opens the EventSource, dispatches incoming events to the extracted
- *      handlers, attaches the window-bound trampolines (toggleStreamPopover, toggleLoginAlert, toggleStreamDetails, copyOverviewPlaylistUrl), and starts the
- *      periodic timers (1-second duration tick, 45-second staleness watchdog) plus the visibility-driven reconnect listener and the iPad tooltip initializer.
+ *      handlers, attaches the window-bound trampolines (toggleStreamPopover, toggleHealthPopover, toggleLoginAlert, toggleStreamDetails,
+ *      copyOverviewPlaylistUrl), and starts the periodic timers (1-second duration tick, 45-second staleness watchdog) plus the visibility-driven reconnect
+ *      listener and the iPad tooltip initializer.
  *
  * Every function the IIFE references is one of: a sibling extracted via .toString() (resolves at the script-tag top scope), or a browser global (Date,
  * EventSource, JSON, document, setInterval, window). The IIFE has no closures over server-side TS state.
@@ -43,12 +44,13 @@ export function generateStatusScript(): string {
   // channelTable, copyToClipboard, dismissToast, dropdowns, processServiceDisplays, showToast) are wired into ctx.externals via bare identifiers, matching the
   // existing client-side idiom - shared.ts assigns them via window.X = ... before this script loads, and bare identifiers in non-strict script-tag scope resolve
   // through the global object. The shared escapeHtml SSOT is NOT wired through externals: the handler bodies reference it directly as a bare global (like Date or
-  // requestAnimationFrame), resolving to the window.escapeHtml that shared.ts installs, so it needs no entry here. config.ts's script is emitted before
-  // status.ts's script on the page, so updateRestartDialogStatus is already registered on window by the time this IIFE runs; the typeof guard inside the getter
-  // is defensive in case that emission order ever changes, so a streamRemoved event still cannot throw if the callback is not yet registered.
+  // requestAnimationFrame), resolving to the window.escapeHtml that shared.ts installs, so it needs no entry here. config.ts's and channels.ts's scripts are
+  // emitted before status.ts's script on the page, so updateRestartDialogStatus and updateBrowseLoginCard are already registered on window by the time this IIFE
+  // runs; the typeof guard inside each getter is defensive in case that emission order ever changes, so an event whose handler reaches a hook still cannot throw
+  // if its callback is not yet registered.
   //
-  // Trampoline capture: the handlers toggleStreamPopover, toggleLoginAlert, toggleStreamDetails, and copyOverviewPlaylistUrl share names with the window.*
-  // properties we bind them to. In classic-script scope, function declarations live as properties of the global object, so assigning
+  // Trampoline capture: the handlers toggleStreamPopover, toggleHealthPopover, toggleLoginAlert, toggleStreamDetails, and copyOverviewPlaylistUrl share names
+  // with the window.* properties we bind them to. In classic-script scope, function declarations live as properties of the global object, so assigning
   // window.toggleStreamPopover = ... would overwrite the global binding...subsequent bare-identifier lookups inside the arrow body would then resolve back to the
   // arrow itself, causing infinite recursion. We capture the original function references in IIFE-local consts first; the arrow bodies close over those locals
   // instead of the global.
@@ -78,6 +80,7 @@ export function generateStatusScript(): string {
     "    dropdowns: dropdowns,",
     "    processServiceDisplays: processServiceDisplays,",
     "    showToast: showToast,",
+    "    get updateBrowseLoginCard() { return (typeof updateBrowseLoginCard !== 'undefined') ? updateBrowseLoginCard : undefined; },",
     "    get updateRestartDialogStatus() { return (typeof updateRestartDialogStatus !== 'undefined') ? updateRestartDialogStatus : undefined; }",
     "  };",
     "  const ctx = { document: document, externals: externals, state: state };",
@@ -104,10 +107,12 @@ export function generateStatusScript(): string {
     "    statusEventSource.onerror = () => handleSseError(ctx);",
     "  }",
     "  const togglePopoverImpl = toggleStreamPopover;",
+    "  const toggleHealthImpl = toggleHealthPopover;",
     "  const toggleLoginAlertImpl = toggleLoginAlert;",
     "  const toggleDetailsImpl = toggleStreamDetails;",
     "  const copyPlaylistImpl = copyOverviewPlaylistUrl;",
     "  window.toggleStreamPopover = () => togglePopoverImpl(ctx);",
+    "  window.toggleHealthPopover = () => toggleHealthImpl(ctx);",
     "  window.toggleLoginAlert = () => toggleLoginAlertImpl(ctx);",
     "  window.toggleStreamDetails = (id) => toggleDetailsImpl(id, ctx);",
     "  window.copyOverviewPlaylistUrl = () => copyPlaylistImpl(ctx);",
@@ -118,9 +123,10 @@ export function generateStatusScript(): string {
     "  }, 45000);",
     "  document.addEventListener('visibilitychange', () => handleVisibilityChange(ctx, connectStatusSSE));",
     "  initIPadTooltips(ctx);",
-    // Action registrations. Bound to the project-wide dispatcher so the Overview Copy button, the header stream-count toggle, the header login alert badge, and
-    // the per-row stream details toggle (rendered dynamically by status.handlers.ts) dispatch via data-*-action attributes.
+    // Action registrations. Bound to the project-wide dispatcher so the Overview Copy button, the header stream-count toggle, the header health indicator, the
+    // header login alert badge, and the per-row stream details toggle (rendered dynamically by status.handlers.ts) dispatch via data-*-action attributes.
     "  window.registerAction('" + ACTIONS.copyOverviewPlaylistUrl + "', () => copyOverviewPlaylistUrl());",
+    "  window.registerAction('" + ACTIONS.toggleHealthPopover + "', () => toggleHealthPopover());",
     "  window.registerAction('" + ACTIONS.toggleLoginAlert + "', () => toggleLoginAlert());",
     "  window.registerAction('" + ACTIONS.toggleStreamDetails + "', (target) => toggleStreamDetails(Number(target.dataset.streamId)));",
     "  window.registerAction('" + ACTIONS.toggleStreamPopover + "', () => toggleStreamPopover());",

@@ -30,7 +30,8 @@ import { sendSuccess } from "../config/http/envelope.ts";
  */
 
 /**
- * Generates the system status bar HTML for the page header: the browser's health, the login alert's badge with its menu, and the stream count with its popover.
+ * Generates the system status bar HTML for the page header: the login alert's badge with its menu, the browser's health with the panel that explains it, and the
+ * stream count with its popover.
  * @param view - The login alert's view, whose badge and menu rows the bar renders.
  * @returns HTML content for the system status bar.
  */
@@ -38,15 +39,34 @@ function generateHeaderStatusHtml(view: LoginAlertView): string {
 
   return [
     "<div id=\"system-status\" class=\"header-status\">",
-    "<span id=\"system-health\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span> Connecting...</span>",
 
-    // The login alert, left of the stream count. The badge holds the server's text with nothing around it, so the stylesheet hides the alert while the badge is
-    // empty and no script toggles its visibility.
+    // The login alert leads the group. The badge holds the server's text with nothing around it, so the stylesheet hides the alert while the badge is empty and
+    // no script toggles its visibility.
     "<div id=\"login-alert\" class=\"dropdown login-alert\">",
     "<button type=\"button\" id=\"login-alert-badge\" aria-label=\"Services that need login\" data-click-action=\"" + ACTIONS.toggleLoginAlert + "\">" +
       escapeHtml(view.badge) + "</button>",
     "<div class=\"dropdown-menu\" id=\"login-alert-menu\">" + view.menu + "</div>",
     "</div>",
+
+    // The browser's health follows it, its indicator a button whose panel explains it: the state the indicator shows, which the status script writes into the
+    // state line each time it writes the indicator, and what each of the indicator's colors means. The server renders the Connecting state in the indicator and
+    // in the state line, and the panel opens on a tap or a click, since a touch screen shows no hover text, and on hover where the device has a pointer.
+    "<div class=\"dropdown health-popover\">",
+    "<button type=\"button\" id=\"health-popover-toggle\" aria-label=\"PrismCast Chrome browser health\" data-click-action=\"" + ACTIONS.toggleHealthPopover + "\">" +
+      "<span id=\"system-health\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span> Connecting...</span></button>",
+    "<div class=\"dropdown-menu\" id=\"health-popover-menu\">",
+    "<div class=\"health-popover-row health-popover-title\">PrismCast Chrome browser health</div>",
+    "<div class=\"health-popover-row\">Current status: <span id=\"health-popover-state\">Connecting</span></div>",
+    "<div class=\"health-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-healthy);\">&#9679;</span>Chrome is connected and ready to capture.</div>",
+    "<div class=\"health-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-recovering);\">&#9679;</span>Chrome could not start a capture, and new " +
+      "tunes are refused until it relaunches.</div>",
+    "<div class=\"health-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-error);\">&#9679;</span>Chrome is offline, or this page's live updates " +
+      "have paused.</div>",
+    "<div class=\"health-popover-row\"><span class=\"status-dot\" style=\"color: var(--text-muted);\">&#9679;</span>This page is connecting to PrismCast.</div>",
+    "</div>",
+    "</div>",
+
+    // The stream count ends the group, its popover listing the active streams.
     "<div class=\"dropdown stream-popover\">",
     "<button type=\"button\" id=\"stream-count\" aria-label=\"Active streams\" data-click-action=\"" + ACTIONS.toggleStreamPopover + "\">-</button>",
     "<div class=\"dropdown-menu\" id=\"stream-popover-menu\"></div>",

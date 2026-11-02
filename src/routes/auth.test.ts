@@ -2,7 +2,7 @@
  *
  * auth.test.ts: Unit tests for the TV provider login routes in auth.ts. setupAuthEndpoint registers POST /auth/login, POST /auth/done, POST /auth/dismiss, and
  * GET /auth/status. The login flow requires a real Chrome browser to actually authenticate; without one, startLoginMode() returns success=false with "Browser is
- * not connected." We cover the paths that can be exercised as written in a unit test: the request validation (missing channel, service and url), the
+ * not connected." We cover the paths that can be exercised as written in a unit test: the request validation (channel, service and url missing or not text), the
  * unknown-channel and unknown-service 404s, the channel taken ahead of a service posted beside it, the login-when-disconnected 409 by URL and by service, the noop
  * endLoginMode (a no-op when login mode is already inactive), the dismissal of a service's login alert against a health store on a test clock, and the always-on
  * getLoginStatus. resolveServiceLoginUrl is covered directly: the page each kind of tag resolves to, and every provider's page against the domain its service list
@@ -150,6 +150,28 @@ describe("setupAuthEndpoint - POST /auth/login (validation paths)", () => {
     assert.equal(body.error, "Channel not found.");
   });
 
+  test("returns 400 with the required sentence when the channel, the service or the url is not text", async () => {
+
+    // Each field is read as text, so a value of another type reads as empty and the request names nothing to log in to.
+    const answers = await Promise.all([ { channel: 7 }, { service: ["fios"] }, { url: 5 } ].map(async (login) => {
+
+      const res = await fetch(urlFor("/auth/login"), {
+
+        body: JSON.stringify(login),
+        headers: { "content-type": "application/json" },
+        method: "POST"
+      });
+
+      return { body: await res.json() as AuthResponse, label: JSON.stringify(login), status: res.status };
+    }));
+
+    for(const { body, label, status } of answers) {
+
+      assert.equal(status, 400, label + " answers 400");
+      assert.equal(body.error, "Either channel, service or url must be provided.", label + " answers the required sentence");
+    }
+  });
+
   test("returns 409 when a provider's service tag is provided but no browser is connected (the service branch reaches the login start)", async () => {
 
     // A provider's tag resolves to its guide page, so the handler goes on to startLoginMode(), which answers "Browser is not connected." without Chrome.
@@ -295,6 +317,18 @@ describe("setupAuthEndpoint - POST /auth/dismiss", () => {
     assert.equal(body.success, false);
     assert.equal(body.error, "A service must be provided.");
   });
+
+  // The service is read as text, so a value of another type answers as no service does, rather than missing every provider's slug as not found.
+  for(const [ description, service ] of [ [ "a number", 7 ], [ "a list", ["fios"] ], [ "an object", { slug: "fios" } ] ] as const) {
+
+    test("returns 400 with the required sentence when the service is " + description, async () => {
+
+      const { body, status } = await postDismiss({ service });
+
+      assert.equal(status, 400);
+      assert.equal(body.error, "A service must be provided.");
+    });
+  }
 
   test("returns 404 for a service tag no provider module has as its slug", async () => {
 

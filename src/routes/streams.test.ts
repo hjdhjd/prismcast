@@ -345,7 +345,7 @@ describe("setupStreamsEndpoint - GET /streams/status (direct-handler wire bytes)
       const snapshot = JSON.parse(String(write.mock.calls[1]?.arguments[0]).slice("data: ".length)) as { loginAlert?: { badge: string } };
 
       assert.deepEqual(snapshot.loginAlert, renderLoginAlert(collectLoginAlerts()), "the snapshot carries the view the renderer gives for the current state");
-      assert.equal(snapshot.loginAlert.badge, "\u26A0 1 service needs login", "the view names the flagged service");
+      assert.equal(snapshot.loginAlert.badge, "1 service needs login", "the view names the flagged service");
     } finally {
 
       await dispose();

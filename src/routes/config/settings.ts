@@ -886,7 +886,7 @@ function validateSettingValue(setting: SettingMetadata, value: unknown): string 
 
         if(!validValues.has(entry)) {
 
-          return setting.label + " includes an unsupported value: " + entry + ".";
+          return setting.label + " must hold only values PrismCast supports.";
         }
       }
 
@@ -1390,7 +1390,7 @@ export function setupSettingsRoutes(app: Express): void {
 
         if((typeof categoryConfig !== "object") || (categoryConfig === null)) {
 
-          validationErrors.push("Invalid " + category + " configuration: expected an object.");
+          validationErrors.push("The " + category + " settings must be an object.");
 
           continue;
         }
@@ -1431,7 +1431,7 @@ export function setupSettingsRoutes(app: Express): void {
 
       if(validationErrors.length > 0) {
 
-        sendValidationError(res, "Validation errors:\n" + validationErrors.join("\n"));
+        sendValidationError(res, "A settings file imports only when every setting in it is valid.\n" + validationErrors.join("\n"));
 
         return;
       }

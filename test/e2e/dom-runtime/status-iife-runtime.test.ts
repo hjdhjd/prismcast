@@ -20,7 +20,7 @@
  * script to install the externals (channelDisplayHtml, channelTable, copyToClipboard, dismissToast, dropdowns, processServiceDisplays, showToast) that the
  * status IIFE captures at init time, then runs the status script. Tests call window.toggleStreamPopover, window.toggleLoginAlert, window.toggleStreamDetails,
  * and window.copyOverviewPlaylistUrl directly - the same trampolines the project-wide dispatcher invokes when a click matches a data-click-action attribute in
- * the rendered page - and deliver status events through the stub.
+ * the rendered page - reach window.toggleHealthPopover through a click the dispatcher routes, and deliver status events through the stub.
  */
 import { describe, test } from "node:test";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
@@ -87,8 +87,8 @@ const STRING_RENDERER_FIXTURES: Readonly<Record<string, StreamSummary>> = {
 
 /**
  * Boot a DOM context, stub EventSource, run the shared utilities script, then run the status script. Returns the context with window.toggleStreamPopover,
- * window.toggleLoginAlert, window.toggleStreamDetails, and window.copyOverviewPlaylistUrl wired up exactly as a real browser would see them after the page
- * finishes loading, and window.harnessDispatch delivering status events.
+ * window.toggleHealthPopover, window.toggleLoginAlert, window.toggleStreamDetails, and window.copyOverviewPlaylistUrl wired up exactly as a real browser would
+ * see them after the page finishes loading, and window.harnessDispatch delivering status events.
  *
  * Script execution order matters: the status IIFE captures the externals namespace by evaluating bare identifiers (channelDisplayHtml, channelTable,
  * copyToClipboard, dismissToast, dropdowns, processServiceDisplays, showToast) at init time. Running shared.ts first installs those globals so the capture sees
@@ -158,6 +158,28 @@ describe("status.ts: emitted IIFE wiring (script-tag runtime)", () => {
 
     assert.equal(ctx.evaluate("typeof window.toggleStreamPopover"), "function", "toggleStreamPopover must be wired as a function on window");
     assert.doesNotThrow(() => ctx.evaluate("window.toggleStreamPopover()"), "toggleStreamPopover must not throw - empty streamData bails the body without error");
+  });
+
+  test("a click on the health indicator opens its panel through the dispatcher, and a second click closes it", async () => {
+
+    /* The click lands on the indicator's dot, inside the button that carries the action, and travels the page's own path: the shared dispatcher finds the
+     * button's action, the registration hands it to window.toggleHealthPopover, the same trampoline pattern as toggleStreamPopover with the same
+     * shadow-the-global risk, and the handler toggles the panel. The second click closes it through the shared dropdowns.close, so the row shows the panel
+     * open and closed by the page's real collaborators rather than by stubs.
+     */
+    await using ctx = await setupStatusIifeRuntime();
+    const isOpen = (): unknown => ctx.evaluate("document.getElementById('health-popover-menu').classList.contains('show')");
+
+    assert.equal(ctx.evaluate("typeof window.toggleHealthPopover"), "function", "toggleHealthPopover must be wired as a function on window");
+    assert.equal(isOpen(), false, "precondition: the panel starts closed");
+
+    ctx.evaluate("document.querySelector('#system-health .status-dot').click()");
+
+    assert.equal(isOpen(), true, "the first click opens the panel");
+
+    ctx.evaluate("document.querySelector('#system-health .status-dot').click()");
+
+    assert.equal(isOpen(), false, "the second click closes it");
   });
 
   test("window.toggleLoginAlert reaches the underlying handler without infinite recursion", async () => {

@@ -8,6 +8,7 @@ import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { PLAYLIST_HINT } from "../http/playlistHint.ts";
+import { UNKNOWN_SORT_FIELD_MESSAGE } from "../../../../config/channelSort.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
 import { initializeUserChannels } from "../../../../config/userChannels.ts";
@@ -124,7 +125,7 @@ describe("POST /config/channels/auto-number", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.equal(body["error"], "The sort field must be one of the channel table's sortable columns.");
+    assert.equal(body["error"], UNKNOWN_SORT_FIELD_MESSAGE);
   });
 
   test("accepts a sortField the channel table sorts by", async () => {
@@ -308,7 +309,7 @@ describe("POST /config/channels/bulk-tags", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /Unknown tag/);
+    assert.equal(body["error"], "The tag must be one of the tags in the tag manager.");
   });
 
   test("appends the playlist reload hint when a tag was applied to channels", async () => {

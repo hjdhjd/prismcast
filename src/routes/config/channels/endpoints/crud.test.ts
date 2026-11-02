@@ -8,11 +8,13 @@ import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { initializeUserChannels, mutateChannels } from "../../../../config/userChannels.ts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { LOG } from "../../../../utils/index.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { registerCrudRoutes } from "./crud.ts";
 
 /* CapturedRoute mirrors the registration shape of an Express app entry. Keys identify the verb+path combination so tests can look up the registered handler
@@ -384,6 +386,24 @@ describe("handlePredefinedEdit (PUT /config/channels/:key)", () => {
 
     assert.equal(body["success"], false);
     assert.ok(body["errors"], "field-keyed errors map should be present");
+  });
+
+  test("an optional field present as anything but text answers 400 with the text sentence, leaving the stored override as it was", async () => {
+
+    // The parse would read a guide title of another type as absent, which on an edit is an explicit clear of the override, so the field is refused before it.
+    await mutateChannels((data) => {
+
+      data.channels["abc"] = { guideTitle: "Kept Title" };
+    });
+
+    const formBody = { ...makeFormBody({ name: "ABC", tags: "Local", url: "https://abc.com/watch-live" }), guideTitle: 7 };
+    const { json, req, res, status } = makeReqRes({ body: formBody, params: { key: "abc" } });
+
+    await put(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+    assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "Each channel field must be text.", success: false });
+    assert.equal((await readChannelsFile(dir))["abc"]?.["guideTitle"], "Kept Title", "the stored override is unchanged");
   });
 
   /* Sibling-variant inference (no variant pre-selected). The earlier identity-vs-binding routing tests above set serviceSelections[key] = variantKey before
@@ -799,7 +819,7 @@ describe("GET /config/channels/:key/edit-form", () => {
 
     assert.equal(status, 404);
     assert.equal(body["editRow"], undefined, "no form is answered");
-    assert.match(body["error"] as string, /Only a channel in the channel list has an edit form/);
+    assert.equal(body["error"], "Only a channel in the channel list has an edit form.");
   });
 });
 
@@ -836,7 +856,7 @@ describe("DELETE /config/channels/:key and POST /config/channels/:key/revert (va
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /not a user-defined channel/);
+    assert.equal(body["error"], "Only a channel you added or changed can be deleted.");
   });
 
   test("DELETE rejects when the key is missing entirely", async () => {
@@ -858,7 +878,7 @@ describe("DELETE /config/channels/:key and POST /config/channels/:key/revert (va
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /not a predefined channel/);
+    assert.equal(body["error"], "Only a predefined channel can be reverted to its defaults.");
   });
 
   test("POST /revert rejects when no override exists for an otherwise-valid predefined key", async () => {
@@ -871,7 +891,7 @@ describe("DELETE /config/channels/:key and POST /config/channels/:key/revert (va
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /no override exists/);
+    assert.equal(body["error"], "Only a predefined channel you changed can be reverted to its defaults.");
   });
 });
 
@@ -915,7 +935,7 @@ describe("POST /config/channels - profile reference validation", () => {
 
   test("rejects a channel whose profile names nothing at all", async () => {
 
-    // The lookup is wider than the UI catalog, not absent - a name no source owns still draws a field error naming the rejected value.
+    // The lookup is wider than the UI catalog, not absent - a name no source owns still draws a field error stating the rule a profile must meet.
     const { json, req, res, status } = makeReqRes({
 
       body: { key: "bogus-user", name: "Bogus", profile: "noSuchProfileAnywhere", url: "https://example.com/live.m3u8" }
@@ -928,7 +948,125 @@ describe("POST /config/channels - profile reference validation", () => {
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
     const errors = body["errors"] as Record<string, string>;
 
-    assert.equal(errors["profile"], "Unknown profile: noSuchProfileAnywhere.");
+    assert.equal(errors["profile"], "The profile must be a builtin or custom profile.");
+  });
+});
+
+describe("POST /config/channels - key validation", () => {
+
+  let dir: string;
+  let create: RequestHandler;
+
+  beforeEach(async () => {
+
+    dir = await setupTempDataDir();
+
+    const { app, routes } = makeMockApp();
+
+    registerCrudRoutes(app);
+
+    create = findRoute(routes, "post", "/config/channels");
+  });
+
+  afterEach(async () => {
+
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  test("rejects a new channel whose key a channel the user added already holds, stating the key rule", async () => {
+
+    const makeBody = (): Record<string, string> => ({ key: "duplicate-user", name: "Duplicate", url: "https://example.com/live.m3u8" });
+    const first = makeReqRes({ body: makeBody() });
+
+    await create(first.req, first.res, () => undefined);
+
+    assert.equal((first.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "the first save adds the channel");
+
+    const { json, req, res, status } = makeReqRes({ body: makeBody() });
+
+    await create(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+
+    const errors = (json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["errors"] as Record<string, string>;
+
+    assert.deepEqual(errors, { key: "A new channel's key must differ from the key of every channel you have added or changed." });
+  });
+
+  test("creates a channel keyed constructor, a name every object inherits and no channel holds", async () => {
+
+    // The duplicate check asks the store for an own entry, so a key the store holds only through its prototype is a new channel's to take.
+    const key = "constructor";
+    const { json, req, res } = makeReqRes({ body: { key, name: "Constructor", url: "https://example.com/live.m3u8" } });
+
+    await create(req, res, () => undefined);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+    const stored = await readChannelsFile(dir);
+
+    assert.equal(body["success"], true, "the create succeeds; errors: " + JSON.stringify(body["errors"] ?? body["error"]));
+    assert.ok(Object.hasOwn(stored, key), "the channel is stored under its key");
+    assert.equal(stored[key]?.["name"], "Constructor", "and carries its name");
+  });
+
+  test("a key or a form field that is not text reads as empty, answering the required sentence with 400", async () => {
+
+    const keyCall = makeReqRes({ body: { key: 7, name: "Numbered", url: "https://example.com/live.m3u8" } });
+
+    await create(keyCall.req, keyCall.res, () => undefined);
+
+    assert.equal(keyCall.status.mock.calls[0]?.arguments[0], 400, "a key that is not text answers 400");
+    assert.equal((keyCall.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Channel key is required.");
+
+    const nameCall = makeReqRes({ body: { key: "text-row", name: 7, url: "https://example.com/live.m3u8" } });
+
+    await create(nameCall.req, nameCall.res, () => undefined);
+
+    assert.equal(nameCall.status.mock.calls[0]?.arguments[0], 400, "a name that is not text answers 400");
+    assert.deepEqual((nameCall.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["errors"], { name: "Channel name is required." });
+  });
+
+  // The page posts every form field as text, so an optional field of another type is refused before the parse, which would read it as absent.
+  for(const [ field, value ] of [
+
+    [ "channelNumber", 7 ],
+    [ "channelSelector", 5 ],
+    [ "forceCapture", true ],
+    [ "guideTitle", 5 ],
+    [ "hdhrEnabled", false ],
+    [ "logoUrl", 5 ],
+    [ "profile", 5 ],
+    [ "stationId", 12345 ],
+    [ "tags", ["News"] ]
+  ] as const) {
+
+    test("an optional " + field + " present as anything but text answers 400 with the text sentence and stores nothing", async () => {
+
+      const { json, req, res, status } = makeReqRes({ body: { [field]: value, key: "typed-field", name: "Typed", url: "https://example.com/live.m3u8" } });
+
+      await create(req, res, () => undefined);
+
+      assert.equal(status.mock.calls[0]?.arguments[0], 400);
+      assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "Each channel field must be text.", success: false });
+      assert.equal(Object.keys(await readChannelsFile(dir)).length, 0, "the store holds no entry");
+    });
+  }
+
+  test("an optional field sent as null reads as absent, and a URL that is not text answers its required sentence", async () => {
+
+    // A field sent as null is not present, so it reads as absent, as a field the request leaves out does.
+    const nullCall = makeReqRes({ body: { key: "null-field", name: "Null Field", stationId: null, url: "https://example.com/live.m3u8" } });
+
+    await create(nullCall.req, nullCall.res, () => undefined);
+
+    assert.equal((nullCall.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "a null optional field saves");
+
+    const urlCall = makeReqRes({ body: { key: "text-url", name: "Typed URL", url: 7 } });
+
+    await create(urlCall.req, urlCall.res, () => undefined);
+
+    assert.equal(urlCall.status.mock.calls[0]?.arguments[0], 400, "a URL that is not text answers 400");
+    assert.deepEqual((urlCall.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["errors"], { url: "URL is required." });
   });
 });
 
@@ -1034,6 +1172,22 @@ describe("PATCH /config/channels/:key", () => {
     assert.equal(status.mock.calls[0]?.arguments[0], 400);
   });
 
+  test("rejects a channelNumber another channel already uses, naming the channel that holds it", async () => {
+
+    const first = makeReqRes({ body: { channelNumber: 4321 }, params: { key: "abc" } });
+
+    await patch(first.req, first.res, () => undefined);
+
+    assert.equal((first.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "the first channel takes the number");
+
+    const { json, req, res, status } = makeReqRes({ body: { channelNumber: 4321 }, params: { key: "cbs" } });
+
+    await patch(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 400);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Channel 'abc' already uses this channel number.");
+  });
+
   test("accepts a valid channelNumber and persists it as a delta on the canonical entry", async () => {
 
     const { json, req, res } = makeReqRes({ body: { channelNumber: 7 }, params: { key: "abc" } });
@@ -1050,4 +1204,221 @@ describe("PATCH /config/channels/:key", () => {
     assert.ok(abcEntry, "canonical entry must exist after patch");
     assert.equal(abcEntry["channelNumber"], 7, "delta must persist the new channel number");
   });
+
+  test("refuses __proto__ with 404 and the change sentence, and no object gains the field", async () => {
+
+    // The key names no channel the catalog or the store holds, so the edit is refused before the store's write, which would otherwise reach the shared prototype.
+    const { json, req, res, status } = makeReqRes({ body: { stationId: "12345" }, params: { key: "__proto__" } });
+
+    await patch(req, res, () => undefined);
+
+    assert.equal(status.mock.calls[0]?.arguments[0], 404);
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Only a channel in the channel list can be changed.");
+    assert.equal(Object.hasOwn(Object.prototype, "stationId"), false, "Object.prototype gains no stationId");
+    assert.equal(Object.keys(await readChannelsFile(dir)).length, 0, "the store holds no entry");
+  });
+
+  // Each inline editor sends its field in one type, so a value of any other type answers that field's sentence before the write.
+  for(const [ description, body, sentence ] of [
+
+    [ "a station ID that is not text", { stationId: 12345 }, "Station ID must be text." ],
+    [ "tags that are not a list", { tags: "News" }, "Tags must be a list of text." ],
+    [ "a tag list holding something other than text", { tags: [ "News", 7 ] }, "Tags must be a list of text." ],
+    [ "a channel number sent as text", { channelNumber: "12" }, "Channel number must be a whole number." ],
+    [ "a channel number that is not whole", { channelNumber: 7.5 }, "Channel number must be a whole number." ],
+    [ "an HDHomeRun inclusion that is not a boolean", { hdhrEnabled: "false" }, "HDHomeRun inclusion (true/false) is required." ]
+  ] as const) {
+
+    test("refuses " + description + " with 400 and its sentence, storing nothing", async () => {
+
+      const { json, req, res, status } = makeReqRes({ body, params: { key: "abc" } });
+
+      await patch(req, res, () => undefined);
+
+      assert.equal(status.mock.calls[0]?.arguments[0], 400);
+      assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: sentence, success: false });
+      assert.equal(Object.keys(await readChannelsFile(dir)).length, 0, "the store holds no entry");
+    });
+  }
+
+  test("stores a station ID sanitized and names the stored value in its log line", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const { json, req, res } = makeReqRes({ body: { stationId: "  123\u200B45  " }, params: { key: "abc" } });
+
+    await patch(req, res, () => undefined);
+
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true);
+    assert.equal((await readChannelsFile(dir))["abc"]?.["stationId"], "12345", "the station ID is stored without its padding or invisible character");
+
+    const logged = info.mock.calls.find((call) => (call.arguments[0] === "Inline edit: %s for '%s' set to '%s'."));
+
+    assert.deepEqual(logged?.arguments.slice(1), [ "Station ID", "abc", "12345" ], "the log line names the stored value");
+  });
+
+  test("stores tags as the channel form does: trimmed, deduplicated, with empty tags dropped", async () => {
+
+    const { json, req, res } = makeReqRes({ body: { tags: [ " News ", "News", "", "   ", "Sports" ] }, params: { key: "abc" } });
+
+    await patch(req, res, () => undefined);
+
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true);
+    assert.deepEqual((await readChannelsFile(dir))["abc"]?.["tags"], [ "News", "Sports" ]);
+  });
+
+  test("stores tags carrying an invisible character as the channel form stores the same text, without the character", async () => {
+
+    const { app, routes } = makeMockApp();
+
+    registerCrudRoutes(app);
+
+    const patched = makeReqRes({ body: { tags: [ "News\u200B", "\u200BSports", "\u200B" ] }, params: { key: "abc" } });
+
+    await patch(patched.req, patched.res, () => undefined);
+
+    const created = makeReqRes({ body: { key: "form-tags", name: "Form Tags", tags: "News\u200B, \u200BSports, \u200B", url: "https://example.com/live.m3u8" } });
+
+    await findRoute(routes, "post", "/config/channels")(created.req, created.res, () => undefined);
+
+    const stored = await readChannelsFile(dir);
+
+    assert.deepEqual(stored["abc"]?.["tags"], [ "News", "Sports" ], "each tag is stored without its invisible character, and a tag holding nothing else is dropped");
+    assert.deepEqual(stored["form-tags"]?.["tags"], [ "News", "Sports" ], "the channel form stores the same tags");
+  });
+});
+
+describe("PUT and PATCH /config/channels/:key on a key the stores hold or do not hold", () => {
+
+  let dir: string;
+  let del: RequestHandler;
+  let patch: RequestHandler;
+  let put: RequestHandler;
+
+  beforeEach(async () => {
+
+    dir = await setupTempDataDir();
+
+    const { app, routes } = makeMockApp();
+
+    registerCrudRoutes(app);
+
+    del = findRoute(routes, "delete", "/config/channels/:key");
+    patch = findRoute(routes, "patch", "/config/channels/:key");
+    put = findRoute(routes, "put", "/config/channels/:key");
+  });
+
+  afterEach(async () => {
+
+    await rm(dir, { force: true, recursive: true });
+  });
+
+  test("a key neither store holds answers 404 with the change sentence once its body is valid, and the store gains nothing", async () => {
+
+    const key = "not-a-held-channel";
+    const formBody = makeFormBody({ name: "Unheld", url: "https://example.com/live.m3u8" });
+    const putCall = makeReqRes({ body: formBody, params: { key } });
+
+    await put(putCall.req, putCall.res, () => undefined);
+
+    assert.equal(putCall.status.mock.calls[0]?.arguments[0], 404, "PUT answers 404");
+    assert.equal((putCall.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Only a channel in the channel list can be changed.");
+
+    const patchCall = makeReqRes({ body: { channelNumber: 7 }, params: { key } });
+
+    await patch(patchCall.req, patchCall.res, () => undefined);
+
+    assert.equal(patchCall.status.mock.calls[0]?.arguments[0], 404, "PATCH answers 404");
+    assert.equal((patchCall.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Only a channel in the channel list can be changed.");
+    assert.equal(Object.keys(await readChannelsFile(dir)).length, 0, "the store holds no entry");
+
+    // The held-key check runs after each route's own validation, so an invalid body on the same key still answers that validation's 400.
+    const invalidPut = makeReqRes({ body: makeFormBody(), params: { key } });
+
+    await put(invalidPut.req, invalidPut.res, () => undefined);
+
+    assert.equal(invalidPut.status.mock.calls[0]?.arguments[0], 400, "an invalid form answers 400 first");
+    assert.ok((invalidPut.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["errors"], "with the field-keyed errors map");
+
+    const emptyPatch = makeReqRes({ body: {}, params: { key } });
+
+    await patch(emptyPatch.req, emptyPatch.res, () => undefined);
+
+    assert.equal(emptyPatch.status.mock.calls[0]?.arguments[0], 400, "a body with no field answers 400 first");
+  });
+
+  test("a saved key outside the channel key rule is edited by PUT and PATCH and then deleted", async () => {
+
+    // The key rule governs a new name, so a channel saved before the rule stays editable and deletable under the key it holds.
+    const key = "My_Channel";
+
+    await mutateChannels((data) => {
+
+      data.channels[key] = { name: "Legacy", url: "https://example.com/legacy.m3u8" };
+    });
+
+    const edited = makeReqRes({ body: makeFormBody({ name: "Legacy Renamed", url: "https://example.com/legacy.m3u8" }), params: { key } });
+
+    await put(edited.req, edited.res, () => undefined);
+
+    assert.equal((edited.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "PUT edits the channel");
+    assert.equal((await readChannelsFile(dir))[key]?.["name"], "Legacy Renamed", "the edit is stored under the held key");
+
+    const patched = makeReqRes({ body: { stationId: "12345" }, params: { key } });
+
+    await patch(patched.req, patched.res, () => undefined);
+
+    assert.equal((patched.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "PATCH edits the channel");
+    assert.equal((await readChannelsFile(dir))[key]?.["stationId"], "12345", "the inline edit is stored under the held key");
+
+    const deleted = makeReqRes({ params: { key } });
+
+    await del(deleted.req, deleted.res, () => undefined);
+
+    assert.equal((deleted.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "DELETE removes the channel");
+    assert.equal(Object.hasOwn(await readChannelsFile(dir), key), false, "the store holds no entry under the key");
+  });
+
+  /* An edit racing a delete of the same user channel. The requests are issued without awaiting, as concurrent requests arrive, and each passes every check
+   * made before a write, so the store's queue orders them: the delete's write runs first and the edit's mutation then reads the file the delete left. The
+   * delete answers once its write has landed, and the edit's write cannot land before the I/O its own read of the file waits on, so the main file and its .bak
+   * read as the delete answers are the ones the delete's write left. The main file and its .bak still holding those bytes once the requests settle is what
+   * shows the edit wrote nothing: a write of the same bytes leaves the main file as it was, but its rotation still replaces the .bak.
+   */
+  for(const [ method, editBody ] of [
+
+    [ "PUT", makeFormBody({ name: "Racing Rename", url: "https://example.com/racing.m3u8" }) ],
+    [ "PATCH", { stationId: "12345" } ]
+  ] as const) {
+
+    test("a " + method + " issued behind a DELETE of the same user channel answers 404 with the change sentence and writes nothing", async () => {
+
+      const key = "racing-channel";
+
+      await mutateChannels((data) => {
+
+        data.channels[key] = { name: "Racing", url: "https://example.com/racing.m3u8" };
+      });
+
+      const deletion = makeReqRes({ params: { key } });
+      const edit = makeReqRes({ body: editBody, params: { key } });
+      let deletedBytes: Buffer | undefined;
+      let deletedBackup: Buffer | undefined;
+
+      deletion.json.mock.mockImplementation(() => {
+
+        deletedBytes = readFileSync(path.join(dir, "channels.json"));
+        deletedBackup = readFileSync(path.join(dir, "channels.json.bak"));
+      });
+
+      await Promise.all([ del(deletion.req, deletion.res, () => undefined), (method === "PUT" ? put : patch)(edit.req, edit.res, () => undefined) ]);
+
+      assert.equal((deletion.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["success"], true, "the delete applies");
+      assert.equal(edit.status.mock.calls[0]?.arguments[0], 404, "the edit answers 404");
+      assert.equal((edit.json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["error"], "Only a channel in the channel list can be changed.");
+      assert.ok(deletedBytes, "the delete's answer read the file");
+      assert.ok(deletedBackup, "the delete's answer read the .bak");
+      assert.deepEqual(await readFile(path.join(dir, "channels.json")), deletedBytes, "the file holds what the delete wrote");
+      assert.deepEqual(await readFile(path.join(dir, "channels.json.bak")), deletedBackup, "the .bak holds what the delete's rotation left");
+    });
+  }
 });

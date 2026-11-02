@@ -13,6 +13,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { CONFIG } from "../../config/index.ts";
 import type { LoginAlertView } from "./loginAlert.ts";
 import assert from "node:assert/strict";
+import { escapeHtml } from "../../utils/index.ts";
+import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 import { initializeDataDir } from "../../config/paths.ts";
 import { renderLoginAlert } from "./loginAlert.ts";
 import { tmpdir } from "node:os";
@@ -156,6 +158,21 @@ describe("generateOverviewContent", () => {
     assert.match(html, /Tuning Speed/);
     assert.match(html, /Direct URL Channels/);
     assert.match(html, /Guide-Based Services/);
+  });
+
+  test("lists three or more services slow to initialize as an English list in the Tuning Speed notes", () => {
+
+    // The slow services come from the provider registry, and the list form shows only with three or more of them, which the first assertion holds. The
+    // expected list is built by hand, commas between the names and "and" before the last, so a join of every name with "and" fails it.
+    const labels = getProviderModuleInfo().filter((p) => p.noDirectTuneOptimization).map((p) => escapeHtml(p.label)).sort();
+
+    assert.ok(labels.length >= 3, "the registry names three or more services slow to initialize; got " + String(labels.length));
+
+    const list = labels.slice(0, -1).join(", ") + ", and " + String(labels.at(-1));
+    const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
+
+    assert.ok(html.includes("Note: " + list + " players are slow to initialize"), "the note lists the slow services");
+    assert.ok(html.includes(" " + list + " do not benefit from this optimization"), "the Subsequent Tunes sentence lists them the same way");
   });
 
   test("does not produce template-literal artifacts in the rendered HTML", () => {

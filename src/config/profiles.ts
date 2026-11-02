@@ -5,7 +5,7 @@
 import { DEFAULT_SITE_PROFILE, DOMAIN_CONFIG, PROVIDER_PROFILES, SITE_PROFILES, getBuiltinProfile, getRegisteredProviderModuleProfiles } from "./sites.ts";
 import type { DomainConfig, ProfileCategory, ProfileResolutionResult, ResolvedSiteProfile, SiteProfile } from "../types/index.ts";
 import { LOG, extractDomain } from "../utils/index.ts";
-import { getUserDomains, getUserProfiles, validateDomain, validateProfile } from "./userProfiles.ts";
+import { getUserDomains, getUserProfile, getUserProfiles, isKnownProfile, validateDomain, validateProfile } from "./userProfiles.ts";
 import { CHANNELS } from "../channels/index.ts";
 
 /* Profile resolution is the process of determining which behavior flags to use for a given stream. The resolution process handles inheritance, merging parent and
@@ -57,7 +57,6 @@ export function resolveProfile(profileName: string | undefined): ResolvedSitePro
 
   const chain: SiteProfile[] = [];
   const visited = new Set<string>();
-  let userProfiles: Record<string, SiteProfile> | undefined;
   let current: string | undefined = profileName;
 
   /* Walk the extends chain from the named profile toward its root ancestor. The visited set bounds the walk: a name already collected ends the collection, so a
@@ -73,9 +72,8 @@ export function resolveProfile(profileName: string | undefined): ResolvedSitePro
     visited.add(current);
 
     // Check all profile sources: static builtin tables (general + provider) and registered provider module profiles via getBuiltinProfile(), then user-defined
-    // profiles. The user map is a snapshot copy, so it is taken at most once per resolution and only once a name misses every builtin source - resolving the
-    // builtin chains that the playlist, table, and tune paths ask for never copies it.
-    const profile: SiteProfile | undefined = getBuiltinProfile(current) ?? ((userProfiles ??= getUserProfiles())[current]);
+    // profiles via getUserProfile(), which reads the store's own entry.
+    const profile: SiteProfile | undefined = getBuiltinProfile(current) ?? getUserProfile(current);
 
     if(!profile) {
 
@@ -400,13 +398,11 @@ export function validateProfiles(): void {
   }
 
   // Validate all channel profile references point to existing profiles (builtin or user). This catches typos in channel definitions.
-  const userProfiles = getUserProfiles();
-
   for(const [ channelName, channel ] of Object.entries(CHANNELS)) {
 
     const channelProfile = channel.profile;
 
-    if((channelProfile !== undefined) && (channelProfile !== "auto") && !getBuiltinProfile(channelProfile) && !(channelProfile in userProfiles)) {
+    if((channelProfile !== undefined) && (channelProfile !== "auto") && !isKnownProfile(channelProfile)) {
 
       errors.push("Channel " + channelName + " references non-existent profile: " + channelProfile);
     }
@@ -422,11 +418,7 @@ export function validateProfiles(): void {
   // The user can fix them via the web UI.
   const userWarnings: string[] = [];
 
-  // A user domain mapping may reference any builtin profile or any profile in the user store. Profile existence questions go through the single builtin lookup
-  // rather than an enumerated table, so a mapping onto a provider profile or a provider module's registered profile validates as known.
-  const isKnownProfile = (name: string): boolean => Boolean(getBuiltinProfile(name)) || (name in userProfiles);
-
-  for(const [ key, profile ] of Object.entries(userProfiles)) {
+  for(const [ key, profile ] of Object.entries(getUserProfiles())) {
 
     const profileErrors = validateProfile(key, profile);
 
@@ -435,6 +427,7 @@ export function validateProfiles(): void {
 
   const userDomains = getUserDomains();
 
+  // A user domain mapping may reference any builtin profile, a provider profile among them, or any profile in the user store: the names isKnownProfile answers.
   for(const [ domain, config ] of Object.entries(userDomains)) {
 
     const domainErrors = validateDomain(domain, config, isKnownProfile);
@@ -444,9 +437,10 @@ export function validateProfiles(): void {
 
   if(userWarnings.length > 0) {
 
+    // Each warning is a validator's item, which ends in its own period, so the format adds none.
     for(const warning of userWarnings) {
 
-      LOG.warn("User profile validation: %s.", warning);
+      LOG.warn("User profile validation: %s", warning);
     }
   }
 }

@@ -7,10 +7,10 @@ import type { Express, Request, Response } from "express";
 import { VALID_SORT_FIELDS, compareChannelSort, isChannelSortField } from "../config/channelSort.ts";
 import { getActiveTagVocabulary, getAllChannels, getChannelEffectiveTags, tagsMatch } from "../config/userChannels.ts";
 import { getAllServiceTags, getServiceTagForChannel, resolveServiceKey } from "../config/services.ts";
+import { readTextField, sendValidationError } from "./config/http/envelope.ts";
 import { CONFIG } from "../config/index.ts";
 import { escapeM3uAttribute } from "../utils/m3u.ts";
 import { getProfileForChannel } from "../config/profiles.ts";
-import { sendValidationError } from "./config/http/envelope.ts";
 
 /* The playlist endpoint generates an M3U playlist in Channels DVR format. The playlist includes all available channels (both video player and static capture) with
  * their stream URLs dynamically constructed from the request host header so the playlist works regardless of how the server is accessed.
@@ -34,10 +34,11 @@ interface IncludeExcludeFilter {
  * @param param - The raw query parameter string (e.g., "sports,news" or "-kids").
  * @param entityName - Human-readable name for error messages (e.g., "service tag", "tag").
  * @param knownValues - Array of valid values to validate against.
+ * @param unknownError - The sentence the filter answers when it holds a value knownValues lacks.
  * @returns An object with `filter` on success, or `error` with a descriptive message and `validTags` list on failure.
  */
-function parseIncludeExcludeFilter(param: string, entityName: string,
-  knownValues: string[]): { error: string; validTags: string[] } | { filter: IncludeExcludeFilter } {
+function parseIncludeExcludeFilter(param: string, entityName: string, knownValues: string[],
+  unknownError: string): { error: string; validTags: string[] } | { filter: IncludeExcludeFilter } {
 
   const tokens = param.split(",").map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
 
@@ -73,11 +74,10 @@ function parseIncludeExcludeFilter(param: string, entityName: string,
   // Validate all values against the known set. Tokens are already lowercased, so normalize known values for case-insensitive comparison.
   const knownSet = new Set(knownValues.map((v) => v.toLowerCase()));
   const filterSet = new Set(filterTags);
-  const unknownTags = [...filterSet.difference(knownSet)];
 
-  if(unknownTags.length > 0) {
+  if(!filterSet.isSubsetOf(knownSet)) {
 
-    return { error: "Unknown " + entityName + "(s): " + unknownTags.join(", ") + ".", validTags: knownValues.toSorted() };
+    return { error: unknownError, validTags: knownValues.toSorted() };
   }
 
   return { filter: { exclude: isExclude, tags: filterTags } };
@@ -90,7 +90,7 @@ function parseIncludeExcludeFilter(param: string, entityName: string,
  */
 function parseServiceFilter(param: string): { error: string; validTags: string[] } | { filter: IncludeExcludeFilter } {
 
-  return parseIncludeExcludeFilter(param, "service tag", getAllServiceTags().map((p) => p.tag));
+  return parseIncludeExcludeFilter(param, "service tag", getAllServiceTags().map((p) => p.tag), "Each service in the playlist URL must be one PrismCast offers.");
 }
 
 /**
@@ -100,7 +100,7 @@ function parseServiceFilter(param: string): { error: string; validTags: string[]
  */
 function parseTagFilter(param: string): { error: string; validTags: string[] } | { filter: IncludeExcludeFilter } {
 
-  return parseIncludeExcludeFilter(param, "tag", getActiveTagVocabulary());
+  return parseIncludeExcludeFilter(param, "tag", getActiveTagVocabulary(), "Each tag in the playlist URL must be one the tag manager holds.");
 }
 
 /**
@@ -276,10 +276,10 @@ export function setupPlaylistEndpoint(app: Express): void {
   app.get("/playlist", (req: Request, res: Response): void => {
 
     const baseUrl = resolveBaseUrl(req);
-    const serviceParam = typeof req.query["service"] === "string" ? req.query["service"].trim() : undefined;
-    const tagParam = typeof req.query["tag"] === "string" ? req.query["tag"].trim() : undefined;
-    const sortParam = typeof req.query["sort"] === "string" ? req.query["sort"].trim() || undefined : undefined;
-    const directionParam = typeof req.query["direction"] === "string" ? req.query["direction"].trim().toLowerCase() || undefined : undefined;
+    const serviceParam = readTextField(req.query["service"]);
+    const tagParam = readTextField(req.query["tag"]);
+    const sortParam = readTextField(req.query["sort"]) || undefined;
+    const directionParam = readTextField(req.query["direction"]).toLowerCase() || undefined;
     let serviceFilter: IncludeExcludeFilter | undefined;
     let tagFilter: IncludeExcludeFilter | undefined;
 
@@ -316,7 +316,7 @@ export function setupPlaylistEndpoint(app: Express): void {
     // Validate the sort field if specified.
     if((sortParam !== undefined) && !isChannelSortField(sortParam)) {
 
-      sendValidationError(res, { error: "Invalid sort field: " + sortParam + ".", validFields: [...VALID_SORT_FIELDS].toSorted() });
+      sendValidationError(res, { error: "The sort field must be one of the playlist's sort fields.", validFields: [...VALID_SORT_FIELDS].toSorted() });
 
       return;
     }
@@ -324,7 +324,7 @@ export function setupPlaylistEndpoint(app: Express): void {
     // Validate the sort direction if specified.
     if((directionParam !== undefined) && !isSortDirection(directionParam)) {
 
-      sendValidationError(res, { error: "Invalid sort direction: " + directionParam + ".", validDirections: [...VALID_SORT_DIRECTIONS] });
+      sendValidationError(res, { error: "The sort direction must be asc or desc.", validDirections: [...VALID_SORT_DIRECTIONS] });
 
       return;
     }

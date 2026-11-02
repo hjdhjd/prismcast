@@ -12,6 +12,8 @@
  * request the router or the body parsers refuse is answered in the same envelope at its own status. The pipeline also hands the parsers this module's recorder, which
  * keeps a record of each request whose body they read as zero bytes for as long as the request is held. Every route that reads a body, the auth and debug routes
  * among them, takes it through this module's reader, which reads that record, so a request with no body to act on is answered here before any handler acts on it.
+ * A route reads a free-text field of a body or a query through this module's text reader, and a route whose store write finds the record it names gone throws this
+ * module's not-found refusal from inside the write, which writes nothing and answers 404 through sendErrorResponse.
  */
 import type { ChannelTableCounts, ChannelTablePatch } from "../channels/table.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -208,13 +210,25 @@ export function sendFormErrors(res: Response, errors: Record<string, string>): v
 }
 
 /**
+ * The refusal a route throws inside a store mutation when the record its request names is not in the data the mutation reads: the mutation throws, so the store
+ * writes nothing, and sendErrorResponse answers 404 with the message. The check belongs inside the mutation because the store's queue runs each write against the
+ * file as the writes queued before it left it, so a record a concurrent request removed is already gone from that data, while a check made before the write can
+ * still read it as held. Its message is the sentence the response carries.
+ */
+export class NotFoundRefusalError extends Error {
+
+  override name = "NotFoundRefusalError";
+}
+
+/**
  * Sends an error response. Two call shapes:
  *
  *   1. `sendErrorResponse(res, error, action)` - caught-exception form. The error (anything thrown, typed `unknown` to accept the result of `catch(error)`)
- *      is logged via LOG.error and shipped as `{ error: "Failed to <action>: <details>", success: false }` at 500. The refusals ship their own message instead:
- *      a FileStoreRefusalError (the store refused to write over a file it could not parse or read) answers 409 without a log, and a
- *      ConfigurationRejectedError (a save refusing a configuration that fails validation) answers 400. This is the form used by the route wrapper in
- *      handler.ts so every endpoint handles exceptions uniformly.
+ *      is logged via LOG.error and shipped as `{ error: "Failed to <action>: <details>", success: false }` at 500. The refusals ship their own message instead,
+ *      each without a log: a FileStoreRefusalError (the store refused to write over a file it could not parse or read) answers 409, a
+ *      ConfigurationRejectedError (a save refusing a configuration that fails validation) answers 400, and a NotFoundRefusalError (a store mutation refusing a
+ *      record the data it reads does not hold) answers 404. This is the form used by the route wrapper in handler.ts so every endpoint handles exceptions
+ *      uniformly.
  *
  *   2. `sendErrorResponse(res, payload, status)` - rich-payload form. The payload is shipped verbatim at the given status with `success: false` appended.
  *      No log is emitted - the caller has already decided what message and status to ship. Use this when an endpoint needs to attach extension fields
@@ -243,7 +257,9 @@ export function sendErrorResponse(res: Response, input: unknown, actionOrStatus:
   /* Form 1 (caught-exception). A store refusal is a conflict with the file's current state: the request is valid, the file is unusable until someone repairs
    * it, and whichever read failed the answer is the same, so it ships at 409 carrying the refusal's message. It logs nothing here, because the store's read has
    * already warned once for the file. A ConfigurationRejectedError is the validation error it is - a save refused the configuration it would have written - so
-   * its reason ships at 400 as the message. All other throwables route through formatError and ship at 500 with the action label embedded for log correlation.
+   * its reason ships at 400 as the message. A NotFoundRefusalError is the not-found answer a route would have sent had the record been gone when it checked, so
+   * it ships at 404 with its message and, like a not-found answer, logs nothing. All other throwables route through formatError and ship at 500 with the action
+   * label embedded for log correlation.
    */
   if(input instanceof FileStoreRefusalError) {
 
@@ -255,6 +271,13 @@ export function sendErrorResponse(res: Response, input: unknown, actionOrStatus:
   if(input instanceof ConfigurationRejectedError) {
 
     sendValidationError(res, input.message);
+
+    return;
+  }
+
+  if(input instanceof NotFoundRefusalError) {
+
+    sendNotFoundError(res, input.message);
 
     return;
   }
@@ -316,6 +339,18 @@ export function readRequestBody<T>(req: Request, res: Response): Nullable<T> {
   }
 
   return body as T;
+}
+
+/**
+ * Reads one text field of a request body or query, trimmed. A field the client sent as anything but a string - a number, a boolean, null, an array, an object -
+ * reads as the empty string, as an absent field does, so a route that reads the field only through here answers it as it answers an empty field: a required
+ * field with its required sentence, an optional one as absent. A route that sanitizes the text wraps this in sanitizeString.
+ * @param value - The field as the request carries it.
+ * @returns The trimmed text, or the empty string when the field is not a string.
+ */
+export function readTextField(value: unknown): string {
+
+  return (typeof value === "string") ? value.trim() : "";
 }
 
 /**

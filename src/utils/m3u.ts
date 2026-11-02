@@ -189,14 +189,14 @@ export function parseM3U(content: string): M3UParseResult {
       // If we have a pending #EXTINF without a URL, report an error.
       if(pendingExtinf) {
 
-        errors.push("Line " + String(pendingExtinf.lineNumber) + ": Missing URL after #EXTINF.");
+        errors.push("Line " + String(pendingExtinf.lineNumber) + ": An #EXTINF line must be followed by its URL.");
       }
 
       const name = extractName(line);
 
       if(!name) {
 
-        errors.push("Line " + String(lineNumber) + ": Could not extract channel name from #EXTINF.");
+        errors.push("Line " + String(lineNumber) + ": An #EXTINF line must carry a channel name.");
         pendingExtinf = null;
 
         continue;
@@ -239,7 +239,7 @@ export function parseM3U(content: string): M3UParseResult {
   // Check for trailing #EXTINF without URL.
   if(pendingExtinf) {
 
-    errors.push("Line " + String(pendingExtinf.lineNumber) + ": Missing URL after #EXTINF.");
+    errors.push("Line " + String(pendingExtinf.lineNumber) + ": An #EXTINF line must be followed by its URL.");
   }
 
   return { channels, errors };

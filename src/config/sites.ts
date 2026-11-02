@@ -3,6 +3,7 @@
  * sites.ts: Site profile definitions and domain-to-profile mappings for PrismCast.
  */
 import type { BuiltinDomainConfig, ResolvedSiteProfile, SiteProfile } from "../types/index.ts";
+import { ownEntry } from "../utils/index.ts";
 
 /* Streaming sites implement their video players in wildly different ways. Some use standard HTML5 video with keyboard shortcuts, others embed players in iframes,
  * and many have unique quirks like auto-muting or requiring specific fullscreen methods. Rather than scattering site-specific conditionals throughout the streaming
@@ -381,7 +382,7 @@ const providerModuleProfiles = new Map<string, SiteProfile>();
  */
 export function registerProviderModuleProfile(name: string, profile: SiteProfile): void {
 
-  if((name in SITE_PROFILES) || (name in PROVIDER_PROFILES)) {
+  if(Object.hasOwn(SITE_PROFILES, name) || Object.hasOwn(PROVIDER_PROFILES, name)) {
 
     throw new Error("Provider module profile '" + name + "' collides with an existing static profile. Use a unique profileName.");
   }
@@ -391,13 +392,14 @@ export function registerProviderModuleProfile(name: string, profile: SiteProfile
 
 /**
  * Looks up a builtin profile by name, checking the general SITE_PROFILES table, the static PROVIDER_PROFILES table, and dynamically registered provider module
- * profiles. This is the single lookup function for all builtin profile resolution - callers should use this instead of accessing any table directly.
+ * profiles. This is the single lookup function for all builtin profile resolution - callers should use this instead of accessing any table directly. A profile
+ * name is user data, so each table answers only its own entries: an inherited name such as toString names no builtin profile.
  * @param name - The profile name to look up.
  * @returns The matching SiteProfile, or undefined if not found in any source.
  */
 export function getBuiltinProfile(name: string): SiteProfile | undefined {
 
-  return (SITE_PROFILES[name]) ?? (PROVIDER_PROFILES[name]) ?? providerModuleProfiles.get(name);
+  return ownEntry(SITE_PROFILES, name) ?? ownEntry(PROVIDER_PROFILES, name) ?? providerModuleProfiles.get(name);
 }
 
 /**
@@ -408,7 +410,7 @@ export function getBuiltinProfile(name: string): SiteProfile | undefined {
  */
 export function isProviderProfile(name: string): boolean {
 
-  return (name in PROVIDER_PROFILES) || providerModuleProfiles.has(name);
+  return Object.hasOwn(PROVIDER_PROFILES, name) || providerModuleProfiles.has(name);
 }
 
 /**

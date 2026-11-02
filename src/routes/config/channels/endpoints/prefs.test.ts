@@ -5,8 +5,10 @@
  * branches with mock req/res and confirm the success path returns the expected envelope shape, with the unsaved-change warning when the file refuses the write.
  */
 import type { Express, RequestHandler } from "express";
+import { UNKNOWN_COLUMN_MESSAGE, registerPrefsRoutes } from "./prefs.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { UNKNOWN_SORT_FIELD_MESSAGE } from "../../../../config/channelSort.ts";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../../../../config/paths.ts";
@@ -14,7 +16,6 @@ import { initializeUserChannels } from "../../../../config/userChannels.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
-import { registerPrefsRoutes } from "./prefs.ts";
 
 interface CapturedRoute {
 
@@ -110,7 +111,7 @@ describe("POST /config/channels/display-prefs", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.match(body["error"] as string, /Unknown column: totally-bogus/);
+    assert.equal(body["error"], UNKNOWN_COLUMN_MESSAGE);
   });
 
   test("rejects when sortField is not a recognized field", async () => {
@@ -123,7 +124,7 @@ describe("POST /config/channels/display-prefs", () => {
 
     const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
 
-    assert.equal(body["error"], "The sort field must be one of the channel table's sortable columns.");
+    assert.equal(body["error"], UNKNOWN_SORT_FIELD_MESSAGE);
   });
 
   test("rejects when sortDirection is neither 'asc' nor 'desc'", async () => {

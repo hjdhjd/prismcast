@@ -34,12 +34,14 @@ export function generateLandingPageStyles(): string {
     // edge and stays on the screen.
     "@media (max-width: 768px) { .header-status { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; } }",
 
-    // Stream count popover. Clickable when streams are active; popover drops from the right edge of the header.
+    // Stream count popover. Clickable when streams are active; popover drops from the right edge of the header. The browser health panel drops from its own
+    // button's right edge and sets its rows the same way, so it shares the menu's anchor and the row's form here.
     "#stream-count { background: none; border: none; color: inherit; font: inherit; padding: 0; }",
     "#stream-count.clickable { cursor: pointer; }",
     "#stream-count.clickable:hover { color: var(--text-primary); }",
-    ".stream-popover .dropdown-menu { right: 0; left: auto; min-width: 220px; }",
-    ".stream-popover-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 13px; white-space: nowrap; cursor: default; user-select: none; }",
+    ".stream-popover .dropdown-menu, .health-popover .dropdown-menu { right: 0; left: auto; min-width: 220px; }",
+    ".stream-popover-row, .health-popover-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 13px; white-space: nowrap; " +
+      "cursor: default; user-select: none; }",
     ".stream-popover-logo { height: 18px; width: auto; max-width: 80px; vertical-align: middle; }",
     ".stream-popover-channel { color: var(--text-primary); }",
     ".stream-popover-show { color: var(--text-muted); }",
@@ -55,25 +57,37 @@ export function generateLandingPageStyles(): string {
       ".stream-popover-row .stream-popover-channel { white-space: normal; overflow-wrap: anywhere; } " +
       ".stream-popover-show { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; } }",
 
-    // Login alert badge and menu. The badge's text is the server's with nothing around it, so the alert hides here while the badge is empty and the script that
-    // writes the text never toggles visibility. The menu drops from the right edge as the stream popover does. The Overview's lines use the shared warning alert.
+    // Browser health indicator and its panel. The indicator is a plain button holding the health dot and text, as the stream count is, and its panel names the
+    // state the indicator shows above what each of its colors means. Where the device has a pointer the panel opens on hover as well as on a click; a touch
+    // screen never hovers, so there a tap opens it, and the hover rule stays inside the pointer query so a tap's emulated hover cannot hold the panel open.
+    "#health-popover-toggle { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
+    "#health-popover-toggle:hover { color: var(--text-primary); }",
+    ".health-popover-title { color: var(--text-primary); font-weight: 600; }",
+    "#health-popover-state { color: var(--text-primary); }",
+    "@media (hover: hover) { .health-popover:hover .dropdown-menu { display: block; } }",
+
+    // Login alert badge and menu. The badge reads as the group's other status items do, an orange dot before its text in the group's own color, its dot drawn by
+    // the stylesheet so the badge holds only the server's text. The alert hides here while that text is empty, so the script that writes it never toggles
+    // visibility. The menu drops from the right edge as the stream popover does. The Overview's lines use the shared warning alert.
     "#login-alert:has(> #login-alert-badge:empty) { display: none; }",
-    "#login-alert-badge { background: var(--status-warning-bg); border: 1px solid var(--status-warning-border); border-radius: var(--radius-md); ",
-    "color: var(--status-warning-text); cursor: pointer; font: inherit; padding: 2px 8px; }",
+    "#login-alert-badge { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
+    "#login-alert-badge::before { content: \"\\25CF\"; color: var(--stream-recovering); margin-right: 4px; }",
+    "#login-alert-badge:hover { color: var(--text-primary); }",
     ".login-alert .dropdown-menu { right: 0; left: auto; min-width: 260px; }",
     ".login-alert-row { display: flex; align-items: center; gap: 12px; padding: 6px 12px; font-size: 13px; white-space: nowrap; }",
-    ".login-alert-service { color: var(--status-warning-text); font-weight: 600; }",
+    ".login-alert-service { color: var(--text-primary); font-weight: 600; }",
     ".login-alert-actions { display: inline-flex; gap: 6px; margin-left: auto; }",
 
-    // At phone width the menu anchors to the status group's end rather than to its badge, so it opens at the screen's right edge wherever the badge sits on the
-    // group's wrapped lines, and below the group's last line. The group positions the menu, and the alert's own position is static under a selector that
-    // outranks the shared dropdown rule the sheet sets later. The menu is as wide as its content, with no floor, up to the body's width, and a row's service
-    // name wraps to fit, breaking within a word only when that word alone is too wide. The menu sits inside the status group, whose span rule keeps every span
-    // in it on one line, so the wrap names the service name's spans and outranks that rule. The Log in and Dismiss buttons stay whole, because a small button
-    // never wraps its label.
-    "@media (max-width: 768px) { .login-alert .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; width: max-content; } " +
-      ".header-status { position: relative; } .header-status .login-alert { position: static; } " +
-      ".login-alert-row .login-alert-service span { white-space: normal; overflow-wrap: anywhere; } }",
+    // At phone width the login alert's menu and the health panel anchor to the status group's end rather than to their own buttons, since the stream count ends
+    // the group, so each opens at the screen's right edge wherever its button sits on the group's wrapped lines, and below the group's last line. The group
+    // positions the menus, and each dropdown's own position is static under a selector that outranks the shared dropdown rule the sheet sets later. Each menu is
+    // as wide as its content, with no floor, up to the body's width, and its text wraps to fit, breaking within a word only when that word alone is too wide.
+    // The menus sit inside the status group, whose span rule keeps every span in it on one line, so the login alert's wrap names the service name's spans and
+    // outranks that rule, and the health panel's wrap is set on its rows, whose text is the row's own. The Log in and Dismiss buttons stay whole, because a
+    // small button never wraps its label.
+    "@media (max-width: 768px) { .login-alert .dropdown-menu, .health-popover .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; width: max-content; } " +
+      ".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover { position: static; } " +
+      ".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; } }",
 
     // Subtab styles for Configuration tab.
     ".subtab-bar { display: flex; border-bottom: 1px solid var(--border-default); margin-bottom: 20px; gap: 2px; flex-wrap: wrap; }",

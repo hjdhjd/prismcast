@@ -71,13 +71,7 @@ function rejectUnrecognizedLevel(level: unknown, res: Response): boolean {
     return false;
   }
 
-  /* A repeated or structured query parameter reaches Express as an array or an object rather than a string, and neither carries a useful default
-   * stringification. The plain case - a misspelled level - is reported as itself, and anything else is reported in its JSON form so the message names what
-   * arrived instead of collapsing to "[object Object]".
-   */
-  const described = (typeof level === "string") ? level : JSON.stringify(level);
-
-  sendValidationError(res, { error: "Invalid log level: " + described + ".", validLevels: [...LOG_LEVEL_FILTERS] });
+  sendValidationError(res, { error: "The log level must be one the log viewer offers.", validLevels: [...LOG_LEVEL_FILTERS] });
 
   return true;
 }

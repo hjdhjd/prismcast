@@ -987,7 +987,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     assert.equal((result.body as { errors: Record<string, string> }).errors["streaming.videoTimeout"], "Video Timeout must be at most 50 seconds.");
   });
 
-  test("POST /config - a list holding a value it does not offer is refused naming the setting and the entry to fix", async () => {
+  test("POST /config - a list holding a value it does not offer is refused with the setting's rule, naming the setting and no entry", async () => {
 
     // The form posts a list as the JSON array its hidden input holds, so the posted text parses to the entries the checkboxes stand for.
     const { app, invoke } = makeExpressStub();
@@ -997,7 +997,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     const result = await invoke("post", "/config", { body: { streaming: { captureCodecs: "[\"xyz\"]" } } });
 
     assert.equal(result.statusCode, 400);
-    assert.equal((result.body as { errors: Record<string, string> }).errors["streaming.captureCodecs"], "Capture Codecs includes an unsupported value: xyz.");
+    assert.equal((result.body as { errors: Record<string, string> }).errors["streaming.captureCodecs"], "Capture Codecs must hold only values PrismCast supports.");
   });
 
   test("POST /config/import - returns 400 when body is not an object", async () => {
@@ -1038,7 +1038,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
 
   test("POST /config/import - returns 400 when a known category is the wrong shape", async () => {
 
-    // browser is a real CONFIG_METADATA category. Passing a string for it (rather than an object) trips the "expected an object" branch.
+    // browser is a real CONFIG_METADATA category. Passing a string for it (rather than an object) trips the branch that requires a category to be an object.
     const { app, invoke } = makeExpressStub();
 
     setupSettingsRoutes(app as never);
@@ -1046,7 +1046,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     const result = await invoke("post", "/config/import", { body: { browser: "not an object" } });
 
     assert.equal(result.statusCode, 400);
-    assert.match((result.body as { error: string }).error, /Invalid browser configuration: expected an object/);
+    assert.equal((result.body as { error: string }).error, "A settings file imports only when every setting in it is valid.\nThe browser settings must be an object.");
   });
 
   test("POST /config/import - returns 400 when a setting value fails its validation rule", async () => {
@@ -1059,7 +1059,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     const result = await invoke("post", "/config/import", { body: { browser: { initTimeout: 1 } } });
 
     assert.equal(result.statusCode, 400);
-    assert.match((result.body as { error: string }).error, /Validation errors/);
+    assert.match((result.body as { error: string }).error, /^A settings file imports only when every setting in it is valid\.\nBrowser Init Timeout /);
   });
 
   test("POST /config/import - a list setting that holds no list is refused naming the setting once", async () => {
@@ -1071,7 +1071,7 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     const result = await invoke("post", "/config/import", { body: { streaming: { captureCodecs: "h264" } } });
 
     assert.equal(result.statusCode, 400);
-    assert.equal((result.body as { error: string }).error, "Validation errors:\nCapture Codecs must be a list.");
+    assert.equal((result.body as { error: string }).error, "A settings file imports only when every setting in it is valid.\nCapture Codecs must be a list.");
   });
 
   test("POST /config/restart-now - returns 400 with 'not running as a service' guard when not a managed service", async () => {

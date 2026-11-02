@@ -101,6 +101,7 @@ export const ACTIONS = {
   toggleDropdown: "toggle-dropdown",
   toggleExportAll: "toggle-export-all",
   toggleHdhr: "toggle-hdhr",
+  toggleHealthPopover: "toggle-health-popover",
   toggleInlineTagDropdown: "toggle-inline-tag-dropdown",
   toggleLoginAlert: "toggle-login-alert",
   togglePredefinedChannel: "toggle-predefined-channel",

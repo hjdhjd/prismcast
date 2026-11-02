@@ -1,16 +1,20 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * browse.test.ts: Tests for the browse-channels modal endpoint. Every supported action ('add', 'enable', 'switch', 'remove') is dispatched from a single
- * batch. Coverage focuses on the validation surface, the no-op response, the per-entry error reporting (missing fields, invalid URLs), and the unsaved-change
- * warning a success carries when the configuration file refuses the predefined-list write.
+ * batch. Coverage focuses on the validation surface, the no-op response, the per-entry error reporting (missing fields, invalid URLs, an unheld canonical key,
+ * a composed key outside the channel key rule, a field that is not text, an unknown action, a missing service, a new variant's unusable URL), the refusal of
+ * an entry that is not an object, the service-filter warning an applied add carries, and the unsaved-change warning a success carries when the configuration
+ * file refuses the predefined-list write. Each skip is asserted by its effect, because the per-entry errors reach no response.
  */
 import type { Express, RequestHandler } from "express";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { getServiceSelection, setEnabledServices } from "../../../../config/services.ts";
+import { initializeUserChannels, isPredefinedChannelDisabled, isUserChannel, mutateChannels, setServiceSelection } from "../../../../config/userChannels.ts";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { UNSAVED_CHANGE_WARNING } from "../../http/envelope.ts";
 import assert from "node:assert/strict";
+import { generateChannelKey } from "../../../../utils/index.ts";
 import { initializeDataDir } from "../../../../config/paths.ts";
-import { initializeUserChannels } from "../../../../config/userChannels.ts";
 import { makeReqRes } from "../../../express.helpers.ts";
 import os from "node:os";
 import path from "node:path";
@@ -231,5 +235,170 @@ describe("POST /config/channels/modify", () => {
 
     assert.equal(body["success"], true);
     assert.equal(body["message"], "No changes made.");
+  });
+
+  test("skips a switch, an enable or a remove whose canonical key no store holds, writing no variant and no selection", async () => {
+
+    // Each action acts on a channel the listing holds, so a canonical key neither the catalog nor the store holds is skipped before any write.
+    const canonicalKey = "not-a-held-channel";
+    const channels = [ "switch", "enable", "remove" ].map((action) => ({ action, canonicalKey, name: "Unheld", serviceSlug: "hulu", url: "https://www.hulu.com/live" }));
+    const { json, req, res } = makeReqRes({ body: { channels } });
+
+    await modify(req, res, () => undefined);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(body["success"], true);
+    assert.equal(body["message"], "No changes made.", "every entry is skipped");
+    assert.equal(isUserChannel(canonicalKey + "-hulu"), false, "no variant is written");
+    assert.equal(getServiceSelection(canonicalKey), undefined, "no selection is written");
+  });
+
+  test("skips a switch or an add whose composed key falls outside the channel key rule", async () => {
+
+    /* Every key browse composes meets the channel key rule. The switch names the held canonical abc on a slug outside the rule, the add's name generates abc,
+     * which the catalog holds, so its composed variant key carries the same slug, and the last switch names a held canonical saved before the rule.
+     */
+    await mutateChannels((data) => {
+
+      data.channels["Legacy_Key"] = { name: "Legacy", url: "https://example.com/legacy.m3u8" };
+    });
+
+    const channels = [
+      { action: "switch", canonicalKey: "abc", name: "ABC", serviceSlug: "My_Slug", url: "https://www.hulu.com/live" },
+      { action: "add", name: "ABC", serviceSlug: "My_Slug", url: "https://www.hulu.com/live" },
+      { action: "switch", canonicalKey: "Legacy_Key", name: "Legacy", serviceSlug: "hulu", url: "https://www.hulu.com/live" }
+    ];
+    const { json, req, res } = makeReqRes({ body: { channels } });
+
+    await modify(req, res, () => undefined);
+
+    const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+    assert.equal(body["success"], true);
+    assert.equal(body["message"], "No changes made.", "every entry is skipped");
+    assert.equal(isUserChannel("abc-My_Slug"), false, "no variant is written under the slug");
+    assert.equal(isUserChannel("Legacy_Key-hulu"), false, "no variant is written under the held key");
+    assert.equal(getServiceSelection("abc"), undefined, "no selection is written for abc");
+    assert.equal(getServiceSelection("Legacy_Key"), undefined, "no selection is written for the held key");
+  });
+
+  test("an entry field that is not text reads as empty, skipping the entry", async () => {
+
+    const channels = [
+      { action: "add", name: 7, url: "https://example.com/live" },
+      { action: "add", name: "Numbered URL", url: ["https://example.com/live"] },
+      { action: "switch", canonicalKey: 7, name: "ABC", serviceSlug: "hulu" },
+      { action: "remove", canonicalKey: ["abc"], name: "ABC", serviceSlug: "hulu" }
+    ];
+    const { json, req, res, status } = makeReqRes({ body: { channels } });
+
+    await modify(req, res, () => undefined);
+
+    assert.equal(status.mock.calls.length, 0, "the batch answers 200");
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["message"], "No changes made.", "every entry is skipped");
+  });
+
+  for(const [ description, entry ] of [ [ "null", null ], [ "text", "abc" ], [ "a number", 5 ], [ "a list", ["abc"] ] ] as const) {
+
+    test("refuses a batch carrying an entry that is " + description + " with 400, writing none of its entries", async () => {
+
+      const channels = [ { action: "add", name: "Object Entry", url: "https://example.com/live" }, entry ];
+      const { json, req, res, status } = makeReqRes({ body: { channels } });
+
+      await modify(req, res, () => undefined);
+
+      assert.equal(status.mock.calls[0]?.arguments[0], 400);
+      assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "Each channel entry must be a JSON object.", success: false });
+      assert.equal(isUserChannel(generateChannelKey("Object Entry")), false, "the batch's object entry is not written");
+    });
+  }
+
+  test("skips an entry whose action the batch does not know, adding no channel", async () => {
+
+    // Each entry carries a name and a usable URL, so only the action check keeps it from applying as an add.
+    const channels = [
+      { action: "rename", name: "Renamed Channel", url: "https://example.com/live" },
+      { action: " add", name: "Padded Action", url: "https://example.com/live" },
+      { action: 7, name: "Numbered Action", url: "https://example.com/live" }
+    ];
+    const { json, req, res } = makeReqRes({ body: { channels } });
+
+    await modify(req, res, () => undefined);
+
+    assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["message"], "No changes made.", "every entry is skipped");
+
+    for(const name of [ "Renamed Channel", "Padded Action", "Numbered Action" ]) {
+
+      assert.equal(isUserChannel(generateChannelKey(name)), false, name + " is not added");
+    }
+  });
+
+  // A selection stands on abc, so a remove that applied would show as the selection cleared, and each switch or enable carries a usable URL for the variant it
+  // would create, so only the service check keeps it from applying.
+  for(const [ description, entry ] of [
+
+    [ "a switch whose service is a number", { action: "switch", canonicalKey: "abc", name: "ABC", serviceSlug: 7, url: "https://www.hulu.com/live" } ],
+    [ "an enable whose service is a list", { action: "enable", canonicalKey: "abc", name: "ABC", serviceSlug: ["hulu"], url: "https://www.hulu.com/live" } ],
+    [ "a switch naming no service", { action: "switch", canonicalKey: "abc", name: "ABC", url: "https://www.hulu.com/live" } ],
+    [ "a remove whose service is a number", { action: "remove", canonicalKey: "abc", name: "ABC", serviceSlug: 7 } ]
+  ] as const) {
+
+    test("skips " + description + ", writing no variant and leaving the selection as it stood", async () => {
+
+      await setServiceSelection("abc", "abc-hulu");
+
+      const { json, req, res } = makeReqRes({ body: { channels: [entry] } });
+
+      await modify(req, res, () => undefined);
+
+      assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["message"], "No changes made.");
+      assert.equal(isUserChannel("abc-"), false, "no variant is written under an empty slug");
+      assert.equal(getServiceSelection("abc"), "abc-hulu", "the selection stands");
+      assert.equal(isPredefinedChannelDisabled("abc"), false, "the channel stays enabled");
+    });
+  }
+
+  // No variant of abc exists on the slug, so each entry would create one, and a switch onto an existing variant needs no URL.
+  for(const [ description, entry ] of [
+
+    [ "a switch whose URL is a number", { action: "switch", canonicalKey: "abc", name: "ABC", serviceSlug: "zzz", url: 7 } ],
+    [ "a switch whose URL is malformed", { action: "switch", canonicalKey: "abc", name: "ABC", serviceSlug: "zzz", url: "definitely not a url" } ],
+    [ "an enable with no URL", { action: "enable", canonicalKey: "abc", name: "ABC", serviceSlug: "zzz" } ]
+  ] as const) {
+
+    test("skips " + description + " onto a service with no variant, writing no variant and no selection", async () => {
+
+      const { json, req, res } = makeReqRes({ body: { channels: [entry] } });
+
+      await modify(req, res, () => undefined);
+
+      assert.equal((json.mock.calls[0]?.arguments[0] as Record<string, unknown>)["message"], "No changes made.");
+      assert.equal(isUserChannel("abc-zzz"), false, "no variant is written");
+      assert.equal(getServiceSelection("abc"), undefined, "no selection is written");
+    });
+  }
+
+  test("the service-filter warning reads the sanitized URL of the first add the batch applied", async () => {
+
+    // The first entry the batch marks as an add carries no URL and is skipped, and the add that applies carries no action, so only the applied add names the
+    // service the filter hides.
+    setEnabledServices(["sling"]);
+
+    try {
+
+      const channels = [ { action: "add", name: "Skipped Add" }, { name: "Hulu Add", url: "  https://www.hulu.com/live  " } ];
+      const { json, req, res } = makeReqRes({ body: { channels } });
+
+      await modify(req, res, () => undefined);
+
+      const body = json.mock.calls[0]?.arguments[0] as Record<string, unknown>;
+
+      assert.match(body["message"] as string, /Added 1 channel/);
+      assert.deepEqual(body["serviceWarning"], { serviceLabel: "Hulu", serviceTag: "hulu" });
+    } finally {
+
+      setEnabledServices([]);
+    }
   });
 });
