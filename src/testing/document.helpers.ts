@@ -28,6 +28,18 @@ export function seedVideoSelector(window: Window, video: unknown): void {
 }
 
 /**
+ * Answers the id of the video the page-side selection answers for a type, or null when it answers none or none is installed. A row reads ids rather than
+ * elements, because an assertion that fails on a synthetic element never settles its report.
+ * @param window - The window backing the fixture document.
+ * @param type - The selector type.
+ * @returns The selected video's id, or null.
+ */
+export function selectedVideoId(window: Window, type: string): Nullable<string> {
+
+  return (window as unknown as { __prismcastSelectVideo?: (type: string) => Nullable<{ id: string }> }).__prismcastSelectVideo?.(type)?.id ?? null;
+}
+
+/**
  * One call the shim answered, on a shimmed element or, for an exit, on the document, with the popover state of the element the call names at the moment of the
  * call, before the call acted on it. Those readings are what the browser decides on: a show needs the popover attribute already set, and a fullscreen request is
  * refused on a showing popover.

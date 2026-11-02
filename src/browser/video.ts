@@ -61,8 +61,8 @@ import { startOverlayHandling } from "./consent.ts";
  */
 export function buildVideoSelectorType(profile: ResolvedSiteProfile): VideoSelectorType {
 
-  // Sites with multiple video elements (ads, previews, main content) need to select by readyState to find the actively playing main content. Standard sites
-  // with a single video element can just take the first one.
+  // Sites with multiple video elements (ads, previews, main content) choose a video that reads ready to play and keep to it, so every step of a stream acts on
+  // the main content it chose rather than on whichever video readies next. Standard sites with a single video element can just take the first one.
   return profile.selectReadyVideo ? "selectReadyVideo" : "selectFirstVideo";
 }
 
@@ -74,8 +74,8 @@ export function buildVideoSelectorType(profile: ResolvedSiteProfile): VideoSelec
  * both initial setup and tab replacement) before the first navigation. It automatically re-runs on all subsequent navigations (including L3 recovery) and iframe
  * attachments. Each evaluate call references the pre-injected global rather than re-declaring the pattern.
  *
- * The one exception is checkVideoPresence(), which needs all video elements (count, max readyState) rather than selecting one. It uses the inline selection pattern
- * since its requirements differ from the standard single-element selection.
+ * checkVideoPresence() also reads every video element, for the count and the highest readyState, which no single selection gives, and asks the selection itself
+ * whether a video is found, so presence and every other read agree on which video the stream has.
  *
  * - selectorType must be the first element of the args array passed to evaluateWithAbort.
  */
@@ -83,20 +83,51 @@ export function buildVideoSelectorType(profile: ResolvedSiteProfile): VideoSelec
 /**
  * Injects the shared video selector helper into the browser context. Called in createPageWithCapture() (setup.ts) after page creation and before navigation. The
  * injection persists across all navigations via evaluateOnNewDocument, so the helper is available for all evaluate calls throughout the page's lifetime.
+ *
+ * On a profile that selects a ready video, the selection remembers the video it chose for the document and keeps to it until it ends, leaves the page, or reads
+ * below ready with no source (no source object, no src on it, and, with no src attribute, none on a source child) while another video reads ready, so an ad,
+ * a preview or a placeholder that readies later never takes a stream over from the main content. The kept video is answered while it reads ready to play and
+ * none is answered while it reads below, its memory kept, so a stall is timed on the video the stream chose rather than handed to another one. The first call
+ * that finds a ready video not ended makes the choice, and the video that takes over from one that gives way is chosen the same way. A choice that ends with
+ * no other video ready is still answered, unremembered, so the monitor reads it ended. The memory is a weak reference private to the injected function, so
+ * site scripts cannot reach it and a removed player is never held alive, and each new document starts with none. The first-video type keeps nothing and
+ * answers the first video in the document.
  * @param page - The Puppeteer page to inject the helper into.
  */
 export async function injectVideoSelector(page: Page): Promise<void> {
 
   await withEvaluateBound(() => page.evaluateOnNewDocument((): void => {
 
+    let chosen: WeakRef<HTMLVideoElement> | undefined;
+
+    // A video has a source while it holds a source object, a src that names one, or, with no src attribute of its own, a source child whose src names one,
+    // because a src attribute, even an empty one, is what a video plays from over its children. Its currentSrc cannot show any of that, because Chrome keeps
+    // the last address there once a page removes or empties the source (measured 2026-11-01).
+    const withSrc = "[src]:not([src=\"\"])";
+    const hasSource = (video: HTMLVideoElement): boolean => ((video.srcObject !== null) || video.matches(withSrc) ||
+      (!video.hasAttribute("src") && (video.querySelector(":scope > source" + withSrc) !== null)));
+
     window.__prismcastSelectVideo = (type: string): HTMLVideoElement | null => {
 
-      if(type === "selectReadyVideo") {
+      if(type !== "selectReadyVideo") {
 
-        return Array.from(document.querySelectorAll("video")).find((v) => v.readyState >= 3) ?? null;
+        return document.querySelector("video");
       }
 
-      return document.querySelector("video");
+      const kept = chosen?.deref();
+      const videos = Array.from(document.querySelectorAll("video"));
+      const fresh = videos.find((v) => ((v !== kept) && (v.readyState >= 3) && !v.ended));
+
+      // The choice is kept while it has a source, while no other video reads ready, or while it still reads ready itself, because removing a src starts no
+      // load, so a video whose page removes its src mid-play reads ready on and gives way only once it reads below ready.
+      if(kept?.isConnected && !kept.ended && (hasSource(kept) || !fresh || (kept.readyState >= 3))) {
+
+        return (kept.readyState >= 3) ? kept : null;
+      }
+
+      chosen = fresh ? new WeakRef(fresh) : undefined;
+
+      return fresh ?? videos.find((v) => (v.readyState >= 3)) ?? null;
     };
   }));
 }
@@ -375,7 +406,8 @@ export interface VideoPresenceResult {
   // Maximum readyState among all video elements (or undefined if no videos exist).
   maxReadyState?: number;
 
-  // Whether a video matching the selector criteria (readyState >= 3 for selectReadyVideo) was found.
+  // Whether the profile's selection finds a video: for selectReadyVideo its kept or newly chosen video while that reads ready, or, when it keeps none and none
+  // can be chosen, an ended video reading ready, answered unchosen; for selectFirstVideo any video. A document the selection was never injected into finds none.
   readyVideoFound: boolean;
 
   // Total number of video elements in the DOM.
@@ -408,28 +440,22 @@ export async function checkVideoPresence(context: Frame | Page, selectorType: Vi
     // Find the maximum readyState among all videos.
     const maxReadyState = Math.max(...videos.map((v) => v.readyState));
 
-    // Check if a video matching the selector criteria exists.
-    let readyVideoFound = false;
-
-    if(type === "selectReadyVideo") {
-
-      readyVideoFound = videos.some((v) => v.readyState >= 3);
-    } else {
-
-      // For selectFirstVideo, any video counts as ready.
-      readyVideoFound = true;
-    }
+    // Whether the profile's selection finds a video, read through the selection itself so presence never counts a video the other reads would not act on.
+    const readyVideoFound = (window.__prismcastSelectVideo?.(type) ?? null) !== null;
 
     return { anyVideoExists: true, maxReadyState, readyVideoFound, videoCount };
   }, [selectorType]);
 }
 
 /**
- * Reloads the video source to force the player to reinitialize. This clears the src attribute, calls load() to reset the player state, restores the original src,
- * and calls load() again. This is more disruptive than seeking but can fix players stuck in error states or with corrupted internal state. The video it resets
- * stays on the page's window as a weak reference, which the wait after the reload reads (readReloadedReadyState): once the reload resets the video the profile's
- * selection chose, that selection on a page of several videos finds another one still ready, so only the reference reads the video the reload reset. It is weak
- * so a player the site removes is never held alive.
+ * Reloads the video source to force the player to reinitialize. A video with a src attribute has it emptied, load() resets the player state and the attribute goes
+ * back as written; load() then restarts the player, which is all a video with no src attribute needs, because load() selects again from its source children or
+ * source object and no attribute write reaches the page. This is more disruptive than seeking but can fix players stuck in error states or with corrupted
+ * internal state. The video it resets is the one the profile's selection chose, and the wait after the reload reads that selection
+ * (readReloadedReadyState): the reset happens inside this one evaluate, so a video playing from its src, its source children or a source object keeps
+ * that source through the reset and no read finds it without one, and on a profile that selects a ready video the selection keeps the reset video, answering
+ * none while it reads below ready, even with another video on the page still ready. A video with no source left to restore, one whose page removed its src,
+ * reads below ready with no source after the reset, so on that profile it gives way to another video reading ready, and the wait reads that video.
  * @param context - The frame or page containing the video element.
  * @param selectorType - The video selector type for finding the element.
  */
@@ -439,16 +465,17 @@ export async function reloadVideoSource(context: Frame | Page, selectorType: Vid
 
     const video = window.__prismcastSelectVideo?.(type) ?? null;
 
-    // A reload that finds no video clears the reference, so the wait after it never reads a video an earlier reload reset.
-    window.__prismcastReloadedVideo = video ? new WeakRef(video) : undefined;
-
     if(video) {
 
-      const currentSrc = video.src;
+      const source = video.getAttribute("src");
 
-      video.src = "";
-      video.load();
-      video.src = currentSrc;
+      if(source !== null) {
+
+        video.src = "";
+        video.load();
+        video.setAttribute("src", source);
+      }
+
       video.load();
     }
   }, [selectorType]);
@@ -458,14 +485,17 @@ export async function reloadVideoSource(context: Frame | Page, selectorType: Vid
 const SOURCE_RELOAD_CADENCE_MS = 100;
 
 /**
- * Reads the ready state of the video the last source reload reset, through the weak reference reloadVideoSource leaves on the page's window.
+ * Reads the ready state of the video the profile's selection finds after a source reload: the first video on a profile that selects the first one, and on a
+ * profile that selects a ready video the reset choice, which the selection answers as none until it reads ready again, or, for a choice with no source left to
+ * restore, the video reading ready it gave way to.
  * @param context - The frame or page containing the video element.
+ * @param selectorType - The video selector type for finding the element.
  * @param options - The clock the read's bound arms on and how long the bound is.
- * @returns The reset video's readyState, or -1 when no reload reset a video or the video is gone.
+ * @returns The selected video's readyState, or -1 when the selection finds none.
  */
-async function readReloadedReadyState(context: Frame | Page, options: EvaluateOptions): Promise<number> {
+async function readReloadedReadyState(context: Frame | Page, selectorType: VideoSelectorType, options: EvaluateOptions): Promise<number> {
 
-  return evaluateWithAbort(context, (): number => window.__prismcastReloadedVideo?.deref()?.readyState ?? -1, undefined, options);
+  return evaluateWithAbort(context, (type: string): number => window.__prismcastSelectVideo?.(type)?.readyState ?? -1, [selectorType], options);
 }
 
 /**
@@ -809,29 +839,27 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
 
       video.scrollIntoView({ behavior: "instant", block: "center" });
 
-      const src = video.src ? (video.src.slice(0, 60) + (video.src.length > 60 ? "..." : "")) : (video.currentSrc ? "currentSrc" : "none");
+      // Each source the selection reads, the src attribute as written so an absent one and an empty one read apart, a source child by the selector the selection
+      // tests, and the address the video last loaded on its own, since it outlasts a source the page removes.
+      const clip = (text: string): string => (text.length > 60) ? (text.slice(0, 60) + "...") : text;
+      const src = video.getAttribute("src");
 
       return "readyState=" + String(video.readyState) + ", paused=" + String(video.paused) + ", muted=" + String(video.muted) +
-        ", " + String(video.videoWidth) + "x" + String(video.videoHeight) + ", src=" + src;
+        ", " + String(video.videoWidth) + "x" + String(video.videoHeight) + ", src=" + ((src === null) ? "absent" : ("\"" + clip(src) + "\"")) +
+        ", sourceChild=" + String(video.querySelector(":scope > source[src]:not([src=\"\"])") !== null) + ", srcObject=" + String(video.srcObject !== null) +
+        ", currentSrc=\"" + clip(video.currentSrc) + "\"";
     }, undefined, { clock });
 
     LOG.debug("browser:video", "Video state after scroll: %s.", postScrollState);
 
     if(profile.selectReadyVideo) {
 
-      // For sites with multiple video elements, wait for at least one to reach readyState >= 3. This typically identifies the main content video rather than
-      // preloaded ad videos or preview thumbnails.
+      // For sites with multiple video elements, wait for the profile's selection to find a video. One that reads ready to play and has not ended becomes the
+      // document's choice, the video every later read keeps to; with none such, an ended video reading ready ends the wait too, answered unchosen.
       await waitOnTunePage({ clock, describe: "a playable video", page, ready: async (slice): Promise<unknown> => context.waitForFunction(
-        (): boolean => {
-
-          const videos = document.querySelectorAll("video");
-
-          return Array.from(videos).some((v) => {
-
-            return v.readyState >= 3;
-          });
-        },
-        { signal: slice.signal, timeout: 0 }
+        (type: string): boolean => (window.__prismcastSelectVideo?.(type) ?? null) !== null,
+        { signal: slice.signal, timeout: 0 },
+        buildVideoSelectorType(profile)
       ), signal, windowMs: remaining() });
     } else {
 
@@ -873,12 +901,17 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
         return "no video elements in DOM";
       }
 
+      // The same sources as the state after the scroll, for each video.
+      const clip = (text: string): string => (text.length > 60) ? (text.slice(0, 60) + "...") : text;
+
       return Array.from(videos).map((v, i) => {
 
-        const src = v.src ? (v.src.slice(0, 60) + (v.src.length > 60 ? "..." : "")) : (v.currentSrc ? "currentSrc" : "none");
+        const src = v.getAttribute("src");
 
         return "[" + String(i) + "] readyState=" + String(v.readyState) + ", paused=" + String(v.paused) + ", muted=" + String(v.muted) +
-          ", " + String(v.videoWidth) + "x" + String(v.videoHeight) + ", src=" + src;
+          ", " + String(v.videoWidth) + "x" + String(v.videoHeight) + ", src=" + ((src === null) ? "absent" : ("\"" + clip(src) + "\"")) +
+          ", sourceChild=" + String(v.querySelector(":scope > source[src]:not([src=\"\"])") !== null) + ", srcObject=" + String(v.srcObject !== null) +
+          ", currentSrc=\"" + clip(v.currentSrc) + "\"";
       }).join("; ");
     }, undefined, { clock }).catch((): string => "unable to query video state");
 
@@ -2333,7 +2366,7 @@ export async function ensurePlayback(
   // after the stream ended would find nothing registered and reach the page as though the stream were live; the signal held from here still reads as aborted.
   const streamSignal = getStreamSignal();
 
-  // LEVEL 2: Reload video source. This forces the player to completely reinitialize by clearing and restoring the src attribute. This can fix players stuck in
+  // LEVEL 2: Reload video source. This forces the player to completely reinitialize through a fresh load. This can fix players stuck in
   // error states or with corrupted internal state.
   if(level >= 2) {
 
@@ -2355,7 +2388,8 @@ export async function ensurePlayback(
       try {
 
         await pollUntil({ cadenceMs: SOURCE_RELOAD_CADENCE_MS, ceilingMs: reloadWaitMs, clock,
-          read: async (): Promise<number> => readReloadedReadyState(context, { clock, timeoutMs: Math.max(0, reloadWaitMs - elapsed()) }).catch((): number => -1),
+          read: async (): Promise<number> => readReloadedReadyState(context, selectorType, { clock, timeoutMs: Math.max(0, reloadWaitMs - elapsed()) })
+            .catch((): number => -1),
           signal: composeSignals(streamSignal, bound.signal), until: (readyState): boolean => (readyState >= 3) });
       } finally {
 

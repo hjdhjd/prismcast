@@ -1920,7 +1920,7 @@ function makeObservedPage({ clock, navigations = "rejected", presence, reading, 
 
       otherReads++;
 
-      if((reloadedReadyState !== undefined) && String(call.args[0]).includes("deref()")) {
+      if((reloadedReadyState !== undefined) && String(call.args[0]).includes("?.readyState ?? -1")) {
 
         call.resolve(reloadedReadyState);
 

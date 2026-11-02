@@ -112,8 +112,9 @@ export interface VideoState {
 }
 
 /**
- * Strategy for selecting a video element when multiple are present. "selectFirstVideo" takes the first video in DOM order; "selectReadyVideo" finds the video
- * with readyState >= 3, which typically identifies the actively playing main content rather than preloaded ads.
+ * Strategy for selecting a video element when multiple are present. "selectFirstVideo" takes the first video in DOM order; "selectReadyVideo" chooses a video
+ * with readyState >= 3 that has not ended, which typically identifies the actively playing main content rather than preloaded ads, and keeps to it until it
+ * ends, leaves the page, or reads below ready with no source while another video reads ready, answering none while it reads below ready.
  */
 export type VideoSelectorType = "selectFirstVideo" | "selectReadyVideo";
 

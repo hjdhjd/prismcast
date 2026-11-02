@@ -9,9 +9,10 @@
  *                             driveProtocolTimeout (Puppeteer's own protocol timeout, driven with no Chrome)
  *   - configLeaves.helpers.ts listConfigLeafPaths (the configuration's leaf paths, for the reactivity drift tests)
  *   - document.helpers.ts     withDocument (a happy-dom document and window installed as the process globals for a body's duration, through the settling of
- *                             the promise an async body returns), seedVideoSelector, installTopLayerShim, TopLayerCall, TopLayerShim (a stand-in for the top
- *                             layer and fullscreen state happy-dom does not render), assertTopLayerShowing (what that top layer shows, read by identity),
- *                             requireElement, stubRect, toDomRect (a fixture element and the layout rectangle happy-dom does not compute)
+ *                             the promise an async body returns), seedVideoSelector, selectedVideoId (the id of the video the page-side selection answers),
+ *                             installTopLayerShim, TopLayerCall, TopLayerShim (a stand-in for the top layer and fullscreen state happy-dom does not render),
+ *                             assertTopLayerShowing (what that top layer shows, read by identity), requireElement, stubRect, toDomRect (a fixture element and
+ *                             the layout rectangle happy-dom does not compute)
  *   - exec.helpers.ts         FakeExecFileResult, FakeExecFile, bufferOrStringToString, makeExecFileError, execFileFromMap, execFileAlwaysSucceeds
  *   - fetch.helpers.ts        pendingBodyFetch (a Response whose headers land at once and whose body ends only on the request signal's abort)
  *   - fn.helpers.ts           noop, flushMicrotasks
@@ -24,7 +25,8 @@
  *   - page.helpers.ts         FakePage, FakePageOptions, PendingPageCall, makeDocumentResponse, makeFakePage (general Page surface double, its frames'
  *                             document lifecycle among it), DocumentLifecycleEvent, loadedUrlsOf (the URL of every document load a page double received),
  *                             PageRequestOptions, makePageRequest (a request double for a page's request events), isDocumentReadinessRead (whether a page
- *                             function is the page wait's read of the document's readiness)
+ *                             function is the page wait's read of the document's readiness), registeredScript (the script a registration hands a page's
+ *                             evaluateOnNewDocument)
  *   - parity.helpers.ts       assertSameShape, declareKeysOf (factory parity checks)
  *   - process.helpers.ts      assertNoUnhandledRejections, expectAt, ChildProcessDouble, ChildProcessDoubleOptions, makeChildProcessDouble (a child process a
  *                             teardown signals and waits on, recording each signal and exiting on the ones it is told to)
@@ -48,13 +50,14 @@ export { PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeCaptureBrowserDouble, makeTargetW
 export { TMPDIR_PREFIX, withTempDir } from "./testing/fs.helpers.ts";
 export { assertNoUnhandledRejections, expectAt, makeChildProcessDouble } from "./testing/process.helpers.ts";
 export { assertSameShape, declareKeysOf } from "./testing/parity.helpers.ts";
-export { assertTopLayerShowing, installTopLayerShim, requireElement, seedVideoSelector, stubRect, toDomRect, withDocument } from "./testing/document.helpers.ts";
+export { assertTopLayerShowing, installTopLayerShim, requireElement, seedVideoSelector, selectedVideoId, stubRect, toDomRect,
+  withDocument } from "./testing/document.helpers.ts";
 export { bufferOrStringToString, execFileAlwaysSucceeds, execFileFromMap, makeExecFileError } from "./testing/exec.helpers.ts";
 export { capturingLog, silentLog } from "./testing/loggers.helpers.ts";
 export { collectStreamStatuses } from "./testing/status.helpers.ts";
 export { firstOf, nthOf } from "./testing/narrowing.helpers.ts";
 export { flushMicrotasks, noop } from "./testing/fn.helpers.ts";
-export { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest } from "./testing/page.helpers.ts";
+export { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest, registeredScript } from "./testing/page.helpers.ts";
 export { closeServer } from "./testing/server.helpers.ts";
 export { listConfigLeafPaths } from "./testing/configLeaves.helpers.ts";
 export { makeBox } from "./testing/mp4.helpers.ts";

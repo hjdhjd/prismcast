@@ -24,9 +24,10 @@ import type { Frame, Page } from "puppeteer-core";
 import type { FullscreenDeps, FullscreenWait } from "./video.ts";
 import type { Nullable, ResolvedSiteProfile, VideoSelectorType } from "../types/index.ts";
 import { TestClock, drainClock, settle, settleUntil } from "homebridge-plugin-utils/testing";
-import { assertTopLayerShowing, capturingLog, firstOf, installTopLayerShim, seedVideoSelector, withDocument } from "../testing.helpers.ts";
+import { assertTopLayerShowing, capturingLog, firstOf, installTopLayerShim, registeredScript, seedVideoSelector, selectedVideoId,
+  withDocument } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
-import { ensureFullscreen, ensurePlayback } from "./video.ts";
+import { ensureFullscreen, ensurePlayback, injectVideoSelector } from "./video.ts";
 import { CONFIG } from "../config/index.ts";
 import { LoginOnScreenError } from "./tabSelection.ts";
 import type { TopLayerShim } from "../testing.helpers.ts";
@@ -51,7 +52,7 @@ const CALLBACK_NEEDLES: readonly (readonly [ needle: string, entry: string ])[] 
   [ "innerWidth", "verify" ],
   [ "rect.width / 2", "coords" ],
   [ "video.load()", "reload" ],
-  [ "deref()", "ready" ],
+  [ "?.readyState ?? -1", "ready" ],
   [ "video.play()", "play" ],
   [ "__volumeLocked", "lock" ]
 ];
@@ -427,6 +428,42 @@ function raiseReplayVideo(window: Window): { topLayer: TopLayerShim; video: Elem
   topLayer.showing.push(video);
 
   return { topLayer, video };
+}
+
+// The page the reload replays run against: the video the reload resets and another beside it, each carrying a src, as a real player's does, because the
+// selection reads a video with no source as one its player emptied.
+const RELOAD_FIXTURE = "<video id=\"a\" src=\"https://cdn.test/a.m3u8\"></video><video id=\"b\" src=\"https://cdn.test/b.m3u8\"></video>";
+
+/**
+ * Stands one fixture video's ready state in the row's map, which its load resets to 0 as the browser's media load algorithm does, since the synthetic document
+ * runs no media pipeline.
+ * @param window - The window backing the fixture.
+ * @param states - The ready state of each video, by id.
+ * @param id - The video's id.
+ */
+function standReloadFixtureVideo(window: Window, states: Map<string, number>, id: string): void {
+
+  const video = window.document.getElementById(id);
+
+  Object.defineProperty(video, "readyState", { configurable: true, get: (): number => states.get(id) ?? 0 });
+  Object.defineProperty(video, "load", { configurable: true, value: (): void => { states.set(id, 0); } });
+}
+
+/**
+ * Stands every video of the reload fixture, each ready to play until the row or a load changes it.
+ * @param window - The window backing the fixture.
+ * @returns The ready state of each video, by id, which the row sets.
+ */
+function standReloadFixture(window: Window): Map<string, number> {
+
+  const states = new Map<string, number>([ [ "a", 4 ], [ "b", 4 ] ]);
+
+  for(const id of states.keys()) {
+
+    standReloadFixtureVideo(window, states, id);
+  }
+
+  return states;
 }
 
 /* The native triggers a profile can declare, each with a profile that declares it alone, the timeline entry it leaves, and the entries that follow it before the
@@ -1507,12 +1544,12 @@ describe("the wait after a level-2 source reload", () => {
     assert.deepEqual(run.requested, neverReadyLedger(550), "with no read after the bound");
   });
 
-  test("reads the video the reload reset, through its own reference, while another video on the page stays ready", async () => {
+  test("reads the video the reload reset through the selection, which keeps it while another video on the page stays ready", async () => {
 
-    /* A profile that selects the first ready video finds, once the reload resets that video, the other one still ready, so a read through the selection would end
-     * the wait at once on a video the reload never touched. Replaying the recovery's captured reload and readiness read against a page of two videos, each ready
-     * before the reload, is what shows the read following the video the reload reset. The fixture's load resets its video's ready state, as the browser's media
-     * load algorithm does, which the synthetic document does not model.
+    /* A profile that selects a ready video keeps the video it chose through the reset, answering none while that video reads below ready, so the read follows
+     * the video the reload reset rather than the other video still ready. Replaying the recovery's captured reload and readiness read with production's own
+     * selection against a page where another video stands beside the reset one, each ready before the reload, is what shows it. The reset restores the video's
+     * source inside the reload, so the selection never reads the reset video as one its player emptied.
      */
     const captured: CapturedCallback[] = [];
 
@@ -1520,49 +1557,119 @@ describe("the wait after a level-2 source reload", () => {
 
     const reload = firstOf(captured.filter(({ entry }) => (entry === "reload")), "source reload");
     const read = firstOf(captured.filter(({ entry }) => (entry === "ready")), "readiness read");
+    const selection = await registeredScript(injectVideoSelector);
 
-    assert.deepEqual(reload.args, ["selectReadyVideo"], "precondition: the reload resets the first video reading ready");
+    assert.deepEqual([ reload.args, read.args ], [ ["selectReadyVideo"], ["selectReadyVideo"] ], "precondition: the reload and the read take the profile's selection");
 
-    withDocument("<video id=\"a\"></video><video id=\"b\"></video>", (window) => {
+    withDocument(RELOAD_FIXTURE, (window) => {
 
-      const states = new Map<unknown, number>();
-      const fixtureVideo = (id: string): Element => {
+      const states = standReloadFixture(window);
 
-        const video = window.document.getElementById(id);
+      selection();
 
-        assert.ok(video, "the fixture holds video " + id);
-
-        states.set(video, 4);
-        Object.defineProperty(video, "readyState", { configurable: true, get: (): number => states.get(video) ?? 0 });
-        Object.defineProperty(video, "load", { configurable: true, value: (): void => { states.set(video, 0); } });
-
-        return video;
-      };
-      const first = fixtureVideo("a");
-      const second = fixtureVideo("b");
-
-      // The page-side selection production injects, which on this profile answers the first video reading ready.
-      const select = (type: string): Nullable<Element> => ((type === "selectReadyVideo") ?
-        (Array.from(window.document.querySelectorAll("video")).find((video) => ((states.get(video) ?? 0) >= 3)) ?? null) : window.document.querySelector("video"));
-
-      (window as unknown as { __prismcastSelectVideo?: (type: string) => unknown }).__prismcastSelectVideo = select;
-
-      assert.equal(read.callback(), -1, "a page whose video no reload reset reads -1");
+      assert.equal(selectedVideoId(window, "selectReadyVideo"), "a", "precondition: the selection chooses the first video reading ready");
 
       reload.callback(...reload.args);
 
-      assert.equal(read.callback(), 0, "the read answers the reset video's own ready state");
-      assert.ok(Object.is(select("selectReadyVideo"), second), "while the profile's selection, after the reload, finds the other video still ready");
+      assert.equal(read.callback(...read.args), -1, "the read answers -1 while the reset video reads below ready");
+      assert.equal(selectedVideoId(window, "selectReadyVideo"), null, "the selection answering none for its choice, the other video ready beside it");
+      assert.equal(window.document.getElementById("a")?.getAttribute("src"), "https://cdn.test/a.m3u8", "the reset having restored the video's source");
 
-      states.set(first, 3);
+      states.set("a", 3);
 
-      assert.equal(read.callback(), 3, "and answers the reset video's readiness once it readies");
+      assert.equal(read.callback(...read.args), 3, "and answers the reset video's state once it readies");
+      assert.equal(selectedVideoId(window, "selectReadyVideo"), "a", "the same video the reload reset");
+    });
+  });
 
-      states.set(first, 0);
-      states.set(second, 0);
+  test("writes no src attribute on a video that lacks one, so a video playing from a source child keeps its source through each reload", async () => {
+
+    /* A player sourced by a source child carries no src attribute of its own. The reload writes none, because load() alone selects again from the child, so a page
+     * observing its attributes sees nothing, and the selection keeps the video through the reset, answering none until it reads ready. Replaying the recovery's
+     * captured reload twice with production's own selection holds a second reload of the same video as well.
+     */
+    const captured: CapturedCallback[] = [];
+
+    await runSourceReload({ captured, profile: { selectReadyVideo: true }, readyStates: [3] });
+
+    const reload = firstOf(captured.filter(({ entry }) => (entry === "reload")), "source reload");
+    const selection = await registeredScript(injectVideoSelector);
+
+    withDocument(RELOAD_FIXTURE, (window) => {
+
+      const states = standReloadFixture(window);
+      const video = window.document.getElementById("a");
+
+      video?.removeAttribute("src");
+      video?.insertAdjacentHTML("beforeend", "<source src=\"https://cdn.test/a.m3u8\">");
+      selection();
+
+      assert.equal(selectedVideoId(window, "selectReadyVideo"), "a", "precondition: the video playing from its source child is chosen");
+
+      const observer = new window.MutationObserver(() => undefined);
+
+      observer.observe(window.document.body, { attributeFilter: ["src"], attributes: true, subtree: true });
+
+      for(const pass of [ "first", "second" ]) {
+
+        reload.callback(...reload.args);
+
+        assert.equal(observer.takeRecords().length, 0, "the " + pass + " reload writes no src attribute the page could observe");
+
+        assert.equal(video?.getAttribute("src"), null, "the " + pass + " reload leaves the video with no src attribute");
+        assert.equal(selectedVideoId(window, "selectReadyVideo"), null, "the selection keeping it below ready after the " + pass + " reload, the other video ready");
+
+        states.set("a", 3);
+
+        assert.equal(selectedVideoId(window, "selectReadyVideo"), "a", "and answering it once it reads ready after the " + pass + " reload");
+      }
+    });
+
+    withDocument(RELOAD_FIXTURE, (window) => {
+
+      standReloadFixture(window);
+      window.document.getElementById("a")?.removeAttribute("src");
+      selection();
+
+      assert.equal(selectedVideoId(window, "selectReadyVideo"), "a", "precondition: the video whose page removed its src is chosen while it reads ready");
+
       reload.callback(...reload.args);
 
-      assert.equal(read.callback(), -1, "a later reload that finds no video clears the reference, so its wait reads no video an earlier reload reset");
+      assert.equal(window.document.getElementById("a")?.getAttribute("src"), null, "a video with no source left to restore stays without one");
+      assert.equal(selectedVideoId(window, "selectReadyVideo"), "b", "so it reads below ready with no source, and gives way to the video reading ready");
+    });
+  });
+
+  test("reads the current first video on a profile that selects the first video, the reset one and then its replacement", async () => {
+
+    /* On a profile that selects the first video, the read takes that profile's own selection, so it answers the reset first video's state rather than another
+     * video the page holds ready, and its replacement's once the page swaps the element.
+     */
+    const captured: CapturedCallback[] = [];
+
+    await runSourceReload({ captured, readyStates: [3] });
+
+    const reload = firstOf(captured.filter(({ entry }) => (entry === "reload")), "source reload");
+    const read = firstOf(captured.filter(({ entry }) => (entry === "ready")), "readiness read");
+    const selection = await registeredScript(injectVideoSelector);
+
+    assert.deepEqual([ reload.args, read.args ], [ ["selectFirstVideo"], ["selectFirstVideo"] ], "precondition: the reload and the read take the profile's selection");
+
+    withDocument(RELOAD_FIXTURE, (window) => {
+
+      const states = standReloadFixture(window);
+
+      selection();
+      reload.callback(...reload.args);
+
+      assert.equal(read.callback(...read.args), 0, "the read answers the reset first video's own state, the second video ready beside it");
+
+      window.document.getElementById("a")?.remove();
+      window.document.body.insertAdjacentHTML("afterbegin", "<video id=\"c\" src=\"https://cdn.test/c.m3u8\"></video>");
+      standReloadFixtureVideo(window, states, "c");
+      states.set("c", 3);
+
+      assert.equal(read.callback(...read.args), 3, "and the replacement's state once the page swaps the element");
     });
   });
 });

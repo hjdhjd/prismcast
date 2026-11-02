@@ -1832,7 +1832,7 @@ export function monitorPlaybackHealth(
 
       // Video element exists but doesn't meet readyState criteria. This is a buffering condition, not a missing video condition, so it is timed as a buffering
       // episode rather than counted toward the not-found ladder's re-search and navigation.
-      LOG.debug("recovery:general", "Video is buffering (readyState=%s, elements=%s).", presence.maxReadyState, presence.videoCount);
+      LOG.debug("recovery:general", "Video is buffering (highest readyState=%s across %s elements).", presence.maxReadyState, presence.videoCount);
 
       // Reset video not found counter since video actually exists.
       videoNotFoundCount = 0;
@@ -1841,10 +1841,11 @@ export function monitorPlaybackHealth(
       // short confirmation probe, so it must not outlive that evidence.
       consecutiveTimeouts = 0;
 
-      /* The episode runs from its first tick with no ready video. The gentle rungs act on the selected video, and with none ready there is none to select, so a
-       * play or a source reload would act on nothing. The stream waits what the gentle ladder would have - the buffering grace, then the play and source-reload
-       * rungs' graces - read from the settings at this tick so a change to the grace applies to an episode already under way, and then navigates the page as the
-       * not-found ladder does, outside any recovery's grace so a recovery that just ran is given its settling time first.
+      /* The episode runs from its first tick on which the selection finds no video. The gentle rungs act on the selected video, and the selection answers none
+       * while no video reads ready or while the video it keeps reads below ready, even beside another ready video, so a play or a source reload would act on
+       * nothing. The stream waits what the gentle ladder would have - the buffering grace, then the play and source-reload rungs' graces - read from the
+       * settings at this tick so a change to the grace applies to an episode already under way, and then navigates the page as the not-found ladder does, outside
+       * any recovery's grace so a recovery that just ran is given its settling time first.
        */
       bufferingStartTime ??= now;
 

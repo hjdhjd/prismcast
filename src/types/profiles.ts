@@ -224,8 +224,9 @@ export interface SiteProfile {
   needsIframeHandling?: boolean;
 
   // Whether to select the video element by readyState rather than DOM position. Some pages have multiple video elements (ads, previews, the main content). When
-  // true, we find the video with readyState >= 3 (HAVE_FUTURE_DATA) rather than just taking the first video in the DOM. This typically selects the actively
-  // playing main content rather than preloaded ad content.
+  // true, we choose a video with readyState >= 3 (HAVE_FUTURE_DATA) that has not ended rather than just taking the first video in the DOM, and keep to it until
+  // it ends, leaves the page, or reads below ready with no source while another video reads ready. This typically selects the actively playing main content rather than
+  // preloaded ad content.
   selectReadyVideo?: boolean;
 
   // Whether this is a static page captured as visual content rather than a video player. When true, the stream handler navigates to the page directly and skips
@@ -285,7 +286,7 @@ export interface ResolvedSiteProfile {
   // Whether to search iframes for the video element.
   needsIframeHandling: boolean;
 
-  // Whether to select video by readyState rather than DOM position.
+  // Whether to choose a video by readyState rather than DOM position, keeping to the chosen one.
   selectReadyVideo: boolean;
 
   // Whether this is a static page captured as visual content rather than a video player.

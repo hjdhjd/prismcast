@@ -5,6 +5,7 @@
 import type { HTTPRequest, HTTPResponse, Metrics, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
+import { firstOf } from "./narrowing.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* This is the general Page surface double: a stand-in for the handful of Page members that page-driving production code touches, with every asynchronous member
@@ -552,4 +553,19 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
 export function loadedUrlsOf(fake: FakePage): string[] {
 
   return fake.navigations.map((call) => String(call.args[0]));
+}
+
+/**
+ * Captures the script a registration hands a page's evaluateOnNewDocument, so a row runs production's own new-document script against a synthetic document,
+ * each run of the script being a new document's.
+ * @param register - The production function that registers the script on the page it is handed.
+ * @returns The first script the registration registered.
+ */
+export async function registeredScript(register: (page: Page) => Promise<void>): Promise<() => void> {
+
+  const fake = makeFakePage({ onEvaluateOnNewDocument: (call): void => { call.resolve({ identifier: "registered" }); } });
+
+  await register(fake.page);
+
+  return firstOf(fake.newDocumentScripts, "registered script").args[0] as () => void;
 }

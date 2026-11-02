@@ -2,10 +2,10 @@
  *
  * page.helpers.test.ts: Unit tests for the general Page double. The double's whole value is that calls stay open until the test settles them and that every
  * call is recorded with the clock value it was issued at, so those two properties plus the per-member handler contract are what these tests assert, beside the
- * reader that answers a double's loaded URLs.
+ * reader that answers a double's loaded URLs and the capture of a script a registration hands the double.
  */
 import { describe, test } from "node:test";
-import { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest } from "./page.helpers.ts";
+import { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest, registeredScript } from "./page.helpers.ts";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "./fn.helpers.ts";
 import { waitForPage } from "../browser/pageWait.ts";
@@ -441,6 +441,21 @@ describe("loadedUrlsOf", () => {
     void fake.page.goto("https://second.test/live");
 
     assert.deepEqual(loadedUrlsOf(fake), [ "https://first.test/", "https://second.test/live" ], "each load's URL, in the order the loads were issued");
+  });
+});
+
+describe("registeredScript", () => {
+
+  test("answers the first script a registration hands the page's evaluateOnNewDocument, once the registration settles", async () => {
+
+    const first = (): void => undefined;
+    const script = await registeredScript(async (page) => {
+
+      await page.evaluateOnNewDocument(first);
+      await page.evaluateOnNewDocument((): void => undefined);
+    });
+
+    assert.equal(script, first, "the first script registered, by identity");
   });
 });
 

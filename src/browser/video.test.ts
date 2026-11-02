@@ -4,7 +4,8 @@
  * page.goto, and the fullscreen sequence - those paths are deferred to e2e. The unit tests here cover buildVideoSelectorType (a pure profile->string mapper), the
  * evaluate-backed helpers that route through evaluateWithAbort with no other browser interaction (getVideoState, enforceVideoVolume, validateVideoElement,
  * checkVideoPresence, reloadVideoSource, startVideoPlayback, applyVideoStyles, lockVolumeProperties, verifyFullscreen), and the injection helpers that register their
- * in-page scripts via page.evaluateOnNewDocument (injectVideoSelector, and suppressPageAudio, which also runs an immediate page.evaluate to mute existing videos).
+ * in-page scripts via page.evaluateOnNewDocument (injectVideoSelector, whose registered selection the rows also run against a synthetic document, and
+ * suppressPageAudio, which also runs an immediate page.evaluate to mute existing videos).
  * Each helper is exercised against a stub context whose evaluate() returns a configurable value or throws, so the helper's argument-passing and result-handling
  * contracts are locked without spinning up Chrome.
  */
@@ -12,8 +13,10 @@ import type { Element, Window } from "happy-dom";
 import type { Frame, Page } from "puppeteer-core";
 import { applyVideoStyles, buildVideoSelectorType, checkVideoPresence, enforceVideoVolume, getVideoState, injectVideoSelector, lockVolumeProperties,
   reloadVideoSource, startVideoPlayback, suppressPageAudio, validateVideoElement, verifyFullscreen } from "./video.ts";
-import { assertTopLayerShowing, installTopLayerShim, seedVideoSelector, withDocument } from "../testing.helpers.ts";
+import { assertTopLayerShowing, installTopLayerShim, registeredScript, seedVideoSelector, selectedVideoId, withDocument } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
+import type { Nullable } from "../types/index.ts";
+import type { VideoPresenceResult } from "./video.ts";
 import assert from "node:assert/strict";
 import { makeProfile } from "../config/profiles.helpers.ts";
 
@@ -330,7 +333,7 @@ describe("checkVideoPresence", () => {
     assert.deepEqual(result, { anyVideoExists: true, maxReadyState: 4, readyVideoFound: true, videoCount: 2 }, "ready-video shape surfaces");
   });
 
-  test("forwards the selector type so the in-page function knows whether to require readyState >= 3", async () => {
+  test("forwards the selector type, which the in-page function hands the profile's selection", async () => {
 
     const { context, stub } = makeContextStub(() => ({ anyVideoExists: false, readyVideoFound: false, videoCount: 0 }));
 
@@ -801,6 +804,354 @@ describe("injectVideoSelector", () => {
     await injectVideoSelector(page);
 
     assert.equal(stub.evaluateOnNewDocumentCalls, 2, "second call adds a second registration");
+  });
+});
+
+// What a row reads and sets on its page of fixture videos.
+interface FixtureVideos {
+
+  // The presence check's own page function, run against the fixture with the type it is handed.
+  readonly presence: (type: string) => VideoPresenceResult;
+
+  // The id of the video the injected selection answers for the type, selectReadyVideo unless the row names another, or null when it answers none. Rows read ids
+  // rather than elements, because an assertion that fails on a synthetic element never settles its report.
+  readonly selected: (type?: string) => Nullable<string>;
+
+  // Sets one video's readyState or whether it has ended, which the synthetic document leaves to the row because it runs no media pipeline.
+  readonly set: (id: string, state: { ended?: boolean; readyState?: number }) => void;
+
+  // The window backing the fixture.
+  readonly window: Window;
+}
+
+/**
+ * Runs a row against a page of fixture videos in the order the ids name them, with the registered selection installed as a new document's is. Every video
+ * carries a src, as a real player's does, because the selection reads a video with no source as one its player emptied, and each starts at readyState 0, not
+ * ended. Each keeps the address it loaded as its currentSrc whatever later becomes of its src attribute, as Chrome does (measured 2026-11-01), where the synthetic
+ * document would derive it from the src.
+ * @param scripts - The registered selection and the presence check's page function.
+ * @param scripts.presence - The presence check's page function.
+ * @param scripts.selection - The registered selection.
+ * @param ids - The videos' ids, in document order.
+ * @param run - The row's steps.
+ */
+function withVideos(scripts: { presence: (type: string) => VideoPresenceResult; selection: () => void }, ids: readonly string[],
+  run: (videos: FixtureVideos) => void): void {
+
+  withDocument(ids.map((id) => "<video id=\"" + id + "\" src=\"https://cdn.test/" + id + ".m3u8\"></video>").join(""), (window) => {
+
+    const states = new Map<string, { ended: boolean; readyState: number }>(ids.map((id) => [ id, { ended: false, readyState: 0 } ]));
+
+    for(const video of Array.from(window.document.querySelectorAll("video"))) {
+
+      const loaded = video.getAttribute("src") ?? "";
+
+      Object.defineProperty(video, "currentSrc", { configurable: true, get: (): string => loaded });
+      Object.defineProperty(video, "ended", { configurable: true, get: (): boolean => states.get(video.id)?.ended ?? false });
+      Object.defineProperty(video, "readyState", { configurable: true, get: (): number => states.get(video.id)?.readyState ?? 0 });
+    }
+
+    scripts.selection();
+
+    run({
+
+      presence: scripts.presence,
+      selected: (type = "selectReadyVideo"): Nullable<string> => selectedVideoId(window, type),
+      set: (id, state): void => { states.set(id, { ended: false, readyState: 0, ...states.get(id), ...state }); },
+      window
+    });
+  });
+}
+
+/* The selection injectVideoSelector registers, run against a synthetic document. On a profile that selects a ready video it keeps the video it chose until that
+ * video ends, leaves the page, or reads below ready with no source while another video reads ready, answering it while it reads ready and none while it reads below;
+ * on any other profile it answers the first video and keeps nothing.
+ */
+describe("the injected video selection", () => {
+
+  // The scripts every row runs, captured once: the registered selection and the presence check's page function.
+  const scripts = async (): Promise<{ presence: (type: string) => VideoPresenceResult; selection: () => void }> => ({
+
+    presence: await captureCallback<(type: string) => VideoPresenceResult>(async (context) => checkVideoPresence(context, "selectReadyVideo")),
+    selection: await registeredScript(injectVideoSelector)
+  });
+
+  test("keeps its choice when an earlier video readies", async () => {
+
+    withVideos(await scripts(), [ "b", "a" ], ({ selected, set }) => {
+
+      set("a", { readyState: 4 });
+
+      assert.equal(selected(), "a", "precondition: the one video reading ready is chosen");
+
+      set("b", { readyState: 4 });
+
+      assert.equal(selected(), "a", "an earlier video that readies after the choice does not take it");
+    });
+  });
+
+  test("answers none while its choice reads below ready, even beside a ready video, and the same video once it readies again", async () => {
+
+    withVideos(await scripts(), [ "a", "b" ], ({ selected, set }) => {
+
+      set("a", { readyState: 4 });
+
+      assert.equal(selected(), "a", "precondition: the video reading ready is chosen");
+
+      set("a", { readyState: 2 });
+      set("b", { readyState: 4 });
+
+      assert.equal(selected(), null, "a choice below ready is answered as none, with another video ready beside it");
+
+      set("a", { readyState: 3 });
+
+      assert.equal(selected(), "a", "and the same video is answered once it reads ready again");
+    });
+  });
+
+  test("gives way once its choice ends, to the next video reading ready", async () => {
+
+    withVideos(await scripts(), [ "a", "b" ], ({ selected, set }) => {
+
+      set("a", { readyState: 4 });
+
+      assert.equal(selected(), "a", "precondition: the first video reading ready is chosen");
+
+      set("a", { ended: true });
+      set("b", { readyState: 4 });
+
+      assert.equal(selected(), "b", "an ended choice gives way to the video that reads ready");
+    });
+  });
+
+  test("gives way once its choice leaves the page", async () => {
+
+    withVideos(await scripts(), [ "a", "b" ], ({ selected, set, window }) => {
+
+      set("a", { readyState: 4 });
+
+      assert.equal(selected(), "a", "precondition: the first video reading ready is chosen");
+
+      window.document.getElementById("a")?.remove();
+      set("b", { readyState: 4 });
+
+      assert.equal(selected(), "b", "a removed choice gives way to a fresh pick");
+    });
+  });
+
+  test("passes over an ended video when it makes a fresh pick", async () => {
+
+    withVideos(await scripts(), [ "a", "b" ], ({ selected, set }) => {
+
+      set("a", { ended: true, readyState: 4 });
+      set("b", { readyState: 4 });
+
+      assert.equal(selected(), "b", "the first video reading ready that has not ended is chosen");
+    });
+  });
+
+  test("answers none while no video reads ready, then the first to ready", async () => {
+
+    withVideos(await scripts(), [ "a", "b" ], ({ selected, set }) => {
+
+      assert.equal(selected(), null, "no video reading ready is no video selected");
+
+      set("b", { readyState: 3 });
+
+      assert.equal(selected(), "b", "the first video to read ready is chosen");
+    });
+  });
+
+  test("keeps nothing on a profile that selects the first video", async () => {
+
+    withVideos(await scripts(), [ "a", "b" ], ({ selected, window }) => {
+
+      assert.equal(selected("selectFirstVideo"), "a", "the first video in the document is answered, ready or not");
+
+      window.document.getElementById("a")?.remove();
+
+      assert.equal(selected("selectFirstVideo"), "b", "and the first that stands once it leaves, with nothing remembered");
+    });
+  });
+
+  test("answers an ended choice that no other video can replace, without remembering it", async () => {
+
+    withVideos(await scripts(), [ "b", "a" ], ({ selected, set }) => {
+
+      set("a", { readyState: 4 });
+
+      assert.equal(selected(), "a", "precondition: the one video reading ready is chosen");
+
+      set("a", { ended: true });
+
+      assert.equal(selected(), "a", "an ended choice with no other video ready is still answered, so its end can be read");
+
+      set("a", { ended: false });
+      set("b", { readyState: 4 });
+
+      assert.equal(selected(), "b", "and nothing was remembered, so the next pick is the first video reading ready");
+    });
+  });
+
+  test("gives way when its choice loses its source to a video reading ready, remembering that one, and keeps a choice that still has a source", async () => {
+
+    const captured = await scripts();
+
+    // A page removes its player's src or empties it, and the video keeps the address it loaded as its currentSrc all the same.
+    const empties = [ (video: Nullable<Element>): void => { video?.removeAttribute("src"); }, (video: Nullable<Element>): void => { video?.setAttribute("src", ""); } ];
+
+    for(const empty of empties) {
+
+      withVideos(captured, [ "a", "b" ], ({ selected, set, window }) => {
+
+        set("a", { readyState: 4 });
+
+        assert.equal(selected(), "a", "precondition: the first video reading ready is chosen");
+
+        empty(window.document.getElementById("a"));
+        set("a", { readyState: 0 });
+        set("b", { readyState: 4 });
+
+        assert.equal(selected(), "b", "a choice whose src was removed or emptied gives way to the video reading ready");
+
+        window.document.getElementById("a")?.setAttribute("src", "https://cdn.test/a.m3u8");
+        set("a", { readyState: 4 });
+
+        assert.equal(selected(), "b", "which is remembered, so the earlier video readying again does not take it back");
+      });
+    }
+
+    withVideos(captured, [ "e", "f" ], ({ selected, set, window }) => {
+
+      const childSourced = window.document.getElementById("e");
+
+      childSourced?.removeAttribute("src");
+      childSourced?.insertAdjacentHTML("beforeend", "<source src=\"https://cdn.test/e.m3u8\">");
+      set("e", { readyState: 4 });
+
+      assert.equal(selected(), "e", "precondition: the video playing from a source child is chosen");
+
+      set("e", { readyState: 2 });
+      set("f", { readyState: 4 });
+
+      assert.equal(selected(), null, "a choice with a source child and no src of its own is kept below ready, beside a ready video");
+    });
+
+    withVideos(captured, [ "i", "j" ], ({ selected, set, window }) => {
+
+      const emptied = window.document.getElementById("i");
+
+      emptied?.setAttribute("src", "");
+      emptied?.insertAdjacentHTML("beforeend", "<source src=\"https://cdn.test/i.m3u8\">");
+      set("i", { readyState: 4 });
+
+      assert.equal(selected(), "i", "precondition: the video with an empty src beside a source child is chosen while it reads ready");
+
+      set("i", { readyState: 2 });
+      set("j", { readyState: 4 });
+
+      assert.equal(selected(), "j", "an empty src is what the video plays from over its source child, so the choice below ready gives way to the video reading ready");
+    });
+
+    withVideos(captured, [ "g", "h" ], ({ selected, set, window }) => {
+
+      const wrapped = window.document.getElementById("g");
+
+      wrapped?.removeAttribute("src");
+      wrapped?.insertAdjacentHTML("beforeend", "<div><source src=\"https://cdn.test/g.m3u8\"></div>");
+      set("g", { readyState: 4 });
+
+      assert.equal(selected(), "g", "precondition: the video with a source only inside a wrapper is chosen");
+
+      set("g", { readyState: 2 });
+      set("h", { readyState: 4 });
+
+      assert.equal(selected(), "h", "a source inside a wrapper is no source child, so the choice below ready gives way to the video reading ready");
+    });
+
+    withVideos(captured, [ "c", "d" ], ({ selected, set, window }) => {
+
+      const objectSourced = window.document.getElementById("c");
+
+      objectSourced?.removeAttribute("src");
+      Object.defineProperty(objectSourced, "srcObject", { configurable: true, get: (): object => ({}) });
+      set("c", { readyState: 4 });
+
+      assert.equal(selected(), "c", "precondition: the video playing from a source object is chosen");
+
+      set("c", { readyState: 2 });
+      set("d", { readyState: 4 });
+
+      assert.equal(selected(), null, "a choice with a source object and no source URL is kept below ready, beside a ready video");
+    });
+  });
+
+  test("keeps a choice whose src is removed while it still reads ready beside a ready video, and gives way once it reads below ready", async () => {
+
+    withVideos(await scripts(), [ "a", "b" ], ({ selected, set, window }) => {
+
+      set("a", { readyState: 3 });
+
+      assert.equal(selected(), "a", "precondition: the first video reading ready is chosen");
+
+      // A page removes its player's src with no load, so the video reads ready on.
+      window.document.getElementById("a")?.removeAttribute("src");
+      set("b", { readyState: 4 });
+
+      assert.equal(selected(), "a", "a choice still reading ready with no source is kept beside a video reading ready");
+
+      set("a", { readyState: 2 });
+
+      assert.equal(selected(), "b", "and gives way to the video reading ready once it reads below ready");
+    });
+  });
+
+  test("keeps a choice that lost its source while nothing else reads ready, and answers it once it readies beside another ready video", async () => {
+
+    withVideos(await scripts(), [ "b", "a" ], ({ selected, set, window }) => {
+
+      set("a", { readyState: 4 });
+
+      assert.equal(selected(), "a", "precondition: the one video reading ready is chosen");
+
+      window.document.getElementById("a")?.removeAttribute("src");
+      set("a", { readyState: 0 });
+
+      assert.equal(selected(), null, "a choice with no source and nothing else ready is kept, and answers none");
+
+      window.document.getElementById("a")?.setAttribute("src", "https://cdn.test/a.m3u8");
+      set("a", { readyState: 3 });
+      set("b", { readyState: 4 });
+
+      assert.equal(selected(), "a", "and it is answered once its source returns and it reads ready, the earlier video ready beside it");
+    });
+  });
+
+  test("reports presence through the selection, so a choice below ready is no video found beside another ready video", async () => {
+
+    withVideos(await scripts(), [ "a", "b" ], ({ presence, selected, set, window }) => {
+
+      const installed = (window as unknown as { __prismcastSelectVideo?: unknown }).__prismcastSelectVideo;
+
+      delete (window as unknown as { __prismcastSelectVideo?: unknown }).__prismcastSelectVideo;
+      set("a", { readyState: 4 });
+
+      assert.equal(presence("selectReadyVideo").readyVideoFound, false, "a document without the selection reports no video found");
+
+      (window as unknown as { __prismcastSelectVideo?: unknown }).__prismcastSelectVideo = installed;
+
+      assert.equal(selected(), "a", "precondition: the video reading ready is chosen");
+
+      set("a", { readyState: 2 });
+      set("b", { readyState: 4 });
+
+      assert.deepEqual(presence("selectReadyVideo"), { anyVideoExists: true, maxReadyState: 4, readyVideoFound: false, videoCount: 2 },
+        "presence finds no video while the choice reads below ready, the other video ready beside it");
+
+      set("a", { readyState: 3 });
+
+      assert.equal(presence("selectReadyVideo").readyVideoFound, true, "and finds one once the choice reads ready again");
+    });
   });
 });
 

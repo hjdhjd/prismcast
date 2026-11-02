@@ -91,7 +91,8 @@ export const SITE_PROFILES: Record<string, SiteProfile> = {
   // Profile for sites using the Brightcove player platform. Brightcove players require waiting for network activity to settle before the video player is fully
   // initialized. The player dynamically loads its configuration and stream manifest, so waitForNetworkIdle ensures we don't try to interact with the player before
   // it's ready. The player intercepts keyboard events for its own controls, so its native fullscreen is the JavaScript API. Uses selectReadyVideo because
-  // pages may have multiple video elements (preroll ads alongside the main player), and the ad video reaches readyState >= 3 before the main player.
+  // pages may hold a preroll ad beside the main player: the ad reads ready first and is chosen, and once it ends its src is gone and it reads readyState 0,
+  // so the selection gives way to the main player (measured on c-span.org 2026-11-01).
   brightcove: {
 
     category: "api",

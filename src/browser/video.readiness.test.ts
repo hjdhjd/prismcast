@@ -20,12 +20,12 @@ import { LOG, formatProseDuration, registerAbortController, runWithStreamContext
 import { PageWaitError, isPageWaitError } from "./pageWait.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
-import { findVideoContext, waitForVideoReady } from "./video.ts";
+import { findVideoContext, injectVideoSelector, waitForVideoReady } from "./video.ts";
+import { firstOf, makeFakePage, registeredScript, selectedVideoId, withDocument } from "../testing.helpers.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Frame } from "puppeteer-core";
 import type { PendingPageCall } from "../testing.helpers.ts";
 import assert from "node:assert/strict";
-import { makeFakePage } from "../testing.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 
 // The timeout every row's profile names, and the time a row spends in the element wait before it answers.
@@ -166,6 +166,60 @@ describe("waitForVideoReady - one deadline across its waits", () => {
       "naming its timeout and the phase that lapsed");
     assert.equal((lapses[0] as { error: unknown }).error, thrown, "and carrying the rejection it throws by reference");
     assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === "Video state at timeout: %s.").length, 1, "the state line stays in the wait");
+  });
+});
+
+describe("waitForVideoReady - the state lines", () => {
+
+  test("write each video's src attribute as written, whether a source child or a source object stands, and its currentSrc on its own", async (t) => {
+
+    /* The wait's state reads run in the page, so the row takes the page functions the wait handed the page and runs them against a synthetic document: a
+     * video playing from a source child with no src attribute, one whose src the page emptied, one sourced by its src, and one whose source children name no
+     * address. A removed source keeps the address the video loaded as its currentSrc, so that address is written on its own rather than standing in for the src.
+     */
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const clock = new TestClock();
+    const reads: unknown[] = [];
+    const fake = makeFakePage({
+
+      clock,
+      documentReadyState: "complete",
+      onEvaluate: (call): void => { reads.push(call.args[0]); call.resolve(""); },
+      onWaitForFunction: (): void => { clock.advance(VIDEO_TIMEOUT); },
+      onWaitForSelector: (call): void => { call.resolve(null); }
+    });
+
+    await assert.rejects(waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock }), { constructor: PageWaitError },
+      "precondition: the playable wait lapses, so the state reads run");
+
+    const [ afterScroll, atTimeout ] = reads as [ () => string, () => string ];
+    const fixture = "<video id=\"a\"><source src=\"https://cdn.test/a.m3u8\"></video><video id=\"b\" src=\"\"></video>" +
+      "<video id=\"c\" src=\"https://cdn.test/c.m3u8\"></video><video id=\"d\"><source><source src=\"\"></video>";
+
+    withDocument(fixture, (window) => {
+
+      Object.defineProperty(window.document.getElementById("a"), "currentSrc", { configurable: true, get: (): string => "https://cdn.test/a.m3u8" });
+
+      // Each line's sources, from its src on, since the synthetic document lays nothing out and so has no video size to write.
+      const sources = (line: string): string => line.slice(line.indexOf("src="));
+
+      assert.equal(sources(afterScroll()), "src=absent, sourceChild=true, srcObject=false, currentSrc=\"https://cdn.test/a.m3u8\"",
+        "the state after the scroll names the first video's sources apart");
+      assert.deepEqual(atTimeout().split("; ").map(sources), [
+        "src=absent, sourceChild=true, srcObject=false, currentSrc=\"https://cdn.test/a.m3u8\"",
+        "src=\"\", sourceChild=false, srcObject=false, currentSrc=\"\"",
+        "src=\"https://cdn.test/c.m3u8\", sourceChild=false, srcObject=false, currentSrc=\"https://cdn.test/c.m3u8\"",
+        "src=absent, sourceChild=false, srcObject=false, currentSrc=\"\""
+      ], "and the state at the timeout names every video's, a source child naming no address reading as none, as the selection reads it");
+    });
+
+    withDocument("<video id=\"d\"><source><source src=\"\"></video>", (window) => {
+
+      assert.equal(window.document.querySelectorAll("video").length, 1, "precondition: the state after the scroll reads this video");
+      assert.ok(afterScroll().endsWith("src=absent, sourceChild=false, srcObject=false, currentSrc=\"\""), "and reads its source children as the selection does");
+    });
   });
 });
 
@@ -337,6 +391,57 @@ describe("waitForVideoReady - a wait that fails for any reason but its give-up",
 
     assert.equal((outcome as Error).message, "Target closed while waiting for a video player on the page.", "the page's close ends the frame's wait at once");
     assert.equal(warn.mock.callCount(), 0, "with no warning");
+  });
+});
+
+describe("waitForVideoReady - the playable wait on a profile that selects a ready video", () => {
+
+  test("waits on the selection it hands its type: held without the selection or a ready video, ended by the video that readies, which stays chosen", async (t) => {
+
+    /* The playable wait polls a predicate in the page, so the row takes the predicate and the type the wait handed the page and runs them against a synthetic
+     * document: one the selection was never registered in, one whose videos none read ready, and one where a later video readies before an earlier one. Every
+     * video carries a src, as a real player's does, and the row reads ids rather than elements, because an assertion that fails on a synthetic element never
+     * settles its report.
+     */
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock, documentReadyState: "complete", onEvaluate: (call): void => { call.resolve("readyState=1"); },
+      onWaitForFunction: (call): void => { call.resolve(null); }, onWaitForSelector: (call): void => { call.resolve(null); } });
+
+    await waitForVideoReady(fake.page, makeProfile({ selectReadyVideo: true, videoTimeout: VIDEO_TIMEOUT }), { clock });
+
+    const [ predicate, , type ] = firstOf(fake.functionWaits, "playable wait").args as [ (type: unknown) => boolean, unknown, unknown ];
+    const selection = await registeredScript(injectVideoSelector);
+
+    assert.equal(type, "selectReadyVideo", "the wait hands the page its profile's selection type");
+
+    withDocument("<video id=\"b\" src=\"https://cdn.test/b.m3u8\"></video><video id=\"a\" src=\"https://cdn.test/a.m3u8\"></video>", (window) => {
+
+      const states = new Map<string, number>();
+
+      for(const video of Array.from(window.document.querySelectorAll("video"))) {
+
+        Object.defineProperty(video, "readyState", { configurable: true, get: (): number => states.get(video.id) ?? 0 });
+      }
+
+      states.set("a", 4);
+
+      assert.equal(predicate(type), false, "a document without the selection holds the wait, a video reading ready beside it");
+
+      selection();
+      states.set("a", 0);
+
+      assert.equal(predicate(type), false, "as does one whose videos none read ready");
+
+      states.set("a", 3);
+
+      assert.equal(predicate(type), true, "and the wait ends once a video reads ready");
+
+      states.set("b", 4);
+
+      assert.equal(selectedVideoId(window, "selectReadyVideo"), "a", "the video the wait ended on stays chosen once an earlier video readies");
+    });
   });
 });
 
