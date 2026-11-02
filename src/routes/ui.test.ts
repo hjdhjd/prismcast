@@ -30,14 +30,13 @@ describe("generateBaseStyles", () => {
     assert.match(css, /a \{/);
   });
 
-  test("declares the alert and badge component classes", () => {
+  test("declares the status box and badge component classes", () => {
 
     const css = generateBaseStyles();
 
-    assert.match(css, /\.alert \{/);
-    assert.match(css, /\.alert-success/);
-    assert.match(css, /\.alert-error/);
-    assert.match(css, /\.alert-warning/);
+    assert.match(css, /\.success \{/);
+    assert.match(css, /\.error \{/);
+    assert.match(css, /\.warning \{/);
     assert.match(css, /\.badge \{/);
   });
 

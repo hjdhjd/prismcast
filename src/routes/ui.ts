@@ -11,9 +11,8 @@ import { generateThemeStyles } from "./theme.ts";
  */
 
 // Re-export components for convenience.
-export { generateAlert, generateBadge, generateButton, generatePanelHeader, generateSection, generateSelect, generateSimpleAlert,
-  generateStatusIndicator, generateTextInput } from "./components.ts";
-export type { AlertType, BadgeOptions, BadgeVariant, ButtonOptions, ButtonSize, ButtonVariant, SelectOption, SelectOptions, TextInputOptions } from "./components.ts";
+export { generateBadge, generateButton, generatePanelHeader, generateSection, generateSelect, generateStatusIndicator, generateTextInput } from "./components.ts";
+export type { BadgeOptions, BadgeVariant, ButtonOptions, ButtonSize, ButtonVariant, SelectOption, SelectOptions, TextInputOptions } from "./components.ts";
 
 /**
  * Options for configuring the tab script behavior.
@@ -74,15 +73,13 @@ export function generateBaseStyles(): string {
     // Section styles.
     ".section { margin-bottom: 30px; }",
 
-    // Alert styles (unified for success, error, warning).
-    ".alert { padding: 15px; border-radius: var(--radius-lg); margin-bottom: 20px; }",
-    ".alert-title { font-weight: bold; margin-bottom: 5px; }",
-    ".alert-success, .success { background: var(--status-success-bg); border: 1px solid var(--status-success-border); }",
-    ".alert-success .alert-title, .success-title { color: var(--status-success-text); }",
-    ".alert-error, .error { background: var(--status-error-bg); border: 1px solid var(--status-error-border); }",
-    ".alert-error .alert-title, .error-title { color: var(--status-error-text); }",
-    ".alert-warning, .warning { background: var(--status-warning-bg); border: 1px solid var(--status-warning-border); }",
-    ".alert-warning .alert-title, .warning-title { color: var(--status-warning-text); }",
+    // Status box styles (success, error, warning).
+    ".success { background: var(--status-success-bg); border: 1px solid var(--status-success-border); }",
+    ".success-title { color: var(--status-success-text); }",
+    ".error { background: var(--status-error-bg); border: 1px solid var(--status-error-border); }",
+    ".error-title { color: var(--status-error-text); }",
+    ".warning { background: var(--status-warning-bg); border: 1px solid var(--status-warning-border); }",
+    ".warning-title { color: var(--status-warning-text); }",
 
     // Button styles.
     ".btn { padding: 10px 20px; border: none; border-radius: var(--radius-lg); cursor: pointer; font-size: 14px; font-weight: 500; ",

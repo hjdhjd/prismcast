@@ -112,6 +112,7 @@ describe("generateLandingPageStyles", () => {
       "width: max-content; }"), "the login alert's menu and the health panel are as wide as their content, with no floor, up to the body's width");
     assert.ok(rule(".login-alert").includes(".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover { position: static; }"),
       "the status group positions the login alert's menu and the health panel, each dropdown's own position static under a selector that outranks the dropdown rule");
+    assert.ok(rule(".login-alert").includes("#login-alert-lines .login-alert-row { flex-wrap: wrap; }"), "an Overview login line wraps its buttons below its words");
     assert.ok(rule(".login-alert").includes(".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; }"),
       "the login alert's service name and the health panel's rows wrap, breaking within a word only when that word alone is too wide");
     assert.ok(rule(".channel-toolbar").includes(".channel-toolbar .toolbar-group { flex-wrap: wrap; }"), "a channel toolbar's group wraps");
@@ -148,8 +149,8 @@ describe("generateLandingPageStyles", () => {
 
     assert.ok(lines.includes("#login-alert-badge { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }"),
       "the badge is a plain button in the group's own color");
-    assert.ok(lines.includes("#login-alert-badge::before { content: \"\\25CF\"; color: var(--stream-recovering); margin-right: 4px; }"),
-      "the stylesheet draws the badge's orange dot before its text");
+    assert.ok(lines.includes("#login-alert-badge::before, #login-alert-lines .login-alert-row::before { content: \"\\25CF\"; " +
+      "color: var(--stream-recovering); margin-right: 4px; }"), "the stylesheet draws one orange dot before the badge's text and before each Overview line");
     assert.ok(lines.includes(".login-alert-service { color: var(--text-primary); font-weight: 600; }"), "the menu's service names take the primary text color");
     assert.ok(lines.includes(".stream-popover .dropdown-menu, .health-popover .dropdown-menu { right: 0; left: auto; min-width: 220px; }"),
       "the health panel drops from its button's right edge as the stream popover does");

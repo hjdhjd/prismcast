@@ -37,9 +37,6 @@ const FIOS_SERVICE_DOMAIN = "tv.verizon.com";
 const HULU_ICON_URL = "https://www.hulu.com/static/icons/apple-touch-icon.png";
 const HULU_SERVICE_DOMAIN = "hulu.com";
 
-// The warning sign each line opens with.
-const WARNING_SIGN = "\u26A0";
-
 let dispose: () => Promise<void>;
 
 beforeEach(async () => {
@@ -165,12 +162,12 @@ describe("renderLoginAlert", () => {
     assert.equal(badge, "2 services need login");
   });
 
-  test("renders each line as a warning alert naming the service", () => {
+  test("renders each line as a service row naming the service", () => {
 
     const { lines } = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
 
-    assert.match(lines, /class="alert alert-warning"/, "the line is a warning alert");
-    assert.ok(lines.replaceAll(/<[^>]*>/g, "").includes(WARNING_SIGN + " Fios TV needs you to log in."), "the line names the service");
+    assert.match(lines, /class="login-alert-row"/, "the line is a service row");
+    assert.ok(lines.replaceAll(/<[^>]*>/g, "").includes("Fios TV needs you to log in."), "the line names the service");
   });
 
   test("names the service in each menu row and line through its small service display span, with its domain and icon URL and its name escaped once", () => {
@@ -180,8 +177,8 @@ describe("renderLoginAlert", () => {
     const span = "<span class=\"provider-display\" data-domain=\"tv.example.test\" data-icon-url=\"https://tv.example.test/icon.png\" data-sm>A&amp;B</span>";
 
     assert.ok(menu.includes("<span class=\"login-alert-service\">" + span + "</span>"), "the menu row names the service through its span");
-    assert.ok(lines.includes("<div class=\"alert-title\">" + WARNING_SIGN + " " + span + " needs you to log in.</div>"),
-      "the line's title names it through its span, between the warning sign and the sentence's own words");
+    assert.ok(lines.includes("<span class=\"login-alert-service\">" + span + "</span> <span class=\"login-alert-words\">needs you to log in.</span>"),
+      "the line names it through its span, before the sentence's own words");
 
     for(const [ place, html ] of Object.entries({ lines, menu })) {
 

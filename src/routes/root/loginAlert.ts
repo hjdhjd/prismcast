@@ -5,7 +5,6 @@
  */
 import { assertNever, serializeAttrs } from "../../utils/index.ts";
 import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
-import { generateAlert, serviceDisplaySpan } from "../components.ts";
 import { getAllServiceTags, isServiceTagEnabled } from "../../config/services.ts";
 import { getDomainsNeedingLogin, subscribeToHealth } from "../../config/health.ts";
 import { getProviderBySlug, getProvidersForDomain } from "../../browser/channelSelection.ts";
@@ -14,6 +13,7 @@ import type { LoginCheck } from "../../browser/precaching.ts";
 import type { Nullable } from "../../types/index.ts";
 import { isDeepStrictEqual } from "node:util";
 import { isGracefulShutdown } from "../../browser/index.ts";
+import { serviceDisplaySpan } from "../components.ts";
 
 /* The login alert names each service the user needs to log in to again: a provider whose domain the health store reads as needing login, among the services the
  * running service filter enables, since a service the user has turned off serves no channels. One renderer builds the alert's view, the header badge's text, the
@@ -95,8 +95,8 @@ export interface LoginCheckView {
   readonly type: "info" | "success" | "warning";
 }
 
-// The warning sign every line opens with.
-const WARNING_SIGN = "\u26A0";
+// The words an Overview line adds after the service's name. The space keeps the sentence whole for a screen reader, and the row's flex layout sets what the eye sees.
+const LINE_WORDS = " <span class=\"login-alert-words\">needs you to log in.</span>";
 
 /* The view the open pages hold, which a refresh compares against. Installing the bridge seeds it with the current render, the view a page that connects receives
  * in its snapshot, so the first refresh after boot sends nothing those pages already hold, and each view a refresh emits replaces it. A connecting page's
@@ -180,9 +180,24 @@ function renderServiceButtons({ closesDropdown, tag }: { closesDropdown: boolean
 }
 
 /**
- * Renders the login alert's view for the services it names, each string empty when there are none. A service enters markup through its small service display
- * span, in a line's title and in a menu row alike, so the page's service-display pass draws its icon beside its name as it draws the service filter's chips. The
- * span escapes the name, so a line's title reaches generateAlert as markup.
+ * Renders one service's row. The service enters markup through its small service display span, so the page's service-display pass draws its icon beside its name
+ * as it draws the service filter's chips, and the span escapes the name.
+ * @param options - The row's options.
+ * @param options.closesDropdown - Whether the row's Log in closes the dropdown it sits in.
+ * @param options.entry - The service.
+ * @param options.words - The markup that follows the service's name.
+ * @returns The row's HTML.
+ */
+function renderServiceRow({ closesDropdown, entry, words }: { closesDropdown: boolean; entry: LoginAlertEntry; words: string }): string {
+
+  const { domain, iconUrl, name, tag } = entry;
+
+  return "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" + serviceDisplaySpan(name, domain, iconUrl, true) + "</span>" + words +
+    renderServiceButtons({ closesDropdown, tag }) + "</div>";
+}
+
+/**
+ * Renders the login alert's view for the services it names, each string empty when there are none.
  * @param entries - The services to name, in the order the alert shows them.
  * @returns The view.
  */
@@ -196,12 +211,9 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
   const count = entries.length;
   const badge = String(count) + ((count === 1) ? " service needs login" : " services need login");
 
-  // Each line is a warning alert whose title names the service through its span, between the warning sign and the sentence's own words, and whose body is its
-  // buttons, so generateAlert takes the title and the body as markup rather than escaping them.
-  const lines = entries.map(({ domain, iconUrl, name, tag }) => generateAlert("warning", WARNING_SIGN + " " + serviceDisplaySpan(name, domain, iconUrl, true) +
-    " needs you to log in.", renderServiceButtons({ closesDropdown: false, tag }), false, false)).join("");
-  const menu = entries.map(({ domain, iconUrl, name, tag }) => "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" +
-    serviceDisplaySpan(name, domain, iconUrl, true) + "</span>" + renderServiceButtons({ closesDropdown: true, tag }) + "</div>").join("");
+  // An Overview line and a menu row are the same row. Only the line states the sentence, because the menu opens under a badge that already says it.
+  const lines = entries.map((entry) => renderServiceRow({ closesDropdown: false, entry, words: LINE_WORDS })).join("");
+  const menu = entries.map((entry) => renderServiceRow({ closesDropdown: true, entry, words: "" })).join("");
 
   return { badge, lines, menu };
 }

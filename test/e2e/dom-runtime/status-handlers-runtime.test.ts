@@ -1832,7 +1832,7 @@ describe("status.handlers: applyLoginAlert (DOM mutator)", () => {
 
       assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, view.badge, "the badge carries the view's text");
       assert.equal(ctx.document.querySelectorAll("#login-alert-menu .login-alert-row button").length, 2, "the menu carries the service's Log in and Dismiss");
-      assert.equal(ctx.document.querySelectorAll("#login-alert-lines .alert-warning button").length, 2, "the lines carry the service's Log in and Dismiss");
+      assert.equal(ctx.document.querySelectorAll("#login-alert-lines .login-alert-row button").length, 2, "the lines carry the service's Log in and Dismiss");
       assert.equal(harness.recorder.dropdownsCloseCount, 0, "a view naming a service closes no dropdown");
     })();
   });
@@ -2001,7 +2001,7 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
       handlers.handleSnapshot({ loginAlert: view, streams: [], system }, harness.ctx);
 
       assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, view.badge, "the snapshot's view reaches the badge");
-      assert.equal(ctx.document.querySelectorAll("#login-alert-lines .alert-warning").length, 1, "and the Overview's lines");
+      assert.equal(ctx.document.querySelectorAll("#login-alert-lines .login-alert-row").length, 1, "and the Overview's lines");
 
       handlers.handleSnapshot({ streams: [], system }, harness.ctx);
 
@@ -2386,7 +2386,7 @@ describe("status.handlers: handleLoginAlert (SSE handler)", () => {
 
       assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, view.badge, "the event's view reaches the badge");
       assert.equal(ctx.document.querySelectorAll("#login-alert-menu .login-alert-row").length, 2, "the menu holds a row per service");
-      assert.equal(ctx.document.querySelectorAll("#login-alert-lines .alert-warning").length, 2, "the Overview holds a line per service");
+      assert.equal(ctx.document.querySelectorAll("#login-alert-lines .login-alert-row").length, 2, "the Overview holds a line per service");
     })();
   });
 });

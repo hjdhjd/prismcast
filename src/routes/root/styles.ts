@@ -68,15 +68,19 @@ export function generateLandingPageStyles(): string {
 
     // Login alert badge and menu. The badge reads as the group's other status items do, an orange dot before its text in the group's own color, its dot drawn by
     // the stylesheet so the badge holds only the server's text. The alert hides here while that text is empty, so the script that writes it never toggles
-    // visibility. The menu drops from the right edge as the stream popover does. The Overview's lines use the shared warning alert.
+    // visibility. The menu drops from the right edge as the stream popover does. The Overview's lines are the menu's rows, drawn with the streams container's border
+    // and the badge's dot, so a lapsed login reads as one more row of the page and the Log in button is its one strong color.
     "#login-alert:has(> #login-alert-badge:empty) { display: none; }",
     "#login-alert-badge { background: none; border: none; color: inherit; cursor: pointer; font: inherit; padding: 0; }",
-    "#login-alert-badge::before { content: \"\\25CF\"; color: var(--stream-recovering); margin-right: 4px; }",
+    "#login-alert-badge::before, #login-alert-lines .login-alert-row::before { content: \"\\25CF\"; color: var(--stream-recovering); margin-right: 4px; }",
     "#login-alert-badge:hover { color: var(--text-primary); }",
     ".login-alert .dropdown-menu { right: 0; left: auto; min-width: 260px; }",
     ".login-alert-row { display: flex; align-items: center; gap: 12px; padding: 6px 12px; font-size: 13px; white-space: nowrap; }",
     ".login-alert-service { color: var(--text-primary); font-weight: 600; }",
     ".login-alert-actions { display: inline-flex; gap: 6px; margin-left: auto; }",
+    "#login-alert-lines .login-alert-row { border: 1px solid var(--border-default); border-radius: var(--radius-md); font-size: 14px; gap: 10px; " +
+      "margin-bottom: 10px; padding: 8px 12px; white-space: normal; }",
+    ".login-alert-words { color: var(--text-secondary); }",
 
     // At phone width the login alert's menu and the health panel anchor to the status group's end rather than to their own buttons, since the stream count ends
     // the group, so each opens at the screen's right edge wherever its button sits on the group's wrapped lines, and below the group's last line. The group
@@ -84,10 +88,11 @@ export function generateLandingPageStyles(): string {
     // as wide as its content, with no floor, up to the body's width, and its text wraps to fit, breaking within a word only when that word alone is too wide.
     // The menus sit inside the status group, whose span rule keeps every span in it on one line, so the login alert's wrap names the service name's spans and
     // outranks that rule, and the health panel's wrap is set on its rows, whose text is the row's own. The Log in and Dismiss buttons stay whole, because a
-    // small button never wraps its label.
+    // small button never wraps its label. An Overview line wraps its buttons below its words.
     "@media (max-width: 768px) { .login-alert .dropdown-menu, .health-popover .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; width: max-content; } " +
       ".header-status { position: relative; } .header-status .login-alert, .header-status .health-popover { position: static; } " +
-      ".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; } }",
+      ".login-alert-row .login-alert-service span, .health-popover-row { white-space: normal; overflow-wrap: anywhere; } " +
+      "#login-alert-lines .login-alert-row { flex-wrap: wrap; } }",
 
     // Subtab styles for Configuration tab.
     ".subtab-bar { display: flex; border-bottom: 1px solid var(--border-default); margin-bottom: 20px; gap: 2px; flex-wrap: wrap; }",

@@ -9,45 +9,6 @@ import { escapeHtml, serializeAttrs } from "../utils/index.ts";
  */
 
 /**
- * Alert type for styling.
- */
-export type AlertType = "error" | "success" | "warning";
-
-/**
- * Generates an alert box HTML with title and message.
- * @param type - The alert type (success, error, warning).
- * @param title - The alert title (can include HTML).
- * @param message - The alert message (can include HTML).
- * @param escapeMessage - Whether to escape the message HTML (default true).
- * @param escapeTitle - Whether to escape the title HTML (default true). A caller passes false only for a title it composed as markup, its text escaped where
- *   that markup was built.
- * @returns HTML string for the alert box.
- */
-export function generateAlert(type: AlertType, title: string, message: string, escapeMessage = true, escapeTitle = true): string {
-
-  const escapedMessage = escapeMessage ? escapeHtml(message) : message;
-  const escapedTitle = escapeTitle ? escapeHtml(title) : title;
-
-  return [
-    "<div class=\"alert alert-" + type + "\">",
-    "<div class=\"alert-title\">" + escapedTitle + "</div>",
-    escapedMessage,
-    "</div>"
-  ].join("\n");
-}
-
-/**
- * Generates a simple alert box without a title.
- * @param type - The alert type (success, error, warning).
- * @param message - The alert message.
- * @returns HTML string for the alert box.
- */
-export function generateSimpleAlert(type: AlertType, message: string): string {
-
-  return "<div class=\"alert alert-" + type + "\">" + escapeHtml(message) + "</div>";
-}
-
-/**
  * Button variant for styling.
  */
 export type ButtonVariant = "danger" | "delete" | "edit" | "primary" | "secondary";

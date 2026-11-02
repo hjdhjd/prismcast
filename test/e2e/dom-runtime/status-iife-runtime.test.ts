@@ -356,7 +356,7 @@ describe("status.ts: the login alert event (script-tag runtime)", () => {
 
     ctx.evaluate("window.harnessDispatch('loginAlert', " + JSON.stringify(view) + ")");
 
-    for(const place of [ "#login-alert-menu .login-alert-row", "#login-alert-lines .alert-title" ]) {
+    for(const place of [ "#login-alert-menu .login-alert-row", "#login-alert-lines .login-alert-row" ]) {
 
       const drawn = ctx.evaluateJson("(() => { const span = document.querySelector('" + place + " .provider-display'); const img = span.querySelector('img'); " +
         "return { icon: img.getAttribute('src'), iconClass: img.className, name: span.querySelector('.provider-chip-text').textContent, " +
