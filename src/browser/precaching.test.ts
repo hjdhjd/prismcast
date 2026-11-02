@@ -12,8 +12,9 @@
  * One row drives withProviderGuidePage for the page preparation the walk runs before its load. The walk resolves its guide's profile from the guide URL, so the row
  * names a guide on a registered provider's domain and sets a stub preparer on that provider's strategy entry for the row's duration, the entry the registry
  * already holds, since the provider declares no preparer of its own and the registry has no registration call. The withProviderPage rows read the shared page
- * helper beneath that walk: its record of the providers it holds pages for, and the load and overlay options a caller other than the walk sets. The
- * precacheService rows run a walk over a provider built on a real cache and the shared draft walk, and read the lineup it holds while the walk runs and after.
+ * helper beneath that walk: its record of the providers it holds pages for, taken before the browser acquisition and given back on every exit, the notice a
+ * release or a background read gives, the waits on that notice, and the load and overlay options a caller other than the walk sets. The precacheService rows
+ * run a walk over a provider built on a real cache and the shared draft walk, and read the lineup it holds while the walk runs and after.
  *
  * The rows that fire the scheduler's timers inside a stream's context read the context each fire runs in rather than what the cycle walks. A launch is usually
  * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them - the cycle, the
@@ -21,8 +22,8 @@
  */
 import type { AuthWallIndicators, DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
-import { DiscoveryWalkTimeoutError, defaultPrecachingDeps, isProviderPageHeld, precacheService, recordDiscoveryOutcome, startPrecaching, stopPrecaching,
-  withProviderGuidePage, withProviderPage } from "./precaching.ts";
+import { DiscoveryWalkTimeoutError, __internalForTests, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, precacheService, recordDiscoveryOutcome,
+  startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -33,6 +34,7 @@ import type { PrecachingDeps } from "./precaching.ts";
 import type { ProviderChannelCache } from "./tuning/cache.ts";
 import assert from "node:assert/strict";
 import { createProviderChannelCache } from "./tuning/cache.ts";
+import { getEventListeners } from "node:events";
 import { huluProvider } from "./tuning/hulu.ts";
 import { nthOf } from "../testing.helpers.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
@@ -652,11 +654,14 @@ describe("withProviderGuidePage - page preparation", () => {
   });
 });
 
-/* The shared page helper's own surface: the record of the providers it holds pages for, which background work reads before it opens a page of a provider beside
- * one already open, and the options a caller other than the guide walk sets. Every page operation writes one shared record, and the record of held providers is
- * read from inside those operations, so the rows observe when a page starts and stops counting rather than inferring it from the session's settlement.
+/* The shared page helper's own surface: the record of the providers it holds pages for, which work reads before it opens a page of a provider beside one already
+ * open or opening, the notice a release or a background read gives the requests waiting on it, and the options a caller other than the guide walk sets. Every
+ * page operation writes one shared record, and the record of held providers is read from inside those operations, so the rows observe when a page starts and
+ * stops counting rather than inferring it from the session's settlement.
  */
 describe("withProviderPage", () => {
+
+  const { hasProviderPageWaiters } = __internalForTests;
 
   // The page operations a row's page recorded, and the overlay polls the session launched, reset per row.
   let events: string[] = [];
@@ -679,11 +684,12 @@ describe("withProviderPage", () => {
   }
 
   /**
-   * Builds the page helper's dependency set over a page factory, every other member an inert stand-in.
+   * Builds the page helper's dependency set over a page factory, every other member an inert stand-in unless the row hands its own.
    * @param nextPage - Answers the page each session opens.
+   * @param overrides - The members a row drives itself.
    * @returns The dependencies.
    */
-  function makeHelperDeps(nextPage: () => Page): PrecachingDeps {
+  function makeHelperDeps(nextPage: () => Page, overrides: Partial<PrecachingDeps> = {}): PrecachingDeps {
 
     return {
 
@@ -696,8 +702,47 @@ describe("withProviderPage", () => {
       registerManagedPage: (): void => { /* The stub page needs no bookkeeping. */ },
       startOverlayHandling: async (): Promise<void> => { overlayPolls++; },
       syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ },
-      unregisterManagedPage: (): void => { /* The stub page needs no bookkeeping. */ }
+      unregisterManagedPage: (): void => { /* The stub page needs no bookkeeping. */ },
+      ...overrides
     };
+  }
+
+  /**
+   * Opens a session of a provider through the helper and holds it open until the row releases it.
+   * @param slug - The provider's slug.
+   * @param deps - The helper's dependencies.
+   * @returns The release, and the session's settlement.
+   */
+  function holdSession(slug: string, deps: PrecachingDeps): { release: () => void; session: Promise<void> } {
+
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const held = Promise.withResolvers<void>();
+    const session = withProviderPage({ provider: heldProvider(slug), url: "https://www." + slug + ".test/home", waitUntil: null,
+      work: async (): Promise<void> => held.promise }, deps);
+
+    return { release: (): void => held.resolve(), session };
+  }
+
+  /**
+   * Starts a wait on a provider's notice and records its answer once it settles, so a row reads whether the wait has ended without awaiting it, and a wait that
+   * never ends fails the row rather than holding it open.
+   * @param slug - The provider's slug.
+   * @param options - The wait's clock, signal and bound; the bound defaults to an hour and the signal to one nobody aborts.
+   * @param options.clock - The clock the bound runs on.
+   * @param options.signal - The signal that ends the wait.
+   * @param options.timeoutMs - The bound.
+   * @returns The wait, and its answer once it has one.
+   */
+  function watchNotice(slug: string, { clock = new TestClock(), signal = new AbortController().signal, timeoutMs = 3600000 }: { clock?: TestClock;
+    signal?: AbortSignal; timeoutMs?: number; } = {}): { answer: () => Nullable<boolean>; wait: Promise<boolean> } {
+
+    let answer: Nullable<boolean> = null;
+
+    const wait = awaitProviderPageNotice(slug, { clock, signal, timeoutMs });
+
+    void wait.then((noticed) => { answer = noticed; }, () => { /* A row that aborts reads the rejection from the wait itself. */ });
+
+    return { answer: (): Nullable<boolean> => answer, wait };
   }
 
   /**
@@ -780,6 +825,229 @@ describe("withProviderPage", () => {
     assert.deepEqual(events, [ "mute", "goto:https://www.held-options.test/home:domcontentloaded", "close:held" ],
       "the page was muted, loaded at the caller's URL with the caller's wait, and closed");
     assert.equal(overlayPolls, 0, "no overlay poll ran");
+  });
+
+  test("holds its provider from its first statement, while it is still acquiring its browser, so a check in the caller's turn finds it held", async () => {
+
+    const acquisition = Promise.withResolvers<Browser>();
+    const deps = makeHelperDeps(() => makeHeldPage("held-acquiring"), { getCurrentBrowser: async (): Promise<Browser> => acquisition.promise });
+    const { release, session } = holdSession("held-acquiring", deps);
+
+    assert.equal(isProviderPageHeld("held-acquiring"), true, "the provider is held in the turn of the call, before the acquisition answers");
+
+    await settle();
+
+    assert.equal(isProviderPageHeld("held-acquiring"), true, "and stays held while the acquisition is pending");
+
+    acquisition.resolve({} as unknown as Browser);
+    release();
+    await session;
+
+    assert.equal(isProviderPageHeld("held-acquiring"), false, "and is released once the session has settled");
+  });
+
+  test("a failed acquisition gives the hold back, opening no page, and the release gives the provider's notice", async () => {
+
+    const created: Page[] = [];
+    const deps = makeHelperDeps(() => {
+
+      const page = makeHeldPage("held-no-browser");
+
+      created.push(page);
+
+      return page;
+    }, { getCurrentBrowser: async (): Promise<never> => { throw new Error("No browser could be launched."); } });
+    const notice = watchNotice("held-no-browser");
+
+    await assert.rejects(withProviderPage({ provider: heldProvider("held-no-browser"), url: "https://www.held-no-browser.test/home", waitUntil: null,
+      work: async (): Promise<void> => { /* Never reached. */ } }, deps), /No browser could be launched\./, "the session rejects with the acquisition's error");
+
+    assert.equal(isProviderPageHeld("held-no-browser"), false, "the hold is given back");
+    assert.deepEqual(created, [], "and no page was opened");
+
+    await settle();
+
+    assert.equal(notice.answer(), true, "the release told the provider's waiter");
+  });
+
+  test("a failed page creation gives the hold back", async () => {
+
+    const deps = makeHelperDeps(() => { throw new Error("The tab could not be opened."); });
+
+    await assert.rejects(withProviderPage({ provider: heldProvider("held-no-tab"), url: "https://www.held-no-tab.test/home", waitUntil: null,
+      work: async (): Promise<void> => { /* Never reached. */ } }, deps), /The tab could not be opened\./, "the session rejects with the creation's error");
+
+    assert.equal(isProviderPageHeld("held-no-tab"), false, "the hold is given back");
+  });
+
+  test("a failed first window sync closes the page it opened and gives the hold back", async () => {
+
+    let syncs = 0;
+
+    const deps = makeHelperDeps(() => makeHeldPage("held-no-sync"), { syncWindowVisibility: async (): Promise<void> => {
+
+      // The first sync, the one after the open, fails; the one at cleanup succeeds, so the rejection the row reads is the first sync's.
+      if(++syncs === 1) {
+
+        throw new Error("The window could not be settled.");
+      }
+    } });
+
+    await assert.rejects(withProviderPage({ provider: heldProvider("held-no-sync"), url: "https://www.held-no-sync.test/home", waitUntil: null,
+      work: async (): Promise<void> => { /* Never reached. */ } }, deps), /The window could not be settled\./, "the session rejects with the sync's error");
+
+    assert.deepEqual(events, ["close:held"], "the page it opened was closed while the provider was still held");
+    assert.equal(isProviderPageHeld("held-no-sync"), false, "and the hold is given back");
+  });
+
+  test("an abort during the acquisition gives the hold back without opening a page", async () => {
+
+    const acquisition = Promise.withResolvers<Browser>();
+    const controller = new AbortController();
+    const created: Page[] = [];
+    const deps = makeHelperDeps(() => {
+
+      const page = makeHeldPage("held-aborted");
+
+      created.push(page);
+
+      return page;
+    }, { getCurrentBrowser: async (): Promise<Browser> => acquisition.promise });
+    const session = withProviderPage({ provider: heldProvider("held-aborted"), signal: controller.signal, url: "https://www.held-aborted.test/home",
+      waitUntil: null, work: async (): Promise<void> => { /* Never reached. */ } }, deps);
+
+    controller.abort();
+    acquisition.resolve({} as unknown as Browser);
+
+    await assert.rejects(session, /aborted before its first load/, "the session reads the abort as soon as its acquisition answers");
+
+    assert.deepEqual(created, [], "and opens no page");
+    assert.equal(isProviderPageHeld("held-aborted"), false, "and the hold is given back");
+  });
+
+  test("an abort while the page is being created closes that page without loading it, and gives the hold back", async () => {
+
+    const creation = Promise.withResolvers<Page>();
+    const controller = new AbortController();
+    const deps = makeHelperDeps(() => makeHeldPage("held-opening"), { createDiscoveryPage: async (): Promise<Page> => creation.promise });
+    const session = withProviderPage({ provider: heldProvider("held-opening"), signal: controller.signal, url: "https://www.held-opening.test/home",
+      waitUntil: "domcontentloaded", work: async (): Promise<void> => { /* Never reached. */ } }, deps);
+
+    await settle();
+
+    controller.abort();
+    creation.resolve(makeHeldPage("held-opening"));
+
+    await assert.rejects(session, /aborted before its first load/, "the session reads the abort once its page exists");
+
+    assert.deepEqual(events, ["close:held"], "and closes that page, unmuted and unloaded, while the provider is still held");
+    assert.equal(isProviderPageHeld("held-opening"), false, "and the hold is given back");
+  });
+
+  test("a release gives the provider's notice only once none of its pages is left open", async () => {
+
+    const deps = makeHelperDeps(() => makeHeldPage("held-last"));
+    const first = holdSession("held-last", deps);
+    const second = holdSession("held-last", deps);
+    const notice = watchNotice("held-last");
+
+    first.release();
+    await first.session;
+    await settle();
+
+    assert.equal(notice.answer(), null, "a release that leaves another page open tells no waiter");
+
+    second.release();
+    await second.session;
+    await settle();
+
+    assert.equal(notice.answer(), true, "and the release that leaves none open does");
+  });
+
+  test("a background read recording itself gives its provider's notice", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* The timing line is not under test here. */ });
+
+    const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+    // The validator rejects the read, so the outcome recorder writes no health state for it.
+    const provider = Object.assign(heldProvider("held-read", async (): Promise<DiscoveredChannel[]> => gate.promise), { validatePrecache: (): boolean => false });
+    const notice = watchNotice("held-read");
+    const read = precacheService(provider, {}, makeHelperDeps(() => makeHeldPage("held-read")));
+
+    await settle();
+
+    assert.equal(notice.answer(), true, "the read's record told the provider's waiter while the read ran");
+
+    gate.resolve([{ channelSelector: "Stub", name: "Stub" }]);
+    await read;
+  });
+
+  test("one notice wakes every waiter of the provider, and each leaves the provider's set", async () => {
+
+    const deps = makeHelperDeps(() => makeHeldPage("held-waiters"));
+    const held = holdSession("held-waiters", deps);
+    const first = watchNotice("held-waiters");
+    const second = watchNotice("held-waiters");
+
+    assert.equal(hasProviderPageWaiters("held-waiters"), true, "precondition: the provider has waiters");
+
+    held.release();
+    await held.session;
+    await settle();
+
+    assert.deepEqual([ first.answer(), second.answer() ], [ true, true ], "one release woke every waiter");
+    assert.equal(hasProviderPageWaiters("held-waiters"), false, "and the provider's set is gone");
+  });
+
+  test("a wait whose bound lapses answers false, leaving no waiter, no timer and no listener on its signal", async () => {
+
+    const clock = new TestClock();
+    const controller = new AbortController();
+    const notice = watchNotice("held-lapse", { clock, signal: controller.signal, timeoutMs: 1000 });
+
+    clock.advance(999);
+    await settle();
+
+    assert.equal(notice.answer(), null, "the wait stands until its bound");
+    assert.equal(getEventListeners(controller.signal, "abort").length, 1, "precondition: the standing wait holds one listener on its signal");
+
+    clock.advance(1);
+
+    assert.equal(await notice.wait, false, "and answers false at the bound");
+    assert.equal(hasProviderPageWaiters("held-lapse"), false, "leaving no waiter in the provider's set");
+    assert.equal(clock.pending, 0, "and no timer on the clock");
+
+    // The wait on the notice inside the bound lets its listener go a few microtasks after the answer, so the listeners are read once the queue has come to rest.
+    await settle();
+
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0, "and no listener on its signal");
+  });
+
+  test("an abort ends a wait with the signal's reason and leaves the provider's set", async () => {
+
+    const clock = new TestClock();
+    const controller = new AbortController();
+    const reason = new Error("The request gave way to a refresh.");
+    const notice = watchNotice("held-abort", { clock, signal: controller.signal });
+
+    controller.abort(reason);
+
+    await assert.rejects(notice.wait, (error: unknown): boolean => error === reason, "the wait rejects with the signal's own reason");
+    assert.equal(hasProviderPageWaiters("held-abort"), false, "leaving no waiter in the provider's set");
+    assert.equal(clock.pending, 0, "and no timer on the clock");
+  });
+
+  test("a signal already aborted rejects the wait with its reason, leaving no waiter", async () => {
+
+    const controller = new AbortController();
+    const reason = new Error("The request gave way to a refresh.");
+
+    controller.abort(reason);
+
+    await assert.rejects(awaitProviderPageNotice("held-pre-aborted", { clock: new TestClock(), signal: controller.signal, timeoutMs: 1000 }),
+      (error: unknown): boolean => error === reason, "the wait rejects with the signal's own reason");
+    assert.equal(hasProviderPageWaiters("held-pre-aborted"), false, "leaving no waiter in the provider's set");
   });
 });
 

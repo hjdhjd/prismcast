@@ -15,17 +15,35 @@
  *
  * A third run asserts the refresh path through the same injection point with a controllable guide-page session that reads into a draft of a real provider cache
  * through the shared draft walk: a refresh is answered from the replacement walk it registers, and so is every request on the walk it aborted, whether that
- * walk fails while the replacement runs or returns late after the replacement has settled, its late read never reaching the live lineup; a request that arrives
- * behind the abort joins the replacement, and a refresh never clears the lineup a non-refresh request is served while the walk runs. Those assertions drive
- * ordering, so each one owns a private service slug and proves every ordering it relies on with an awaited signal rather than with request order.
+ * walk fails while the replacement runs or returns late after the replacement has settled, its late read never reaching the live lineup and its abort warning
+ * nothing; a request that arrives behind the abort joins the replacement, and a refresh never clears the lineup a non-refresh request is served while the walk
+ * runs. Those assertions drive ordering, so each one owns a private service slug and proves every ordering it relies on with an awaited signal rather than with
+ * request order, except the one an aborted walk's failure sets against a running replacement: that failure settles through promise chains alone, so one drained
+ * turn of the event loop orders it ahead of the replacement, and the stub's event log reads the ordering back. The stub walks hold no page of their service,
+ * so a replacement finds the service free and walks at once.
+ *
+ * A fourth run drives the join through the same sequencing deps, whose background-read lookup answers a promise the row stands in for a background read of its
+ * service: a request with nothing cached answers that read, sorted, without a walk of its own; a stopped read sends it to a walk of its own; a failed read is its
+ * answer; a refresh answers the read in progress as a read with nothing cached does; and a refresh that aborts a joined request's entry joins the same read and
+ * answers each request from it.
+ *
+ * A fifth run drives the wait for another page of the service through the same sequencing deps. A row holds a real page of its service open through the shared
+ * page helper, or stands in the held state and the notice itself where it needs an order no real page gives, and the wait's bound runs on a virtual clock: a
+ * request waits for the page to close and then walks, or joins a background read that starts meanwhile; a wait that runs out fails as busy, and one that runs
+ * out as the page closes walks instead; an abort sends a waiting request to the refresh's discovery; a join never spends the wait, whether it comes before the
+ * first wait or between two; and a shutdown during the wait fails the read with nothing walked.
  */
 import type { Browser, Page } from "puppeteer-core";
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
+import { DiscoveryWalkStoppedError, awaitProviderPageNotice, heldPageWaitMs, isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome,
+  withProviderGuidePage, withProviderPage } from "../browser/precaching.ts";
+import type { PrecachingDeps, ProviderPageNoticeOptions } from "../browser/precaching.ts";
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
 import type { AddressInfo } from "node:net";
+import { CONFIG } from "../config/index.ts";
+import { LOG } from "../utils/index.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
-import type { PrecachingDeps } from "../browser/precaching.ts";
 import type { ProviderChannelCache } from "../browser/tuning/cache.ts";
 import type { Server } from "node:http";
 import type { ServiceDiscoveryDeps } from "./services.ts";
@@ -33,6 +51,7 @@ import type { StartOverlayHandlingOptions } from "../browser/consent.ts";
 import assert from "node:assert/strict";
 import { createProviderChannelCache } from "../browser/tuning/cache.ts";
 import express from "express";
+import { setImmediate as immediate } from "node:timers/promises";
 import { setupServicesEndpoint } from "./services.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { walkIntoDraft } from "../browser/tuning/shared.ts";
@@ -173,7 +192,10 @@ const stubPrecachingDeps: PrecachingDeps = {
 const delegatingDeps: ServiceDiscoveryDeps = {
 
   armDeferredRetry: recordReattempt,
+  awaitProviderPageNotice,
   getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === DRIVEN_SLUG) ? stubProvider : undefined),
+  isProviderPageHeld,
+  joinBackgroundRead,
   precachingDeps: stubPrecachingDeps,
   recordDiscoveryOutcome,
   withProviderGuidePage: (provider, options): Promise<DiscoveredChannel[]> => withProviderGuidePage(provider, options, stubPrecachingDeps)
@@ -186,7 +208,10 @@ const delegatingDeps: ServiceDiscoveryDeps = {
 const bareDeps: ServiceDiscoveryDeps = {
 
   armDeferredRetry: recordReattempt,
+  awaitProviderPageNotice,
   getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === DRIVEN_SLUG) ? stubProvider : undefined),
+  isProviderPageHeld,
+  joinBackgroundRead,
   precachingDeps: stubPrecachingDeps,
   recordDiscoveryOutcome,
   withProviderGuidePage: async (): Promise<DiscoveredChannel[]> => UNSORTED_CHANNELS
@@ -208,8 +233,8 @@ interface SequencedWalk {
   started: PromiseWithResolvers<void>;
 }
 
-// One refresh-sequencing assertion's private service: its stub provider, the ordered log of everything observable about it, and the per-invocation signals its walks and
-// cached-check expose.
+// One refresh-sequencing assertion's private service: its stub provider, the ordered log of everything observable about it, and the per-invocation signals its walks,
+// cached-check and registry lookup expose.
 interface SequencedService {
 
   // The service's channel cache, a real provider cache: the lineup its cached-check answers, and the one each walk's draft commits into.
@@ -222,14 +247,31 @@ interface SequencedService {
   // Claims the next invocation index. Called by the stub guide-page session as it starts a walk, never by an assertion.
   claim: () => number;
 
-  // The ordered log of this service's observable effects: each walk's start and settlement, and each cache clear.
+  // The ordered log of this service's observable effects: each walk's start and settlement, each cache clear, and the close of a page a row holds open.
   events: string[];
+
+  // The held state a row stands in for this service in place of the shared page helper's record, or null to read the helper's own.
+  heldOverride: Nullable<() => boolean>;
+
+  // Answers the registry lookup the route performs for this service and resolves that lookup's barrier. Called by the stub registry, never by an assertion.
+  looked: () => ProviderModule;
+
+  // The barrier for the nth registry lookup the route performs for this service. Every request looks its provider up first and runs from there through a
+  // refresh's abort, the coalesce block and its discovery's first pass with nothing to await between, so awaiting a lookup proves that request's synchronous
+  // turn has run, a refresh's included, which makes no cached-check.
+  lookup: (index: number) => PromiseWithResolvers<void>;
+
+  // The wait on this service's notice a row stands in, in place of the real one, or null to wait on the real notice.
+  noticeOverride: Nullable<(options: ProviderPageNoticeOptions) => Promise<boolean>>;
 
   // The stub provider the injected registry lookup resolves for this service's slug.
   provider: ProviderModule;
 
   // How many stub walks have started, so an assertion can prove a request joined an existing walk instead of spawning its own.
   started: () => number;
+
+  // The bound each wait on this service's notice was handed, in order.
+  waits: number[];
 
   // The signals for the nth walk, created on demand so an assertion can hold them before the request that triggers the walk is dispatched.
   walk: (index: number) => SequencedWalk;
@@ -241,9 +283,36 @@ const SEQUENCED_CHANNELS = [{ channelSelector: "TNT", name: "TNT" }] as unknown 
 // The channels an aborted walk's read completes with, after the replacement walk has landed its own.
 const DOOMED_CHANNELS = [{ channelSelector: "Doomed", name: "Doomed" }] as unknown as DiscoveredChannel[];
 
+// The background reads the sequencing deps' lookup answers, by slug: the promise a row stands in for a background read of its service, which a request with
+// nothing cached joins. A slug with none has no background read in progress.
+const backgroundReads = new Map<string, Promise<DiscoveredChannel[]>>();
+
 // The registry the sequencing deps resolve against. Registration is per assertion, so the route's module-level in-flight map - shared by every request in this process -
 // is partitioned by slug and no assertion can inherit another's in-flight residue.
 const sequencedServices = new Map<string, SequencedService>();
+
+/**
+ * Builds a list of barriers, each created on its first use, so an assertion can hold the nth barrier before the event that resolves it.
+ * @returns The barrier for an index.
+ */
+function barrierList(): (index: number) => PromiseWithResolvers<void> {
+
+  const records: PromiseWithResolvers<void>[] = [];
+
+  return (index: number): PromiseWithResolvers<void> => {
+
+    let record = records[index];
+
+    if(!record) {
+
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      record = Promise.withResolvers<void>();
+      records[index] = record;
+    }
+
+    return record;
+  };
+}
 
 /**
  * Registers a controllable stub service for a refresh-sequencing assertion.
@@ -252,25 +321,13 @@ const sequencedServices = new Map<string, SequencedService>();
  */
 function registerSequencedService(slug: string): SequencedService {
 
-  const cacheChecks: PromiseWithResolvers<void>[] = [];
+  const cacheCheck = barrierList();
   const events: string[] = [];
+  const lookup = barrierList();
   const walks: SequencedWalk[] = [];
   let checks = 0;
+  let lookups = 0;
   let starts = 0;
-
-  const cacheCheck = (index: number): PromiseWithResolvers<void> => {
-
-    let record = cacheChecks[index];
-
-    if(!record) {
-
-      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-      record = Promise.withResolvers<void>();
-      cacheChecks[index] = record;
-    }
-
-    return record;
-  };
 
   const walk = (index: number): SequencedWalk => {
 
@@ -303,25 +360,56 @@ function registerSequencedService(slug: string): SequencedService {
     strategy: { clearCache: (): void => { events.push("cleared"); } }
   } as unknown as ProviderModule;
 
-  const service: SequencedService = { cache, cacheCheck, claim: (): number => starts++, events, provider, started: (): number => starts, walk };
+  const looked = (): ProviderModule => {
+
+    lookup(lookups++).resolve();
+
+    return provider;
+  };
+
+  const service: SequencedService = { cache, cacheCheck, claim: (): number => starts++, events, heldOverride: null, looked, lookup, noticeOverride: null, provider,
+    started: (): number => starts, waits: [], walk };
 
   sequencedServices.set(slug, service);
 
   return service;
 }
 
-/* The sequencing route wiring: the registry lookup resolves each assertion's stub provider by slug, and the guide-page session is a controllable stand-in that records
- * the walk's start, forwards the abort signal to that walk's barrier, and runs the walk through the shared draft walk against the service's real cache. The walk reads
- * the deferred the assertion settles by hand into its draft, and its page reports closed once the session's signal has aborted, which is what the guarded session's
- * close-on-abort does to a real page - so whether a walk's read reaches the live lineup is decided by the production commit rule rather than by this stand-in. The
- * settlement is logged from a finally, so the event log carries the walk's settlement at the moment the route's own await of it can first observe it.
- * recordDiscoveryOutcome is real but never reached: this session never invokes the afterWalk hook the route wires into it.
+// The clock the sequencing route's waits for another page run on, which a row advances to run a wait's bound out, and the shutdown flag those waits read.
+const sequencedClock = new TestClock();
+
+let shuttingDown = false;
+
+// The precaching collaborators the sequencing route reads: the stub set, on the virtual clock, with the shutdown flag a row raises.
+const sequencedPrecachingDeps: PrecachingDeps = { ...stubPrecachingDeps, clock: sequencedClock, isGracefulShutdown: (): boolean => shuttingDown };
+
+/* The sequencing route wiring: the registry lookup resolves each assertion's stub provider by slug, resolving that lookup's barrier as it answers, and the guide-page
+ * session is a controllable stand-in that records the walk's start, forwards the abort signal to that walk's barrier, and runs the walk through the shared draft walk
+ * against the service's real cache. The walk reads the deferred the assertion settles by hand into its draft, and its page reports closed once the session's signal
+ * has aborted, which is what the guarded session's close-on-abort does to a real page - so whether a walk's read reaches the live lineup is decided by the production
+ * commit rule rather than by this stand-in. The settlement is logged from a finally, so the event log carries the walk's settlement at the moment the route's own
+ * await of it can first observe it. recordDiscoveryOutcome is real but never reached: this session never invokes the afterWalk hook the route wires into it. The
+ * stand-in walk holds no page of its service, so it never holds another request back.
+ *
+ * The background-read lookup answers the read a row stands in for its service, and otherwise the scheduler's own record, so a row can start a real background
+ * read. The held-page check and the notice are the shared page helper's own unless the row stands its own in for its service, and every wait records the bound
+ * it was handed.
  */
 const sequencedDeps: ServiceDiscoveryDeps = {
 
   armDeferredRetry: recordReattempt,
-  getProviderBySlug: (slug: string): ProviderModule | undefined => sequencedServices.get(slug)?.provider,
-  precachingDeps: stubPrecachingDeps,
+  awaitProviderPageNotice: async (slug: string, options: ProviderPageNoticeOptions): Promise<boolean> => {
+
+    const service = sequencedServices.get(slug);
+
+    service?.waits.push(options.timeoutMs);
+
+    return service?.noticeOverride ? service.noticeOverride(options) : awaitProviderPageNotice(slug, options);
+  },
+  getProviderBySlug: (slug: string): ProviderModule | undefined => sequencedServices.get(slug)?.looked(),
+  isProviderPageHeld: (slug: string): boolean => sequencedServices.get(slug)?.heldOverride?.() ?? isProviderPageHeld(slug),
+  joinBackgroundRead: (slug: string): Nullable<Promise<DiscoveredChannel[]>> => backgroundReads.get(slug) ?? joinBackgroundRead(slug),
+  precachingDeps: sequencedPrecachingDeps,
   recordDiscoveryOutcome,
   withProviderGuidePage: async (provider, options): Promise<DiscoveredChannel[]> => {
 
@@ -356,6 +444,51 @@ const sequencedDeps: ServiceDiscoveryDeps = {
     });
   }
 };
+
+// The macrotask boundaries a row crosses before it reads what a wake started, so every continuation the route queued has run.
+const SETTLE_TURNS = 10;
+
+/**
+ * Stands a deferred in for a background read of a service, which the sequencing deps' background-read lookup answers until it settles. The record clears
+ * itself as the read settles, ahead of any joiner's reaction, as precacheService's record clears before its joiners see the read's settlement.
+ * @param slug - The service's slug.
+ * @returns The deferred the row settles.
+ */
+function standInBackgroundRead(slug: string): PromiseWithResolvers<DiscoveredChannel[]> {
+
+  const read = Promise.withResolvers<DiscoveredChannel[]>();
+  const clear = (): void => {
+
+    backgroundReads.delete(slug);
+  };
+
+  backgroundReads.set(slug, read.promise);
+  void read.promise.then(clear, clear);
+
+  return read;
+}
+
+/**
+ * Holds a page of a sequenced service open through the shared page helper, on the stub browser, until the row releases it, as a session renewal's page would
+ * be. Its close is logged in the service's event log, so a row reads a walk that started after it.
+ * @param service - The service whose page to hold.
+ * @returns The release, and the session's settlement.
+ */
+function holdServicePage(service: SequencedService): { release: () => void; session: Promise<void> } {
+
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+  const held = Promise.withResolvers<void>();
+  const page = {
+
+    close: async (): Promise<void> => { service.events.push("held-page-closed"); },
+    evaluateOnNewDocument: async (): Promise<void> => { /* The mute override is not under test here. */ },
+    isClosed: (): boolean => false
+  } as unknown as Page;
+  const session = withProviderPage({ provider: service.provider, url: service.provider.guideUrl, waitUntil: null, work: async (): Promise<void> => held.promise },
+    { ...sequencedPrecachingDeps, createDiscoveryPage: async (): Promise<Page> => page });
+
+  return { release: (): void => held.resolve(), session };
+}
 
 function startServer(deps: ServiceDiscoveryDeps): Promise<{ port: number; server: Server }> {
 
@@ -466,16 +599,21 @@ describe("setupServicesEndpoint - the delegation checks actually tell delegation
 
 describe("setupServicesEndpoint - a refresh replaces the walk in flight, and only a completed read replaces the lineup", () => {
 
-  test("answers the refresh from the replacement walk, which starts at once, and the aborted walk's late read never reaches the live lineup", async () => {
+  test("answers the refresh from the replacement walk, which starts at once when the aborted walk holds no page, and the aborted walk's late read never reaches " +
+    "the live lineup", async (t) => {
 
+    // An abort is not a read that failed, so nothing on its path warns: the warnings are counted from the row's start, through the aborted walk's own request
+    // following the replacement.
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured through the mock. */ });
     const slug = "stub-sequencing-settle";
     const service = registerSequencedService(slug);
     const doomed = service.walk(0);
     const replacement = service.walk(1);
 
     /* Traced path: the first request creates the in-flight entry and its walk; the refresh request aborts that entry and registers a replacement that walks at
-     * once, with nothing to wait for and nothing to clear. The barriers make this a claim about ordering rather than about timing - the first proves the doomed
-     * walk is in flight before the refresh is dispatched, and the second proves the replacement started while the doomed walk had not yet settled.
+     * once, with nothing to clear, and nothing to wait for because the stand-in walk holds no page of its service; a real walk's page holds the replacement until
+     * it closes, which the held-page rows read. The barriers make this a claim about ordering rather than about timing - the first proves the doomed walk is in
+     * flight before the refresh is dispatched, and the second proves the replacement started while the doomed walk had not yet settled.
      */
     const doomedResponse = fetch(sequencedUrl(slug));
 
@@ -510,6 +648,7 @@ describe("setupServicesEndpoint - a refresh replaces the walk in flight, and onl
     assert.deepEqual(doomedBody.map((c) => c.name), ["TNT"], "answered with the replacement walk's read");
     assert.deepEqual(service.cache.cached()?.map((c) => c.name), ["TNT"], "and the live lineup is still the replacement's");
     assert.ok(!service.events.includes("cleared"), "no request cleared the cache");
+    assert.equal(warn.mock.calls.length, 0, "and the abort warned nothing");
   });
 
   test("a request arriving behind the abort joins the replacement walk rather than starting its own", async () => {
@@ -529,13 +668,22 @@ describe("setupServicesEndpoint - a refresh replaces the walk in flight, and onl
     /* The late request is dispatched only after the abort has provably run, so the only in-flight state it can find is what the refresh left behind. Its
      * cached-check barrier proves its handler reached the coalesce block: a non-refresh request runs from that check into the coalesce block with nothing to await
      * in between, and there it finds the replacement the refresh put in the map in the abort's own turn - the walk count proves it joined that walk instead of
-     * starting one of its own. The aborted walk then fails while the replacement runs, and the request that started it follows the replacement too.
+     * starting one of its own.
      */
     const lateResponse = fetch(sequencedUrl(slug));
 
     await service.cacheCheck(1).promise;
 
+    /* The aborted walk then fails while the replacement runs, and the request that started it follows the running replacement too. One drained turn of the event
+     * loop sets that ordering: the failure's settlement runs through the draft walk, the stub's settlement record, the route's abort mapping and the request's
+     * catch to the replacement's await, none of which waits on a timer or on I/O, so the turn ends with the aborted walk settled and the replacement still
+     * unresolved, which the event log reads back.
+     */
     doomed.result.reject(new Error("Discovery aborted."));
+
+    await immediate();
+
+    assert.deepEqual(service.events, [ "walk-started", "walk-started", "walk-settled" ], "the aborted walk settled while the replacement still ran");
 
     await replacement.started.promise;
 
@@ -616,5 +764,586 @@ describe("setupServicesEndpoint - a refresh replaces the walk in flight, and onl
     assert.equal(res.status, 200, "the refresh request succeeds");
     assert.deepEqual(body.map((c) => c.name), ["TNT"], "the response carries the fresh walk's channels");
     assert.deepEqual(service.cache.cached()?.map((c) => c.name), ["TNT"], "which replaced the held lineup");
+  });
+});
+
+/* A request that would walk the guide - one with nothing cached, or a refresh - joins the background read of its service in progress rather than opening a
+ * second page of the same guide. Each row stands a promise in for its service's background read and settles it by hand. Where a row expects no walk of the
+ * request's own, it settles that walk's result up front anyway, so a route that walked instead of joining answers the walk's channels and fails the row's
+ * assertions rather than leaving its request waiting.
+ */
+describe("setupServicesEndpoint - a request that would walk the guide joins the background read of its service", () => {
+
+  test("answers the background read in progress, sorted, without a walk of its own, and leaves the read's own array as it returned it", async () => {
+
+    const slug = "stub-join-answer";
+    const service = registerSequencedService(slug);
+    const background = standInBackgroundRead(slug);
+    const read = [...UNSORTED_CHANNELS];
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug));
+
+    // The cached-check proves the request reached its join before the background read lands.
+    await service.cacheCheck(0).promise;
+
+    background.resolve(read);
+
+    const res = await response;
+    const body = await res.json() as DiscoveredChannel[];
+
+    assert.equal(res.status, 200, "the joined request succeeds");
+    assert.deepEqual(body.map((c) => c.name), [ "AMC", "Bravo" ], "answered with the background read's channels, sorted by name");
+    assert.equal(service.started(), 0, "without a walk of its own");
+    assert.deepEqual(read.map((c) => c.name), [ "Bravo", "AMC" ], "and the background read's own array keeps the order the read returned");
+    assert.deepEqual(reattempts, [], "a joined read arms no re-attempt");
+  });
+
+  test("a background read a stream stopped sends the request to a walk of its own", async () => {
+
+    const slug = "stub-join-stopped";
+    const service = registerSequencedService(slug);
+    const background = standInBackgroundRead(slug);
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    background.reject(new DiscoveryWalkStoppedError(slug));
+
+    const res = await response;
+    const body = await res.json() as DiscoveredChannel[];
+
+    assert.equal(res.status, 200, "the request succeeds");
+    assert.deepEqual(body.map((c) => c.name), ["TNT"], "answered with its own walk's channels, since the stopped read read nothing");
+    assert.equal(service.started(), 1, "having walked the guide once for itself");
+  });
+
+  test("a background read that fails answers the joined request with its failure, as a failed walk's is", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* The failure's warning is read from the mock's calls. */ });
+    const slug = "stub-join-failed";
+    const service = registerSequencedService(slug);
+    const background = standInBackgroundRead(slug);
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    background.reject(new Error("The guide failed to render."));
+
+    const res = await response;
+    const body = await res.json() as { error: string };
+
+    assert.equal(res.status, 500, "the read's failure is the answer");
+    assert.match(body.error, /The guide failed to render/, "naming the read's own error");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Channel discovery failed for %s: %s.", slug, "The guide failed to render" ]],
+      "logged as every discovery failure the route answers is");
+    assert.equal(service.started(), 0, "without a walk of its own");
+    assert.deepEqual(reattempts, [], "and the background read's failure arms nothing here, its own policy applying where it ran");
+  });
+
+  test("a refresh answers the background read in progress, sorted, without a walk of its own", async () => {
+
+    const slug = "stub-join-refresh";
+    const service = registerSequencedService(slug);
+    const background = standInBackgroundRead(slug);
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    // The refresh's lookup proves its handler has joined the read, and only then does the read land.
+    await service.lookup(0).promise;
+
+    assert.equal(service.started(), 0, "the refresh opened no page beside the read in progress");
+
+    background.resolve(UNSORTED_CHANNELS);
+
+    const res = await response;
+    const body = await res.json() as DiscoveredChannel[];
+
+    assert.equal(res.status, 200, "the refresh succeeds");
+    assert.equal(res.headers.get("x-prismcast-refresh"), null, "unmarked, since the read it shared completed");
+    assert.deepEqual(body.map((c) => c.name), [ "AMC", "Bravo" ], "answered with the background read's channels, sorted by name");
+    assert.equal(service.started(), 0, "without a walk of its own");
+    assert.deepEqual(reattempts, [], "and a joined read arms no re-attempt");
+  });
+
+  test("a refresh that aborts a joined request's entry joins the same read, answers each request from it, and arms nothing", async () => {
+
+    const slug = "stub-join-aborted";
+    const service = registerSequencedService(slug);
+    const background = standInBackgroundRead(slug);
+
+    // Every walk a request of this row could start answers at once, so a route that walks where it should join answers the row's assertions rather than leaving a
+    // request waiting.
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+    service.walk(1).result.resolve(SEQUENCED_CHANNELS);
+
+    const joinedResponse = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    // The refresh's lookup proves its handler has aborted the joined entry and joined the read itself, and only then does the background read land.
+    await service.lookup(1).promise;
+
+    assert.equal(service.started(), 0, "neither request opened a page beside the read in progress");
+
+    background.resolve(UNSORTED_CHANNELS);
+
+    const [ joinedRes, refreshRes ] = await Promise.all([ joinedResponse, refreshResponse ]);
+    const [ joinedBody, refreshBody ] = await Promise.all([ joinedRes.json() as Promise<DiscoveredChannel[]>, refreshRes.json() as Promise<DiscoveredChannel[]> ]);
+
+    assert.equal(joinedRes.status, 200, "the joined request succeeds");
+    assert.deepEqual(joinedBody.map((c) => c.name), [ "AMC", "Bravo" ], "answered from the read the refresh joined in its entry's place");
+    assert.deepEqual(refreshBody.map((c) => c.name), [ "AMC", "Bravo" ], "as the refresh is");
+    assert.equal(service.started(), 0, "with no walk of any request's own");
+    assert.deepEqual(reattempts, [], "and the abort of the joined entry is no read failure, so it arms nothing");
+  });
+});
+
+/* A request that would walk the guide never opens a page of its service beside another page of it that is open or opening. Most rows hold a real page of the
+ * service open through the shared page helper, so the held state and the notice are the helper's own; the rows that need an order no real page gives stand
+ * the held state or the notice in for their service. The wait's bound runs on the sequencing route's virtual clock. Every row settles its walks' results up
+ * front, so a route that opened where it should wait or join answers the walk's channels and fails the row's assertions rather than leaving a request waiting,
+ * and a row whose wake could fail reads what the wake started before it awaits a response.
+ */
+describe("setupServicesEndpoint - a request that would walk the guide waits for another page of its service to close", () => {
+
+  test("a refresh while another page of its service is open waits for that page to close, then walks once", async () => {
+
+    const slug = "stub-held-close";
+    const service = registerSequencedService(slug);
+    const holding = holdServicePage(service);
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    await service.lookup(0).promise;
+
+    assert.equal(service.started(), 0, "the refresh opened nothing beside the open page");
+    assert.deepEqual(service.waits, [heldPageWaitMs()], "and waited for it, for the full bound");
+
+    holding.release();
+    await holding.session;
+    await settle(SETTLE_TURNS);
+
+    assert.equal(service.started(), 1, "the page's close woke the refresh, which walked once");
+
+    const res = await response;
+    const body = await res.json() as DiscoveredChannel[];
+
+    assert.equal(res.status, 200, "the refresh succeeds");
+    assert.deepEqual(body.map((c) => c.name), ["TNT"], "answered from its own walk");
+    assert.deepEqual(service.events, [ "held-page-closed", "walk-started", "walk-settled" ], "which started only after the other page had closed");
+  });
+
+  test("a refresh waiting on another page of its service joins a background read that starts meanwhile, and answers from it", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* The background read's timing line is not under test here. */ });
+
+    const slug = "stub-held-join";
+    const service = registerSequencedService(slug);
+    const holding = holdServicePage(service);
+    const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+    // The read the scheduler runs: the service's guide walked through the real precacheService, whose validator rejects it so its outcome writes nothing.
+    const reader = { discoverChannels: async (): Promise<DiscoveredChannel[]> => gate.promise, guideUrl: service.provider.guideUrl, handlesOwnNavigation: true,
+      label: slug, slug, strategy: {}, validatePrecache: (): boolean => false } as unknown as ProviderModule;
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    await service.lookup(0).promise;
+
+    assert.equal(service.waits.length, 1, "precondition: the refresh is waiting on the open page");
+
+    // The read records itself as it starts, beside the page still open, and its record gives the service's notice.
+    const background = precacheService(reader, {}, sequencedPrecachingDeps);
+
+    await settle(SETTLE_TURNS);
+
+    assert.equal(service.started(), 0, "the woken refresh opened no page of its own");
+
+    gate.resolve(UNSORTED_CHANNELS);
+    await background;
+    await settle(SETTLE_TURNS);
+
+    // Running the bound out turns a wait the notice failed to end into a busy answer the row reads, rather than a request left waiting.
+    sequencedClock.advance(heldPageWaitMs());
+
+    const res = await response;
+    const body = await res.json() as DiscoveredChannel[];
+
+    assert.equal(res.status, 200, "the refresh succeeds");
+    assert.deepEqual(body.map((c) => c.name), [ "AMC", "Bravo" ], "answered from the background read it joined, sorted by name");
+    assert.equal(service.started(), 0, "with no walk of its own");
+    assert.deepEqual(reattempts, [], "and the joined read armed nothing");
+
+    holding.release();
+    await holding.session;
+  });
+
+  test("a refresh whose wait outlasts the bound a raised navigation timeout gives fails as busy, opening nothing and arming nothing", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* The failure's warning is read from the mock's calls. */ });
+    const original = CONFIG.streaming.navigationTimeout;
+    const slug = "stub-held-busy";
+    const service = registerSequencedService(slug);
+    const holding = holdServicePage(service);
+
+    try {
+
+      CONFIG.streaming.navigationTimeout = 20000;
+      service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+      const response = fetch(sequencedUrl(slug, "?refresh=true"));
+
+      await service.lookup(0).promise;
+
+      assert.deepEqual(service.waits, [70000], "the wait took the bound the raised navigation timeout gives, read as the wait began");
+
+      sequencedClock.advance(69999);
+      await settle(SETTLE_TURNS);
+
+      assert.equal(service.started(), 0, "the refresh still waits a moment short of the bound");
+
+      sequencedClock.advance(1);
+
+      const res = await response;
+      const body = await res.json() as { error: string };
+
+      assert.equal(res.status, 500, "the wait that ran out is a failed read, with no lineup held to fall back on");
+      assert.equal(body.error, "Channel discovery failed: Another page of " + slug + " stayed open for 70 seconds.", "naming the bound in force");
+      assert.equal(warn.mock.callCount(), 1, "logged as every discovery failure the route answers is");
+      assert.equal(service.started(), 0, "with no page opened");
+      assert.deepEqual(reattempts, [], "and no re-attempt armed, since no walk ran");
+    } finally {
+
+      CONFIG.streaming.navigationTimeout = original;
+      holding.release();
+      await holding.session;
+    }
+  });
+
+  test("a wait a notice ends while the service is still held waits again only for what the deadline leaves", async () => {
+
+    const slug = "stub-held-deadline";
+    const service = registerSequencedService(slug);
+    const notices: PromiseWithResolvers<boolean>[] = [];
+
+    // The service reads held throughout, and each wait answers when the row says, as a notice that finds the service held again by the time its waiter reads it.
+    service.heldOverride = (): boolean => true;
+    service.noticeOverride = async (): Promise<boolean> => {
+
+      const notice = Promise.withResolvers<boolean>();
+
+      notices.push(notice);
+
+      return notice.promise;
+    };
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    await service.lookup(0).promise;
+
+    sequencedClock.advance(30000);
+    notices[0]?.resolve(true);
+    await settle(SETTLE_TURNS);
+
+    assert.deepEqual(service.waits, [ heldPageWaitMs(), heldPageWaitMs() - 30000 ], "the second wait took only what the first one's deadline left");
+
+    notices[1]?.resolve(false);
+
+    const res = await response;
+
+    assert.equal(res.status, 500, "and its lapse failed the read as busy");
+    await res.json();
+    assert.equal(service.started(), 0, "with no page opened");
+  });
+
+  test("a read that joins a background read and finds a page held once it stops waits the full bound, the join spending none of it", async () => {
+
+    const slug = "stub-held-after-join";
+    const service = registerSequencedService(slug);
+    const background = standInBackgroundRead(slug);
+    const notices: PromiseWithResolvers<boolean>[] = [];
+
+    let held = false;
+
+    service.heldOverride = (): boolean => held;
+    service.noticeOverride = async (): Promise<boolean> => {
+
+      const notice = Promise.withResolvers<boolean>();
+
+      notices.push(notice);
+
+      return notice.promise;
+    };
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    // The join lasts most of a minute, a page of the service opens meanwhile, and then a stream stops the read.
+    sequencedClock.advance(50000);
+    held = true;
+    background.reject(new DiscoveryWalkStoppedError(slug));
+    await settle(SETTLE_TURNS);
+
+    assert.deepEqual(service.waits, [heldPageWaitMs()], "the wait after the join took the full bound");
+
+    notices[0]?.resolve(false);
+
+    const res = await response;
+
+    assert.equal(res.status, 500, "and its lapse failed the read as busy");
+    await res.json();
+    assert.equal(service.started(), 0, "with no page opened");
+  });
+
+  test("a join between two waits clears the deadline the first wait set, so the wait after it takes the full bound", async () => {
+
+    const slug = "stub-held-join-between";
+    const service = registerSequencedService(slug);
+    const notices: PromiseWithResolvers<boolean>[] = [];
+
+    // The service reads held throughout, and each wait answers when the row says, so the clock runs during the first wait and during the join.
+    service.heldOverride = (): boolean => true;
+    service.noticeOverride = async (): Promise<boolean> => {
+
+      const notice = Promise.withResolvers<boolean>();
+
+      notices.push(notice);
+
+      return notice.promise;
+    };
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    await service.lookup(0).promise;
+
+    assert.deepEqual(service.waits, [heldPageWaitMs()], "the first wait took the full bound");
+
+    // Part of the first wait passes, and then a background read starts, whose record wakes the refresh into a join.
+    sequencedClock.advance(30000);
+
+    const background = standInBackgroundRead(slug);
+
+    notices[0]?.resolve(true);
+    await settle(SETTLE_TURNS);
+
+    assert.equal(service.waits.length, 1, "the woken refresh joined the read rather than waiting again");
+
+    // The join lasts a while, and then a stream stops the read with the page still held.
+    sequencedClock.advance(20000);
+    background.reject(new DiscoveryWalkStoppedError(slug));
+    await settle(SETTLE_TURNS);
+
+    assert.deepEqual(service.waits, [ heldPageWaitMs(), heldPageWaitMs() ], "the wait after the join took the full bound, not what the first deadline left");
+
+    notices[1]?.resolve(false);
+
+    const res = await response;
+    const body = await res.json() as { error: string };
+
+    assert.equal(res.status, 500, "and its lapse failed the read as busy");
+    assert.equal(body.error, "Channel discovery failed: Another page of " + slug + " stayed open for " + String(heldPageWaitMs() / 1000) + " seconds.",
+      "naming the full bound");
+    assert.equal(service.started(), 0, "with no page opened");
+  });
+
+  test("a wait that lapses as the other page closes walks rather than failing as busy", async () => {
+
+    const slug = "stub-held-lapse-close";
+    const service = registerSequencedService(slug);
+    const notice = Promise.withResolvers<boolean>();
+
+    let held = true;
+
+    service.heldOverride = (): boolean => held;
+    service.noticeOverride = async (): Promise<boolean> => notice.promise;
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    await service.lookup(0).promise;
+
+    assert.equal(service.waits.length, 1, "precondition: the refresh waits on the held page");
+
+    // The bound runs out as the other page closes, so the wait answers false with the service already free.
+    held = false;
+    notice.resolve(false);
+
+    const res = await response;
+    const body = await res.json() as DiscoveredChannel[];
+
+    assert.equal(res.status, 200, "the refresh succeeds rather than failing as busy");
+    assert.deepEqual(body.map((c) => c.name), ["TNT"], "answered from its own walk");
+    assert.equal(service.started(), 1, "which it started once");
+    assert.equal(service.waits.length, 1, "after its one wait");
+  });
+
+  test("a read with nothing cached that falls through a stopped background read waits for a page of the service still open, then walks", async () => {
+
+    const slug = "stub-held-fall-through";
+    const service = registerSequencedService(slug);
+    const background = standInBackgroundRead(slug);
+    const holding = holdServicePage(service);
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    background.reject(new DiscoveryWalkStoppedError(slug));
+    await settle(SETTLE_TURNS);
+
+    assert.equal(service.started(), 0, "the read the stop sent on opened nothing beside the open page");
+    assert.deepEqual(service.waits, [heldPageWaitMs()], "and waited for it");
+
+    holding.release();
+    await holding.session;
+    await settle(SETTLE_TURNS);
+
+    assert.equal(service.started(), 1, "the page's close woke it, and it walked once");
+
+    const res = await response;
+    const body = await res.json() as DiscoveredChannel[];
+
+    assert.deepEqual(body.map((c) => c.name), ["TNT"], "answered from its own walk");
+  });
+
+  test("a refresh that aborts a waiting request's entry is followed there by that request, and one walk answers each once the page closes", async () => {
+
+    const slug = "stub-held-abort";
+    const service = registerSequencedService(slug);
+    const holding = holdServicePage(service);
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+    service.walk(1).result.resolve(SEQUENCED_CHANNELS);
+
+    const waitingResponse = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    await service.lookup(1).promise;
+
+    assert.equal(service.waits.length, 2, "precondition: the refresh waits on the open page too");
+
+    holding.release();
+    await holding.session;
+    await settle(SETTLE_TURNS);
+
+    assert.equal(service.started(), 1, "the page's close woke the refresh alone, which walked once");
+
+    const [ waitingRes, refreshRes ] = await Promise.all([ waitingResponse, refreshResponse ]);
+    const [ waitingBody, refreshBody ] = await Promise.all([ waitingRes.json() as Promise<DiscoveredChannel[]>,
+      refreshRes.json() as Promise<DiscoveredChannel[]> ]);
+
+    assert.equal(waitingRes.status, 200, "the aborted request succeeds");
+    assert.deepEqual(waitingBody.map((c) => c.name), ["TNT"], "answered from the refresh's walk, which it followed");
+    assert.deepEqual(refreshBody.map((c) => c.name), ["TNT"], "as the refresh is");
+    assert.deepEqual(reattempts, [], "and the abort armed nothing");
+  });
+
+  test("a waiting request a notice wakes in the turn a refresh aborts it opens no page, and follows the refresh", async () => {
+
+    const slug = "stub-held-notice-abort";
+    const service = registerSequencedService(slug);
+
+    let held = true;
+
+    // The wait answers true from the abort itself, so its answer lands with the signal already aborted, as a notice queued ahead of an abort's rejection does,
+    // and the page reads closed from that moment.
+    service.heldOverride = (): boolean => held;
+    service.noticeOverride = async ({ signal }): Promise<boolean> => {
+
+      const notice = Promise.withResolvers<boolean>();
+
+      signal.addEventListener("abort", (): void => {
+
+        held = false;
+        notice.resolve(true);
+      }, { once: true });
+
+      return notice.promise;
+    };
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+    service.walk(1).result.resolve(SEQUENCED_CHANNELS);
+
+    const waitingResponse = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+    const [ waitingRes, refreshRes ] = await Promise.all([ waitingResponse, refreshResponse ]);
+    const [ waitingBody, refreshBody ] = await Promise.all([ waitingRes.json() as Promise<DiscoveredChannel[]>,
+      refreshRes.json() as Promise<DiscoveredChannel[]> ]);
+
+    assert.deepEqual(waitingBody.map((c) => c.name), ["TNT"], "the woken request answered from the refresh's walk");
+    assert.deepEqual(refreshBody.map((c) => c.name), ["TNT"], "as the refresh did");
+    assert.equal(service.started(), 1, "and the woken request read its aborted signal before opening anything");
+  });
+
+  test("a shutdown during a wait fails the read at debug once the page closes, with nothing walked", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => { /* The failure's line is read from the mock's calls. */ });
+    const warn = t.mock.method(LOG, "warn", () => { /* Any warning is read from the mock's calls. */ });
+    const slug = "stub-held-shutdown";
+    const service = registerSequencedService(slug);
+    const holding = holdServicePage(service);
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    assert.equal(service.waits.length, 1, "precondition: the request waits on the open page");
+
+    shuttingDown = true;
+
+    try {
+
+      // The shutdown's stop closes the open page, whose release wakes the request into the shutdown.
+      holding.release();
+      await holding.session;
+      await settle(SETTLE_TURNS);
+
+      assert.equal(service.started(), 0, "the woken request opened no page during the shutdown");
+
+      // Running the bound out ends a wait the notice failed to end, so a lost wake leaves no request waiting past the row.
+      sequencedClock.advance(heldPageWaitMs());
+
+      const res = await response;
+      const body = await res.json() as { error: string };
+
+      assert.equal(res.status, 500, "the declined read is a failed read, with no lineup held to fall back on");
+      assert.equal(body.error, "Channel discovery failed: PrismCast is shutting down, so the channel list for " + slug + " was not read.", "naming the shutdown");
+      assert.ok(debug.mock.calls.some((call) => (call.arguments[1] === "Channel discovery failed for %s: %s.") && (call.arguments[2] === slug)),
+        "logged at debug");
+      assert.equal(warn.mock.callCount(), 0, "and warned nothing");
+      assert.deepEqual(reattempts, [], "and armed nothing");
+    } finally {
+
+      shuttingDown = false;
+    }
   });
 });

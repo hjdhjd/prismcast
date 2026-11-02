@@ -7,18 +7,22 @@
  * locked. We also cover the lineup annotation a provider's warm cache answers, which runs before any browser work too, against the real channel store in a temp
  * data directory: the alternatives each channel reports and the lineups a user override's :predefined entry and selection annotate a discovered channel in.
  * And we cover what a refresh answers, and what it logs, when its walk, stubbed at the route's injection point, finds nothing or fails, and the deferred re-attempt
- * each such walk arms on the route's own precaching collaborators.
+ * each such walk arms on the route's own precaching collaborators; and what it answers and logs when it never walks, because another page of the service stayed
+ * open past the wait's bound or a shutdown had begun, neither of which arms a re-attempt.
  */
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import { PREDEFINED_SUFFIX, getServiceGroup, setEnabledServices } from "../config/services.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { armDeferredRetry, defaultPrecachingDeps, recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
+import { armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead, recordDiscoveryOutcome,
+  withProviderGuidePage } from "../browser/precaching.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { CONFIG } from "../config/index.ts";
 import { LOG } from "../utils/index.ts";
 import type { Server } from "node:http";
 import type { ServiceDiscoveryDeps } from "./services.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import express from "express";
 import { initializeDataDir } from "../config/paths.ts";
@@ -171,9 +175,11 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
    * Serves one refresh request against a stub provider and answers the response's status, refresh header and body.
    * @param walk - What the stub guide-page session does with the walk.
    * @param held - The lineup the stub provider's cache holds, or null.
+   * @param overrides - The held-page check, the notice and the precaching collaborators a row drives itself, in place of the real ones.
    * @returns The response's status, its refresh header, and its parsed body.
    */
-  async function refreshWith(walk: () => Promise<DiscoveredChannel[]>, held: Nullable<DiscoveredChannel[]>):
+  async function refreshWith(walk: () => Promise<DiscoveredChannel[]>, held: Nullable<DiscoveredChannel[]>,
+    overrides: Partial<Pick<ServiceDiscoveryDeps, "awaitProviderPageNotice" | "isProviderPageHeld" | "precachingDeps">> = {}):
   Promise<{ body: unknown; header: Nullable<string>; status: number }> {
 
     const provider = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => held, label: "Stub Refresh", slug: "stub-refresh", strategy: {} } as unknown as
@@ -186,10 +192,14 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
         return true;
       },
+      awaitProviderPageNotice,
       getProviderBySlug: (): ProviderModule => provider,
+      isProviderPageHeld,
+      joinBackgroundRead,
       precachingDeps: defaultPrecachingDeps,
       recordDiscoveryOutcome,
-      withProviderGuidePage: walk
+      withProviderGuidePage: walk,
+      ...overrides
     });
 
     try {
@@ -244,6 +254,108 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
     assert.deepEqual(await refreshWith(async () => WALKED, HELD), { body: WALKED, header: null, status: 200 });
     assert.deepEqual(reattempts, [], "a walk that read the guide arms no re-attempt");
   });
+
+  /**
+   * Serves one refresh request while another page of the service stays open past every wait: the held-page check always finds it, and each wait on the notice
+   * lapses at once. The navigation timeout is raised for the request, so the bound the busy failure names shows it does not follow that timeout: it is the
+   * document load's ceiling plus the held-page allowance.
+   * @param held - The lineup the stub provider's cache holds, or null.
+   * @returns The response, and the bound each wait was handed.
+   */
+  async function refreshBesideOpenPage(held: Nullable<DiscoveredChannel[]>): Promise<{ answer: { body: unknown; header: Nullable<string>; status: number };
+    waits: number[]; }> {
+
+    const original = CONFIG.streaming.navigationTimeout;
+    const waits: number[] = [];
+
+    CONFIG.streaming.navigationTimeout = 25000;
+
+    try {
+
+      const answer = await refreshWith(async () => { throw new Error("The walk ran beside the open page."); }, held, {
+
+        awaitProviderPageNotice: async (_slug, { timeoutMs }): Promise<boolean> => {
+
+          waits.push(timeoutMs);
+
+          return false;
+        },
+        isProviderPageHeld: (): boolean => true,
+
+        // A clock that stands still, so the bound the wait is handed reads exactly what the deadline leaves.
+        precachingDeps: { ...defaultPrecachingDeps, clock: new TestClock() }
+      });
+
+      return { answer, waits };
+    } finally {
+
+      CONFIG.streaming.navigationTimeout = original;
+    }
+  }
+
+  test("a refresh whose wait for another page of the service runs out answers the held lineup, marked incomplete, and arms nothing", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* The failure's warning is read from the mock's calls. */ });
+    const { answer, waits } = await refreshBesideOpenPage(HELD);
+
+    assert.deepEqual(answer, { body: HELD, header: "incomplete", status: 200 }, "the held lineup answers, marked incomplete");
+    assert.deepEqual(waits, [80000], "the wait took the held-page bound, whatever the navigation timeout");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Channel discovery failed for %s: %s.", "Stub Refresh",
+      "Another page of Stub Refresh stayed open for 80 seconds" ]], "the busy failure logs the discovery-failure warning, naming that bound in seconds");
+    assert.deepEqual(reattempts, [], "and arms no re-attempt, since no walk ran");
+  });
+
+  test("a refresh whose wait for another page of the service runs out with nothing held answers the error", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* The failure's warning is read from the mock's calls. */ });
+    const { answer } = await refreshBesideOpenPage(null);
+
+    assert.equal(answer.status, 500, "the busy failure is the answer");
+    assert.equal((answer.body as { error: string }).error, "Channel discovery failed: Another page of Stub Refresh stayed open for 80 seconds.",
+      "naming the bound in force");
+    assert.equal(warn.mock.callCount(), 1, "and it logs its warning once");
+    assert.deepEqual(reattempts, [], "and arms no re-attempt");
+  });
+
+  /**
+   * Serves one refresh request during a graceful shutdown.
+   * @param held - The lineup the stub provider's cache holds, or null.
+   * @returns The response's status, its refresh header, and its parsed body.
+   */
+  async function refreshDuringShutdown(held: Nullable<DiscoveredChannel[]>): Promise<{ body: unknown; header: Nullable<string>; status: number }> {
+
+    return refreshWith(async () => { throw new Error("The walk ran during the shutdown."); }, held,
+      { precachingDeps: { ...defaultPrecachingDeps, isGracefulShutdown: (): boolean => true } });
+  }
+
+  // The sentence a read the shutdown declined carries, as formatError renders it in a log line.
+  const SHUTDOWN_FAILURE = "PrismCast is shutting down, so the channel list for Stub Refresh was not read";
+
+  test("a refresh during a graceful shutdown opens no page and answers the held lineup, marked incomplete, logging at debug", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => { /* The failure's line is read from the mock's calls. */ });
+    const warn = t.mock.method(LOG, "warn", () => { /* Any warning is read from the mock's calls. */ });
+
+    assert.deepEqual(await refreshDuringShutdown(HELD), { body: HELD, header: "incomplete", status: 200 }, "the held lineup answers, marked incomplete");
+    assert.ok(debug.mock.calls.some((call) => (call.arguments[1] === "Channel discovery failed for %s: %s.") && (call.arguments[3] === SHUTDOWN_FAILURE)),
+      "the shutdown failure logs at debug");
+    assert.equal(warn.mock.callCount(), 0, "and warns nothing");
+    assert.deepEqual(reattempts, [], "and arms no re-attempt");
+  });
+
+  test("a refresh during a graceful shutdown with nothing held answers the error, logging at debug", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Any warning is read from the mock's calls. */ });
+
+    t.mock.method(LOG, "debug", () => { /* The failure's line is not under test here. */ });
+
+    const answer = await refreshDuringShutdown(null);
+
+    assert.equal(answer.status, 500, "the shutdown failure is the answer");
+    assert.equal((answer.body as { error: string }).error, "Channel discovery failed: " + SHUTDOWN_FAILURE + ".", "naming the shutdown");
+    assert.equal(warn.mock.callCount(), 0, "and warns nothing");
+    assert.deepEqual(reattempts, [], "and arms no re-attempt");
+  });
 });
 
 describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotation from a warm cache)", () => {
@@ -279,7 +391,10 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
     const created = await makeServer({
 
       armDeferredRetry,
+      awaitProviderPageNotice,
       getProviderBySlug: (slug: string): ProviderModule | undefined => ([ "hulu", "sling", "yttv" ].includes(slug) ? lineupProvider : undefined),
+      isProviderPageHeld,
+      joinBackgroundRead,
       precachingDeps: defaultPrecachingDeps,
       recordDiscoveryOutcome,
       withProviderGuidePage

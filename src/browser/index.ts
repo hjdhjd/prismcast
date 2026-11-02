@@ -1948,10 +1948,10 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
 /* The browser adapter: the lifecycle core of the shared Chrome as one object, built from stated ports. Its Chrome-facing ports are the mechanics of starting,
  * probing and ending one Chrome on this machine, which this module exports as defaultBrowserAdapterPorts; its cross-layer ports are the collaborators from the
- * layers above this one - the capture probe, the capture re-check, the stream terminator and the ready observer - which the composition root hands in, so the
- * browser layer imports none of them and the dependency runs one way. app.ts builds the one production instance and installs it before the warm-up launch, and
- * the exported functions below reach it through that installed instance. A suite builds an adapter over recording ports and drives a launch, a restart or a
- * close without a Chrome.
+ * layers above this one - the capture probe, the capture re-check, the stream terminator, the ready observer and the capture-restored observer - which the
+ * composition root hands in, so the browser layer imports none of them and the dependency runs one way. app.ts builds the one production instance and installs
+ * it before the warm-up launch, and the exported functions below reach it through that installed instance. A suite builds an adapter over recording ports and
+ * drives a launch, a restart or a close without a Chrome.
  *
  * The supervisor, the launch sequence, the restart chain, the disconnect and close paths and the instance metadata live inside the adapter. Page tracking, the
  * restart timers, the window sync, the user agent and the shutdown flag are process-wide, so they stay module state the adapter reaches.
@@ -1989,8 +1989,8 @@ export interface BrowserAdapter {
   // Marks the published browser unable to start captures and settles once the relaunch the mark triggered has settled. noteBrowserCaptureImpaired delegates here.
   readonly noteCaptureImpaired: (browser: Browser, reason: string) => Promise<void>;
 
-  // Clears the mark a re-check was for on the instance it captured on, through the supervisor, and reports whether it cleared. noteBrowserCaptureRestored
-  // delegates here.
+  // Clears the mark a re-check was for on the instance it captured on, through the supervisor, tells the capture-restored observer when it cleared, and reports
+  // whether it cleared. noteBrowserCaptureRestored delegates here.
   readonly noteCaptureRestored: (browser: Browser, mark: CaptureImpairment) => boolean;
 
   // Relaunches a marked browser once nothing depends on it, settling once the relaunch has. It answers true when it handed the browser to the restart and false
@@ -2040,6 +2040,11 @@ export interface BrowserAdapterPorts extends BrowserAdapterChromePorts {
    * and deadlock.
    */
   readonly captureProbe: (browser: Browser) => Promise<void>;
+
+  /* Told each time the supervisor clears a capture impairment in place, once the clear has completed: a re-check started a capture on the marked browser, so
+   * that browser stays published and no launch follows. The observer returns at once: at the root it resumes the requested guide reads the impaired browser held.
+   */
+  readonly captureRestoredObserver: () => void;
 
   /* Told each time a launch has a capture-ready browser, before the supervisor publishes it. The observer returns at once, without awaiting the browser, and
    * defers its own work until after publication: at the root it requests a precache cycle, because a launched browser starts with every provider cache empty.
@@ -2161,6 +2166,29 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     }
 
     await restartIfImpairedAndIdle();
+  }
+
+  /* The body behind noteBrowserCaptureRestored, whose comment states its contract. The capture-restored observer is told from the clear's own answer rather
+   * than from the supervisor's transition observer, for the reason the mark's restart is: the transition observer reports rather than acts. The clear has
+   * completed by the time the observer is told, so a requested read it resumes finds no mark. A fault in the observer never takes the clear's answer from its
+   * caller: a throw is contained at WARN, as the ready observer's is.
+   */
+  function noteCaptureRestored(browser: Browser, mark: CaptureImpairment): boolean {
+
+    if(!browserSupervisor.noteCaptureRestored(browser, mark)) {
+
+      return false;
+    }
+
+    try {
+
+      ports.captureRestoredObserver();
+    } catch(error) {
+
+      LOG.warn("The capture-restored observer failed: %s.", formatError(error));
+    }
+
+    return true;
   }
 
   // The body behind getCurrentBrowser, whose comment states its contract.
@@ -2627,7 +2655,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     currentLaunchTime: browserSupervisor.currentLaunchTime,
     inspect: browserSupervisor.inspect,
     noteCaptureImpaired,
-    noteCaptureRestored: browserSupervisor.noteCaptureRestored,
+    noteCaptureRestored,
     restartIfImpairedAndIdle
   };
 }

@@ -333,6 +333,11 @@ function findChannelGuid(normalizedName: string): Nullable<string> {
     return exact.guid;
   }
 
+  /* The prefix fallback is safe on a cache the grid fills in alphabetical order. A name sorts before its suffixed siblings, so a guide that lists the exact
+   * name has filed it before the affiliate a prefix would match, and the exact lookup above finds it first. A later grid response that captures the exact
+   * name after a prefix resolution files it under the same key and overwrites the alias filed here, and a discovery walk's commit replaces the whole lineup,
+   * the alias with it.
+   */
   for(const [ key, entry ] of slingCache.map) {
 
     if(key.startsWith(normalizedName + " (")) {

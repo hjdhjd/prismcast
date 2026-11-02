@@ -9,6 +9,7 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, handleRequestError, isDebugLogging,
   resolveFFmpegPath, setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
+import { applyServiceFilterPicks, resumeRequestedReads, revalidateDomainAuth, startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
 import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown, killStaleChrome,
   setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
@@ -20,7 +21,6 @@ import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChan
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
 import { installLoginAlertBridge, refreshLoginAlert } from "./routes/root/loginAlert.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
-import { revalidateDomainAuth, startPrecaching } from "./browser/precaching.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
 import { startPretunePolling, stopPretunePolling } from "./streaming/pretune.ts";
 import { startShowInfoPolling, stopShowInfoPolling } from "./streaming/showInfo.ts";
@@ -474,8 +474,8 @@ function startBackgroundServices(backgroundServices: AsyncDisposableStack): void
   // Start the background services and register each one's stop on the stack the moment it starts, so the exit sequence can dispose them all wholesale and a
   // future service cannot be started without also being torn down. These are order-independent background loops/timers, so LIFO disposal order is immaterial.
   // HDHR is intentionally not a member (the exit sequence tears it down first so its sockets release before the rest), and the precache scheduler stays off the
-  // stack as well: browser launches and its own periodic tick request its cycles, the end of a login requests its revalidation, and the exit sequence stops it
-  // separately.
+  // stack as well: browser launches and its own periodic tick request its cycles, a service a filter change adds, in Service Setup or from the Channels tab,
+  // requests its read, the end of a login requests its revalidation and resumes the requested reads, and the exit sequence stops it separately.
   startStalePageCleanup();
   backgroundServices.defer(stopStalePageCleanup);
 
@@ -775,35 +775,44 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   /* Install the login alert's bridge after the health bridge: it seeds the alert's last view from the health state loaded above, the view a connecting page's
    * snapshot carries, and keeps every open page's alert current as health events change which services need login. Turning a service on or off changes which of
    * them the alert names, so the service filter's one observer refreshes the alert as well; the alert reads the running filter, which the observer sees already
-   * applied.
+   * applied. The same observer hands the change to the precache scheduler, which reads the guide of each service the change picks at once and withdraws the
+   * queued read of each it unpicks.
    */
   installLoginAlertBridge();
-  setServiceFilterObserver((): void => { refreshLoginAlert(); });
+  setServiceFilterObserver((change): void => { refreshLoginAlert(); applyServiceFilterPicks(change); });
 
   /* Wire the login-end observer: when login mode ends, a domain currently marked needs-sign-in gets an automatic revalidation discovery so fresh success evidence
    * can clear the flag without waiting for the next precache cycle, and the session renewal resumes for every provider on the domain, the one way a renewal a
-   * signed-out session stopped is armed again. Composition-root wiring - login.ts stays free of discovery and renewal knowledge, and revalidateDomainAuth never
-   * rejects, so voiding the promise is safe.
+   * signed-out session stopped is armed again. The requested reads a login session held back resume last: when no read holds the guard as the login ends, the
+   * revalidation runs first and takes the read guard, so the read that confirms the login is never deferred behind the queue, and its release runs the queue.
+   * Composition-root wiring - login.ts stays free of discovery and renewal knowledge, and revalidateDomainAuth never rejects, so voiding the promise is safe.
    */
   setLoginModeEndObserver((url): void => {
 
     void revalidateDomainAuth(url);
     resumeSessionRenewal(url);
+    resumeRequestedReads();
   });
 
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
    * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams
-   * hold its relaunch off, the stream terminator a readiness loss tears streams down through, and the ready observer, with which each launch that yields a
+   * hold its relaunch off, the stream terminator a readiness loss tears streams down through, the ready observer, with which each launch that yields a
    * capture-ready browser requests a precache cycle over every enabled service, since a new browser starts with every provider cache empty, asks for its startup
-   * pictures, and arms the session renewal of every provider whose short-lived sign-in needs one. Composition-root wiring - the browser module imports none of
-   * those layers, so the dependency runs one way. The observer's body keeps its no-argument signature apart from startPrecaching's and armSessionRenewal's
-   * injected-dependencies parameters, and the install precedes the warm-up launch below, the first thing to reach the adapter.
+   * pictures, and arms the session renewal of every provider whose short-lived sign-in needs one, and the capture-restored observer, with which an impairment
+   * cleared in place resumes the requested guide reads the impaired browser held, since no launch follows that clear. Composition-root wiring - the browser
+   * module imports none of those layers, so the dependency runs one way. The observers' bodies keep their no-argument signatures apart from the
+   * injected-dependencies parameters of startPrecaching, armSessionRenewal and resumeRequestedReads, and the install precedes the warm-up launch below, the
+   * first thing to reach the adapter.
    */
   installBrowserAdapter(createBrowserAdapter({
 
     ...defaultBrowserAdapterPorts,
     captureProbe: verifyCaptureSystem,
 
+    captureRestoredObserver: (): void => {
+
+      resumeRequestedReads();
+    },
     readyObserver: (): void => {
 
       startPrecaching();

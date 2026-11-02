@@ -339,9 +339,9 @@ export function generateHelpContent(): string {
     "the Chrome window in front of what you are working on. If you restore the window and click a capture tab yourself, that stream records the window's view ",
     "of that page for about a second, until PrismCast re-issues the capture surface, so a window smaller than the preset shows a briefly clipped second in that ",
     "recording. The window comes on screen only while you sign in to a service, and PrismCast minimizes it again once you finish. ",
-    "While PrismCast reads a service's channel guide (at startup, when Chrome restarts, about every six hours while nothing is streaming, after you finish ",
-    "logging in to a service, and when the channel browser asks), it does so in a tab of the same Chrome window, opened in the background: the window stays minimized, ",
-    "the tab you had selected stays selected, and the tab closes when the read completes.</p>",
+    "While PrismCast reads a service's channel guide (at startup, when Chrome restarts, about every six hours while nothing is streaming, when you pick a service in ",
+    "Service Setup, after you finish logging in to a service, and when the channel browser asks), it does so in a tab of the same Chrome window, opened in the ",
+    "background: the window stays minimized, the tab you had selected stays selected, and the tab closes when the read completes.</p>",
     "<h4>Headless Servers</h4>",
     "<p>macOS works without a physical monitor. Windows and Linux servers without a display need an <strong>HDMI dummy plug</strong> or a ",
     "<strong>virtual display adapter</strong> to provide a display resolution for Chrome to render into.</p>",
@@ -654,7 +654,10 @@ export function generateApiReferenceContent(): string {
     getProviderModuleInfo().map((p) => "<code>" + escapeHtml(p.slug) + "</code>").sort().join(", ") +
     ". Returns cached results instantly when a prior tune or discovery call has already " +
     "enumerated the lineup. " +
-    "Add <code>?refresh=true</code> to force a fresh discovery walk; the cached lineup is kept until a walk reads the guide successfully and is replaced by it. " +
+    "A read that would open a second page of a service first shares a background read of it under way, or waits for the other page to close, " +
+    "a minute by default and longer when the navigation timeout is raised. " +
+    "Add <code>?refresh=true</code> to ask for a fresh read of the guide rather than the cached lineup; " +
+    "the cached lineup is kept until a read succeeds and replaces it. " +
     "A refresh whose walk finds nothing or fails answers the cached lineup when there is one, with the response header " +
     "<code>X-PrismCast-Refresh: incomplete</code>.</td>",
     "</tr>",
@@ -664,7 +667,8 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/service-filter</code></td>",
-    "<td>Set enabled service tags. Body: <code>{ \"enabledServices\": [\"hulu\", \"yttv\"] }</code>. Empty array disables filter.</td>",
+    "<td>Set enabled service tags. Body: <code>{ \"enabledServices\": [\"hulu\", \"yttv\"] }</code>. Empty array disables filter. " +
+    "Each service the new list adds has its channel guide read at once, even while a stream runs.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /config/service-bulk-assign</code></td>",

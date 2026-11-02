@@ -246,7 +246,7 @@ export interface DraftWalkOptions<Entry> {
   // The page the walk loads the guide on.
   readonly page: Page;
 
-  // The walk itself. It reads, marks and returns only the draft it is handed, and its answer is the discovery result, which also decides whether the draft commits.
+  // The walk itself. It reads, marks and returns only the draft it is handed, and its answer is the discovery result, which also gates the draft's commit.
   readonly walk: (draft: ProviderChannelCacheDraft<Entry>) => Promise<DiscoveredChannel[]>;
 }
 

@@ -36,7 +36,8 @@
  *   - defaultBrowserAdapterPorts (the production Chrome-facing ports, read member by member against the functions the module wires in)
  *   - createBrowserAdapter (the lifecycle core over recording ports and capture-browser doubles: the launch sequence's order, the mark that settles only once its
  *     relaunch has, the closed reader's install site, the late-disconnect race, the instance metadata on each readiness-loss path, the refusal to launch once
- *     shutdown has begun, the stream termination a readiness loss runs, and the teardown of the Chrome a failed launch started)
+ *     shutdown has begun, the stream termination a readiness loss runs, the teardown of the Chrome a failed launch started, the capture-restored observer a
+ *     clear in place tells, and the containment of a throw from that observer or from the ready observer)
  *   - the facades with no adapter installed, and installBrowserAdapter's refusal of a second adapter
  *   - hardwareSupportQueries / decideHardwareEncoding / describeAllowlistWithoutHardware / describeConstantModeWithoutHold (the pure capability decisions
  *     detectBrowserCapabilities calls: which codecs the capture extension is asked about at the reference capture, the hardware answer from the CDP facts and its
@@ -2358,6 +2359,9 @@ interface AdapterWorld {
   // How many times the restart tick asked the capture re-check port to re-check a marked browser.
   recheckCalls: number;
 
+  // How many times a clear of a capture impairment told the capture-restored observer port.
+  restoredObserverCalls: number;
+
   // A hold the teardown awaits while it is set, so a row can stand a close or a restart inside its drain.
   teardownHold: Nullable<Promise<void>>;
 }
@@ -2365,13 +2369,16 @@ interface AdapterWorld {
 /**
  * Builds an adapter world over the given doubles, each handshake already answered.
  * @param doubles - The doubles the launches hand out, in order.
- * @param options - The row's own capability detection and stream terminator, in place of the recording ones, for a row that reads what each detection finds
- *   cached or which streams a readiness loss terminates.
+ * @param options - The row's own capability detection, stream terminator and observers, in place of the recording ones, for a row that reads what each
+ *   detection finds cached, which streams a readiness loss terminates, or what a throw from an observer leaves.
+ * @param options.captureRestoredObserver - The capture-restored observer port.
  * @param options.detect - The detection port.
+ * @param options.readyObserver - The ready observer port.
  * @param options.streamTerminator - The stream terminator port.
  * @returns The world.
  */
-function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { readonly detect?: BrowserAdapterPorts["detectCapabilities"];
+function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { readonly captureRestoredObserver?: BrowserAdapterPorts["captureRestoredObserver"];
+  readonly detect?: BrowserAdapterPorts["detectCapabilities"]; readonly readyObserver?: BrowserAdapterPorts["readyObserver"];
   readonly streamTerminator?: BrowserAdapterPorts["streamTerminator"]; } = {}): AdapterWorld {
 
   for(const double of doubles) {
@@ -2404,6 +2411,10 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
         await world.probeHold;
       }
     },
+    captureRestoredObserver: options.captureRestoredObserver ?? ((): void => {
+
+      world.restoredObserverCalls++;
+    }),
     clock: new TestClock(systemClock.now()),
     detectCapabilities: options.detect ?? (async (browser: Browser): Promise<void> => {
 
@@ -2432,10 +2443,10 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
       doubleOf(browser).timeline.push("noteSharedWindow");
     },
     policy: (): LaunchGovernorPolicy => ({ cooldownLadderMs: [1000], failureThreshold: 3, failureWindowMs: 10000, healthHoldMs: 30000 }),
-    readyObserver: (): void => {
+    readyObserver: options.readyObserver ?? ((): void => {
 
       latest().timeline.push("readyObserver");
-    },
+    }),
     recheckCapture: async (): Promise<void> => {
 
       world.recheckCalls++;
@@ -2459,7 +2470,8 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
     }
   };
 
-  const world: AdapterWorld = { adapter: createBrowserAdapter(ports), doubles, launched: 0, probeHold: null, recheckCalls: 0, teardownHold: null };
+  const world: AdapterWorld = { adapter: createBrowserAdapter(ports), doubles, launched: 0, probeHold: null, recheckCalls: 0, restoredObserverCalls: 0,
+    teardownHold: null };
 
   return world;
 }
@@ -2862,7 +2874,7 @@ describe("createBrowserAdapter", () => {
     }
   });
 
-  test("a clear of the standing mark lifts it in place and logs the clear's line once", async (t) => {
+  test("a clear of the standing mark lifts it in place, logs the clear's line once and tells the capture-restored observer once", async (t) => {
 
     const info = t.mock.method(LOG, "info", () => undefined);
     const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
@@ -2882,6 +2894,7 @@ describe("createBrowserAdapter", () => {
       assert.equal(world.adapter.noteCaptureRestored(marked.browser, mark), true, "the clear records");
       assert.equal(world.adapter.captureImpairment(), null, "the mark is gone");
       assert.equal(world.adapter.current(), marked.browser, "from the same published browser");
+      assert.equal(world.restoredObserverCalls, 1, "and the clear told the capture-restored observer once");
 
       const clears = info.mock.calls.filter((call) => String(call.arguments[0]).startsWith("The browser can start captures again"));
 
@@ -2891,6 +2904,87 @@ describe("createBrowserAdapter", () => {
 
       unregisterManagedPage(held);
     }
+  });
+
+  test("a clear the supervisor declines, for a mark that is not the standing one or a browser it has not published, tells the observer nothing", async () => {
+
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const marked = firstOf(world.doubles);
+    const unpublished = nthOf(world.doubles, 1);
+    const held = fakePage();
+
+    await world.adapter.acquire("page");
+    registerManagedPage(held, { inFlight: true });
+
+    try {
+
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+
+      const mark = world.adapter.captureImpairment();
+
+      assert.ok(mark, "precondition: the published browser carries a mark");
+      assert.equal(world.adapter.noteCaptureRestored(marked.browser, { ...mark }), false, "a mark other than the standing one clears nothing");
+      assert.equal(world.adapter.noteCaptureRestored(unpublished.browser, mark), false, "and neither does a browser the supervisor has not published");
+      assert.equal(world.adapter.captureImpairment(), mark, "the standing mark stays");
+      assert.equal(world.restoredObserverCalls, 0, "and no declined clear told the capture-restored observer");
+    } finally {
+
+      unregisterManagedPage(held);
+    }
+  });
+
+  test("a capture-restored observer that throws is logged at warn, and the clear still answers true with the mark gone", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], {
+
+      ...NO_STREAMS,
+      captureRestoredObserver: (): void => {
+
+        throw new Error("The observer broke.");
+      }
+    });
+    const marked = firstOf(world.doubles);
+    const held = fakePage();
+
+    await world.adapter.acquire("page");
+    registerManagedPage(held, { inFlight: true });
+
+    try {
+
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+
+      const mark = world.adapter.captureImpairment();
+
+      assert.ok(mark, "precondition: the published browser carries a mark");
+      assert.equal(world.adapter.noteCaptureRestored(marked.browser, mark), true, "the clear still answers true");
+      assert.equal(world.adapter.captureImpairment(), null, "with the mark gone");
+      assert.equal(warn.mock.callCount(), 1, "the observer's throw is logged at warn, once");
+      assert.equal(warn.mock.calls[0]?.arguments[0], "The capture-restored observer failed: %s.", "on the observer's own line");
+      assert.equal(warn.mock.calls[0].arguments[1], "The observer broke", "naming the observer's error as formatError writes it");
+    } finally {
+
+      unregisterManagedPage(held);
+    }
+  });
+
+  test("a ready observer that throws is logged at warn, and the launch still publishes its browser", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()], {
+
+      readyObserver: (): void => {
+
+        throw new Error("The observer broke.");
+      }
+    });
+    const double = firstOf(world.doubles);
+
+    assert.equal(await world.adapter.acquire("page"), double.browser, "the acquire answers the browser the launch built");
+    assert.equal(world.adapter.current(), double.browser, "and the supervisor publishes it");
+    assert.equal(warn.mock.callCount(), 1, "the observer's throw is logged at warn, once");
+    assert.equal(warn.mock.calls[0]?.arguments[0], "The browser-ready observer failed: %s.", "on the observer's own line");
+    assert.equal(warn.mock.calls[0].arguments[1], "The observer broke", "naming the observer's error as formatError writes it");
   });
 
   test("a mark raises the alarm's sentence once", async (t) => {
