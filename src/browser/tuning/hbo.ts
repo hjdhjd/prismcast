@@ -2,11 +2,11 @@
  *
  * hbo.ts: HBO Max channel selection strategy. Lands on the /channels hub and reads the "Everything You Love From HBO" rail for live linear channel watch URLs.
  */
-import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
-import { LOG, delay, evaluateWithAbort, formatError, waitWithTimeout } from "../../utils/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
+import { LOG, delay, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
-import { logAvailableChannels, walkIntoDraft } from "./shared.ts";
+import { logAvailableChannels, untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
 import type { Page } from "puppeteer-core";
@@ -23,9 +23,9 @@ const HBO_MAX_BASE_URL = "https://play.hbomax.com";
 // landing URL for tuning and discovery alike.
 const HBO_CHANNELS_URL = "https://play.hbomax.com/channels";
 
-// The wait the strategy's navigator loads with, stated once here so the provider profile below reads the same preference rather than restating it. A plain
-// load, because the hub and the watch page render at the load event.
-const HBO_DOCUMENT_LOAD: DocumentLoadOptions = { waitForNetworkIdle: false };
+// The wait the strategy's navigator loads with, stated once here so the provider profile below reads the same preference rather than restating it. The load
+// event, because the hub and the watch page render by then.
+const HBO_DOCUMENT_LOAD: DocumentLoadOptions = { readiness: "load" };
 
 // Internal cache entry combining discovery metadata and tuning data. The discovered field provides the API-facing DiscoveredChannel (name, channelSelector), and
 // the watchUrl provides the direct navigation target for tuning. Both are populated from the same readHboChannelRail() result, ensuring a single source of truth
@@ -130,12 +130,15 @@ async function readHboChannelRail(page: Page): Promise<HboRailResult> {
   /* Wait for the HBO channel rail section to appear. If it doesn't appear, the page structure may have changed or the user's HBO Max subscription may not be
    * active. The wait passes the "Who's watching?" screen HBO Max can route to first, loading the hub back through the strategy's own navigator under the
    * navigation timeout once a profile is chosen. A profile screen the pass could not answer ends the read on the pass's own error rather than as a missing rail,
-   * which a tune's guide retry or a walk's empty-walk retry would answer by loading the same screen again.
+   * which a tune's guide retry or a walk's empty-walk retry would answer by loading the same screen again. The rail waits through the shared guide wait, the
+   * pass's race ending a wait it superseded beside the tune's stream: on a tune for the video timeout, and on a background read while the hub makes progress, up
+   * to the walk's budget.
    */
   try {
 
-    await waitPastProfilePicker(page, { navigate: async (url: string) => waitWithTimeout(enterHboMax(page, url), CONFIG.streaming.navigationTimeout),
-      url: HBO_CHANNELS_URL, wait: async (signal: AbortSignal) => page.waitForSelector(HBO_RAIL_SELECTOR, { signal, timeout: CONFIG.streaming.videoTimeout }) });
+    await waitPastProfilePicker(page, { navigate: async (url: string) => enterHboMax(page, url, { ceilingMs: CONFIG.streaming.navigationTimeout }),
+      url: HBO_CHANNELS_URL, wait: async (signal: AbortSignal) => waitOnGuide({ describe: "the HBO Max channel rail", page, ready: untilSelector(page, HBO_RAIL_SELECTOR),
+        signal }) });
   } catch(error) {
 
     if(error instanceof ProfilePickerError) {
@@ -290,7 +293,7 @@ async function hboGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
 
   try {
 
-    await page.goto(watchUrl, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+    await loadDocument(page, watchUrl, { ...HBO_DOCUMENT_LOAD, ceilingMs: CONFIG.streaming.navigationTimeout });
   } catch(error) {
 
     return { reason: "Failed to navigate to HBO Max watch page: " + formatError(error) + ".", success: false };
@@ -349,8 +352,9 @@ async function discoverHboChannels(page: Page): Promise<DiscoveredChannel[]> {
  * resolution has already chosen the address before it is handed one.
  * @param page - The Puppeteer page object.
  * @param url - The address to put the page on.
+ * @param budget - The load's ceiling and clock, as the caller hands them.
  */
-async function enterHboMax(page: Page, url: string): Promise<void> {
+async function enterHboMax(page: Page, url: string, budget: DocumentLoadBudget): Promise<void> {
 
   const isHomePage = URL.canParse(url) && (new URL(url).pathname === "/");
 
@@ -359,7 +363,7 @@ async function enterHboMax(page: Page, url: string): Promise<void> {
     LOG.debug("tuning:hbo", "Entering the HBO Max channel hub in place of the home page.");
   }
 
-  await loadDocument(page, isHomePage ? HBO_CHANNELS_URL : url, HBO_DOCUMENT_LOAD);
+  await loadDocument(page, isHomePage ? HBO_CHANNELS_URL : url, { ...HBO_DOCUMENT_LOAD, ...budget });
 }
 
 export const hboProvider: ProviderModule = {
@@ -382,7 +386,7 @@ export const hboProvider: ProviderModule = {
     description: "HBO Max with live channel rail selection. Set Channel Selector to the channel name (e.g., HBO, HBO Hits).",
     extends: "fullscreenApi",
     summary: "HBO Max (live channels, needs selector)",
-    waitForNetworkIdle: HBO_DOCUMENT_LOAD.waitForNetworkIdle
+    waitForNetworkIdle: HBO_DOCUMENT_LOAD.readiness === "networkIdle"
   },
   profileName: "hboMax",
   slug: "hbomax",

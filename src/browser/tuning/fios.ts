@@ -2,13 +2,15 @@
  *
  * fios.ts: Verizon Fios TV guide channel selection, with the page preparation the site needs before its bundle runs and the renewal its short-lived sign-in needs.
  */
-import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, walkIntoDraft } from "./shared.ts";
+import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, untilRead, untilSelector, waitOnGuide,
+  walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, pollUntil } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
+import { isPageWaitError } from "../pageWait.ts";
 import { logAutoDismiss } from "../consent.ts";
 
 /* Fios TV's web guide is a React application whose react-redux store holds the account's whole lineup and its entitlements, so the lineup is read from the store
@@ -348,16 +350,27 @@ export function readFiosSessionExpiry(): Nullable<number> {
 }
 
 /**
- * Reads the lineup through the in-page reader on the render cadence until it answers, under the video timeout.
+ * Reads the lineup through the in-page reader on the render cadence until it answers, through the shared guide wait: on a tune for the video timeout, ending with
+ * the tune's stream, and on a background read while the guide makes progress, up to the walk's budget.
  * @param page - The Puppeteer page on the Fios guide.
- * @returns The lineup, or null when the store never held it within the ceiling.
+ * @returns The lineup, or null when the wait gave up before the store held it.
+ * @throws The read's own failure, and the stream's or the page's end.
  */
 async function readLineup(page: Page): Promise<Nullable<FiosLineupRead>> {
 
-  const poll = await pollUntil({ cadenceMs: RENDER_CADENCE_MS, ceilingMs: CONFIG.streaming.videoTimeout,
-    read: async (): Promise<Nullable<FiosLineupRead>> => evaluateWithAbort(page, readFiosLineup), until: (read): boolean => read !== null });
+  try {
 
-  return poll.value;
+    return await waitOnGuide({ describe: "the Fios TV guide's lineup", page, ready: untilRead({ cadenceMs: RENDER_CADENCE_MS,
+      read: async (): Promise<Nullable<FiosLineupRead>> => evaluateWithAbort(page, readFiosLineup), until: (read): boolean => read !== null }) });
+  } catch(error) {
+
+    if(!isPageWaitError(error)) {
+
+      throw error;
+    }
+
+    return null;
+  }
 }
 
 /**
@@ -647,7 +660,7 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   try {
 
-    await page.waitForSelector(ROW_SELECTOR, { timeout: CONFIG.streaming.videoTimeout });
+    await waitOnGuide({ describe: "the Fios TV guide's first rows", page, ready: untilSelector(page, ROW_SELECTOR) });
   } catch {
 
     return { guideUnavailable: true, reason: "Fios TV guide did not load.", success: false };
@@ -708,7 +721,7 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   try {
 
-    await page.waitForSelector(rowSelector, { timeout: CONFIG.streaming.videoTimeout });
+    await waitOnGuide({ describe: "the Fios TV guide's row for " + channelName, page, ready: untilSelector(page, rowSelector) });
   } catch {
 
     return { reason: "Fios TV guide never rendered the row for " + channelName + " at channel " + entry.num + ".", success: false };
@@ -793,7 +806,7 @@ async function discoverFiosChannels(page: Page): Promise<DiscoveredChannel[]> {
 
       try {
 
-        await page.waitForSelector(ROW_SELECTOR, { timeout: CONFIG.streaming.videoTimeout });
+        await waitOnGuide({ describe: "the Fios TV guide's first rows", page, ready: untilSelector(page, ROW_SELECTOR) });
       } catch {
 
         return [];

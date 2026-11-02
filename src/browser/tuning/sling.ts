@@ -2,15 +2,16 @@
  *
  * sling.ts: Sling TV guide grid channel selection strategy with binary search and row caching.
  */
-import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
 import type { HTTPResponse, Page } from "puppeteer-core";
 import { LOG, chromeFetch, delay, evaluateWithAbort, formatError, pollUntil, startTimer, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
-import { logAvailableChannels, normalizeChannelName, walkIntoDraft } from "./shared.ts";
+import { logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
 import type { ProviderChannelCacheDraft } from "./cache.ts";
 import { createProviderChannelCache } from "./cache.ts";
+import { loadDocument } from "../navigation.ts";
 import { searchVirtualizedGrid } from "./gridSearch.ts";
 
 // Sling TV guide grid row index cache. Maps normalized channel names (from data-testid="channel-{NAME}" attributes) to their row indices extracted from the
@@ -586,26 +587,31 @@ function invalidateSlingDirectUrl(channelSelector: string): void {
 }
 
 /**
- * Loads a Sling page under the navigation timeout, returning at the load event: how the discovery walk loads the guide, and how a profile screen Sling routed to
- * is loaded back from.
+ * Loads a Sling page through the shared document load, returning at the load event: how the discovery walk loads the guide, under the load's default ceiling,
+ * and how a profile screen Sling routed to is loaded back from, under the navigation timeout, the window a tune's load-back holds.
  * @param page - The Puppeteer page object.
  * @param url - The page to load.
+ * @param budget - The load's ceiling. Defaults to the shared load's own.
+ * @throws PageWaitError when the page stalls or the ceiling arrives, and the navigation's own failure otherwise.
  */
-async function loadSlingPage(page: Page, url: string): Promise<void> {
+async function loadSlingPage(page: Page, url: string, budget: DocumentLoadBudget = {}): Promise<void> {
 
-  await page.goto(url, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+  await loadDocument(page, url, { ...budget, readiness: "load" });
 }
 
 /**
  * Waits for the guide grid's channel entries to render, as data-testid="channel-{NAME}" elements within the virtualized list, passing the "Who's watching?"
  * screen Sling routes to on a page load. Sling asks on every load until its own "Don't Ask Again" is set, and a pick lands on the dashboard home rather than the
  * guide, so the profile picker pass sets that option once and loads the guide back. A pass that cannot answer the screen rejects with its ProfilePickerError.
+ * The rows wait through the shared guide wait, the pass's race ending a wait it superseded beside the tune's stream: on a tune for the video timeout, the window
+ * every first-row wait holds, and on a background read while the guide makes progress, up to the walk's budget.
  * @param page - The Puppeteer page object, on the guide.
  */
 async function waitForSlingRows(page: Page): Promise<void> {
 
-  await waitPastProfilePicker(page, { navigate: async (url: string) => loadSlingPage(page, url), url: SLING_GUIDE_URL,
-    wait: async (signal: AbortSignal) => page.waitForSelector("[data-testid^=\"channel-\"]", { signal, timeout: 5000, visible: true }) });
+  await waitPastProfilePicker(page, { navigate: async (url: string) => loadSlingPage(page, url, { ceilingMs: CONFIG.streaming.navigationTimeout }),
+    url: SLING_GUIDE_URL, wait: async (signal: AbortSignal) => waitOnGuide({ describe: "the Sling TV guide's channel rows", page,
+      ready: untilSelector(page, "[data-testid^=\"channel-\"]", { visible: true }), signal }) });
 }
 
 /**
@@ -674,7 +680,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
     try {
 
-      await page.goto(playerUrl, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "domcontentloaded" });
+      await loadDocument(page, playerUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "domcontentloaded" });
 
       return { success: true };
     } catch(error) {

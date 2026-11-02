@@ -12,8 +12,8 @@ import { clearLoginState, setLoginDeps, startLoginMode } from "../browser/login.
 import assert from "node:assert/strict";
 import { validateChannel } from "./hls.ts";
 
-// Minimal login-page stub. startLoginMode opens a page and calls goto/on against it, neither of which needs real behavior here; the stub mirrors the login.test.ts
-// and precaching.revalidation.test.ts shape.
+// Minimal login-page stub. startLoginMode opens a page and calls goto, on and off against it, none of which needs real behavior here; the stub mirrors the
+// login.test.ts and precaching.revalidation.test.ts shape.
 function makeLoginPageStub(): Page {
 
   return {
@@ -21,6 +21,7 @@ function makeLoginPageStub(): Page {
     close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
     goto: async (): Promise<void> => { /* Nothing to navigate on a stub. */ },
     isClosed: (): boolean => false,
+    off: (): void => { /* Listener removal is irrelevant here. */ },
     on: (): void => { /* Close-handler registration is irrelevant here. */ }
   } as unknown as Page;
 }

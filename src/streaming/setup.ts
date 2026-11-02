@@ -12,12 +12,13 @@ import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
-import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController, retryOperation, runOutsideStreamContext,
-  runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, isNavigationTimeoutError, maxRetryDuration, registerAbortController, retryOperation,
+  runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, mutateChannels } from "../config/userChannels.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
+import { PageWaitError, isPageWaitError } from "../browser/pageWait.ts";
 import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
 import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
@@ -36,6 +37,7 @@ import { getCachedEncryption } from "../native/probe.ts";
 import { getDomainAuthState } from "../config/health.ts";
 import { isCaptureInfrastructureError } from "./recovery.ts";
 import { isKnownProfile } from "../config/userProfiles.ts";
+import { loadDocument } from "../browser/navigation.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
 import { openSharedWindowTab } from "../browser/tabSelection.ts";
 import { startOverlayHandling } from "../browser/consent.ts";
@@ -920,15 +922,17 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
   // (which the observer would otherwise idle through) and spans exactly the phases that produce manifests: navigation with retry, channel selection, and video
   // setup. The install decision is gated on tab replacement and the skip flag only - static-capture profiles install too, since they stay native-HLS eligible
   // through the interception's presence, so the guard sits upstream of the fork and both branches inherit it. The navigation allowance handed to the budget is
-  // this path's worst-case retry duration, backoff sleeps included; establishmentBudgetMs owns why the window has to outlive that allowance and every phase
-  // after it, direct tunes included.
-  const interceptionBudgetMs = establishmentBudgetMs(maxRetryDuration({
+  // this path's worst-case retry duration, backoff sleeps included, which is also the navigate step's own deadline, computed once here so the step and the
+  // window read one value; establishmentBudgetMs owns why the window has to outlive that allowance and every phase after it, direct tunes included.
+  const navigateBudgetMs = maxRetryDuration({
 
     backoffJitter: CONFIG.recovery.backoffJitter,
     maxAttempts: CONFIG.streaming.maxNavigationRetries,
     maxBackoffDelay: CONFIG.recovery.maxBackoffDelay,
     timeoutMs: CONFIG.streaming.navigationTimeout
-  }));
+  });
+
+  const interceptionBudgetMs = establishmentBudgetMs(navigateBudgetMs);
 
   const manifestInterception = (!options.tabReplacement && !options.skipManifestInterception) ? await installManifestInterceptor(page, interceptionBudgetMs) : null;
 
@@ -976,34 +980,16 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
           initOptions: { firstTune: firstTuneReload(options, manifestInterception) ?? undefined, persistResolution: options.persistResolution,
             requestedUrl: navigationUrl, skipChannelSelection: usedDirectUrl },
 
-          // Navigate with retry. The configured navigationTimeout bounds each page load, and retryOperation reloads the page on genuine navigation failures. The
-          // retry ladder is this path's own policy, kept separate from channel selection so its timeout does not race the internal click retry loops
-          // in channel selection strategies (guideGrid can take 15-20 seconds for binary search + click retries). A profile screen the pass could not answer
-          // passes through unretried and unwarned: a navigator that enters its site through the screen (Hulu's hub) meets it inside this closure, a retry would
-          // meet it again, and an attempt warning would repeat the pass's own sentence.
-          navigate: async (): Promise<void> => {
-
-            await retryOperation({
-
-              backoffJitter: CONFIG.recovery.backoffJitter,
-              description: "page navigation for " + navigationUrl,
-              maxAttempts: CONFIG.streaming.maxNavigationRetries,
-              maxBackoffDelay: CONFIG.recovery.maxBackoffDelay,
-              operation: async (): Promise<void> => {
-
-                await navigateToPage(page, navigationUrl, profile);
-              },
-              shouldAbort: () => page.isClosed(),
-              shouldPassThrough: (error: unknown): boolean => error instanceof ProfilePickerError,
-              timeoutMs: CONFIG.streaming.navigationTimeout
-            });
-          }
+          // Navigate with retry under the step's deadline, the one the interception window above is sized from. The retry ladder is this path's own policy,
+          // kept separate from channel selection so its bounds do not race the internal click retry loops in channel selection strategies (guideGrid can take
+          // 15-20 seconds for binary search + click retries).
+          navigate: async (): Promise<void> => navigateWithRetry({ deadlineMs: navigateBudgetMs, page, profile, url: navigationUrl })
         });
 
         return { context: tuneResult.context, strategyDirectTune: tuneResult.directTune ?? false };
       }
 
-      await page.goto(url);
+      await loadDocument(page, url, { readiness: "load" });
 
       // A static capture navigates once and takes the page as-is, with no channel selection or video wait, so it never reaches the tune path's overlay poll. Launch
       // a bounded staticCapture poll so a cookie banner or per-site modal is dismissed on the captured page. There is no controller: the phase's window bounds it and
@@ -1199,6 +1185,96 @@ export async function verifyManifestSelection(interceptionPromise: Promise<Nulla
 export function establishmentBudgetMs(navigationAllowanceMs: number): number {
 
   return navigationAllowanceMs + PLAYBACK_INIT_TIMEOUT + FINALIZE_SETTLE_DELAY + INTERCEPTION_BUDGET_MARGIN_MS;
+}
+
+/**
+ * What the tune's navigate step puts on which URL, and the deadline it has to do it in.
+ */
+interface NavigateWithRetryOptions {
+
+  // The step's deadline, in milliseconds from its start: the ladder's worst case, computed by the caller from the navigation timeout.
+  readonly deadlineMs: number;
+
+  // The tune's page.
+  readonly page: Page;
+
+  // The site profile whose strategy and wait preference select the route.
+  readonly profile: ResolvedSiteProfile;
+
+  // The URL to navigate to.
+  readonly url: string;
+}
+
+/**
+ * Puts the tune's page on its URL under the retry ladder, every attempt inside one deadline. retryOperation re-navigates on a failed attempt.
+ *
+ * Every route runs the same ladder, the plain document load, the network-idle load and a provider's own route alike: each attempt has the time left of the
+ * deadline, as the attempt's bound and as the ceiling its loads wait under, which a load holds at or under PAGE_WAIT_LIMIT_MS. Of the page wait's give-ups
+ * only a stall re-navigates, since a page that stopped making progress may load on a fresh attempt. A page still loading when its ceiling arrives ends the
+ * step there, because a page that kept loading for its whole ceiling is slow rather than stuck, and a new navigation would only start its load over. An
+ * attempt starting at or past the deadline gives up at once, and a failure once the deadline is spent leaves unretried, since no attempt could follow it, so
+ * the ladder overruns its deadline by one backoff at most, which the interception window's margin covers.
+ *
+ * A profile screen the pass could not answer passes through unretried and unwarned: a navigator that enters its site through the screen (Hulu's hub) meets
+ * it inside an attempt, a retry would meet it again, and an attempt warning would repeat the pass's own sentence.
+ *
+ * Every give-up leaves as "Operation timed out after <navigationTimeout>ms." carrying the give-up as its cause, because the stream's failure classification
+ * reads that text to answer 503 and to hand the capture verdict its failure. A give-up is the page wait's, a Puppeteer wait's timeout, the attempt bound's own
+ * lapse, or a route's own lapse carrying one of those as its cause, as Hulu's route names the wait its guide never landed in. The step knows each by its type,
+ * its bound's lapse by the reason it hands the bound, and a route's lapse by the give-up it carries, so no message text decides which failures it rewrites;
+ * every other failure leaves as it stands.
+ * @param options - The page, its URL, its profile and the step's deadline. See NavigateWithRetryOptions.
+ * @throws The last attempt's failure, a give-up rethrown as the navigate lapse.
+ */
+async function navigateWithRetry({ deadlineMs, page, profile, url }: NavigateWithRetryOptions): Promise<void> {
+
+  const startedAt = systemClock.now();
+  const remainingMs = (): number => Math.max(0, deadlineMs - (systemClock.now() - startedAt));
+
+  // The lapse an attempt's bound throws, one object for the whole step, so the rewrite below knows the bound's lapse by reference.
+  const attemptLapse = new Error("The page at " + url + " did not load within the navigate step's " + String(deadlineMs) + "ms deadline.");
+
+  // The failures that end the step unretried: a page wait's ceiling, and any failure once the deadline is spent.
+  const endsStep = (error: unknown): boolean => (isPageWaitError(error) && (error.kind === "ceiling")) || (remainingMs() === 0);
+
+  // The give-ups the step leaves as its lapse: the page wait's, a Puppeteer wait's timeout, the bound's own lapse, and a route's lapse carrying one as its cause.
+  const isWaitGiveUp = (error: unknown): boolean => isPageWaitError(error) || isNavigationTimeoutError(error);
+  const isGiveUp = (error: unknown): boolean => (error === attemptLapse) || isWaitGiveUp(error) || ((error instanceof Error) && isWaitGiveUp(error.cause));
+
+  try {
+
+    await retryOperation({
+
+      backoffJitter: CONFIG.recovery.backoffJitter,
+      clock: systemClock,
+      description: "page navigation for " + url,
+      maxAttempts: CONFIG.streaming.maxNavigationRetries,
+      maxBackoffDelay: CONFIG.recovery.maxBackoffDelay,
+      operation: async (): Promise<void> => {
+
+        const ceilingMs = remainingMs();
+
+        if(ceilingMs === 0) {
+
+          throw new PageWaitError({ describe: "the page at " + url + " to load", elapsedMs: 0, kind: "ceiling", lastActivity: null, windowMs: deadlineMs });
+        }
+
+        await navigateToPage(page, url, profile, { ceilingMs });
+      },
+      shouldAbort: () => page.isClosed(),
+      shouldPassThrough: (error: unknown): boolean => (error instanceof ProfilePickerError) || endsStep(error),
+      timeoutMs: remainingMs,
+      timeoutReason: attemptLapse
+    });
+  } catch(error) {
+
+    if(!isGiveUp(error)) {
+
+      throw error;
+    }
+
+    throw new Error("Operation timed out after " + String(CONFIG.streaming.navigationTimeout) + "ms.", { cause: error });
+  }
 }
 
 /**
@@ -1717,9 +1793,11 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
 
     try {
 
-      // The navigation allowance handed to the budget is a single attempt's timeout, since this path navigates once by design; establishmentBudgetMs owns why
-      // the observer has to outlive that allowance and every step after it.
-      const budgetMs = establishmentBudgetMs(CONFIG.streaming.navigationTimeout);
+      // The navigation allowance is one load's ceiling of the navigation timeout, since this path navigates once by design. The navigate below waits under it
+      // and the observer's budget is sized from it, each reading this one value; establishmentBudgetMs owns why the observer has to outlive that allowance and
+      // every step after it.
+      const navigationAllowanceMs = CONFIG.streaming.navigationTimeout;
+      const budgetMs = establishmentBudgetMs(navigationAllowanceMs);
 
       // Scope-bind the interceptor with "using" so its CDP observer is disposed on every exit from this function, including the early returns below.
       using handle = await installManifestInterceptor(page, budgetMs);
@@ -1737,10 +1815,11 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
 
         initOptions: { requestedUrl: url },
 
-        // Navigate through the profile's own wait strategy, single-attempt by design. A navigation failure throws to the catch below and normalizes to null.
+        // Navigate through the profile's own route, single-attempt by design, under the allowance above. A navigation failure throws to the catch below and
+        // normalizes to null.
         navigate: async (): Promise<void> => {
 
-          await navigateToPage(page, url, profile);
+          await navigateToPage(page, url, profile, { ceilingMs: navigationAllowanceMs });
         },
 
         // Restore the page's mute when the initialization settles. Playback establishment unmutes by direct property write, so an element that is already

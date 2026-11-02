@@ -16,9 +16,11 @@
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
+import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
-import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf } from "../../testing.helpers.ts";
-import { LOG } from "../../utils/index.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers } from "../../testing.helpers.ts";
+import { CONFIG } from "../../config/index.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import assert from "node:assert/strict";
 import { directvProvider } from "./directv.ts";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -344,5 +346,137 @@ describe("DirecTV direct tune outcomes", () => {
       "the fallback's guide load is what failed the tune");
     assert.deepEqual(loadedUrlsOf(fake), [DIRECTV_GUIDE_URL], "the fallback opened the guide");
     assert.deepEqual(namesOf(directvProvider.getCachedChannels()), ["Bravo Network"], "and the failed channel's entry was dropped");
+  });
+
+  test("a tune whose interceptor never signals waits out the tune timeout before it falls back to the logo click", async (t) => {
+
+    /* The tune wait holds the tune timeout, the interceptor's own poll budget and its margin, as its ceiling and its stall window, past the video timeout a
+     * guide wait takes by default, so the interceptor always has its whole budget to answer. The module keeps the timeout private, so the row states its value:
+     * the interceptor's 10 second budget and 2 seconds over.
+     */
+    const tuneTimeoutMs = 12000;
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+    const { fake, result } = await startTune({ gotoRejects: true });
+
+    await immediate();
+    t.mock.timers.tick(tuneTimeoutMs - 1);
+    await immediate();
+
+    assert.equal(fake.navigations.length, 0, "no fallback load starts while the tune timeout runs");
+
+    t.mock.timers.tick(1);
+
+    assert.deepEqual(await result, { guideUnavailable: true, reason: "DirecTV guide failed to load for the logo click fallback.", success: false },
+      "the fallback ran once the wait gave up, and its failed guide load answered the tune");
+    assert.deepEqual(debug.mock.calls.filter((call) => String(call.arguments[1]).startsWith("Timed out waiting for interceptor signal"))
+      .map((call) => call.arguments.slice(2)), [[ "Alpha Network", tuneTimeoutMs ]], "after the lapse's debug line, naming the tune timeout");
+  });
+
+  test("a fallback guide load that never finishes gives up at the navigation timeout, logs the give-up and answers the guide unavailable", async (t) => {
+
+    // The fallback's guide load is a tune-path load, so its ceiling is the navigation timeout. A guide that never loads and shows no progress gives up there,
+    // before the stall window, and the fallback answers as it does any failed guide load, its debug line carrying the give-up.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+    const { fake, result } = await startTune();
+
+    fake.emit("console", consoleMessage("[DIRECTV-TUNE-FAIL] Channel \"Alpha Network\" not found in lineup."));
+
+    await immediate();
+
+    // The load's ceiling shows in its goto's own timer, read before the clock moves, so a load under any other ceiling fails here by name.
+    assert.equal((fake.navigations[0]?.args[1] as { timeout?: number } | undefined)?.timeout, CONFIG.streaming.navigationTimeout + NAVIGATION_RELEASE_MARGIN_MS,
+      "the fallback's guide load runs under a ceiling of the navigation timeout, the goto's timer just past it");
+
+    t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
+
+    assert.deepEqual(await result, { guideUnavailable: true, reason: "DirecTV guide failed to load for the logo click fallback.", success: false },
+      "the fallback's give-up answers the guide unavailable");
+    assert.deepEqual(loadedUrlsOf(fake), [DIRECTV_GUIDE_URL], "after one guide load");
+    assert.deepEqual(debug.mock.calls.filter((call) => String(call.arguments[1]).startsWith("Guide load for the logo click fallback failed"))
+      .map((call) => call.arguments.slice(2)), [[ "Alpha Network", "The wait for the page at " + DIRECTV_GUIDE_URL + " to load reached its " +
+      String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity" ]], "logged at debug with the give-up at the navigation timeout");
+  });
+});
+
+describe("DirecTV discovery's guide load", () => {
+
+  test("a guide load that never finishes holds past the navigation timeout and gives up at the stall window, failing the walk", async (t) => {
+
+    // A walk's guide load runs under the shared load's default ceiling, so a guide that never loads and shows no progress outlasts the navigation timeout and
+    // gives up only once it has shown none for the stall window. The walk does not catch its load, so the give-up fails the walk.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeDirectvPage();
+    const walk = directvProvider.discoverChannels(fake.page);
+
+    void walk.catch(() => { /* Read below. */ });
+    await immediate();
+    t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
+    await immediate();
+
+    assert.deepEqual(loadedUrlsOf(fake), [DIRECTV_GUIDE_URL], "the walk loaded the guide once");
+
+    t.mock.timers.tick(CONFIG.streaming.videoTimeout - CONFIG.streaming.navigationTimeout);
+
+    await assert.rejects(walk, { message: "The page made no progress for " + String(CONFIG.streaming.videoTimeout) + "ms while waiting for the page at " +
+      DIRECTV_GUIDE_URL + " to load; the page showed no activity.", name: "PageWaitError" }, "the walk fails with the load's give-up at the stall window");
+  });
+});
+
+describe("DirecTV's guide waits", () => {
+
+  // The walk's lineup budget, the interceptor's own in-page budget plus its margin, declared here because the module keeps it private.
+  const DISCOVERY_TIMEOUT = 15000;
+
+  test("a tune whose stream ends while it waits for the interceptor's signal stops waiting at once, and its fallback ends with the stream", async (t) => {
+
+    /* The signal wait runs through the shared guide wait, so the stream's end ends it at once: the channel's entry is dropped and the fallback opens the guide
+     * with no tune timeout spent. The fallback's logo wait, on the same shared wait, ends with the stream before it begins.
+     */
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const controller = new AbortController();
+
+    registerAbortController("directv-tune", controller);
+    t.after(() => { unregisterAbortController("directv-tune"); });
+
+    const fake = makeDirectvPage();
+
+    assert.equal(await directvProvider.strategy.resolveDirectUrl?.("Alpha Network", fake.page), null, "the tune resolves no direct URL");
+
+    fake.emit("console", lineupMessage(FIRST_LINEUP));
+
+    const result = runWithStreamContext({ streamId: "directv-tune" }, async () => directvProvider.strategy.execute(fake.page, directvProfile("Alpha Network")));
+
+    await immediate();
+
+    assert.ok(fake.listeners.some((registration) => registration.event === "close"), "precondition: the signal wait is under way");
+
+    controller.abort(new Error("The stream ended."));
+    await guideLoad(fake);
+
+    assert.deepEqual(await result, { guideUnavailable: true, reason: "DirecTV guide grid did not load (no channel logos found).", success: false },
+      "the fallback answers its guide unrendered");
+    assert.equal(nthOf(fake.navigations, 0, "fallback guide load").at, 0, "having opened the guide at once, with no tune timeout spent");
+    assert.deepEqual(namesOf(directvProvider.getCachedChannels()), ["Bravo Network"], "and dropped the channel's entry");
+    assert.equal(fake.selectorWaits.length, 0, "and its logo wait ended with the stream before it began");
+  });
+
+  test("a walk's lineup wait holds the discovery budget as its ceiling and its stall window, the interceptor's own budget bounding the read", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeDirectvPage();
+    const walk = directvProvider.discoverChannels(fake.page);
+
+    await guideLoad(fake);
+
+    assert.deepEqual(await settleOnMockTimers(walk, { maxSteps: 200, stepMs: 500, timers: t.mock.timers }), [], "the walk answers nothing");
+    assert.equal(Date.now(), DISCOVERY_TIMEOUT, "once its lineup wait ended at the discovery budget");
   });
 });

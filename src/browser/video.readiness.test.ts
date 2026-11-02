@@ -2,21 +2,31 @@
  *
  * video.readiness.test.ts: Unit tests for the video readiness wait's one deadline (waitForVideoReady in video.ts). The wait runs in phases, an element wait for
  * any video element and then a playable wait for one that reached readyState 3, and they share the one timeout the profile names: the playable wait takes what
- * the element wait left of it. The rows assert the following. The playable wait's timeout is the remainder, read on the clock the wait is handed. A lapse in any phase
- * warns once, naming the phase and the whole timeout. And a wait that fails for any reason but a timeout - a closed page, a destroyed context, an abort - rethrows
- * with no warning, because a tune whose page was closed under it is ending normally rather than failing to become ready.
+ * the element wait left of it. Each phase holds what is left of the deadline as its window on the shared page wait, so a lapse is the page wait's give-up. The
+ * rows assert the following. The playable wait's window is the remainder, read on the clock the wait is handed. A lapse in any phase warns once, naming the
+ * phase and the whole timeout. A wait that fails for any reason but its give-up - a closed page, a destroyed context, an abort, the stream's end - rethrows with
+ * no warning, because a tune whose page was closed under it is ending normally rather than failing to become ready. And a wait on a frame watches the frame's
+ * own page.
  *
- * Every row runs on the general Page double, whose waits are answered as they are issued, over a TestClock the row advances inside a wait's answer, so the
- * elapsed time each later wait reads is the row's own.
+ * Every row runs on the general Page double, whose waits are answered as they are issued and which answers the page wait's read of the document's readiness
+ * itself, over a TestClock the row advances inside a wait's answer, so the elapsed time each later wait reads is the row's own, and a wait the row leaves
+ * unanswered gives up when the clock reaches its window.
+ *
+ * The video context's own waits ahead of it, findVideoContext's iframe wait and its search of the page's frames, hold their windows on the same shared wait: the
+ * iframe wait the video timeout, whose give-up rejects the search, and the frame search the iframe delay, which the stream's end cuts short to the main-page
+ * fallback.
  */
+import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
+import { PageWaitError, isPageWaitError } from "./pageWait.ts";
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
-import { LOG } from "../utils/index.ts";
+import { findVideoContext, waitForVideoReady } from "./video.ts";
+import { CONFIG } from "../config/index.ts";
+import type { Frame } from "puppeteer-core";
 import type { PendingPageCall } from "../testing.helpers.ts";
-import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { makeFakePage } from "../testing.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
-import { waitForVideoReady } from "./video.ts";
 
 // The timeout every row's profile names, and the time a row spends in the element wait before it answers.
 const VIDEO_TIMEOUT = 10000;
@@ -26,46 +36,53 @@ const ELEMENT_WAIT_MS = 3000;
 const LAPSE_WARNING = "The video did not become playable within %sms: %s.";
 
 /**
- * Builds the rejection Puppeteer raises when a wait's timeout lapses, which carries its class's name, the one thing the readiness wait reads off it.
- * @param message - The rejection's message.
- * @returns The timeout error.
- */
-function makeTimeoutError(message: string): Error {
-
-  return Object.assign(new Error(message), { name: "TimeoutError" });
-}
-
-/**
- * Reads the timeout a wait was issued with, from the options object Puppeteer's waits take as their second argument.
+ * Reads the options a wait was issued with, the second argument Puppeteer's waits take.
  * @param call - The pending wait.
- * @returns The timeout it was issued with.
+ * @returns Its timeout and its signal.
  */
-function issuedTimeout(call: PendingPageCall<unknown> | undefined): unknown {
+function issuedOptions(call: PendingPageCall<unknown> | undefined): { signal?: unknown; timeout?: unknown } | undefined {
 
-  return (call?.args[1] as { timeout?: unknown } | undefined)?.timeout;
+  return call?.args[1] as { signal?: unknown; timeout?: unknown } | undefined;
 }
 
 describe("waitForVideoReady - one deadline across its waits", () => {
 
-  test("issues the element wait with the whole timeout and the playable wait with what the element wait left of it", async () => {
+  test("holds the element wait for the whole timeout and the playable wait for what the element wait left of it", async (t) => {
+
+    // The element wait answers ELEMENT_WAIT_MS in and the playable wait never does, so the playable wait gives up at what the element wait left of the deadline.
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
 
     const clock = new TestClock();
     const fake = makeFakePage({
 
       clock,
+      documentReadyState: "complete",
       onEvaluate: (call): void => { call.resolve("readyState=1"); },
-      onWaitForFunction: (call): void => { call.resolve(true); },
       onWaitForSelector: (call): void => {
 
         clock.advance(ELEMENT_WAIT_MS);
         call.resolve(null);
       }
     });
+    let outcome: unknown = "pending";
 
-    await waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock });
+    waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock }).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
+    await settle();
+    clock.advance(VIDEO_TIMEOUT - ELEMENT_WAIT_MS - 1);
+    await settle();
 
-    assert.equal(issuedTimeout(fake.selectorWaits[0]), VIDEO_TIMEOUT, "the element wait takes the whole timeout");
-    assert.equal(issuedTimeout(fake.functionWaits[0]), VIDEO_TIMEOUT - ELEMENT_WAIT_MS, "and the playable wait takes the remainder");
+    assert.equal(outcome, "pending", "the playable wait holds for what the element wait left of the timeout");
+
+    clock.advance(1);
+    await settle();
+
+    assert.ok(isPageWaitError(outcome), "and gives up there with the page wait's give-up");
+    assert.equal(outcome.kind, "ceiling", "its ceiling's");
+    assert.equal(outcome.elapsedMs, VIDEO_TIMEOUT - ELEMENT_WAIT_MS, "at the remainder of the one deadline");
+    assert.deepEqual([ issuedOptions(fake.selectorWaits[0])?.timeout, issuedOptions(fake.functionWaits[0])?.timeout ], [ 0, 0 ],
+      "each Puppeteer wait with its own timer off");
+    assert.ok(issuedOptions(fake.functionWaits[0])?.signal instanceof AbortSignal, "the page wait ending it through its signal");
   });
 
   test("warns once that no video player appeared when the element wait lapses, naming the whole timeout", async (t) => {
@@ -74,21 +91,17 @@ describe("waitForVideoReady - one deadline across its waits", () => {
 
     t.mock.method(LOG, "debug", () => undefined);
 
-    const lapse = makeTimeoutError("Waiting for selector `video` failed");
     const clock = new TestClock();
     const fake = makeFakePage({
 
       clock,
+      documentReadyState: "complete",
       onEvaluate: (call): void => { call.resolve("no video elements in DOM"); },
-      onWaitForSelector: (call): void => {
-
-        clock.advance(VIDEO_TIMEOUT);
-        call.reject(lapse);
-      }
+      onWaitForSelector: (): void => { clock.advance(VIDEO_TIMEOUT); }
     });
 
-    await assert.rejects(waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock }), (error: unknown) => error === lapse,
-      "the lapse rethrows as it arrived");
+    await assert.rejects(waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock }),
+      { constructor: PageWaitError, elapsedMs: VIDEO_TIMEOUT }, "the lapse rethrows the page wait's give-up at the whole timeout");
 
     assert.equal(fake.functionWaits.length, 0, "precondition: the playable wait was never issued");
     assert.equal(warn.mock.callCount(), 1, "the lapse warns once");
@@ -100,18 +113,18 @@ describe("waitForVideoReady - one deadline across its waits", () => {
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
     const debug = t.mock.method(LOG, "debug", () => undefined);
-    const lapse = makeTimeoutError("Waiting failed: 7000ms exceeded");
     const clock = new TestClock();
     const fake = makeFakePage({
 
       clock,
+      documentReadyState: "complete",
       onEvaluate: (call, index): void => { call.resolve((index === 0) ? "readyState=1" : "[0] readyState=1, paused=true"); },
-      onWaitForFunction: (call): void => { call.reject(lapse); },
+      onWaitForFunction: (): void => { clock.advance(VIDEO_TIMEOUT); },
       onWaitForSelector: (call): void => { call.resolve(null); }
     });
 
-    await assert.rejects(waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock }), (error: unknown) => error === lapse,
-      "the lapse rethrows as it arrived");
+    await assert.rejects(waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock }), { constructor: PageWaitError },
+      "the lapse rethrows the page wait's give-up");
 
     assert.equal(warn.mock.callCount(), 1, "the lapse warns once");
     assert.deepEqual(warn.mock.calls[0]?.arguments, [ LAPSE_WARNING, VIDEO_TIMEOUT, "the video player appeared but never buffered enough to play" ],
@@ -127,28 +140,31 @@ describe("waitForVideoReady - one deadline across its waits", () => {
 
     const warn = t.mock.method(LOG, "warn", () => undefined);
     const debug = t.mock.method(LOG, "debug", () => undefined);
-    const lapse = makeTimeoutError("Waiting for selector `video` failed");
     const lapses: unknown[] = [];
     const clock = new TestClock();
     const fake = makeFakePage({
 
       clock,
+      documentReadyState: "complete",
       onEvaluate: (call): void => { call.resolve("no video elements in DOM"); },
-      onWaitForSelector: (call): void => {
-
-        clock.advance(VIDEO_TIMEOUT);
-        call.reject(lapse);
-      }
+      onWaitForSelector: (): void => { clock.advance(VIDEO_TIMEOUT); }
     });
+    let thrown: unknown = null;
 
     await assert.rejects(waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock, onLapse: (handed): void => { lapses.push(handed); } }),
-      (error: unknown) => error === lapse, "the lapse rethrows as it arrived");
+      (error: unknown) => {
+
+        assert.ok(isPageWaitError(error), "the lapse rethrows the page wait's give-up");
+        thrown = error;
+
+        return true;
+      });
 
     assert.equal(warn.mock.callCount(), 0, "no warning is written");
     assert.equal(lapses.length, 1, "the lapse is handed over once");
-    assert.deepEqual(lapses[0], { error: lapse, phrase: "no video player appeared on the page", timeoutMs: VIDEO_TIMEOUT },
+    assert.deepEqual(lapses[0], { error: thrown, phrase: "no video player appeared on the page", timeoutMs: VIDEO_TIMEOUT },
       "naming its timeout and the phase that lapsed");
-    assert.equal((lapses[0] as { error: unknown }).error, lapse, "and carrying the rejection it throws by reference");
+    assert.equal((lapses[0] as { error: unknown }).error, thrown, "and carrying the rejection it throws by reference");
     assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === "Video state at timeout: %s.").length, 1, "the state line stays in the wait");
   });
 });
@@ -163,38 +179,34 @@ describe("waitForVideoReady - a wait superseded while it reads the video's state
 
     t.mock.method(LOG, "debug", () => undefined);
 
-    const lapse = makeTimeoutError("Waiting for selector `video` failed");
     const controller = new AbortController();
     const clock = new TestClock();
     const fake = makeFakePage({
 
       clock,
+      documentReadyState: "complete",
       onEvaluate: (call): void => {
 
         controller.abort();
         call.resolve("no video elements in DOM");
       },
-      onWaitForSelector: (call): void => {
-
-        clock.advance(VIDEO_TIMEOUT);
-        call.reject(lapse);
-      }
+      onWaitForSelector: (): void => { clock.advance(VIDEO_TIMEOUT); }
     });
 
     await assert.rejects(waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock, signal: controller.signal }),
-      (error: unknown) => error === lapse, "the lapse rethrows as it arrived");
+      { constructor: PageWaitError }, "the lapse rethrows the page wait's give-up");
 
     assert.equal(fake.evaluations.length, 1, "precondition: the wait read the video's state");
     assert.equal(warn.mock.callCount(), 0, "with no warning");
   });
 });
 
-describe("waitForVideoReady - a wait that fails for any reason but a timeout", () => {
+describe("waitForVideoReady - a wait that fails for any reason but its give-up", () => {
 
   test("rethrows a closed page's rejection in any phase with no warning", async (t) => {
 
-    // A replacement's abandoned tune ends with its page closed under the wait, which rejects with the page's own error rather than a timeout, so the wait is
-    // ending normally and says nothing about the video.
+    // A replacement's abandoned tune ends with its page closed under the wait, which rejects with the page's own error rather than the page wait's give-up, so the
+    // wait is ending normally and says nothing about the video.
     const warn = t.mock.method(LOG, "warn", () => undefined);
 
     t.mock.method(LOG, "debug", () => undefined);
@@ -202,6 +214,7 @@ describe("waitForVideoReady - a wait that fails for any reason but a timeout", (
     const closed = new Error("Protocol error (Runtime.callFunctionOn): Target closed.");
     const elementPhase = makeFakePage({
 
+      documentReadyState: "complete",
       onEvaluate: (call): void => { call.resolve("no video elements in DOM"); },
       onWaitForSelector: (call): void => { call.reject(closed); }
     });
@@ -212,6 +225,7 @@ describe("waitForVideoReady - a wait that fails for any reason but a timeout", (
     const destroyed = new Error("Execution context was destroyed, most likely because of a navigation.");
     const playablePhase = makeFakePage({
 
+      documentReadyState: "complete",
       onEvaluate: (call): void => { call.resolve("readyState=1"); },
       onWaitForFunction: (call): void => { call.reject(destroyed); },
       onWaitForSelector: (call): void => { call.resolve(null); }
@@ -242,5 +256,145 @@ describe("waitForVideoReady - a wait that fails for any reason but a timeout", (
       (error: unknown) => error === controller.signal.reason, "the abort rethrows as it arrived");
 
     assert.equal(warn.mock.callCount(), 0, "with no warning");
+  });
+
+  test("ends at once when the caller's signal aborts while the wait holds, rethrowing its reason with no warning", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const controller = new AbortController();
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock, documentReadyState: "complete" });
+    let outcome: unknown = "pending";
+
+    waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock, signal: controller.signal })
+      .then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
+    await settle();
+    clock.advance(1000);
+    controller.abort(new Error("The caller superseded the wait."));
+    await settle();
+
+    assert.equal(outcome, controller.signal.reason, "the caller's abort ends the held wait at once, with its reason");
+    assert.equal(warn.mock.callCount(), 0, "with no warning");
+  });
+
+  test("ends at once when the tune's stream ends, rethrowing the stream's reason with no warning and no state read", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const stream = new AbortController();
+
+    registerAbortController("video-readiness-stream", stream);
+    t.after(() => { unregisterAbortController("video-readiness-stream"); });
+
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock, documentReadyState: "complete" });
+    let outcome: unknown = "pending";
+
+    runWithStreamContext({ streamId: "video-readiness-stream" }, async () => waitForVideoReady(fake.page, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock }))
+      .then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
+    await settle();
+    clock.advance(1000);
+    stream.abort(new Error("The stream ended."));
+    await settle();
+
+    assert.equal((outcome as Error).message, "The stream ended.", "the stream's end ends the element wait at once, with the stream's reason");
+    assert.equal(warn.mock.callCount(), 0, "with no warning");
+    assert.equal(fake.evaluations.length, 0, "and no read of the video's state");
+    assert.equal(fake.listeners.length, 0, "leaving nothing on the page");
+  });
+
+  test("watches a frame's own page, so the page's close ends a wait on the frame with no warning", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock, documentReadyState: "complete" });
+    const frameWaits: unknown[] = [];
+    const frame = {
+
+      page: (): unknown => fake.page,
+      waitForSelector: async (...args: unknown[]): Promise<unknown> => {
+
+        frameWaits.push(args[0]);
+
+        return Promise.withResolvers<never>().promise;
+      }
+    } as unknown as Frame;
+    let outcome: unknown = "pending";
+
+    waitForVideoReady(frame, makeProfile({ videoTimeout: VIDEO_TIMEOUT }), { clock }).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
+    await settle();
+
+    assert.deepEqual(frameWaits, ["video"], "precondition: the element wait runs on the frame");
+    assert.ok(fake.listeners.length > 0, "while the page wait listens on the frame's page");
+
+    fake.emit("close");
+    await settle();
+
+    assert.equal((outcome as Error).message, "Target closed while waiting for a video player on the page.", "the page's close ends the frame's wait at once");
+    assert.equal(warn.mock.callCount(), 0, "with no warning");
+  });
+});
+
+describe("findVideoContext - the iframe wait and the frame search on the shared page wait", () => {
+
+  test("holds the iframe wait for the video timeout on the clock it is handed, and its give-up rejects the search", async (t) => {
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock, documentReadyState: "complete" });
+    let outcome: unknown = "pending";
+
+    findVideoContext(fake.page, makeProfile({ needsIframeHandling: true }), clock).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
+    await settle();
+    clock.advance(CONFIG.streaming.videoTimeout - 1);
+    await settle();
+
+    assert.equal(outcome, "pending", "the iframe wait holds for the video timeout");
+    assert.deepEqual(fake.selectorWaits.map((call) => [ call.args[0], (call.args[1] as { timeout?: number }).timeout ]), [[ "iframe", 0 ]],
+      "an iframe wait with Puppeteer's own timer off");
+
+    clock.advance(1);
+    await settle();
+
+    assert.ok(isPageWaitError(outcome), "and gives up there, rejecting the search with the page wait's give-up");
+    assert.equal(outcome.elapsedMs, CONFIG.streaming.videoTimeout, "one video timeout in");
+  });
+
+  test("falls back to the main page at once when the stream ends during the frame search, ahead of the iframe delay", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const stream = new AbortController();
+
+    registerAbortController("video-context-stream", stream);
+    t.after(() => { unregisterAbortController("video-context-stream"); });
+
+    // The page's only frame is its main frame, which the search skips, so every scan misses and only the iframe delay or the stream's end can end the search.
+    const clock = new TestClock();
+    const fake = makeFakePage({ clock, documentReadyState: "complete", onWaitForSelector: (call): void => { call.resolve({}); } });
+
+    Object.assign(fake.page, { frames: (): unknown[] => [fake.page.mainFrame()] });
+
+    let outcome: unknown = "pending";
+
+    runWithStreamContext({ streamId: "video-context-stream" }, async () => findVideoContext(fake.page, makeProfile({ needsIframeHandling: true }), clock))
+      .then((context) => { outcome = context; }, (error: unknown) => { outcome = error; });
+    await settle();
+    clock.advance(400);
+    await settle();
+
+    assert.equal(outcome, "pending", "precondition: the search is still scanning");
+
+    stream.abort(new Error("The stream ended."));
+    await settle();
+
+    assert.equal(outcome, fake.page, "the search falls back to the main page at once");
+    assert.equal(clock.now(), 400, "well ahead of the iframe delay");
+    assert.ok(debug.mock.calls.some((call) => String(call.arguments[1]).includes("falling back to the main page context")), "reporting its fallback");
   });
 });

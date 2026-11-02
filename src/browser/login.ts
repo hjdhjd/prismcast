@@ -6,6 +6,7 @@ import type { Browser, Page } from "puppeteer-core";
 import { LOG, boundedWait, formatError } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
+import { loadDocument } from "./navigation.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* Login mode allows users to authenticate with TV providers directly from the PrismCast web UI. While a login session is active:
@@ -294,7 +295,7 @@ export async function startLoginMode(url: string, service: Nullable<string> = nu
       return await withdrawnStart(page);
     }
 
-    await page.goto(url, { waitUntil: "domcontentloaded" });
+    await loadDocument(page, url, { readiness: "domcontentloaded" });
 
     if(!holdsClaim(claim)) {
 

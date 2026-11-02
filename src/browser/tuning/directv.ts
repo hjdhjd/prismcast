@@ -2,13 +2,15 @@
  *
  * directv.ts: DirecTV Stream channel selection via webpack injection for direct tuning, with logo click fallback.
  */
-import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, walkIntoDraft } from "./shared.ts";
+import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide,
+  walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Page } from "puppeteer-core";
-import { LOG, boundedWait, delay, evaluateWithAbort, formatError, pollUntil, startTimer, withEvaluateBound } from "../../utils/index.ts";
+import { LOG, delay, evaluateWithAbort, formatError, startTimer, withEvaluateBound } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
 import { createProviderChannelCache } from "./cache.ts";
+import { loadDocument } from "../navigation.ts";
 
 // Unified channel cache entry combining discovery metadata and tuning identifiers. Populated from the Redux store's channel lineup emitted via the
 // [DIRECTV-CHANNELS] console signal during page load. resourceId is the stable tuning artifact dispatched to the playConsumable action (as both programChannelId
@@ -753,10 +755,21 @@ async function directvGridStrategy(page: Page, profile: ChannelSelectionProfile)
 
   if(tuneState) {
 
-    // Bound the tune wait. The three outcomes are carried by the result value directly: true is a tune the interceptor confirmed, false is one it reported as failed,
-    // and null is no signal at all. Keeping "reported failure" separate from "nothing arrived" is what tells us whether the interceptor ran and failed or
-    // stalled silently.
-    const tuned = await boundedWait(tuneState.promise, TUNE_TIMEOUT);
+    /* Bound the tune wait through the shared guide wait, the tune timeout its ceiling and its stall window, so it also ends at once with the tune's stream or the
+     * page's close. Each outcome is carried by the result value directly: true is a tune the interceptor confirmed, false is one it reported as failed,
+     * and null is no signal at all, which a wait that ended any other way answers too. Keeping "reported failure" separate from "nothing arrived" is what tells
+     * us whether the interceptor ran and failed or stalled silently.
+     */
+    let tuned: Nullable<boolean> = null;
+
+    try {
+
+      tuned = await waitOnGuide({ describe: "the DirecTV interceptor's tune signal", page, ready: async (): Promise<boolean> => tuneState.promise,
+        windowMs: TUNE_TIMEOUT });
+    } catch {
+
+      // No signal arrived before the wait ended, which the lapse's answer below reports.
+    }
 
     // Clean up after resolution or lapse. In the success case the console listener already resolved the promise; on a lapse this removes the stale entry so a
     // late-arriving console signal is a no-op.
@@ -808,7 +821,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
 
     try {
 
-      await page.goto(DIRECTV_GUIDE_URL, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+      await loadDocument(page, DIRECTV_GUIDE_URL, { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
     } catch(error) {
 
       LOG.debug("tuning:directv", "Guide load for the logo click fallback failed for %s: %s.", channelName, formatError(error));
@@ -820,7 +833,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
   // Wait for the guide grid to render. The logo column loads progressively as React renders the channel list.
   try {
 
-    await page.waitForSelector("[aria-label^=\"view \"]", { timeout: CONFIG.streaming.videoTimeout, visible: true });
+    await waitOnGuide({ describe: "the DirecTV guide's channel logos", page, ready: untilSelector(page, "[aria-label^=\"view \"]", { visible: true }) });
   } catch {
 
     return { guideUnavailable: true, reason: "DirecTV guide grid did not load (no channel logos found).", success: false };
@@ -1008,17 +1021,26 @@ async function discoverDirectvChannels(page: Page): Promise<DiscoveredChannel[]>
         return [];
       }
 
-      await page.goto(DIRECTV_GUIDE_URL, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+      await loadDocument(page, DIRECTV_GUIDE_URL, { readiness: "load" });
 
-      /* Wait for the channel lineup to be emitted by the interceptor, through the project's poll policy: read the draft's completeness mark on a cadence under
-       * the discovery budget and stop the moment it is set. The Redux store extraction polls at 200ms intervals in the browser context. The page check ends the
-       * wait as soon as the page is gone: a closed page can never deliver another console signal, so waiting out the remaining clock would only postpone the
-       * settlement of a walk its caller has already stopped. The empty-result path below handles the early exit.
+      /* Wait for the channel lineup to be emitted by the interceptor, through the shared guide wait with the discovery budget as its ceiling and its stall
+       * window, since the interceptor's own in-page budget ends the read well inside it whatever the page does: read the draft's completeness mark on a cadence
+       * and stop the moment it is set. The Redux store extraction polls at 200ms intervals in the browser context. The page's close, and the page check for a
+       * page closed before the wait began, end the wait as soon as the page is gone: a closed page can never deliver another console signal, so waiting out the
+       * remaining clock would only postpone the settlement of a walk its caller has already stopped. The wait's outcome is deliberately unread, because the
+       * draft is the truth: the empty-result path below handles every early exit.
        */
       const elapsed = startTimer();
 
-      await pollUntil({ cadenceMs: 500, ceilingMs: DISCOVERY_TIMEOUT, read: async (): Promise<boolean> => draft.complete() || page.isClosed(),
-        until: (done: boolean): boolean => done });
+      try {
+
+        await waitOnGuide({ describe: "the DirecTV channel lineup", page,
+          ready: untilRead({ cadenceMs: 500, read: async (): Promise<boolean> => draft.complete() || page.isClosed(), until: (done: boolean): boolean => done }),
+          windowMs: DISCOVERY_TIMEOUT });
+      } catch {
+
+        // The empty-result check below reports a wait that ended without the lineup.
+      }
 
       if(!draft.complete() || (draft.map.size === 0)) {
 

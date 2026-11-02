@@ -2,24 +2,27 @@
  *
  * video.ts: Video context and playback handling for PrismCast.
  */
-import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, isNavigationTimeoutError, pollUntil, startTimer, timeoutSignal, waitWithTimeout,
-  withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import type { DocumentLoadBudget, Nullable, ResolvedSiteProfile, TuneResult, VideoSelectorType } from "../types/index.ts";
+import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, pollUntil, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound,
+  withEvaluateBound } from "../utils/index.ts";
 import type { EvaluateOptions, PollOutcome } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import { LoginOnScreenError, withTabSelected } from "./tabSelection.ts";
-import type { Nullable, ResolvedSiteProfile, TuneResult, VideoSelectorType } from "../types/index.ts";
 import { ProfilePickerError, passProfilePicker, watchForProfilePicker } from "./profilePicker.ts";
+import { documentReloadCeilingMs, loadDocument, reloadDocument } from "./navigation.ts";
 import { getProvidersForDomain, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
-import { loadDocument, reloadDocument } from "./navigation.ts";
+import { getStreamSignal, untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { DeclaredProfilePicker } from "../config/services.ts";
+import type { DocumentReadiness } from "./navigation.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { ProfilePickerOutcome } from "./profilePicker.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
 import { getProfilePicker } from "../config/services.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
+import { isPageWaitError } from "./pageWait.ts";
 import { markDomainAuthRequired } from "../config/health.ts";
 import { startOverlayHandling } from "./consent.ts";
 
@@ -476,15 +479,28 @@ export async function startVideoPlayback(context: Frame | Page, selectorType: Vi
 }
 
 /**
+ * Answers where a profile's plain loads and reloads end: at the main frame's DOMContentLoaded and a bounded network settle for a profile that waits for network
+ * idle, and at the load event for every other.
+ * @param profile - The site profile whose wait preference decides.
+ * @returns The readiness its loads end at.
+ */
+function documentReadinessOf(profile: ResolvedSiteProfile): DocumentReadiness {
+
+  return profile.waitForNetworkIdle ? "networkIdle" : "load";
+}
+
+/**
  * Puts the page on the given URL the way the profile's strategy enters its site: through the strategy's own navigator when its provider declares one, and
- * otherwise through a plain document load under the profile's wait preference. Every navigation on the tune path, the re-establishment path, and the recovery
- * route comes through here, which is what lets a provider that owns its route onto its site take over that route without any caller knowing. The page is
- * prepared for the strategy first, whichever route it then takes, so an install the strategy's pages need is in place before the document loads.
+ * otherwise through a plain document load at the readiness the profile's wait preference names. Every navigation on the tune path, the re-establishment path,
+ * and the recovery route comes through here, which is what lets a provider that owns its route onto its site take over that route without any caller knowing.
+ * The page is prepared for the strategy first, whichever route it then takes, so an install the strategy's pages need is in place before the document loads.
+ * A caller's budget reaches whichever route the page takes: the plain load, or the navigator, which hands it to the loads its route issues.
  * @param page - The Puppeteer page object.
  * @param url - The URL to navigate to.
  * @param profile - The site profile whose strategy and wait preference select the route.
+ * @param budget - The load's ceiling and clock, which default as loadDocument defaults them.
  */
-export async function navigateToPage(page: Page, url: string, profile: ResolvedSiteProfile): Promise<void> {
+export async function navigateToPage(page: Page, url: string, profile: ResolvedSiteProfile, budget: DocumentLoadBudget = {}): Promise<void> {
 
   await getStrategyPreparer(profile)?.(page);
 
@@ -492,24 +508,28 @@ export async function navigateToPage(page: Page, url: string, profile: ResolvedS
 
   if(navigate) {
 
-    await navigate(page, url);
+    await navigate(page, url, budget);
 
     return;
   }
 
-  await loadDocument(page, url, { waitForNetworkIdle: profile.waitForNetworkIdle });
+  await loadDocument(page, url, { ...budget, readiness: documentReadinessOf(profile) });
 }
 
 /**
- * Reloads the current page, mirroring navigateToPage's wait strategy. Every reload a tune runs goes through this one mechanism. An accepted embedded-player
- * consent gate only creates the player iframe on a fresh load, so a reload re-renders the page with consent persisted and the video resolves on the second pass.
- * A first tune whose player's own first load failed - its first manifest refused, or its readiness wait lapsed on a page that classifies as unknown - loads the
- * page again carrying the state the failed load set, which is what lets such a player resolve its stream on the second load. A guide that never rendered is
- * cured the same way: the reload is what gives channel selection a fresh surface to read. A strategy that owns its route re-enters at the page's current URL
- * through that route rather than reloading it, so the reload lands wherever the strategy would have put the page. The page is prepared for the strategy
- * first, as a navigation prepares it, so the reloaded document meets the same installs.
+ * Reloads the current page, mirroring navigateToPage's route. Every reload a tune runs goes through this one mechanism. An accepted embedded-player consent gate
+ * only creates the player iframe on a fresh load, so a reload re-renders the page with consent persisted and the video resolves on the second pass. A first
+ * tune whose player's own first load failed - its first manifest refused, or its readiness wait lapsed on a page that classifies as unknown - loads the page
+ * again carrying the state the failed load set, which is what lets such a player resolve its stream on the second load. A guide that never rendered is cured
+ * the same way: the reload is what gives channel selection a fresh surface to read. A strategy that owns its route re-enters at the page's current URL through
+ * that route rather than reloading it, so the reload lands wherever the strategy would have put the page. The page is prepared for the strategy first, as a
+ * navigation prepares it, so the reloaded document meets the same installs.
+ *
+ * Whichever route the reload takes, its document loads wait under documentReloadCeilingMs(), the ceiling the first tune's reload forecast reads, while a
+ * navigator's own waits after its load, Hulu's route to its live guide among them, run their own windows. A reload that gives up warns and the tune goes on
+ * with the page as it stands, because the player may already be present on a page that never finished reloading; every other failure propagates.
  * @param page - The Puppeteer page object.
- * @param profile - The site profile, whose strategy and waitForNetworkIdle flag select the reload route and its wait condition.
+ * @param profile - The site profile, whose strategy and waitForNetworkIdle flag select the reload route and its readiness.
  */
 async function reloadPage(page: Page, profile: ResolvedSiteProfile): Promise<void> {
 
@@ -517,14 +537,18 @@ async function reloadPage(page: Page, profile: ResolvedSiteProfile): Promise<voi
 
   const navigate = getStrategyNavigator(profile);
 
-  if(navigate) {
+  try {
 
-    await navigate(page, page.url());
+    await (navigate ? navigate(page, page.url(), { ceilingMs: documentReloadCeilingMs() }) : reloadDocument(page, { readiness: documentReadinessOf(profile) }));
+  } catch(error) {
 
-    return;
+    if(!isPageWaitError(error)) {
+
+      throw error;
+    }
+
+    LOG.warn("Page reload stopped waiting: %s.", formatError(error));
   }
-
-  await reloadDocument(page, { waitForNetworkIdle: profile.waitForNetworkIdle });
 }
 
 /**
@@ -539,7 +563,7 @@ async function reloadPage(page: Page, profile: ResolvedSiteProfile): Promise<voi
  * 5. Fall back to the main page if no iframe contains a video
  * @param page - The Puppeteer page object.
  * @param profile - The site profile indicating whether iframe handling is needed.
- * @param clock - The clock the search's cadence and ceiling read; defaults to the system clock.
+ * @param clock - The clock the iframe wait, the search's cadence and its window read; defaults to the system clock.
  * @returns The frame or page containing the video element.
  */
 export async function findVideoContext(page: Page, profile: ResolvedSiteProfile, clock: Clock = systemClock): Promise<Frame | Page> {
@@ -550,17 +574,20 @@ export async function findVideoContext(page: Page, profile: ResolvedSiteProfile,
     return page;
   }
 
-  // Wait for an iframe element to appear in the page DOM. This ensures the site has created the embedded player container.
-  await page.waitForSelector("iframe", { timeout: CONFIG.streaming.videoTimeout });
+  // Wait for an iframe element to appear in the page DOM. This ensures the site has created the embedded player container. The wait holds the video timeout on
+  // the shared page wait, so it also ends at once with the stream or the page's close.
+  await waitOnTunePage({ clock, describe: "an iframe on the page", page, ready: untilSelector(page, "iframe"), windowMs: CONFIG.streaming.videoTimeout });
 
-  /* Poll for a video element to appear in any iframe, through the project's poll policy: one scan of every frame is the read, the 200 ms cadence spaces the scans,
-   * and the configured iframe delay is the ceiling. Complex embedded players (Brightcove, JW Player, etc.) load additional resources and scripts after the iframe
-   * element appears, so the video may not be immediately available; a scan that finds one ends the poll straight away rather than waiting the full budget out. A
-   * scan that meets a terminated stream answers "aborted", which ends the poll exactly as a hit does and falls through to the main-page fallback below.
+  /* Poll for a video element to appear in any iframe, on the shared page wait: one scan of every frame is the read, the 200 ms cadence spaces the scans, and the
+   * configured iframe delay is the wait's window. Complex embedded players (Brightcove, JW Player, etc.) load additional resources and scripts after the iframe
+   * element appears, so the video may not be immediately available; a scan that finds one ends the wait straight away rather than waiting the window out. A scan
+   * that meets a terminated stream answers "aborted", which ends the wait exactly as a hit does, and a wait that ends any other way - its window, the stream's
+   * end or the page's close - finds nothing, so each falls through to the main-page fallback below.
    */
   let lastFrameCount = 0;
+  let found: Frame | "aborted" | null = null;
 
-  const search = await pollUntil({ cadenceMs: 200, ceilingMs: CONFIG.playback.iframeInitDelay, clock, read: async (): Promise<Frame | "aborted" | null> => {
+  const read = async (): Promise<Frame | "aborted" | null> => {
 
     const pageFrames = page.frames();
 
@@ -600,11 +627,20 @@ export async function findVideoContext(page: Page, profile: ResolvedSiteProfile,
     }
 
     return null;
-  }, until: (found): boolean => found !== null });
+  };
 
-  if((search.value !== null) && (search.value !== "aborted")) {
+  try {
 
-    return search.value;
+    found = await waitOnTunePage({ clock, describe: "a video in one of the page's frames", page,
+      ready: untilRead({ cadenceMs: 200, clock, read, until: (scan): boolean => scan !== null }), windowMs: CONFIG.playback.iframeInitDelay });
+  } catch {
+
+    // The fallback below answers a search that ended without a video, whatever ended it.
+  }
+
+  if((found !== null) && (found !== "aborted")) {
+
+    return found;
   }
 
   // No iframe contained a video, so fall back to the main page. This is a designed branch of the function's contract, not an error: it is reached transiently and
@@ -669,6 +705,16 @@ interface WaitForVideoReadyOptions {
 }
 
 /**
+ * Answers the page that holds a video context: the page itself, or a frame's own page, which a wait on the frame watches for progress and for the page's close.
+ * @param context - The frame or page.
+ * @returns The page.
+ */
+function pageOf(context: Frame | Page): Page {
+
+  return ("page" in context) ? context.page() : context;
+}
+
+/**
  * Writes the readiness warning for a wait's lapse, the one place its words live, so a wait and a caller it handed its lapse to write the same line.
  * @param lapse - The lapse, its timeout and the phrase naming the phase that lapsed.
  */
@@ -691,11 +737,12 @@ function warnVideoNotReady(lapse: VideoReadyLapse): void {
  * or playback issues.
  *
  * One deadline bounds the whole wait: the element wait and the playable wait share the one timeout, the playable wait taking whatever the element wait left of
- * it, so a wait lapses within the timeout it names whichever phase lapses. The warning fires once, naming the phase that lapsed, and only for the deadline's
- * timeout, or, when the caller passes onLapse, the lapse is handed to it in the warning's place. A closed page or a destroyed context rejects a wait with its own
- * error, which is the normal end of a tune its owner abandoned, and the evaluate bound's abort and timeout reject the read between the waits, for a stream that
- * ended or a page that stopped answering; each rethrows with nothing logged, and a wait its signal superseded, before its state read or during it, rethrows with
- * nothing logged or handed over.
+ * it, so a wait lapses within the timeout it names whichever phase lapses. Each phase runs on the shared page wait, whose give-up at the deadline is the lapse.
+ * The warning fires once, naming the phase that lapsed, and only for that give-up, or, when the caller passes onLapse, the lapse is handed to it in the
+ * warning's place. A closed page or a destroyed context rejects a wait with its own error, which is the normal end of a tune its owner abandoned, a stream that
+ * ended ends a wait with its own reason, and the evaluate bound's abort and timeout reject the read between the waits, for a stream that ended or a page that
+ * stopped answering; each rethrows with nothing logged, and a wait its signal superseded, before its state read or during it, rethrows with nothing logged or
+ * handed over.
  * @param context - The frame or page containing the video element.
  * @param profile - The site profile with video selection preferences.
  * @param options - The clock the deadline is measured on, an optional taker of the lapse and an optional abort signal (see WaitForVideoReadyOptions).
@@ -707,10 +754,13 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
   // Use the per-domain video timeout if configured, otherwise fall back to the global default.
   const timeout = profile.videoTimeout ?? CONFIG.streaming.videoTimeout;
 
-  // The time left of the one deadline, read as each wait is issued. The floor of 1 ms is there because Puppeteer reads a timeout of 0 as no timeout at all, which
-  // would turn a spent deadline into an unbounded wait.
+  /* The time left of the one deadline, read as each wait is issued. Each wait holds that time as its window on the shared page wait, which watches the page that
+   * holds the context, so it also ends at once with the stream or the page's close; a frame that detaches closes no page, and its wait rejects with the frame's
+   * own error.
+   */
   const elapsed = startTimer(clock);
-  const remaining = (): number => Math.max(1, timeout - elapsed());
+  const remaining = (): number => Math.max(0, timeout - elapsed());
+  const page = pageOf(context);
 
   // The phase a lapse belongs to, for the warning: the element wait's until it resolves, the playable wait's from then on.
   let phrase = "no video player appeared on the page";
@@ -719,7 +769,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
 
     // First, wait for any video element to appear in the DOM. This catches cases where the video element is created dynamically by JavaScript. The optional abort
     // signal lets a caller abandon the wait cleanly - used when an embedded-player consent gate is accepted and the page is about to be reloaded.
-    await context.waitForSelector("video", { signal, timeout: remaining() });
+    await waitOnTunePage({ clock, describe: "a video player on the page", page, ready: untilSelector(context, "video"), signal, windowMs: remaining() });
 
     phrase = "the video player appeared but never buffered enough to play";
 
@@ -748,7 +798,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
 
       // For sites with multiple video elements, wait for at least one to reach readyState >= 3. This typically identifies the main content video rather than
       // preloaded ad videos or preview thumbnails.
-      await context.waitForFunction(
+      await waitOnTunePage({ clock, describe: "a playable video", page, ready: async (slice): Promise<unknown> => context.waitForFunction(
         (): boolean => {
 
           const videos = document.querySelectorAll("video");
@@ -758,20 +808,20 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
             return v.readyState >= 3;
           });
         },
-        { signal, timeout: remaining() }
-      );
+        { signal: slice.signal, timeout: 0 }
+      ), signal, windowMs: remaining() });
     } else {
 
       // For standard sites with a single video, wait for that specific video to reach readyState >= 3.
-      await context.waitForFunction(
+      await waitOnTunePage({ clock, describe: "a playable video", page, ready: async (slice): Promise<unknown> => context.waitForFunction(
         (): boolean => {
 
           const video = document.querySelector("video");
 
           return !!video && (video.readyState >= 3);
         },
-        { signal, timeout: remaining() }
-      );
+        { signal: slice.signal, timeout: 0 }
+      ), signal, windowMs: remaining() });
     }
   } catch(error) {
 
@@ -782,10 +832,10 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
       throw error;
     }
 
-    // Only a lapsed deadline is a readiness failure. A closed page or a destroyed context rejects the waits with its own error, the normal end of a tune whose
-    // page its owner closed, and the evaluate bound's abort or timeout rejects the read between them for a stream that ended or a page that stopped answering, so
-    // each rethrows raw with no warning beside it.
-    if(!isNavigationTimeoutError(error)) {
+    // Only a lapsed deadline, the page wait's give-up, is a readiness failure. A closed page or a destroyed context rejects the waits with its own error, the
+    // normal end of a tune whose page its owner closed, a stream that ended ends them with its own reason, and the evaluate bound's abort or timeout rejects the
+    // read between them for a stream that ended or a page that stopped answering, so each rethrows raw with no warning beside it.
+    if(!isPageWaitError(error)) {
 
       throw error;
     }
@@ -2418,15 +2468,15 @@ export interface FirstTuneReloadFit {
   // The iframe wait's timeout, the running configuration's video timeout, which the iframe search takes once more.
   readonly iframeWaitMs: number;
 
-  // The navigation timeout the reload itself waits under, in milliseconds.
-  readonly navigationTimeoutMs: number;
+  // The ceiling the reload itself waits under, in milliseconds: documentReloadCeilingMs(), the answer the reload reads.
+  readonly reloadCeilingMs: number;
 
   // The readiness wait's timeout, in milliseconds, which the second wait takes afresh.
   readonly videoTimeoutMs: number;
 }
 
 /**
- * Answers the time a first tune's reload and its second pass spend at most: the reload under the navigation timeout, the iframe search where the profile has
+ * Answers the time a first tune's reload and its second pass spend at most: the reload under its ceiling, the iframe search where the profile has
  * one (its iframe wait under the running configuration's video timeout and its initialization ceiling), the second readiness wait under the readiness wait's
  * own timeout, the profile's where it sets one, and the playback step after it.
  * @param fit - The timeouts the second pass spends.
@@ -2436,7 +2486,7 @@ function firstTuneSecondPassMs(fit: Omit<FirstTuneReloadFit, "boundMs" | "elapse
 
   const iframeSearchMs = fit.iframe ? (fit.iframeWaitMs + fit.iframeInitDelayMs) : 0;
 
-  return fit.navigationTimeoutMs + iframeSearchMs + fit.videoTimeoutMs + POST_RELOAD_ALLOWANCE_MS;
+  return fit.reloadCeilingMs + iframeSearchMs + fit.videoTimeoutMs + POST_RELOAD_ALLOWANCE_MS;
 }
 
 /**
@@ -2446,9 +2496,9 @@ function firstTuneSecondPassMs(fit: Omit<FirstTuneReloadFit, "boundMs" | "elapse
  * @param fit - Where the tune stands against its bound and the timeouts the second pass spends. See FirstTuneReloadFit.
  * @returns True when the elapsed time and the second pass's worst case together fit inside the bound.
  */
-export function firstTuneReloadFits({ boundMs, elapsedMs, iframe, iframeInitDelayMs, iframeWaitMs, navigationTimeoutMs, videoTimeoutMs }: FirstTuneReloadFit): boolean {
+export function firstTuneReloadFits({ boundMs, elapsedMs, iframe, iframeInitDelayMs, iframeWaitMs, reloadCeilingMs, videoTimeoutMs }: FirstTuneReloadFit): boolean {
 
-  return (elapsedMs + firstTuneSecondPassMs({ iframe, iframeInitDelayMs, iframeWaitMs, navigationTimeoutMs, videoTimeoutMs })) <= boundMs;
+  return (elapsedMs + firstTuneSecondPassMs({ iframe, iframeInitDelayMs, iframeWaitMs, reloadCeilingMs, videoTimeoutMs })) <= boundMs;
 }
 
 // The outcome of the video wait's race: the wait resolved, an embed gate was accepted, a first tune's first manifest was refused and the grace ran out, or the
@@ -2561,13 +2611,13 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   const declaredPicker = (requestedUrl === undefined) ? null : getProfilePicker(requestedUrl);
   const picker = ((requestedUrl === undefined) || (declaredPicker === null)) ? null : { declared: declaredPicker, url: requestedUrl };
 
-  // Passes a declared screen for a return address, loading the page back through the tune's own route, bounded at the navigation timeout so a load that never
-  // settles cannot hold the tune.
+  // Passes a declared screen for a return address, loading the page back through the tune's own route, whose document loads wait under a ceiling of the
+  // navigation timeout on the tune's clock, so a load that never settles cannot hold the tune; a navigator's own waits after its load run their own windows.
   const passPicker = async (declared: DeclaredProfilePicker, returnTo: string): Promise<ProfilePickerOutcome> => passProfilePicker(page, {
 
     clock: deps.clock,
     declared,
-    navigate: async (url: string): Promise<void> => waitWithTimeout(navigateToPage(page, url, profile), CONFIG.streaming.navigationTimeout, { clock: deps.clock }),
+    navigate: async (url: string): Promise<void> => navigateToPage(page, url, profile, { ceilingMs: CONFIG.streaming.navigationTimeout, clock: deps.clock }),
     returnTo
   });
 
@@ -2626,6 +2676,10 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
          * fits the ceiling.
          */
         if((pass.kind === "absent") && (channelResult.guideUnavailable === true)) {
+
+          // A guide wait the tune's own stream ended answers as a guide that never rendered, but the stream's end says nothing about the page, so a tune whose
+          // stream has ended leaves on that stream's reason rather than warning and reloading a page nobody is waiting on.
+          getStreamSignal()?.throwIfAborted();
 
           LOG.warn("Channel selection failed because the guide did not render: %s. Reloading the page and retrying once.",
             formatError(channelResult.reason ?? "Unknown reason"));
@@ -2694,8 +2748,10 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
       try {
 
-        // Wait for the click target to appear in the DOM. Play button overlays may be rendered after initial page load.
-        await context.waitForSelector(clickTarget, { timeout: CONFIG.streaming.videoTimeout });
+        // Wait for the click target to appear in the DOM, holding the video timeout on the shared page wait. Play button overlays may be rendered after initial page
+        // load.
+        await waitOnTunePage({ clock: deps.clock, describe: "the click-to-play target " + clickTarget, page, ready: untilSelector(context, clickTarget),
+          windowMs: CONFIG.streaming.videoTimeout });
         await withEvaluateBound(() => context.click(clickTarget));
 
         LOG.debug("timing:tune", "Click-to-play complete. (+%sms)", elapsed());
@@ -2767,7 +2823,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
       iframe: profile.needsIframeHandling,
       iframeInitDelayMs: CONFIG.playback.iframeInitDelay,
       iframeWaitMs: CONFIG.streaming.videoTimeout,
-      navigationTimeoutMs: CONFIG.streaming.navigationTimeout,
+      reloadCeilingMs: documentReloadCeilingMs(),
       videoTimeoutMs: profile.videoTimeout ?? CONFIG.streaming.videoTimeout
     };
 

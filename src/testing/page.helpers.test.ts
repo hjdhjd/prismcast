@@ -5,9 +5,10 @@
  * reader that answers a double's loaded URLs.
  */
 import { describe, test } from "node:test";
-import { loadedUrlsOf, makeDocumentResponse, makeFakePage } from "./page.helpers.ts";
+import { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest } from "./page.helpers.ts";
 import assert from "node:assert/strict";
 import { flushMicrotasks } from "./fn.helpers.ts";
+import { waitForPage } from "../browser/pageWait.ts";
 
 describe("makeFakePage", () => {
 
@@ -257,6 +258,109 @@ describe("makeFakePage", () => {
     await held;
   });
 
+  test("lapses a network-idle wait left open at the timeout it names, and leaves one the row settles first alone", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage();
+    const lapses: unknown[] = [];
+
+    fake.page.waitForNetworkIdle({ timeout: 3000 }).catch((error: unknown) => { lapses.push(error); });
+
+    const settled = fake.page.waitForNetworkIdle({ timeout: 3000 });
+    const untimed = fake.page.waitForNetworkIdle({ idleTime: 500 });
+
+    fake.networkIdleWaits[1]?.resolve(undefined);
+    t.mock.timers.tick(2999);
+    await flushMicrotasks(5);
+
+    assert.equal(lapses.length, 0, "an open wait holds until its timeout");
+
+    t.mock.timers.tick(1);
+    await flushMicrotasks(5);
+
+    assert.equal((lapses[0] as Error).name, "TimeoutError", "and lapses there as Puppeteer's settle does, by the error's name");
+    assert.equal((lapses[0] as Error).message, "Timed out after waiting 3000ms", "with Puppeteer's wording");
+    assert.equal(await settled.then(() => "answered"), "answered", "a wait the row settled first keeps its answer");
+
+    t.mock.timers.tick(60000);
+    fake.networkIdleWaits[2]?.resolve(undefined);
+
+    assert.equal(await untimed.then(() => "answered"), "answered", "and a wait that names no timeout never lapses");
+  });
+
+  test("commits a navigation as a navigation request then the main frame's framenavigated, on the URL it names", () => {
+
+    const fake = makeFakePage();
+    const heard: string[] = [];
+
+    fake.page.on("request", (request: { isNavigationRequest: () => boolean; frame: () => unknown; url: () => string }) => {
+
+      heard.push("request:" + String(request.isNavigationRequest()) + ":" + String(request.frame() === fake.page.mainFrame()) + ":" + request.url());
+    });
+    fake.page.on("framenavigated", (frame: unknown) => { heard.push("framenavigated:" + String(frame === fake.page.mainFrame()) + ":" + fake.page.url()); });
+
+    fake.commitNavigation("https://next.test/guide");
+
+    assert.deepEqual(heard, [ "request:true:true:https://next.test/guide", "framenavigated:true:https://next.test/guide" ],
+      "the main frame's navigation request, then its framenavigated with the page on the new URL");
+  });
+
+  test("raises the main frame's lifecycle events as the page's own, and settles a goto only once every frame reported each event it waits for", async () => {
+
+    const fake = makeFakePage({ childFrames: 1 });
+    const heard: string[] = [];
+    const child = fake.childFrames[0];
+    let parsed = "pending";
+    let loaded = "pending";
+
+    fake.page.on("domcontentloaded", () => { heard.push("domcontentloaded"); });
+    fake.page.on("load", () => { heard.push("load"); });
+
+    void fake.page.goto("https://parsed.test/", { waitUntil: "domcontentloaded" }).then(() => { parsed = "resolved"; });
+    void fake.page.goto("https://loaded.test/").then(() => { loaded = "resolved"; });
+
+    assert.equal((fake.page.mainFrame() as { childFrames: () => unknown[] }).childFrames()[0], child, "the child frame hangs off the main frame");
+
+    fake.reportLifecycle("domcontentloaded");
+    await flushMicrotasks(5);
+
+    assert.deepEqual(heard, ["domcontentloaded"], "the main frame's event is raised on the page");
+    assert.equal(parsed, "pending", "a goto waiting for DOMContentLoaded holds while a child frame has not reported it");
+
+    fake.reportLifecycle("domcontentloaded", child);
+    fake.reportLifecycle("load", child);
+    await flushMicrotasks(5);
+
+    assert.deepEqual(heard, ["domcontentloaded"], "a child frame's events are raised on no page");
+    assert.equal(parsed, "resolved", "the goto settles once every frame reported the event it waits for");
+    assert.equal(loaded, "pending", "and a goto waiting for the load event, the default, holds until the main frame reports that too");
+
+    fake.reportLifecycle("load");
+    await flushMicrotasks(5);
+
+    assert.equal(loaded, "resolved", "which settles it");
+  });
+
+  test("clears every frame's reported events when a navigation commits a new document", async () => {
+
+    const fake = makeFakePage();
+    let loaded = "pending";
+
+    fake.reportLifecycle("load");
+    fake.commitNavigation();
+    void fake.page.reload({ waitUntil: "load" }).then(() => { loaded = "resolved"; });
+    fake.reportLifecycle("domcontentloaded");
+    await flushMicrotasks(5);
+
+    assert.equal(loaded, "pending", "the previous document's load counts for nothing after the commit");
+
+    fake.reportLifecycle("load");
+    await flushMicrotasks(5);
+
+    assert.equal(loaded, "resolved", "and the new document's own load settles the reload");
+  });
+
   test("holds an evaluateOnNewDocument open the same way, and records the page function and arguments it was registered with", async () => {
 
     // A test that needs to run a new-document script against a document of its own reads the function and its arguments from here, and an install that awaits
@@ -337,5 +441,46 @@ describe("loadedUrlsOf", () => {
     void fake.page.goto("https://second.test/live");
 
     assert.deepEqual(loadedUrlsOf(fake), [ "https://first.test/", "https://second.test/live" ], "each load's URL, in the order the loads were issued");
+  });
+});
+
+describe("makePageRequest", () => {
+
+  test("reports the frame, the navigation flag and the URL it was built with, and defaults each to a request no frame started", () => {
+
+    // The frame is reported by identity, because the code under test tells a main-frame navigation apart by comparing it against the page's main frame.
+    const fake = makeFakePage();
+    const navigation = makePageRequest({ frame: fake.page.mainFrame(), navigation: true, url: "https://main.test/guide" });
+    const plain = makePageRequest();
+
+    assert.equal(navigation.frame(), fake.page.mainFrame(), "the frame it was built with, by identity");
+    assert.equal(navigation.isNavigationRequest(), true, "a navigation when built as one");
+    assert.equal(navigation.url(), "https://main.test/guide", "and its URL verbatim");
+    assert.equal(plain.frame(), null, "a request built with no frame reports none");
+    assert.equal(plain.isNavigationRequest(), false, "and is no navigation");
+    assert.equal(plain.url(), "https://page.helpers.test/request", "with the placeholder URL");
+  });
+});
+
+describe("the page wait's read of the document's readiness", () => {
+
+  test("is recognized by its source, and the double answers it itself when asked, keeping it out of the evaluations a row scripts", async () => {
+
+    // The read is the one the page wait issues, so the row runs a page wait on each double rather than restating the read's source.
+    const answered = makeFakePage({ documentReadyState: "complete" });
+    const recorded = makeFakePage();
+
+    for(const fake of [ answered, recorded ]) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each double's wait runs in turn.
+      await waitForPage({ ceilingMs: 1000, describe: "the test page", page: fake.page, ready: async (): Promise<string> => "ready", stallMs: 1000 });
+    }
+
+    void answered.page.evaluate((): number => 1);
+
+    assert.equal(answered.evaluations.length, 1, "the double asked for an answer keeps the read out of its evaluations, recording every other");
+    assert.equal(recorded.evaluations.length, 1, "and a double that was not records the read like any other evaluate");
+    assert.equal(isDocumentReadinessRead(recorded.evaluations[0]?.args[0]), true, "which the predicate recognizes");
+    assert.equal(isDocumentReadinessRead(answered.evaluations[0]?.args[0]), false, "and no other page function");
   });
 });

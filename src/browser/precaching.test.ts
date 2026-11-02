@@ -24,6 +24,7 @@
  */
 import type { AuthWallIndicators, DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
+import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead,
   precacheService, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
@@ -747,7 +748,9 @@ describe("withProviderGuidePage - page preparation", () => {
       close: async (): Promise<void> => { events.push("close"); },
       evaluateOnNewDocument: async (): Promise<void> => { events.push("mute"); },
       goto: async (): Promise<void> => { events.push("goto"); },
-      isClosed: (): boolean => false
+      isClosed: (): boolean => false,
+      off: (): void => { /* The shared load's listeners are not recorded. */ },
+      on: (): void => { /* The shared load's listeners are not recorded. */ }
     } as unknown as Page;
 
     const deps: PrecachingDeps = {
@@ -809,18 +812,22 @@ describe("withProviderPage", () => {
   let overlayPolls = 0;
 
   /**
-   * Builds a page double that records each operation, and records at its close whether the slug given still reads as held.
+   * Builds a page double that records each operation, and records at its close whether the slug given still reads as held. The shared load's listeners are
+   * answered, and the events they listen for land in the list the row hands, apart from the operations.
    * @param slug - The slug whose held state the close records.
+   * @param listenedFor - Where the events the page's listeners are registered for are recorded.
    * @returns The page double.
    */
-  function makeHeldPage(slug: string): Page {
+  function makeHeldPage(slug: string, listenedFor: string[] = []): Page {
 
     return {
 
       close: async (): Promise<void> => { events.push("close:" + (isProviderPageHeld(slug) ? "held" : "free")); },
       evaluateOnNewDocument: async (): Promise<void> => { events.push("mute"); },
-      goto: async (url: string, options: { waitUntil?: unknown }): Promise<void> => { events.push("goto:" + url + ":" + String(options.waitUntil)); },
-      isClosed: (): boolean => false
+      goto: async (url: string, options: unknown): Promise<void> => { events.push("goto:" + url + ":" + JSON.stringify(options)); },
+      isClosed: (): boolean => false,
+      off: (): void => { /* Listener removal is not recorded. */ },
+      on: (event: string): void => { listenedFor.push(event); }
     } as unknown as Page;
   }
 
@@ -956,15 +963,18 @@ describe("withProviderPage", () => {
 
   test("loads the URL it is handed with the caller's wait, and launches no overlay poll unless the caller asks for one", async () => {
 
-    // A caller other than the guide walk names its own URL and wait, and a page whose work reads nothing the page shows asks for no overlay poll.
+    // A caller other than the guide walk names its own URL and wait, and a page whose work reads nothing the page shows asks for no overlay poll. The load goes
+    // through the shared load, which issues the goto with Puppeteer's own timer just past the load's ceiling and ends at the readiness the caller names.
+    const listenedFor: string[] = [];
     const provider = heldProvider("held-options");
-    const deps = makeHelperDeps(() => makeHeldPage("held-options"));
+    const deps = makeHelperDeps(() => makeHeldPage("held-options", listenedFor));
     const answer = await withProviderPage({ provider, url: "https://www.held-options.test/home", waitUntil: "domcontentloaded",
       work: async ({ page }): Promise<boolean> => !page.isClosed() }, deps);
 
     assert.equal(answer, true, "the work's answer is the session's answer");
-    assert.deepEqual(events, [ "mute", "goto:https://www.held-options.test/home:domcontentloaded", "close:held" ],
-      "the page was muted, loaded at the caller's URL with the caller's wait, and closed");
+    assert.deepEqual(events, [ "mute", "goto:https://www.held-options.test/home:{\"timeout\":" + String(DOCUMENT_LOAD_CEILING_MS + NAVIGATION_RELEASE_MARGIN_MS) + "}",
+      "close:held" ], "the page was muted, loaded at the caller's URL through the shared load under its default ceiling, and closed");
+    assert.ok(listenedFor.includes("domcontentloaded"), "the load waited for the caller's readiness, the page's DOMContentLoaded");
     assert.equal(overlayPolls, 0, "no overlay poll ran");
   });
 

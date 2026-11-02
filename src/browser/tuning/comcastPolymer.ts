@@ -5,12 +5,14 @@
 import type { AuthWallIndicators, ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, Nullable,
   ProviderModule } from "../../types/index.ts";
 import type { CDPSession, HTTPResponse, Page } from "puppeteer-core";
-import { LOG, delay, evaluateWithAbort, formatError, pollUntil, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
-import { installOncePerPage, logAvailableChannels, walkIntoDraft } from "./shared.ts";
+import { DISCOVERY_WALK_TIMEOUT, installOncePerPage, logAvailableChannels, walkIntoDraft } from "./shared.ts";
+import { LOG, delay, evaluateWithAbort, formatError, getAbortSignal, getStreamId, pollUntil, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
+import type { PageWaitSlice } from "../pageWait.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
 import { createProviderChannelCache } from "./cache.ts";
 import { logAutoDismiss } from "../consent.ts";
+import { waitForPage } from "../pageWait.ts";
 
 /* Comcast's Polymer SPA (`TV-APP`) manages channel playback via an internal `channelMap` object. The `channelMap.channels` property is populated from the channelmap
  * API during page load and contains the complete channel lineup. Calling `_watchChannelEventHandler(null, { channel })` on the `TV-APP` element switches channels
@@ -234,6 +236,20 @@ function isPacificCallSign(callSign: string): boolean {
 
     return false;
   });
+}
+
+/**
+ * A page wait's readiness for a Node-side cache the page's responses fill: reads the cache on the cold-cache cadence until it holds an entry, and ends with the
+ * slice it is handed, rejecting with the slice's reason so the page wait reads the slice's end.
+ * @param cache - The map the page's responses fill.
+ * @param signal - The slice's signal.
+ */
+async function readUntilFilled(cache: ReadonlyMap<string, unknown>, signal: AbortSignal): Promise<void> {
+
+  await pollUntil({ cadenceMs: CACHE_POLL_INTERVAL, ceilingMs: Number.POSITIVE_INFINITY, read: async (): Promise<boolean> => cache.size > 0, signal,
+    until: (filled: boolean): boolean => filled });
+
+  signal.throwIfAborted();
 }
 
 /**
@@ -795,10 +811,31 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     const channelName = profile.channelSelector;
     const timeout = CONFIG.streaming.videoTimeout;
 
+    /* The chain's waits run through the shared page wait, which holds each while the guide makes progress and gives it up once the guide shows none for the video
+     * timeout. Each wait holds one video timeout at most, its ceiling as well as its stall window, so a busy page that never renders the guide answers that the
+     * guide did not render within one video timeout, the cost the coordinator's guide retry counts a failed selection at. Each wait also ends with the stream,
+     * through the signal the tune's stream holds when the tune runs under one. A give-up, and every other failure a wait meets, takes the answer of the step it
+     * ended.
+     */
+    const streamIdStr = getStreamId();
+    const streamSignal = (streamIdStr === undefined) ? undefined : getAbortSignal(streamIdStr);
+    const waitOnGuide = async <T>(describe: string, ready: (slice: PageWaitSlice) => Promise<T>): Promise<T> => waitForPage({
+
+      ceilingMs: timeout,
+      describe,
+      page,
+      ready,
+      signal: streamSignal,
+      stallMs: timeout
+    });
+
     // Wait for the TV-APP Polymer element to be present in the DOM.
     try {
 
-      await page.waitForSelector("tv-app", { timeout });
+      await waitOnGuide("the " + config.label + " guide's TV-APP element", async ({ signal }): Promise<void> => {
+
+        await page.waitForSelector("tv-app", { signal, timeout: 0 });
+      });
     } catch {
 
       return { guideUnavailable: true, reason: config.label + " guide page did not load within timeout.", success: false };
@@ -807,19 +844,22 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     // Wait for the SPA's channelMap.channels to populate. The channelmap API fires during page load and the SPA stores the response in this property.
     try {
 
-      await page.waitForFunction((): boolean => {
+      await waitOnGuide("the " + config.label + " guide's channel map", async ({ signal }): Promise<void> => {
 
-        const tvApp = document.querySelector("tv-app") as unknown as TvApp | null;
+        await page.waitForFunction((): boolean => {
 
-        if(!tvApp) {
+          const tvApp = document.querySelector("tv-app") as unknown as TvApp | null;
 
-          return false;
-        }
+          if(!tvApp) {
 
-        const channels = tvApp.channelMap?.channels;
+            return false;
+          }
 
-        return (channels !== null) && (channels !== undefined) && (typeof channels === "object") && (Object.keys(channels).length > 0);
-      }, { timeout });
+          const channels = tvApp.channelMap?.channels;
+
+          return (channels !== null) && (channels !== undefined) && (typeof channels === "object") && (Object.keys(channels).length > 0);
+        }, { signal, timeout: 0 });
+      });
     } catch {
 
       // If we served a cached response and the SPA couldn't process it, the cached data is likely stale or corrupt. Clear it so the next tune falls through to
@@ -829,14 +869,18 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
       return { reason: config.label + " channel lineup did not load within timeout.", success: false };
     }
 
-    /* Poll for Node-side cache population through the project's poll policy: read the cache on a cadence under the tune's budget and stop the moment it fills. The
-     * channelmap API response is intercepted by setupChannelmapInterception (called by resolveDirectUrl before we got here), and we need the Node-side cache for
-     * findChannel's three-tier matching. The page check ends the wait the moment the page is gone: a closed page can never deliver that interception, so polling
-     * out the remaining clock only delays the failure this tune is already headed for. The outcome is deliberately unread, because the cache is the truth: the
-     * empty-cache path below reports the lineup whichever way the poll ended.
+    /* Wait for Node-side cache population: the channelmap API response is intercepted by setupChannelmapInterception (called by resolveDirectUrl before we got
+     * here), and we need the Node-side cache for findChannel's three-tier matching. The readiness reads the cache on a cadence until it fills, and the page's
+     * close ends the wait the moment the page is gone, since a closed page can never deliver that interception. The wait's outcome is deliberately unread,
+     * because the cache is the truth: the empty-cache path below reports the lineup whichever way the wait ended.
      */
-    await pollUntil({ cadenceMs: CACHE_POLL_INTERVAL, ceilingMs: timeout,
-      read: async (): Promise<boolean> => (channelCache.map.size > 0) || page.isClosed(), until: (done: boolean): boolean => done });
+    try {
+
+      await waitOnGuide("the " + config.label + " channel lineup", async ({ signal }): Promise<void> => readUntilFilled(channelCache.map, signal));
+    } catch {
+
+      // The empty-cache check below reports the lineup.
+    }
 
     if(channelCache.map.size === 0) {
 
@@ -953,24 +997,32 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
           return (draft.map.size > 0) ? draft.discovered() : [];
         }
 
-        /* Poll for the draft's population through the project's poll policy: read the draft on a cadence under the walk's ceiling and stop the moment it fills.
-         * The page check ends the wait the moment the page is gone: a closed page can never deliver the channelmap interception, so polling out the remaining
-         * clock would only postpone the settlement of a walk its caller has already stopped. The outcome is deliberately unread, because the draft is the truth:
-         * the empty-draft path below reports the lineup whichever way the poll ended.
+        /* Wait for the draft to fill through the shared page wait: it holds while the guide makes progress - its document still loading once the network went
+         * idle, or its frames still requesting - and gives up once the guide shows none for the video timeout. Its ceiling is the walk's own budget, so a guide
+         * that never stalls is ended by the walk's deadline, which closes the page first, through the page's close. The wait's outcome is deliberately unread
+         * beyond the warning, because the draft is the truth: the empty-draft path below reports the lineup whichever way the wait ended.
          */
-        await pollUntil({ cadenceMs: CACHE_POLL_INTERVAL, ceilingMs: CONFIG.streaming.videoTimeout,
-          read: async (): Promise<boolean> => (draft.map.size > 0) || page.isClosed(), until: (done: boolean): boolean => done });
+        let failure: unknown = null;
+
+        try {
+
+          await waitForPage({ ceilingMs: DISCOVERY_WALK_TIMEOUT, describe: "the " + config.label + " channel lineup", page,
+            ready: async ({ signal }): Promise<void> => readUntilFilled(draft.map, signal), stallMs: CONFIG.streaming.videoTimeout });
+        } catch(error) {
+
+          failure = error;
+        }
 
         if(draft.map.size === 0) {
 
           // The walk's caller closes the page to end the walk (a refresh, the walk's deadline or a stop), so a read the close cut short is recorded at debug
-          // level, and an empty read on a page still open warns.
+          // level, and an empty read on a page still open warns with the page wait's give-up.
           if(page.isClosed()) {
 
             LOG.debug(config.debugCategory, "The %s channel lineup read stopped because its page closed.", config.label);
           } else {
 
-            LOG.warn("%s channel lineup did not return any channels.", config.label);
+            LOG.warn("%s channel lineup did not return any channels: %s.", config.label, formatError(failure));
           }
 
           return [];

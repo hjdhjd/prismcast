@@ -4,11 +4,12 @@
  * input-shape branches in formatError (Error instance, duck-typed message, fallback to String()), the cause chain formatErrorChain joins (its named links, its
  * skipped empty links and a cause that is no Error), the pass-through and the cause toError keeps, the documented unrecoverable patterns in
  * isSessionClosedError, the exact-phrase matching in isPageDeathError - including the errors carrying a page-death word in an unrelated sense, which are
- * what prove the phrase matching is not a word search - the error name isNavigationTimeoutError reads, and the class and message isProtocolTimeoutError reads
- * together, against Puppeteer's own protocol timeout and the look-alikes that carry only one of the two.
+ * what prove the phrase matching is not a word search - the error names isNavigationTimeoutError and isAbortError read, and the class and message
+ * isProtocolTimeoutError reads together, against Puppeteer's own protocol timeout and the look-alikes that carry only one of the two.
  */
 import { describe, test } from "node:test";
-import { formatError, formatErrorChain, isNavigationTimeoutError, isPageDeathError, isProtocolTimeoutError, isSessionClosedError, toError } from "./errors.ts";
+import { formatError, formatErrorChain, isAbortError, isNavigationTimeoutError, isPageDeathError, isProtocolTimeoutError, isSessionClosedError,
+  toError } from "./errors.ts";
 import { EvaluateTimeoutError } from "./evaluate.ts";
 import { ProtocolError } from "puppeteer-core";
 import assert from "node:assert/strict";
@@ -295,6 +296,25 @@ describe("isNavigationTimeoutError", () => {
     assert.equal(isNavigationTimeoutError("TimeoutError"), false, "a string that spells the name is not");
     assert.equal(isNavigationTimeoutError(null), false, "null is not");
     assert.equal(isNavigationTimeoutError(undefined), false, "undefined is not");
+  });
+});
+
+describe("isAbortError", () => {
+
+  test("reads true for the reason an aborted signal carries and any error named AbortError, and false for a lapse, a timeout and a non-error value", () => {
+
+    // A signal aborted with no reason carries a DOMException named AbortError, and a library's own cancellation carries the name on an Error, so the name decides.
+    // A wait's own lapse and a Puppeteer timeout are verdicts on the page, and neither carries the name.
+    const aborted = new AbortController();
+
+    aborted.abort();
+
+    assert.equal(isAbortError(aborted.signal.reason), true, "an aborted signal's own reason is a cancellation");
+    assert.equal(isAbortError(Object.assign(new Error("The operation was aborted."), { name: "AbortError" })), true, "so is an error named AbortError");
+    assert.equal(isAbortError(Object.assign(new Error("Navigation timeout of 10000 ms exceeded"), { name: "TimeoutError" })), false, "a timeout is not");
+    assert.equal(isAbortError(Object.assign(new Error("The wait reached its ceiling."), { name: "PageWaitError" })), false, "nor is a page wait's give-up");
+    assert.equal(isAbortError("AbortError"), false, "nor a string that spells the name");
+    assert.equal(isAbortError(null), false, "nor null");
   });
 });
 

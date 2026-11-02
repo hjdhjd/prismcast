@@ -17,6 +17,7 @@ import type { CaptureStream, CaptureStreamOptions } from "../browser/tabCapture.
 import { beforeEach, describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
+import { DOCUMENT_LOAD_CEILING_MS } from "../browser/navigation.ts";
 import type { OpenSharedWindowTabContext } from "../browser/tabSelection.ts";
 import { PassThrough } from "node:stream";
 import type { PixelSize } from "../types/index.ts";
@@ -25,6 +26,7 @@ import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { createPageWithCapture } from "./setup.ts";
 import { getCaptureCodecString } from "./codec.ts";
+import { isPageWaitError } from "../browser/pageWait.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { settle } from "homebridge-plugin-utils/testing";
@@ -87,6 +89,12 @@ function makeStubPage(): Page {
     evaluateOnNewDocument: async (): Promise<void> => { /* The injected video-selector helper needs no real document on a stub. */ },
     goto: async (url: string): Promise<void> => { pageGotos.push(url); },
     isClosed: (): boolean => false,
+
+    // A document load waits through the page wait, which listens to the page while it runs; the stub delivers no events, so a load answers when its goto
+    // does.
+    mainFrame: (): unknown => ({ url: (): string => "https://static.test/" }),
+    off: (): void => { /* The stub delivers no page events. */ },
+    on: (): void => { /* The stub delivers no page events. */ },
     setBypassCSP: async (): Promise<void> => { /* Nothing to bypass on a stub. */ }
   } as unknown as Page;
 }
@@ -215,6 +223,60 @@ describe("createPageWithCapture - static-capture overlay poll", () => {
 
     assert.deepEqual(pageGotos, ["https://tune.example/live"], "the tune path reached its navigation of the requested URL");
     assert.equal(overlayCalls.filter((call) => call.phase === "staticCapture").length, 0, "no staticCapture poll runs for a non-static profile");
+  });
+});
+
+describe("createPageWithCapture - the static capture's load", () => {
+
+  test("holds a page still loading past the navigation timeout and fails the capture with the give-up at the shared load's default ceiling", async (t) => {
+
+    /* The static capture loads through the shared load under its default ceiling, so a page still loading holds the establishment past the navigation timeout.
+     * The row sets the stall window past that ceiling, so the ceiling alone ends the load, and the give-up leaves the establishment as it is, with no overlay poll
+     * launched for a page that never loaded.
+     */
+    const videoTimeout = CONFIG.streaming.videoTimeout;
+
+    CONFIG.streaming.videoTimeout = DOCUMENT_LOAD_CEILING_MS * 2;
+    t.after(() => { CONFIG.streaming.videoTimeout = videoTimeout; });
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const listenedEvents: string[] = [];
+    const loading = Promise.withResolvers<undefined>();
+    const heldDeps: CreatePageWithCaptureDeps = { ...deps, openSharedWindowTab: async (): Promise<Page> => Object.assign(makeStubPage(), {
+
+      // The failed establishment closes its page on the way out.
+      close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
+      goto: async (url: string): Promise<never> => {
+
+        pageGotos.push(url);
+        loading.resolve(undefined);
+
+        return new Promise<never>(() => { /* The page never finishes loading. */ });
+      },
+
+      // A load ending at an earlier readiness listens for the page's DOMContentLoaded, so the events the load listens for tell which readiness it ends at.
+      on: (event: string): void => { listenedEvents.push(event); }
+    }) };
+
+    let outcome: unknown = "pending";
+
+    void createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile({ staticCapture: true }), settings: makeStreamSettings(),
+      signal: STREAM_SIGNAL, skipManifestInterception: true, surface: SURFACE, url: "https://static.example/page" }, heldDeps)
+      .then((value) => { outcome = value; }, (error: unknown) => { outcome = error; });
+
+    await loading.promise;
+    t.mock.timers.tick(DOCUMENT_LOAD_CEILING_MS - 1);
+    await settle(10);
+
+    assert.equal(outcome, "pending", "the page still loading holds the capture past the navigation timeout");
+    assert.ok(!listenedEvents.includes("domcontentloaded"), "its load waiting for the load event, as a static capture's goto does, listening for no earlier readiness");
+
+    t.mock.timers.tick(1);
+    await settle(10);
+
+    assert.ok(isPageWaitError(outcome) && (outcome.kind === "ceiling") && (outcome.elapsedMs === DOCUMENT_LOAD_CEILING_MS),
+      "and the capture fails with the load's give-up at the default ceiling");
+    assert.equal(overlayCalls.length, 0, "with no overlay poll launched");
   });
 });
 

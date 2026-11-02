@@ -8,13 +8,19 @@
  * answering it. The tune path is the one caller that wants the held lineup instead: its category resolution checks the cache itself and walks the guide only
  * when the cache is cold, which a row asserts by counting the reads a warm resolution makes, and it answers the first category member in DOM order. The verifier
  * rows read the category branch, which reads the cached lineup. Every station code and call sign here is invented for these rows.
+ *
+ * The guide's waits and the tune's wait for the player to decode hold their windows on the shared page wait, which the rows drive on mocked timers.
  */
-import type { DiscoveredChannel, Nullable } from "../../types/index.ts";
+import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
+import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
+import { makeFakePage, settleOnMockTimers } from "../../testing.helpers.ts";
+import { CONFIG } from "../../config/index.ts";
+import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import assert from "node:assert/strict";
 import { foxProvider } from "./fox.ts";
-import { makeFakePage } from "../../testing.helpers.ts";
+import { makeProfile } from "../../config/profiles.helpers.ts";
 
 // One guide row as the channel reader returns it: the logo button's station code, the internal code from the first program's impression id, and the lock.
 interface FoxRow {
@@ -59,6 +65,7 @@ function makeGuidePage(rows: readonly FoxRow[], handlers: Pick<FakePageOptions, 
 
   return makeFakePage({
 
+    documentReadyState: "complete",
     onEvaluate: (call) => { call.resolve(rows); },
     onWaitForSelector: (call) => { call.resolve({}); },
     ...handlers
@@ -210,5 +217,98 @@ describe("Fox manifest verification", () => {
 
     assert.equal(foxProvider.verifyManifestForChannel?.(NATIONAL_MANIFEST_URL, "FOXD2C"),
       "Manifest URL is for channel \"fnc\", which is not a known member of the \"FOXD2C\" category in this market.", "the national channel is refused with its reason");
+  });
+});
+
+describe("Fox's guide waits", () => {
+
+  test("a walk whose guide is still loading holds its grid wait past the video timeout, to the walk's budget", async (t) => {
+
+    // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "interactive" });
+
+    const channels = await settleOnMockTimers(foxProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
+  });
+
+  test("a cold tune's walk holds its grid wait to the tune's window, giving a guide still loading up at the video timeout", async (t) => {
+
+    // A cold cache sends the tune's category resolution through the walk, which runs under the tune's stream, so its grid wait takes the tune's window.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const resolve = foxProvider.categoryResolution?.resolve;
+
+    assert.ok(resolve, "the Fox provider declares its category resolution");
+
+    const fake = makeFakePage({ documentReadyState: "interactive" });
+
+    await settleOnMockTimers(runWithStreamContext({ streamId: "fox-cold-tune" }, async () => resolve("FOXD2C", fake.page)),
+      { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "the resolution answered once the grid wait gave up at the video timeout");
+  });
+
+  test("a tune's target wait holds the video timeout through the shared guide wait, then answers the station code as missing", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeGuidePage([], { onWaitForSelector: (call) => { call.resolve({}); } });
+    const profile = makeProfile({ channelSelection: { strategy: "foxGrid" }, channelSelector: "FOXD2C" }) as ChannelSelectionProfile;
+    const result = await settleOnMockTimers(runWithStreamContext({ streamId: "fox-tune" }, async () => foxProvider.strategy.execute(fake.page, profile)),
+      { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const options = fake.functionWaits[0]?.args[1] as { signal?: unknown; timeout?: number };
+
+    assert.deepEqual(result, { reason: "Station code FOXD2C not found in Fox.com guide grid.", success: false }, "the missing target keeps its answer");
+    assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "at the video timeout");
+    assert.equal(options.timeout, 0, "its own timer off");
+    assert.ok(options.signal instanceof AbortSignal, "the shared guide wait ending it through its signal");
+  });
+
+  test("a tune's wait for the player to decode holds the video timeout on the shared page wait, then clicks the channel anyway", async (t) => {
+
+    // The target is found at once and the player never decodes, so the wait gives up at the video timeout and the strategy clicks the channel regardless.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call) => { call.resolve(true); },
+      onWaitForFunction: (call, index) => { if(index === 0) { call.resolve(true); } } });
+    const profile = makeProfile({ channelSelection: { strategy: "foxGrid" }, channelSelector: "FOXD2C" }) as ChannelSelectionProfile;
+    const result = await settleOnMockTimers(runWithStreamContext({ streamId: "fox-decode" }, async () => foxProvider.strategy.execute(fake.page, profile)),
+      { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+    const options = fake.functionWaits[1]?.args[1] as { signal?: unknown; timeout?: number };
+
+    assert.deepEqual(result, { success: true }, "the channel is clicked");
+    assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "once the player's wait gave up at the video timeout");
+    assert.equal(debug.mock.calls.filter((call) => String(call.arguments[1]).startsWith("Bitmovin player did not reach a decoding state")).length, 1,
+      "writing its line once");
+    assert.equal(options.timeout, 0, "the player's wait with its own timer off");
+    assert.ok(options.signal instanceof AbortSignal, "the shared page wait ending it through its signal");
+  });
+
+  test("a tune's wait for the player to decode ends at once when the tune's stream ends", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const stream = new AbortController();
+
+    registerAbortController("fox-decode-stream", stream);
+    t.after(() => { unregisterAbortController("fox-decode-stream"); });
+
+    const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call) => { call.resolve(true); },
+      onWaitForFunction: (call, index) => { if(index === 0) { call.resolve(true); } } });
+    const profile = makeProfile({ channelSelection: { strategy: "foxGrid" }, channelSelector: "FOXD2C" }) as ChannelSelectionProfile;
+
+    setTimeout(() => { stream.abort(new Error("The stream ended.")); }, 1000);
+
+    await settleOnMockTimers(runWithStreamContext({ streamId: "fox-decode-stream" }, async () => foxProvider.strategy.execute(fake.page, profile))
+      .catch((error: unknown) => error), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.equal(fake.functionWaits.length, 2, "precondition: the player's wait was issued");
+    assert.equal(Date.now(), 1000, "the strategy answered as the stream ended, well ahead of the video timeout");
   });
 });

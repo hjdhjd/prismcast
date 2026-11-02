@@ -4,9 +4,10 @@
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile,
   SessionRenewalConfig, StrategyNavigator } from "../types/index.ts";
-import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isPageDeathError, pollUntil, withEvaluateBound } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isAbortError, isPageDeathError, withEvaluateBound } from "../utils/index.ts";
 import { evictPersistedWatchUrl, getPersistedLineup, getPersistedWatchUrl } from "../config/providerLineups.ts";
 import { getEnabledServices, isServiceTagEnabled } from "../config/services.ts";
+import { resolveMatchSelector, untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
@@ -20,8 +21,8 @@ import { getDomainConfig } from "../config/profiles.ts";
 import { hboProvider } from "./tuning/hbo.ts";
 import { huluProvider } from "./tuning/hulu.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
+import { isPageWaitError } from "./pageWait.ts";
 import { registerProviderModuleProfile } from "../config/sites.ts";
-import { resolveMatchSelector } from "./tuning/shared.ts";
 import { slingProvider } from "./tuning/sling.ts";
 import { spectrumProvider } from "./tuning/spectrum.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -117,10 +118,12 @@ export async function resolveDirectUrl(profile: ResolvedSiteProfile, page: Page)
 }
 
 /* The retention policy for cached watch URLs, named once so the conditions it unions stay one concept rather than an expression a later edit can drop an arm
- * from. A tune that died because the page, context, or frame went away, or because the stream itself was cancelled, produced no evidence about the URL it was
- * navigating to, and neither did a tune a site's profile selection screen stopped: the screen stands in front of every URL on the site, the good one included.
+ * from. A tune that died because the page, context, or frame went away, or because the stream itself was cancelled - an evaluate the stream aborted, or a wait
+ * the stream's signal ended with its AbortError - produced no evidence about the URL it was navigating to, and neither did a tune a site's profile selection
+ * screen stopped: the screen stands in front of every URL on the site, the good one included.
  */
-const retainsCachedUrl = (cause: unknown): boolean => isPageDeathError(cause) || (cause instanceof EvaluateAbortError) || (cause instanceof ProfilePickerError);
+const retainsCachedUrl = (cause: unknown): boolean => isPageDeathError(cause) || isAbortError(cause) || (cause instanceof EvaluateAbortError) ||
+  (cause instanceof ProfilePickerError);
 
 /**
  * Invalidates the direct watch URL for the channel specified in the profile, in both the strategy's live cache and the persisted lineup, when the failure that
@@ -408,8 +411,9 @@ export { logAvailableChannels, normalizeChannelName, resolveMatchSelector } from
 export interface SelectChannelOptions {
 
   /**
-   * The clock the pre-selection scroll poll's cadence and ceiling read. Defaults to the system clock, so a caller that holds no clock passes nothing. The tune
-   * orchestrator threads its own clock here, while the provider strategies behind the shared strategy types keep running on the poll policy's default.
+   * The clock the pre-selection waits, the scroll poll's cadence and the channel element's wait read. Defaults to the system clock, so a caller that holds no
+   * clock passes nothing. The tune orchestrator threads its own clock here, while the provider strategies behind the shared strategy types keep running on the
+   * poll policy's default.
    */
   readonly clock?: Clock;
 
@@ -444,7 +448,7 @@ export interface SelectChannelOptions {
  * - Strategy dispatch based on profile.channelSelection.strategy.
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile containing channelSelection config and channelSelector slug.
- * @param options - The clock the scroll poll runs on and the resolution layer's persistence callback. See SelectChannelOptions.
+ * @param options - The clock the selection's waits run on and the resolution layer's persistence callback. See SelectChannelOptions.
  * @returns Result object with success status and optional failure reason.
  */
 export async function selectChannel(page: Page, profile: ResolvedSiteProfile, options: SelectChannelOptions = {}): Promise<ChannelSelectorResult> {
@@ -523,7 +527,8 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
   // them into the viewport. Two scroll modes are supported: scrollToBottom scrolls the page to the bottom to force all lazy content into the DOM, and
   // scrollSelector+scrollTarget progressively scrolls until a specific element with matching text content is found and scrolled into view. Both modes gate on a
   // readiness signal before scrolling - scrollToBottom waits for the page to become scrollable (scrollHeight > innerHeight), while scrollSelector waits for the
-  // first matching DOM element - since SPAs typically fire the load event before React/framework rendering completes.
+  // first matching DOM element - since SPAs typically fire the load event before React/framework rendering completes. Each wait of the phase, and the channel
+  // element's wait after it, holds its window on the shared page wait, so it also ends at once with the stream or the page's close.
   if(channelSelection.scrollToBottom) {
 
     // Wait for the SPA to render enough content to make the page scrollable. SPAs fire the load event before the framework renders page sections, so scrollHeight
@@ -531,7 +536,9 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
     // to scroll.
     try {
 
-      await page.waitForFunction((): boolean => document.body.scrollHeight > window.innerHeight, { timeout: CONFIG.streaming.videoTimeout });
+      await waitOnTunePage({ clock, describe: "the page to become scrollable", page,
+        ready: async ({ signal }): Promise<unknown> => page.waitForFunction((): boolean => document.body.scrollHeight > window.innerHeight, { signal, timeout: 0 }),
+        windowMs: CONFIG.streaming.videoTimeout });
     } catch {
 
       LOG.debug("tuning:tileClick", "Page did not become scrollable within %sms (scrollHeight: %s, innerHeight: %s). Proceeding anyway.",
@@ -555,18 +562,20 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
     // Wait for at least one element matching the selector to appear so the SPA has started rendering content.
     try {
 
-      await page.waitForSelector(scrollSelector, { timeout: CONFIG.streaming.videoTimeout });
+      await waitOnTunePage({ clock, describe: "an element matching " + scrollSelector, page, ready: untilSelector(page, scrollSelector),
+        windowMs: CONFIG.streaming.videoTimeout });
     } catch {
 
       LOG.debug("tuning:tileClick", "No \"%s\" elements appeared within %sms. Page may not have rendered.", scrollSelector, CONFIG.streaming.videoTimeout);
     }
 
-    /* The progressive scroll is the poll policy's shape - read a state on a cadence under a ceiling, stop early on a condition - so it is stated as one poll. The
-     * poll starts after the readiness gate so it gets its own full time budget rather than sharing it with the waitForSelector, and its cadence is the 300 ms the
-     * scroll paced itself by. The viewport step lives inside the read, after a miss: a read that finds the target scrolls it into view and does nothing else,
-     * while a read that misses scrolls one viewport so the next read sees whatever that step lazy-loaded.
+    /* The progressive scroll is the poll policy's shape - read a state on a cadence, stop early on a condition - so it is stated as one poll on the shared page
+     * wait, under the video timeout. The wait starts after the readiness gate so it gets its own full time budget rather than sharing it with the element wait,
+     * and its cadence is the 300 ms the scroll paced itself by. The viewport step lives inside the read, after a miss: a read that finds the target scrolls it
+     * into view and does nothing else, while a read that misses scrolls one viewport so the next read sees whatever that step lazy-loaded. A wait that gives up
+     * found nothing, and every other end of it, a read's own failure among them, leaves selection with that end.
      */
-    const scroll = await pollUntil({ cadenceMs: 300, ceilingMs: CONFIG.streaming.videoTimeout, clock, read: async (): Promise<boolean> => {
+    const read = async (): Promise<boolean> => {
 
       const located = await evaluateWithAbort(page, (selector: string, target: string): boolean => {
 
@@ -589,9 +598,23 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
       }
 
       return located;
-    }, until: (found: boolean): boolean => found });
+    };
 
-    if(scroll.value) {
+    let found = false;
+
+    try {
+
+      found = await waitOnTunePage({ clock, describe: "the scroll target " + scrollTarget, page,
+        ready: untilRead({ cadenceMs: 300, clock, read, until: (located: boolean): boolean => located }), windowMs: CONFIG.streaming.videoTimeout });
+    } catch(error) {
+
+      if(!isPageWaitError(error)) {
+
+        throw error;
+      }
+    }
+
+    if(found) {
 
       LOG.debug("tuning:tileClick", "Scroll target \"%s\" via \"%s\": found and scrolled into view.", scrollTarget, scrollSelector);
 
@@ -622,7 +645,7 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
 
     try {
 
-      await page.waitForFunction(
+      await waitOnTunePage({ clock, describe: "the channel element " + selector, page, ready: async ({ signal }): Promise<unknown> => page.waitForFunction(
         (sel: string): boolean => {
 
           const el = document.querySelector(sel);
@@ -647,9 +670,9 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
 
           return true;
         },
-        { timeout: CONFIG.playback.channelSelectorDelay },
+        { signal, timeout: 0 },
         selector
-      );
+      ), windowMs: CONFIG.playback.channelSelectorDelay });
 
       LOG.debug("tuning:tileClick", "matchSelector poll succeeded: element found and visible.");
     } catch {

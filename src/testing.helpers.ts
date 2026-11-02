@@ -21,8 +21,10 @@
  *                             mockPagePauses, PauseSettle (a row's page pauses put on those timers from a fixed instant, and the settle each of its calls goes through)
  *   - mp4.helpers.ts          makeBox (one MP4 box: its exact size, its type and its payload)
  *   - narrowing.helpers.ts    firstOf, nthOf
- *   - page.helpers.ts         FakePage, FakePageOptions, PendingPageCall, makeDocumentResponse, makeFakePage (general Page surface double), loadedUrlsOf (the
- *                             URL of every document load a page double received)
+ *   - page.helpers.ts         FakePage, FakePageOptions, PendingPageCall, makeDocumentResponse, makeFakePage (general Page surface double, its frames'
+ *                             document lifecycle among it), DocumentLifecycleEvent, loadedUrlsOf (the URL of every document load a page double received),
+ *                             PageRequestOptions, makePageRequest (a request double for a page's request events), isDocumentReadinessRead (whether a page
+ *                             function is the page wait's read of the document's readiness)
  *   - parity.helpers.ts       assertSameShape, declareKeysOf (factory parity checks)
  *   - process.helpers.ts      assertNoUnhandledRejections, expectAt
  *   - server.helpers.ts       closeServer (a test server's close, every open connection ended first)
@@ -34,8 +36,8 @@
 export type { CaptureBrowserDouble } from "./testing/browser.helpers.ts";
 export type { CapturedCdpCommand, CdpAnswer, CdpSessionListenerOp } from "./testing/cdp.helpers.ts";
 export type { CapturedLogLine, TestLogger } from "./testing/loggers.helpers.ts";
+export type { DocumentLifecycleEvent, FakePage, FakePageOptions, PageRequestOptions, PendingPageCall } from "./testing/page.helpers.ts";
 export type { FakeExecFile, FakeExecFileResult } from "./testing/exec.helpers.ts";
-export type { FakePage, FakePageOptions, PendingPageCall } from "./testing/page.helpers.ts";
 export type { PauseSettle, SettleOnMockTimersOptions } from "./testing/mockTimers.helpers.ts";
 export type { StreamStatusCollector } from "./testing/status.helpers.ts";
 export type { TopLayerCall, TopLayerShim } from "./testing/document.helpers.ts";
@@ -50,7 +52,7 @@ export { capturingLog, silentLog } from "./testing/loggers.helpers.ts";
 export { collectStreamStatuses } from "./testing/status.helpers.ts";
 export { firstOf, nthOf } from "./testing/narrowing.helpers.ts";
 export { flushMicrotasks, noop } from "./testing/fn.helpers.ts";
-export { loadedUrlsOf, makeDocumentResponse, makeFakePage } from "./testing/page.helpers.ts";
+export { isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, makePageRequest } from "./testing/page.helpers.ts";
 export { closeServer } from "./testing/server.helpers.ts";
 export { listConfigLeafPaths } from "./testing/configLeaves.helpers.ts";
 export { makeBox } from "./testing/mp4.helpers.ts";

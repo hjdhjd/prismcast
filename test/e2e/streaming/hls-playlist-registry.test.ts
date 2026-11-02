@@ -538,6 +538,7 @@ describe("handlePlayStream request guards", () => {
 
       goto: async (): Promise<void> => { /* The login page load is irrelevant to the 503 guard under test. */ },
       isClosed: (): boolean => true,
+      off: (): void => { /* The login page load's listener removal is irrelevant to the 503 guard under test. */ },
       on: (): void => { /* The close-detection handler is never exercised by this test. */ }
     };
 

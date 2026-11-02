@@ -4,7 +4,7 @@
  */
 import type { CategoryResolution, ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
-import { logAvailableChannels, walkIntoDraft } from "./shared.ts";
+import { logAvailableChannels, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import { createProviderChannelCache } from "./cache.ts";
@@ -223,36 +223,39 @@ async function foxGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
 
   const stationCode = profile.channelSelector;
 
-  // Wait for the target to appear in the guide grid. Checks both button title (primary) and data-content-impression-id prefix (fallback for call-sign-based
-  // selectors that target a specific local affiliate by call sign).
+  // Wait for the target to appear in the guide grid, through the shared guide wait. Checks the button title (primary) and the data-content-impression-id prefix
+  // (fallback for call-sign-based selectors that target a specific local affiliate by call sign).
   try {
 
-    await page.waitForFunction(
-      (code: string): boolean => {
+    await waitOnGuide({ describe: "station code " + stationCode + " in the Fox.com guide grid", page, ready: async ({ signal }): Promise<void> => {
 
-        const codeLower = code.toLowerCase();
-        const containers = document.querySelectorAll("[data-testid=\"GuideChannelContainer\"]");
+      await page.waitForFunction(
+        (code: string): boolean => {
 
-        return Array.from(containers).some((c) => {
+          const codeLower = code.toLowerCase();
+          const containers = document.querySelectorAll("[data-testid=\"GuideChannelContainer\"]");
 
-          const btn = c.querySelector("[data-testid=\"GuideChannelLogo\"] button");
+          return Array.from(containers).some((c) => {
 
-          if((btn?.getAttribute("title") ?? "").toLowerCase() === codeLower) {
+            const btn = c.querySelector("[data-testid=\"GuideChannelLogo\"] button");
 
-            return true;
-          }
+            if((btn?.getAttribute("title") ?? "").toLowerCase() === codeLower) {
 
-          // Fallback: check the first data-content-impression-id prefix. The format is "{PREFIX}-program-..." where PREFIX is the internal station code.
-          const impressionDiv = c.querySelector("[data-content-impression-id]");
-          const impressionId = impressionDiv?.getAttribute("data-content-impression-id") ?? "";
-          const prefix = (impressionId.split("-program-")[0] ?? "").toLowerCase();
+              return true;
+            }
 
-          return (prefix.length > 0) && (prefix === codeLower);
-        });
-      },
-      { timeout: CONFIG.streaming.videoTimeout },
-      stationCode
-    );
+            // Fallback: check the first data-content-impression-id prefix. The format is "{PREFIX}-program-..." where PREFIX is the internal station code.
+            const impressionDiv = c.querySelector("[data-content-impression-id]");
+            const impressionId = impressionDiv?.getAttribute("data-content-impression-id") ?? "";
+            const prefix = (impressionId.split("-program-")[0] ?? "").toLowerCase();
+
+            return (prefix.length > 0) && (prefix === codeLower);
+          });
+        },
+        { signal, timeout: 0 },
+        stationCode
+      );
+    } });
   } catch {
 
     // Best-effort diagnostic: collect all available station codes and internal codes from the guide grid.
@@ -309,18 +312,19 @@ async function foxGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
   // clicking before any src is assigned (player not wired up at all), and clicking during the brief window when Bitmovin is reassigning src as it transitions
   // from a placeholder to the first MSE-backed source. Without this gate, the click registers in React (sidebar caption updates) but the player isn't ready to
   // act on it, and the page sits on its page-default channel for the rest of the stream's lifetime. Best-effort: if the player never reaches this state we still
-  // attempt the click, and the user's symptom report will surface the failure.
+  // attempt the click, and the user's symptom report will surface the failure. The wait holds the video timeout on the shared page wait, so it also ends at once
+  // with the stream or the page's close.
   try {
 
-    await page.waitForFunction(
+    await waitOnTunePage({ describe: "the Bitmovin player to decode", page, ready: async ({ signal }): Promise<unknown> => page.waitForFunction(
       (): boolean => {
 
         const video = document.querySelector("video");
 
         return Boolean(video && video.src.startsWith("blob:") && (video.readyState >= 2));
       },
-      { timeout: CONFIG.streaming.videoTimeout }
-    );
+      { signal, timeout: 0 }
+    ), windowMs: CONFIG.streaming.videoTimeout });
   } catch {
 
     LOG.debug("tuning:fox", "Bitmovin player did not reach a decoding state within the timeout. Proceeding with click anyway.");
@@ -445,10 +449,11 @@ async function discoverFoxChannels(page: Page): Promise<DiscoveredChannel[]> {
     walk: async (draft): Promise<DiscoveredChannel[]> => {
 
       // Wait for at least one GuideChannelContainer. The page arrives at its load event, which says nothing about the grid, so this wait is the walk's guarantee
-      // that the guide's data has arrived and rendered before the read below, as it is on the tune path.
+      // that the guide's data has arrived and rendered before the read below, as it is on the tune path. A tune on a cold cache runs this walk too, so the
+      // shared guide wait takes the tune's window under a stream and holds while the guide makes progress on a background read.
       try {
 
-        await page.waitForSelector("[data-testid=\"GuideChannelContainer\"]", { timeout: CONFIG.streaming.videoTimeout });
+        await waitOnGuide({ describe: "the Fox.com guide grid", page, ready: untilSelector(page, "[data-testid=\"GuideChannelContainer\"]") });
       } catch {
 
         return [];

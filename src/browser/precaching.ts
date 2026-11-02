@@ -2,10 +2,9 @@
  *
  * precaching.ts: Service channel lineup precaching for PrismCast.
  */
+import { DOCUMENT_LOAD_CEILING_MS, loadDocument, reloadDocument } from "./navigation.ts";
 import type { DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
-import { LOG, assertNever, boundedWait, extractDomain, formatError, isNavigationTimeoutError, runOutsideStreamContext, startTimer,
-  timeoutSignal } from "../utils/index.ts";
-import type { Page, PuppeteerLifeCycleEvent } from "puppeteer-core";
+import { LOG, assertNever, boundedWait, extractDomain, formatError, runOutsideStreamContext, startTimer, timeoutSignal } from "../utils/index.ts";
 import { classifyBlockedPage, watchForLoginPage } from "./blockedPage.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
@@ -16,13 +15,16 @@ import { getStreamCount, onStreamRegistered } from "../streaming/registry.ts";
 import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { BlockedPageClassification } from "./blockedPage.ts";
-import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import { DISCOVERY_WALK_TIMEOUT } from "./tuning/shared.ts";
+import type { DocumentReadiness } from "./navigation.ts";
 import type { EndedLoginSession } from "./login.ts";
+import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { ServiceFilterChange } from "../config/services.ts";
 import { getProfileForUrl } from "../config/profiles.ts";
 import { isLoginModeActive } from "./login.ts";
+import { isPageWaitError } from "./pageWait.ts";
 import { startOverlayHandling } from "./consent.ts";
 
 /* Precaching reads the channel guides of the services in use ahead of any tune, so that even the first tune benefits from cached lineup data. Each service is
@@ -113,14 +115,6 @@ const PRECACHE_RETRY_DELAY = 300000;
  * that outcome.
  */
 const SUSPECT_WALK_RATIO = 0.25;
-
-/* The ceiling on a single discovery walk, in milliseconds. Measured walks finish in a few seconds to about seventeen, and an empty walk's reload-and-retry gets a
- * budget of its own, so a minute is far past anything a healthy walk needs: a walk still running at that point is wedged on a page that is not going to answer.
- * The ceiling is a failure to report rather than a delay anyone pays, and it sits deliberately low because the alternative is worse - the stale-page sweep is a
- * safety net for pages nothing owns, not this walk's timer, so a walk without a ceiling of its own has none at all. Failing fast hands the service to the
- * deferred re-attempt, which tries again on a settled system.
- */
-const DISCOVERY_WALK_TIMEOUT = 60000;
 
 /**
  * A discovery walk stopped at its budget. The precache cycle and the deferred re-attempt each report a wedged walk in a line of its own, apart from every other
@@ -1170,9 +1164,9 @@ interface RetryAfterEmptyWalkOptions {
  * stands and a reload would only put a fresh, undismissed banner in front of the recorder. An unclassifiable page is the case worth retrying: the guide rendered,
  * nothing blocked it, and the lineup simply never populated within the walk's budget, which a reload plausibly cures.
  *
- * The reload waits as the guide's first load does, for the load event under the navigation timeout. It is skipped for a provider that navigates inside its own
- * walk, since the retry re-navigates for itself; a reload that throws ends the retry rather than risking a second walk against a page in an unknown state, and
- * the first walk's classification is what gets recorded.
+ * The reload goes through the shared document reload to the load event, holding while the page makes progress up to the reload's ceiling. It is skipped for a
+ * provider that navigates inside its own walk, since the retry re-navigates for itself; a reload that throws or gives up ends the retry rather than risking a
+ * second walk against a page in an unknown state, and the first walk's classification is what gets recorded.
  * @param options - The page, provider, profile, and dependencies. See RetryAfterEmptyWalkOptions.
  * @returns The second walk's outcome, or, when the retry was declined, no channels and the classification to record.
  */
@@ -1197,7 +1191,7 @@ async function retryAfterEmptyWalk(options: RetryAfterEmptyWalkOptions): Promise
 
     try {
 
-      await page.reload({ timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+      await reloadDocument(page, { clock: deps.clock, readiness: "load" });
     } catch(error) {
 
       LOG.debug("precache", "The reload before retrying %s failed: %s. Recording the first walk's outcome instead.", provider.label, formatError(error));
@@ -1265,9 +1259,9 @@ export interface ProviderPageOptions<T> {
   // The URL the page is for. It resolves the site profile the page is prepared for, and the helper loads it unless waitUntil is null.
   readonly url: string;
 
-  // The lifecycle event the load of the URL waits for, or null when the work navigates the page for itself, as a provider that sets up response interception
-  // before its first load does.
-  readonly waitUntil: Nullable<PuppeteerLifeCycleEvent>;
+  // The readiness the load of the URL ends at, or null when the work navigates the page for itself, as a provider that sets up response interception before its
+  // first load does.
+  readonly waitUntil: Nullable<DocumentReadiness>;
 
   // The work the page is opened for, run once the page is prepared and loaded. Its answer is the session's answer, and its rejection the session's rejection.
   readonly work: (session: ProviderPageSession) => Promise<T>;
@@ -1309,20 +1303,20 @@ function noticeProviderPage(slug: string): void {
   }
 }
 
-/* What the wait for another page of a provider to close allows beyond the navigation timeout. The longest page a channel browser read waits on is a session
- * renewal's, whose load waits out the navigation timeout and whose hold, last read, sign-in check and close fit inside this allowance with a margin, so the
- * bound follows a navigation timeout raised for a slow network rather than failing every read beside such a page.
+/* What the wait for another page of a provider to close allows beyond the document load's ceiling. The longest page a channel browser read waits on is a session
+ * renewal's, whose load holds while the page makes progress up to that ceiling and whose hold, last read, sign-in check and close fit inside this allowance with
+ * a margin, so a read beside such a page waits out the page rather than failing on one whose load ran long.
  */
 const HELD_PAGE_ALLOWANCE_MS = 50000;
 
 /**
- * The bound on a wait for another page of a provider to close: the navigation timeout plus the held-page allowance. This is the one home of that bound, read
- * when a wait starts, so a navigation timeout saved before a wait begins applies to it.
+ * The bound on a wait for another page of a provider to close: the document load's default ceiling, which a session renewal's load runs under, plus the
+ * held-page allowance. This is the one home of that bound, read when a wait starts.
  * @returns The bound, in milliseconds.
  */
 export function heldPageWaitMs(): number {
 
-  return CONFIG.streaming.navigationTimeout + HELD_PAGE_ALLOWANCE_MS;
+  return DOCUMENT_LOAD_CEILING_MS + HELD_PAGE_ALLOWANCE_MS;
 }
 
 /**
@@ -1495,11 +1489,12 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
     // tune's page does.
     await getStrategyPreparer(profile)?.(page);
 
-    // Load the URL unless the work navigates for itself (e.g., it sets up response interception before navigating). The caller names the lifecycle event the load
-    // waits for, because a guide's heavy SPA initialization and a page read once its document exists want different ones.
+    // Load the URL unless the work navigates for itself (e.g., it sets up response interception before navigating), through the shared document load, which holds
+    // while the page makes progress up to its default ceiling, on the session's clock. The caller names the readiness the load ends at, because a guide's heavy SPA
+    // initialization and a page read once its document exists want different ones.
     if(waitUntil !== null) {
 
-      await page.goto(url, { timeout: CONFIG.streaming.navigationTimeout, waitUntil });
+      await loadDocument(page, url, { clock: deps.clock, readiness: waitUntil });
     }
 
     return await work({ page, profile, stopOverlay: (): void => { overlayController.abort(); } });
@@ -1569,8 +1564,8 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
     url: provider.guideUrl,
 
     // A provider that handles its own navigation loads its guide inside its walk. Every other guide loads the way that provider's tune loads it, at the load
-    // event under the navigation timeout, and its walk then waits for its own first row under the video timeout, so a guide whose network never goes quiet
-    // fails no read its tune would play, and no walk reads before its data has arrived.
+    // event through the shared document load, and its walk then waits for its own first row, so a guide whose network never goes quiet fails no read its tune
+    // would play, and no walk reads before its data has arrived.
     waitUntil: provider.handlesOwnNavigation ? null : "load",
     work: async ({ page, profile, stopOverlay }): Promise<DiscoveredChannel[]> => {
 
@@ -1971,18 +1966,18 @@ function deferForHeldPage(provider: ProviderModule, deps: PrecachingDeps): boole
   return true;
 }
 
-// The line a guide page that did not finish loading within the navigation timeout writes, at the level logFailedRead takes from the read's holder.
-const GUIDE_TIMEOUT_LINE = "%s's guide page did not finish loading within the %d second navigation timeout; the service will be re-attempted.";
+// The line a guide page whose load gave up writes, at the level logFailedRead takes from the read's holder, with the seconds the load waited.
+const GUIDE_TIMEOUT_LINE = "%s's guide page was still not ready after %d seconds; the service will be re-attempted.";
 
 /**
  * Reports a read of a cycle or a requested run that rejected other than by a stop, which earns the deferred re-attempt. A walk stopped at its budget and a guide
- * page that did not finish loading within the navigation timeout are each reported in a line of their own: each ended a walk that was still going, which says
- * nothing about whether the guide would answer on a settled system. Any other failure keeps the general warn.
+ * page whose load gave up are each reported in a line of their own: each ended a walk that was still going, which says nothing about whether the guide would
+ * answer on a settled system. Any other failure keeps the general warn.
  *
- * The guide page's timeout is the one line whose level follows the read that failed. A requested read, a service a change to the service filter adds in Service Setup
- * or from the Channels tab, or the login check after a login window closes, is one the user is waiting on, so its timeout warns. A background cycle's timeout writes
- * the same words at debug under precache, because it usually heals at the deferred re-attempt this failure arms, and that re-attempt warns if the guide times out
- * again. The walk budget's line and the general failure warn for every read.
+ * The guide page's give-up is the one line whose level follows the read that failed. A requested read, a service a change to the service filter adds in Service
+ * Setup or from the Channels tab, or the login check after a login window closes, is one the user is waiting on, so its give-up warns. A background cycle's
+ * give-up writes the same words at debug under precache, because it usually heals at the deferred re-attempt this failure arms, and that re-attempt warns if the
+ * guide gives up again. The walk budget's line and the general failure warn for every read.
  * @param provider - The provider whose read failed.
  * @param error - What the read rejected with.
  * @param holder - The kind of read that failed: the background cycle's, or a requested one.
@@ -1993,16 +1988,16 @@ function logFailedRead(provider: ProviderModule, error: unknown, holder: GuardHo
 
     LOG.warn("%s's discovery walk exceeded its %d second budget and was stopped; the service will be re-attempted.", provider.label,
       DISCOVERY_WALK_TIMEOUT / 1000);
-  } else if(isNavigationTimeoutError(error)) {
+  } else if(isPageWaitError(error)) {
 
-    const timeoutSeconds = CONFIG.streaming.navigationTimeout / 1000;
+    const seconds = Math.round(error.elapsedMs / 1000);
 
     if(holder === "requested") {
 
-      LOG.warn(GUIDE_TIMEOUT_LINE, provider.label, timeoutSeconds);
+      LOG.warn(GUIDE_TIMEOUT_LINE, provider.label, seconds);
     } else {
 
-      LOG.debug("precache", GUIDE_TIMEOUT_LINE, provider.label, timeoutSeconds);
+      LOG.debug("precache", GUIDE_TIMEOUT_LINE, provider.label, seconds);
     }
   } else {
 
@@ -2522,17 +2517,18 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
 
           attempted++;
 
-          /* This is the one pass a failure earns, so every rejection other than a stop - a walk stopped at its budget, a guide page that did not finish loading
-           * within the navigation timeout, or any other failure - is reported here and left there. Queuing the service again would put a standing problem on an
-           * unbounded loop, waking the browser for it every few minutes for the life of the process.
+          /* This is the one pass a failure earns, so every rejection other than a stop - a walk stopped at its budget, a guide page whose load gave up, or any
+           * other failure - is reported here and left there. Queuing the service again would put a standing problem on an unbounded loop, waking the browser for
+           * it every few minutes for the life of the process.
            */
           if(outcome.error instanceof DiscoveryWalkTimeoutError) {
 
             LOG.warn("%s's discovery walk exceeded its %d second budget and was stopped.", provider.label, DISCOVERY_WALK_TIMEOUT / 1000);
-          } else if(isNavigationTimeoutError(outcome.error)) {
+          } else if(isPageWaitError(outcome.error)) {
 
-            LOG.warn("%s's guide page did not finish loading within the %d second navigation timeout on the re-attempt.", provider.label,
-              CONFIG.streaming.navigationTimeout / 1000);
+            const seconds = Math.round(outcome.error.elapsedMs / 1000);
+
+            LOG.warn("%s's guide page was still not ready after %d seconds on the re-attempt.", provider.label, seconds);
           } else {
 
             LOG.warn("The deferred channel discovery re-attempt failed for %s: %s.", provider.label, formatError(outcome.error));
@@ -2584,7 +2580,7 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
  * Executes one sequential precache cycle over the services in use its scope admits, each walk replacing its service's lineup only when its read succeeds.
  * Which services are in use is read when the cycle fires, so a service that falls out of use during the settle delay is never walked, and again at each
  * service's turn, so one that falls out of use while the cycle walks an earlier service is skipped. A service whose read fails - it found nothing, its walk ran
- * past its budget, its guide page did not finish loading within the navigation timeout, or it rejected otherwise - and one the cycle stands aside from because a
+ * past its budget, its guide page's load gave up, or it rejected otherwise - and one the cycle stands aside from because a
  * login session is on screen or another page of its site is open each earn the deferred re-attempt at once, minutes later, once whatever contention or user
  * session may have starved them has passed. A stream registering stops the walk in flight and pauses the cycle, which hands every service it had not finished on
  * to a cycle that waits for quiet. A requested read waiting pauses it the same way at its next turn after the login stand-aside, and its release runs the

@@ -2,7 +2,8 @@
  *
  * youtubeTv.ts: YouTube TV EPG grid channel selection strategy.
  */
-import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, walkIntoDraft } from "./shared.ts";
+import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, untilSelector, waitOnGuide,
+  walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
@@ -10,6 +11,7 @@ import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
+import { loadDocument } from "../navigation.ts";
 
 // Base URL for YouTube TV watch page navigation.
 const YOUTUBE_TV_BASE_URL = "https://tv.youtube.com";
@@ -299,7 +301,7 @@ function populateYttvChannelCache(rawChannels: YttvLineupRow[], target: Provider
  * 3. If no channels are discovered (degraded guide state), attempt recovery by clearing cached site data via CDP and reloading.
  * 4. Populate the unified channel cache with all discovered channels (discovery metadata + watch URLs).
  * 5. Look up the target channel using tiered matching (exact, prefix+digit, parenthetical, alternates) against the cache.
- * 6. Navigate to the matched watch URL via page.goto().
+ * 6. Load the matched watch URL through the shared document load, under the navigation timeout.
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (channel name, e.g., "CNN", "ESPN", "NBC").
  * @returns Result object with success status and optional failure reason.
@@ -311,7 +313,7 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
   // Wait for the EPG grid to render. A row renders from its section's data, so once any row exists, the data the reader takes the lineup from is in place.
   try {
 
-    await page.waitForSelector("ytu-epg-row", { timeout: CONFIG.streaming.videoTimeout });
+    await waitOnGuide({ describe: "the YouTube TV guide's first row", page, ready: untilSelector(page, "ytu-epg-row") });
   } catch {
 
     return { guideUnavailable: true, reason: "YouTube TV guide grid did not load.", success: false };
@@ -390,7 +392,7 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
 
   try {
 
-    await page.goto(watchUrl, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+    await loadDocument(page, watchUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
   } catch(error) {
 
     return { reason: "Failed to navigate to YouTube TV watch page: " + formatError(error) + ".", success: false };
@@ -428,10 +430,11 @@ async function discoverYttvChannels(page: Page): Promise<DiscoveredChannel[]> {
     walk: async (draft): Promise<DiscoveredChannel[]> => {
 
       // Wait for at least one EPG row. The page arrives at its load event, which says nothing about the grid, so this wait is the walk's guarantee that the
-      // guide's data has arrived and rendered before the read below, as it is on the tune path.
+      // guide's data has arrived and rendered before the read below, as it is on the tune path. The wait holds while the guide makes progress, up to the walk's
+      // budget.
       try {
 
-        await page.waitForSelector("ytu-epg-row", { timeout: CONFIG.streaming.videoTimeout });
+        await waitOnGuide({ describe: "the YouTube TV guide's first row", page, ready: untilSelector(page, "ytu-epg-row") });
       } catch {
 
         return [];

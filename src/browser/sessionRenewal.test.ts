@@ -15,6 +15,7 @@
  * login a cycle records when it finds the session live has a describe of its own.
  */
 import type { Browser, Page } from "puppeteer-core";
+import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { Nullable, ProviderModule } from "../types/index.ts";
 import { TestClock, advanceThroughSchedule, settle } from "homebridge-plugin-utils/testing";
@@ -89,11 +90,13 @@ const PROVIDER = {
 // What one expiry read answers: a stored expiry, no session, or a read that throws.
 type ExpiryAnswer = Error | Nullable<number>;
 
-// What a renewal page double recorded: its operations in order, how many expiry reads it answered, and whether it has closed.
+// What a renewal page double recorded: its operations in order, the events a listener was registered for, how many expiry reads it answered, and whether it
+// has closed.
 interface PageRecord {
 
   closed: boolean;
   events: string[];
+  listenedFor: string[];
   reads: number;
 }
 
@@ -122,11 +125,12 @@ let disposeHealthStore: () => Promise<void>;
 /* Builds a renewal page double. An evaluate handed no argument is an expiry read, answered from the row's queue and then from its standing answer; an evaluate
  * handed one is a probe of the blocked-page classifier, routed on its shape the way the precaching rows route it - a string array is the consent banner probe,
  * an object carrying maxDepth is the sign-in container collector, and anything else is the embed-gate probe - each answering that nothing is there. The page
- * reports the landed URL the row set, so a row decides which host the renewal page ended up on.
+ * reports the landed URL the row set, so a row decides which host the renewal page ended up on. The shared load's listeners are answered, and the events they
+ * listen for are recorded apart from the operations.
  */
 function makeRenewalPage(): Page {
 
-  const record: PageRecord = { closed: false, events: [], reads: 0 };
+  const record: PageRecord = { closed: false, events: [], listenedFor: [], reads: 0 };
 
   pageRecords.push(record);
 
@@ -162,8 +166,10 @@ function makeRenewalPage(): Page {
       return answer;
     },
     evaluateOnNewDocument: async (): Promise<void> => { record.events.push("mute"); },
-    goto: async (url: string, options: { waitUntil?: unknown }): Promise<void> => { record.events.push("goto:" + url + ":" + String(options.waitUntil)); },
+    goto: async (url: string, options: unknown): Promise<void> => { record.events.push("goto:" + url + ":" + JSON.stringify(options)); },
     isClosed: (): boolean => record.closed,
+    off: (): void => { /* Listener removal is not recorded. */ },
+    on: (event: string): void => { record.listenedFor.push(event); },
     url: (): string => landedUrl
   } as unknown as Page;
 }
@@ -750,8 +756,9 @@ describe("session renewal - the hold", () => {
 
     await step(HOLD_CADENCE_MS);
 
-    assert.deepEqual(page.events, [ "mute", "goto:" + RENEWAL_URL + ":domcontentloaded", "close" ],
-      "the page was muted, loaded at the renewal URL to its document load, and closed once the renewal landed");
+    assert.deepEqual(page.events, [ "mute", "goto:" + RENEWAL_URL + ":{\"timeout\":" + String(DOCUMENT_LOAD_CEILING_MS + NAVIGATION_RELEASE_MARGIN_MS) + "}", "close" ],
+      "the page was muted, loaded at the renewal URL through the shared load under its default ceiling, and closed once the renewal landed");
+    assert.ok(page.listenedFor.includes("domcontentloaded"), "the load ended at the page's DOMContentLoaded, its document load");
     assert.deepEqual(registrations, [{ inFlight: true }], "the helper held the page against the stale-page sweep");
     assert.equal(overlayPolls, 0, "no overlay poll ran over a page whose work reads only its storage");
     assert.equal(clock.pending, 1, "the next cycle is armed");
@@ -815,7 +822,7 @@ describe("session renewal - the hold", () => {
 
       close: () => Promise<void>;
       evaluate: (fn: unknown, arg?: unknown) => Promise<unknown>;
-      goto: (url: string, options: { waitUntil?: unknown }) => Promise<void>;
+      goto: (url: string, options: unknown) => Promise<void>;
     }
 
     deps = {
@@ -845,7 +852,7 @@ describe("session renewal - the hold", () => {
 
             return inner.evaluate(fn, arg);
           },
-          goto: async (url: string, options: { waitUntil?: unknown }): Promise<void> => {
+          goto: async (url: string, options: unknown): Promise<void> => {
 
             await inner.goto(url, options);
 

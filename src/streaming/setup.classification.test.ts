@@ -22,12 +22,12 @@
  * timeout, driven with no Chrome.
  */
 import type { Browser, Page } from "puppeteer-core";
-import type { CaptureProbeOutcome, CreatePageWithCaptureDeps } from "./setup.ts";
+import type { CaptureProbeOutcome, CreatePageWithCaptureDeps, StreamSetupOptions } from "./setup.ts";
 import { DirectUrlEstablishmentError, StreamSetupError, createPageWithCapture, setupStream } from "./setup.ts";
 import { EvaluateTimeoutError, LOG, getAbortController } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { assertNoUnhandledRejections, driveProtocolTimeout } from "../testing.helpers.ts";
+import { assertNoUnhandledRejections, driveProtocolTimeout, settleOnMockTimers } from "../testing.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
@@ -40,6 +40,7 @@ import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
+import { isPageWaitError } from "../browser/pageWait.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
@@ -143,6 +144,12 @@ function makeStubPage(): Page {
       return undefined;
     },
     isClosed: (): boolean => closed,
+
+    // A document load waits through the page wait, which listens to the page while it runs; the stub delivers no events, so a load answers when its goto
+    // does.
+    mainFrame: (): unknown => ({ url: (): string => STREAM_URL }),
+    off: (): void => { /* The stub delivers no page events. */ },
+    on: (): void => { /* The stub delivers no page events. */ },
     setBypassCSP: async (): Promise<void> => {
 
       if(bypassFailure) {
@@ -212,14 +219,15 @@ const deps: CreatePageWithCaptureDeps = {
 
 /**
  * Runs a tune that is expected to fail, and hands back the setup error it produced.
+ * @param overrides - The stream options a row changes, such as the profile its page loads under. The tune runs a static capture unless a row says otherwise.
  * @returns The StreamSetupError the tune raised.
  */
-async function runFailingTune(): Promise<StreamSetupError> {
+async function runFailingTune(overrides: Partial<StreamSetupOptions> = {}): Promise<StreamSetupError> {
 
   try {
 
     await setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(),
-      startTime: STREAM_START_TIME, staticCapture: true, streamId: STREAM_ID, surface: SURFACE, url: STREAM_URL },
+      startTime: STREAM_START_TIME, staticCapture: true, streamId: STREAM_ID, surface: SURFACE, url: STREAM_URL, ...overrides },
     (): void => { /* No circuit break on these paths. */ }, deps);
   } catch(error) {
 
@@ -322,6 +330,30 @@ describe("setupStream - capture-infrastructure classification across each establ
     assert.equal(error.statusCode, 500, "a site-specific failure is not a capture-infrastructure back-off");
     assert.equal(verdictCalls, 1, "and the establishment catch still handed it to the capture verdict once");
     assert.equal(navigations, 1, "after the one navigation the establishment made, so the failure is the site's own");
+  });
+
+  test("a navigate step whose page wait gives up leaves with the navigate lapse, backs the client off and hands the capture verdict its failure", async (t) => {
+
+    /* The plain load's page shows no progress, so its page wait gives up as stalled inside the one attempt this suite allows. The step leaves with the navigate
+     * lapse naming the navigation timeout, carrying the give-up as its cause, and that text is what the classification reads as capture infrastructure. The
+     * navigation timeout is raised past the stall window, so the stall rather than the ladder's deadline ends the attempt.
+     */
+    const navigationTimeout = CONFIG.streaming.navigationTimeout;
+
+    CONFIG.streaming.navigationTimeout = 12000;
+    t.after(() => { CONFIG.streaming.navigationTimeout = navigationTimeout; });
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: STREAM_START_TIME });
+
+    onHeldNavigation = (): void => { /* The load holds until its page is closed, showing no progress. */ };
+
+    const error = await settleOnMockTimers(runFailingTune({ profileOverride: "fullscreenApi", staticCapture: false }), { stepMs: 500, timers: t.mock.timers });
+    const lapse = error.cause as Error;
+
+    assert.equal(error.statusCode, 503, "the give-up backs the client off");
+    assert.equal(lapse.message, "Operation timed out after 12000ms.", "through the navigate lapse naming the navigation timeout");
+    assert.ok(isPageWaitError(lapse.cause) && (lapse.cause.kind === "stalled"), "carrying the page wait's give-up as its cause");
+    assert.deepEqual(handedOff, [lapse], "the lapse was handed to the capture verdict once");
+    assert.equal(navigations, 1, "after the one navigation the attempt made");
   });
 
   test("a launch-gate failure reaches the client as a back-off by its type, with its cause kept", async () => {

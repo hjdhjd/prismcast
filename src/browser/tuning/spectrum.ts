@@ -2,7 +2,8 @@
  *
  * spectrum.ts: Spectrum TV guide grid channel selection strategy.
  */
-import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, walkIntoDraft } from "./shared.ts";
+import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, untilSelector, waitOnGuide,
+  walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
@@ -10,6 +11,7 @@ import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
+import { loadDocument } from "../navigation.ts";
 
 // Base URL for Spectrum TV watch page navigation.
 const SPECTRUM_BASE_URL = "https://watch.spectrum.net";
@@ -348,7 +350,7 @@ function clearSpectrumCache(): void {
  * 3. If no channels are discovered (degraded guide state), attempt recovery by clearing cached site data via CDP and reloading.
  * 4. Populate the unified channel cache with all discovered channels.
  * 5. Look up the target channel using tiered matching (exact, suffix tolerance, display name) against the cache.
- * 6. Navigate to the matched watch URL via page.goto() - direct URL navigation with no clicking.
+ * 6. Load the matched watch URL through the shared document load, under the navigation timeout - direct URL navigation with no clicking.
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (channel name, e.g., "ESPN", "CNN", "NBC").
  * @returns Result object with success status and optional failure reason.
@@ -361,7 +363,7 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
   // queryable.
   try {
 
-    await page.waitForSelector("li.channel-header-row", { timeout: CONFIG.streaming.videoTimeout });
+    await waitOnGuide({ describe: "the Spectrum guide's first row", page, ready: untilSelector(page, "li.channel-header-row") });
   } catch {
 
     return { guideUnavailable: true, reason: "Spectrum guide grid did not load.", success: false };
@@ -427,7 +429,7 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
 
   try {
 
-    await page.goto(spectrumWatchUrl(entry.tmsid), { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+    await loadDocument(page, spectrumWatchUrl(entry.tmsid), { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
   } catch(error) {
 
     return { reason: "Failed to navigate to Spectrum watch page: " + formatError(error) + ".", success: false };
@@ -471,10 +473,10 @@ async function discoverSpectrumChannels(page: Page): Promise<DiscoveredChannel[]
     page,
     walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-      // Wait for at least one channel header row to confirm the guide grid has rendered.
+      // Wait for at least one channel header row to confirm the guide grid has rendered, holding while the guide makes progress up to the walk's budget.
       try {
 
-        await page.waitForSelector("li.channel-header-row", { timeout: CONFIG.streaming.videoTimeout });
+        await waitOnGuide({ describe: "the Spectrum guide's first row", page, ready: untilSelector(page, "li.channel-header-row") });
       } catch {
 
         return [];

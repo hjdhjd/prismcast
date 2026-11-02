@@ -237,8 +237,10 @@ export interface SiteProfile {
   // shortcuts on some sites but may trigger browser permission prompts or be blocked by site CSP policies.
   useRequestFullscreen?: boolean;
 
-  // Whether to wait for network idle during page navigation. When true, page.goto() waits for the network to be idle (no requests for 500ms) before returning.
-  // This ensures all JavaScript has finished loading and executing. Disable for sites that have persistent connections or polling that prevents network idle.
+  // Whether to wait for network idle during page navigation. When true, a load ends at the main frame's own DOMContentLoaded and then waits, bounded, for the
+  // network to settle (at most SETTLE_CONCURRENCY requests in flight for SETTLE_IDLE_MS, navigation.ts's approximation of Chrome's network-almost-idle, the
+  // requests counted from the page's creation and the quiet window from the settle's start), giving a player that initializes over the network time to finish;
+  // a page whose network never settles is used as it stands once the bound lapses. When false, a load ends at the load event.
   waitForNetworkIdle?: boolean;
 }
 
@@ -295,7 +297,7 @@ export interface ResolvedSiteProfile {
   // Per-domain video timeout in milliseconds, or null to use the global CONFIG.streaming.videoTimeout.
   videoTimeout: Nullable<number>;
 
-  // Whether to wait for network idle during navigation.
+  // Whether a load ends at the main frame's DOMContentLoaded followed by a bounded network settle, rather than at the load event.
   waitForNetworkIdle: boolean;
 }
 

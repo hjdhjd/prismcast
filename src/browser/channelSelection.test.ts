@@ -7,30 +7,34 @@
  *      registered provider modules - the registry is built at module evaluation time and is stable across tests.
  *
  *   2. The selectChannel coordinator and its companions resolveDirectUrl/invalidateDirectUrl. The bulk of selectChannel drives Puppeteer through provider-specific
- *      tuning strategies and is deferred to e2e. The unit tests here cover the no-op short-circuit branches: strategy "none" and missing channelSelector.
+ *      tuning strategies and is deferred to e2e. The unit tests here cover the no-op short-circuit branches, strategy "none" and missing channelSelector, and the
+ *      pre-selection waits, each holding its window on the shared page wait and ending with the stream, over the general page double with the strategy stubbed.
  *
- * Strategy execute paths that drive Chrome (every provider's tune flow, scroll-to-bottom and matchSelector polling, category resolution against page DOM) are
- * outside the unit-test scope and listed in the deferred-coverage block at the bottom of this file.
+ * Strategy execute paths that drive Chrome (every provider's tune flow, category resolution against page DOM) are outside the unit-test scope and listed in the
+ * deferred-coverage block at the bottom of this file.
  */
-import type { ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
-import { EvaluateAbortError, extractDomain } from "../utils/index.ts";
+import type { ChannelSelectionConfig, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
+import { EvaluateAbortError, LOG, extractDomain, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearChannelSelectionCaches, getCachedProviderChannels, getProviderBySlug, getProviderByStrategy, getProviderDomainMap, getProviderGuideUrls,
   getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, getSessionRenewalProviders, invalidateDirectUrl, isProviderInUse, resolveDirectUrl,
   selectChannel } from "./channelSelection.ts";
 import { getEnabledServices, setEnabledServices } from "../config/services.ts";
 import { getPersistedWatchUrl, loadProviderLineups, persistProviderLineup } from "../config/providerLineups.ts";
+import { makeFakePage as makePageDouble, withTempDir } from "../testing.helpers.ts";
 import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
+import { CONFIG } from "../config/index.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
-import { TestClock } from "homebridge-plugin-utils/testing";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
+import { tileClickStrategy } from "./tuning/tileClick.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
-import { withTempDir } from "../testing.helpers.ts";
 
 /* makeProfile builds a ResolvedSiteProfile literal with all required fields populated. selectChannel only inspects channelSelection and channelSelector; the rest
  * are present to satisfy the interface. Tests override only the fields they care about.
@@ -768,14 +772,212 @@ describe("getCachedProviderChannels persisted fallback", () => {
   });
 });
 
+describe("selectChannel - the pre-selection waits on the shared page wait", () => {
+
+  // The debug lines each pre-selection wait's give-up writes before selection goes on.
+  const SCROLLABLE_LINE = "Page did not become scrollable within %sms (scrollHeight: %s, innerHeight: %s). Proceeding anyway.";
+  const SCROLL_ELEMENTS_LINE = "No \"%s\" elements appeared within %sms. Page may not have rendered.";
+  const SCROLL_TARGET_LINE = "Scroll target \"%s\" via \"%s\": not found after %sms. Found headings: %s.";
+  const MATCH_LINE = "matchSelector poll timed out after %sms. Element not found or not visible.";
+
+  // The selection settings each wait runs under: the scroll to the bottom, the scroll to a target, and the channel element's wait.
+  const SCROLL_TO_BOTTOM: ChannelSelectionConfig = { scrollToBottom: true, strategy: "tileClick" };
+  const SCROLL_TO_TARGET: ChannelSelectionConfig = { scrollSelector: "h2.row-title", scrollTarget: "Live Channels", strategy: "tileClick" };
+  const MATCH_ELEMENT: ChannelSelectionConfig = { matchSelector: "img.channel-logo", strategy: "tileClick" };
+
+  /**
+   * Starts a selection on the general page double, on the row's clock, under the row's stream when it names one. Every evaluate answers false, so a scroll
+   * read misses and the scroll steps on, the page presses keys, and an element wait is answered only when the row asks for it.
+   * @param clock - The row's virtual clock.
+   * @param channelSelection - The selection settings.
+   * @param options - Whether element waits are answered at once, an error the first evaluate fails with in place of its answer, and the stream the selection
+   *   runs under.
+   * @returns The selection's outcome reader.
+   */
+  function startSelection(clock: TestClock, channelSelection: ChannelSelectionConfig,
+    options: { answerElements?: boolean; firstReadFailure?: Error; streamId?: string } = {}): () => unknown {
+
+    const fake = makePageDouble({
+
+      clock,
+      documentReadyState: "complete",
+      onEvaluate: (call, index): void => {
+
+        if((index === 0) && options.firstReadFailure) {
+
+          call.reject(options.firstReadFailure);
+
+          return;
+        }
+
+        call.resolve(false);
+      },
+      onWaitForSelector: (call): void => {
+
+        if(options.answerElements === true) {
+
+          call.resolve({});
+        }
+      }
+    });
+
+    Object.assign(fake.page, { keyboard: { press: async (): Promise<void> => undefined } });
+
+    const select = async (): Promise<unknown> => selectChannel(fake.page, makeProfile({ channelSelection, channelSelector: "ESPN" }), { clock });
+    let outcome: unknown = "pending";
+
+    ((options.streamId === undefined) ? select() : runWithStreamContext({ streamId: options.streamId }, select))
+      .then((result) => { outcome = result; }, (error: unknown) => { outcome = error; });
+
+    return (): unknown => outcome;
+  }
+
+  /**
+   * Moves the row's clock in steps, letting every continuation each step released run before the next, so a poll's cadence keeps pace with the clock.
+   * @param clock - The row's virtual clock.
+   * @param ms - How far to move it.
+   */
+  async function step(clock: TestClock, ms: number): Promise<void> {
+
+    for(let moved = 0; moved < ms; moved += 100) {
+
+      clock.advance(Math.min(100, ms - moved));
+
+      // eslint-disable-next-line no-await-in-loop -- Each step lets the selection read the clock's move before the next.
+      await settle();
+    }
+  }
+
+  /**
+   * Captures the debug lines a row's selection writes, each with the time on the row's clock it was written at, and stubs the strategy the selection dispatches
+   * to, so a selection that goes on past its waits succeeds.
+   * @param t - The row's test context.
+   * @param clock - The row's virtual clock.
+   * @returns The lines, the times they were written at, and a count of the dispatches.
+   */
+  function watchSelection(t: TestContext, clock: TestClock): { dispatches: () => number; linesAt: (line: string) => number[] } {
+
+    const written: { at: number; message: string }[] = [];
+    const execute = t.mock.method(tileClickStrategy, "execute", async (): Promise<{ success: boolean }> => ({ success: true }));
+
+    t.mock.method(LOG, "debug", (_category: string, message: string) => { written.push({ at: clock.now(), message }); });
+
+    return { dispatches: (): number => execute.mock.callCount(), linesAt: (line: string): number[] => written.filter((entry) => entry.message === line)
+      .map((entry) => entry.at) };
+  }
+
+  test("the scrollable wait holds the video timeout on the selection's clock, then selection presses End and goes on", async (t) => {
+
+    const clock = new TestClock();
+    const { dispatches, linesAt } = watchSelection(t, clock);
+    const outcome = startSelection(clock, SCROLL_TO_BOTTOM);
+
+    await step(clock, CONFIG.streaming.videoTimeout - 1);
+
+    assert.deepEqual(linesAt(SCROLLABLE_LINE), [], "the wait holds for the video timeout");
+
+    await step(clock, 1);
+
+    assert.deepEqual(linesAt(SCROLLABLE_LINE), [CONFIG.streaming.videoTimeout], "and gives up there, writing its line");
+    assert.deepEqual(outcome(), { success: true }, "after which selection goes on to its strategy");
+    assert.equal(dispatches(), 1, "once");
+  });
+
+  test("the scroll selector's element wait and the progressive scroll each hold the video timeout, and a scroll that finds nothing goes on", async (t) => {
+
+    const clock = new TestClock();
+    const { linesAt } = watchSelection(t, clock);
+    const outcome = startSelection(clock, SCROLL_TO_TARGET);
+
+    await step(clock, CONFIG.streaming.videoTimeout);
+
+    assert.deepEqual(linesAt(SCROLL_ELEMENTS_LINE), [CONFIG.streaming.videoTimeout], "the element wait gives up at the video timeout");
+
+    await step(clock, CONFIG.streaming.videoTimeout - 1);
+
+    assert.deepEqual(linesAt(SCROLL_TARGET_LINE), [], "the progressive scroll holds a video timeout of its own");
+
+    await step(clock, 1);
+
+    assert.deepEqual(linesAt(SCROLL_TARGET_LINE), [2 * CONFIG.streaming.videoTimeout], "and finds nothing at its end");
+    assert.deepEqual(outcome(), { success: true }, "after which selection goes on to its strategy");
+  });
+
+  test("a progressive scroll whose own read fails ends selection with that failure, as only the wait's give-up finds nothing", async (t) => {
+
+    const clock = new TestClock();
+    const { dispatches } = watchSelection(t, clock);
+    const destroyed = new Error("Execution context was destroyed, most likely because of a navigation.");
+    const outcome = startSelection(clock, SCROLL_TO_TARGET, { answerElements: true, firstReadFailure: destroyed });
+
+    await settle();
+
+    assert.equal(outcome(), destroyed, "the read's failure ends selection as it arrived");
+    assert.equal(dispatches(), 0, "with no dispatch to the strategy");
+  });
+
+  test("the channel element's wait holds the channel selector delay, then selection goes on to its strategy", async (t) => {
+
+    const clock = new TestClock();
+    const { dispatches, linesAt } = watchSelection(t, clock);
+    const outcome = startSelection(clock, MATCH_ELEMENT);
+
+    await step(clock, CONFIG.playback.channelSelectorDelay - 1);
+
+    assert.deepEqual(linesAt(MATCH_LINE), [], "the wait holds for the channel selector delay");
+
+    await step(clock, 1);
+
+    assert.deepEqual(linesAt(MATCH_LINE), [CONFIG.playback.channelSelectorDelay], "and gives up there, writing its line");
+    assert.deepEqual(outcome(), { success: true }, "after which selection goes on to its strategy");
+    assert.equal(dispatches(), 1, "once");
+  });
+
+  test("each pre-selection wait ends at once when the stream ends, with no wait for its window", async (t) => {
+
+    const clock = new TestClock();
+
+    watchSelection(t, clock);
+
+    const cases: { answerElements?: boolean; channelSelection: ChannelSelectionConfig; name: string }[] = [
+      { channelSelection: SCROLL_TO_BOTTOM, name: "the scrollable wait" },
+      { channelSelection: SCROLL_TO_TARGET, name: "the scroll selector's element wait" },
+      { answerElements: true, channelSelection: SCROLL_TO_TARGET, name: "the progressive scroll" },
+      { channelSelection: MATCH_ELEMENT, name: "the channel element's wait" }
+    ];
+
+    for(const [ index, entry ] of cases.entries()) {
+
+      const streamId = "selection-waits-stream-" + String(index);
+      const stream = new AbortController();
+
+      registerAbortController(streamId, stream);
+      t.after(() => { unregisterAbortController(streamId); });
+
+      const outcome = startSelection(clock, entry.channelSelection, { answerElements: entry.answerElements, streamId });
+
+      // eslint-disable-next-line no-await-in-loop -- Each wait runs on the clock in turn.
+      await step(clock, 1000);
+
+      assert.equal(outcome(), "pending", "precondition: " + entry.name + " is still waiting");
+
+      stream.abort(new Error("The stream ended."));
+
+      // eslint-disable-next-line no-await-in-loop -- Each wait runs on the clock in turn.
+      await settle();
+
+      assert.notEqual(outcome(), "pending", entry.name + " ends at once with the stream, its selection answered with no move of the clock");
+    }
+  });
+});
+
 /* Deferred to e2e (require Puppeteer/Chrome integration):
  *
  * - selectChannel dispatch into strategy.execute for any of the registered providers (every provider tune flow drives page.evaluate, page.waitForSelector,
  *   page.click, page.mouse.click, page.keyboard, etc.).
  *
- * - selectChannel scroll-to-bottom and scrollSelector/scrollTarget paths (both call page.evaluate, page.waitForSelector, page.keyboard.press).
- *
- * - selectChannel matchSelector poll (page.waitForFunction + DOM measurement).
+ * - the page state the pre-selection waits read (scroll height, the scroll target's text, the channel element's size and image load), which the rows above
+ *   answer for the page rather than measure.
  *
  * - selectChannel category resolution path (categoryResolution.resolve drives provider DOM/API logic against a real page).
  *

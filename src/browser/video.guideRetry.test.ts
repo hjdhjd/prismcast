@@ -12,17 +12,17 @@
  * selection was taken as successful, and a tune whose selection ultimately failed never gets there.
  */
 import type { ChannelSelectionStrategy, ChannelSelectorResult, ResolvedSiteProfile } from "../types/index.ts";
+import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { isDocumentReadinessRead, makeDocumentResponse, makeFakePage, settleOnMockTimers } from "../testing.helpers.ts";
 import type { BlockedPageClassification } from "./blockedPage.ts";
 import { CONFIG } from "../config/index.ts";
-import { LOG } from "../utils/index.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
 import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
 import { initializePlayback } from "./video.ts";
-import { makeDocumentResponse } from "../testing.helpers.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
@@ -88,19 +88,31 @@ interface ScreenRoute {
  * tune stops at a step the rows can name - each recorded in order, which is what makes "reloaded once, then muted, then selected again" an observed sequence
  * rather than three separate counts. The calls a provider's own route makes on its way into its site are answered without being recorded, because the route's
  * internals are its own suite's subject and the rows here read only the retry's shape: the Hulu route's profile probe answers an account never prompted, its
- * pointer click's two page functions answer a laid-out link, its Live link wait and frame wait resolve, and the video wait is told from the link wait by its
- * selector. A row that plays a routed profile selection screen starts the page on it: the first profile's tile reads while the page is there, and a pointer
- * click there records the pick and lands the page where the route says. A document load moves the page to the address it loaded.
+ * pointer click's two page functions answer a laid-out link, its Live link wait and frame wait resolve, the page wait's read of the document's readiness
+ * finds a parsed document, and the video wait is told from the link wait by its selector. A row that plays a routed profile selection screen starts the page
+ * on it: the first profile's tile reads while the page is there, and a pointer click there records the pick and lands the page where the route says. A
+ * document load moves the page to the address it loaded, and a load that settles its network is answered at once. A row can hold every load and reload open,
+ * or fail each, in place of answering it.
  * @param route - The routed screen the page starts on, when the row plays one.
+ * @param loads - How the page answers its loads and reloads: at once, never, or with a failure.
  * @returns A stub page.
  */
-function makeStubPage(route?: ScreenRoute): Page {
+function makeStubPage(route?: ScreenRoute, loads: "answer" | "fail" | "hold" = "answer"): Page {
 
   let address = route?.screen ?? "https://www.stub-guide-retry.test/guide";
+
+  // A held load never settles, and a failed one fails as a navigation the browser aborted.
+  const unanswered = async (): Promise<never> => (loads === "hold") ? Promise.withResolvers<never>().promise : Promise.reject(new Error("net::ERR_ABORTED"));
 
   return {
 
     evaluate: async (pageFunction: { name?: string; toString: () => string }): Promise<unknown> => {
+
+      // The page wait's read of the document's readiness finds a parsed document, and is none of the row's page events.
+      if(isDocumentReadinessRead(pageFunction)) {
+
+        return "complete";
+      }
 
       switch(pageFunction.name) {
 
@@ -132,11 +144,21 @@ function makeStubPage(route?: ScreenRoute): Page {
     goto: async (url: string): Promise<unknown> => {
 
       pageEvents.push("goto");
+
+      if(loads !== "answer") {
+
+        return unanswered();
+      }
+
       address = url;
 
       return makeDocumentResponse(200);
     },
     isClosed: (): boolean => false,
+
+    // A document load and a reload wait through the page wait, which listens to the page while it runs; the stub delivers no events, so a load answers when its
+    // goto or reload does.
+    mainFrame: (): unknown => ({ url: (): string => address }),
     mouse: {
 
       click: async (): Promise<void> => {
@@ -148,14 +170,17 @@ function makeStubPage(route?: ScreenRoute): Page {
         }
       }
     },
+    off: (): void => { /* The stub delivers no page events. */ },
+    on: (): void => { /* The stub delivers no page events. */ },
     reload: async (): Promise<unknown> => {
 
       pageEvents.push("reload");
 
-      return null;
+      return (loads === "answer") ? null : unanswered();
     },
     url: (): string => address,
     waitForFrame: async (): Promise<unknown> => undefined,
+    waitForNetworkIdle: async (): Promise<void> => { /* The network settles at once. */ },
     waitForSelector: async (selector: string): Promise<unknown> => {
 
       if(selector === "a[href=\"/live\"]") {
@@ -295,6 +320,146 @@ describe("initializePlayback - the guide-unavailable retry", () => {
     assert.equal(selectCalls, 2, "selection ran exactly twice");
     assert.deepEqual(pageEvents, [ "mute", "select", "goto", "mute", "select" ], "the retry loaded a document where a plain profile would have reloaded");
     assert.equal(pageEvents.filter((event) => event === "reload").length, 0, "and never asked the browser to reload the failing URL");
+  });
+
+  test("goes on with the page as it stands when the reload gives up at the navigation timeout, warning once", async (t) => {
+
+    /* A reload that never finishes is waited on up to the navigation timeout, the ceiling the first tune's reload forecast reads, and the player may well be
+     * present on the page as it stands, so the tune warns and selects again. The stub raises no page events, so the reload's page wait runs to its ceiling on
+     * the runner's mock timers.
+     */
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    selectResults = [ { guideUnavailable: true, reason: "Spectrum guide grid did not load.", success: false }, { success: true } ];
+
+    await assert.rejects(settleOnMockTimers(initializePlayback(makeStubPage(undefined, "hold"), makeGuideProfile(), {}, deps), { stepMs: 500, timers: t.mock.timers }),
+      { message: VIDEO_WAIT_FAILURE }, "the tune moved past selection and stopped at the video wait");
+
+    const reloadWarnings = warn.mock.calls.filter((call) => call.arguments[0] === "Page reload stopped waiting: %s.").map((call) => String(call.arguments[1]));
+
+    assert.deepEqual(pageEvents, [ "mute", "select", "reload", "mute", "select" ], "the tune reloaded once and selected again on the page as it stood");
+    assert.equal(reloadWarnings.length, 1, "with one warning");
+    assert.ok(reloadWarnings[0]?.startsWith("The wait for the page to reload reached its " + String(CONFIG.streaming.navigationTimeout) + "ms ceiling"),
+      "naming the reload's give-up at the navigation timeout");
+  });
+
+  test("bounds a provider route's reload at the navigation timeout too, going on as a plain reload does when it gives up", async (t) => {
+
+    // HBO Max re-enters through its navigator, whose load takes the reload's ceiling rather than the default one, and whose give-up the tune goes on past.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    selectResults = [ { guideUnavailable: true, reason: "HBO channel rail not found on /channels.", success: false }, { success: true } ];
+
+    await assert.rejects(settleOnMockTimers(initializePlayback(makeStubPage(undefined, "hold"), makeGuideProfile("hboGrid"), {}, deps),
+      { stepMs: 500, timers: t.mock.timers }), { message: VIDEO_WAIT_FAILURE }, "the tune moved past selection and stopped at the video wait");
+
+    const reloadWarnings = warn.mock.calls.filter((call) => call.arguments[0] === "Page reload stopped waiting: %s.").map((call) => String(call.arguments[1]));
+
+    assert.deepEqual(pageEvents, [ "mute", "select", "goto", "mute", "select" ], "the route loaded once in the reload's place and selection ran again");
+    assert.equal(reloadWarnings.length, 1, "with one warning");
+    assert.match(reloadWarnings[0] ?? "", new RegExp("to load reached its " + String(CONFIG.streaming.navigationTimeout) + "ms ceiling"),
+      "naming the route's load given up at the navigation timeout");
+  });
+
+  test("reloads a network-idle profile to its main frame's DOMContentLoaded and then its settle, where a load of that profile ends", async (t) => {
+
+    /* A network-idle page may hold its load event back while its connections stay busy, so its reload ends where its load does: at the main frame's own
+     * DOMContentLoaded, then one bounded settle. The page double holds the reload itself open, so only that readiness lets the tune select again. The page
+     * wait's timers sit on the runner's mock timers, which the row never moves, so no give-up can stand in for the readiness.
+     */
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    selectResults = [ { guideUnavailable: true, reason: "Thumbnail row did not load.", success: false }, { success: true } ];
+
+    const fake = makeFakePage({ onEvaluate: (call) => { call.resolve(undefined); }, onReload: () => { pageEvents.push("reload"); },
+      onWaitForNetworkIdle: (call) => { pageEvents.push("settle"); call.resolve(undefined); },
+      onWaitForSelector: (call) => { call.reject(new Error(VIDEO_WAIT_FAILURE)); } });
+    const profile = makeProfile({ channelSelection: { strategy: "thumbnailRow" }, channelSelector: "ESPN", waitForNetworkIdle: true });
+    let outcome: unknown = "pending";
+
+    initializePlayback(fake.page, profile, {}, deps).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
+
+    for(let turn = 0; (turn < 50) && !pageEvents.includes("reload"); turn++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each turn lets the tune run up to its next page call before the events are read again.
+      await settle();
+    }
+
+    assert.deepEqual(pageEvents, [ "select", "reload" ], "precondition: the guide retry reloaded the page, the reload held open");
+
+    fake.commitNavigation();
+    fake.reportLifecycle("domcontentloaded");
+
+    for(let turn = 0; (turn < 50) && (outcome === "pending"); turn++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each turn lets the tune run up to its next page call before the outcome is read again.
+      await settle();
+    }
+
+    assert.deepEqual(pageEvents, [ "select", "reload", "settle", "select" ],
+      "the reload ended at the main frame's DOMContentLoaded and one settle, and selection ran again");
+    assert.equal((outcome as Error).message, VIDEO_WAIT_FAILURE, "and the tune went on to the video wait");
+  });
+
+  test("fails the tune on a reload that fails other than by giving up", async () => {
+
+    // Only a give-up is a page worth going on with; a reload the browser aborted leaves the tune with its own failure.
+    selectResults = [ { guideUnavailable: true, reason: "Spectrum guide grid did not load.", success: false }, { success: true } ];
+
+    await assert.rejects(initializePlayback(makeStubPage(undefined, "fail"), makeGuideProfile(), {}, deps), { message: "net::ERR_ABORTED" },
+      "the reload's own failure leaves the tune");
+
+    assert.deepEqual(pageEvents, [ "mute", "select", "reload" ], "with no second selection");
+  });
+
+  test("fails the tune when Hulu's re-entry never shows its Live link, the route's own lapse leaving as raised", async (t) => {
+
+    // A reload tolerates only a page wait's give-up, and Hulu's route words a Live link that never shows as its own lapse, so the re-entry fails the tune
+    // rather than selecting again on a hub that never routed to the guide.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const page = Object.assign(makeStubPage(), { waitForSelector: async (selector: string): Promise<unknown> => (selector === "a[href=\"/live\"]") ?
+      Promise.withResolvers<never>().promise : Promise.reject(new Error(VIDEO_WAIT_FAILURE)) });
+
+    selectResults = [ { guideUnavailable: true, reason: "Hulu guide grid did not load.", success: false }, { success: true } ];
+
+    await assert.rejects(settleOnMockTimers(initializePlayback(page, makeGuideProfile("guideGrid"), {}, deps), { stepMs: 500, timers: t.mock.timers }),
+      { message: "Hulu's home hub did not route to the live guide within " + String(CONFIG.streaming.navigationTimeout) + "ms." },
+      "the route's own lapse leaves the tune");
+
+    assert.deepEqual(pageEvents, [ "mute", "select", "goto" ], "after the route's one hub load, with no second selection");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === "Page reload stopped waiting: %s.").length, 0, "and no reload give-up tolerated");
+  });
+
+  test("leaves on the stream's own reason, with no warning or reload, when the tune's stream ended its guide wait", async (t) => {
+
+    // A guide wait the stream ended answers as a guide that never rendered, but the stream's end says nothing about the page, so the retry would only reload a
+    // page nobody is waiting on and fail its second selection at once.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+    const stream = new AbortController();
+    const streamDeps: VideoTuneDeps = { ...deps, selectChannel: async (): Promise<ChannelSelectorResult> => {
+
+      selectCalls++;
+      pageEvents.push("select");
+      stream.abort();
+
+      return { guideUnavailable: true, reason: "Spectrum guide grid did not load.", success: false };
+    } };
+
+    registerAbortController("guide-retry-stream", stream);
+    t.after(() => { unregisterAbortController("guide-retry-stream"); });
+
+    await assert.rejects(runWithStreamContext({ streamId: "guide-retry-stream" }, async () => initializePlayback(makeStubPage(), makeGuideProfile(), {}, streamDeps)),
+      { name: "AbortError" }, "the tune leaves on the stream's own reason");
+
+    assert.deepEqual(pageEvents, [ "mute", "select" ], "with no reload and no second selection");
+    assert.equal(warn.mock.calls.filter((call) => String(call.arguments[0]).startsWith("Channel selection failed because the guide did not render")).length, 0,
+      "and no guide-retry warning");
   });
 });
 
@@ -444,6 +609,7 @@ describe("initializePlayback - the tune's clock reaches the video-context search
     const clock = new TestClock();
 
     // A sentinel main frame: page.frames() answers only this, and page.mainFrame() answers the same object, so every scan skips it and finds no video anywhere.
+    // The iframe wait, the search and the video wait run through the shared page wait, which listens to the page while it runs; the stub delivers no events.
     const mainFrame = {};
 
     const page = {
@@ -452,6 +618,8 @@ describe("initializePlayback - the tune's clock reaches the video-context search
       frames: (): unknown[] => [mainFrame],
       isClosed: (): boolean => false,
       mainFrame: (): unknown => mainFrame,
+      off: (): void => { /* The stub delivers no page events. */ },
+      on: (): void => { /* The stub delivers no page events. */ },
       url: (): string => "https://www.stub-guide-retry.test/embedded",
       waitForSelector: async (selector: string): Promise<unknown> => {
 
@@ -469,21 +637,180 @@ describe("initializePlayback - the tune's clock reaches the video-context search
     const rejection = assert.rejects(running, { message: VIDEO_WAIT_FAILURE }, "the tune moved past the search and stopped at the video wait");
 
     await settle();
-    assert.equal(clock.pending, 1, "the first cadence is parked on the injected clock, not on a global timer");
+    assert.ok(clock.requested.includes(200), "the first cadence is parked on the injected clock, not on a global timer");
+    assert.ok(clock.requested.includes(CONFIG.playback.iframeInitDelay), "and so is the search's window, the page wait's own timers on the same clock");
 
     await drainClock(clock);
     await rejection;
 
-    /* The window affords one scan plus one per cadence: the ceiling is checked only after a scan, so the search keeps asking until a scan lands at or past
-     * iframeInitDelay. That is Math.ceil(iframeInitDelay / 200) cadences of 200 ms each, and one more scan than that.
+    /* The search scans once and then once per cadence until its window, the iframe delay, ends it: Math.ceil(iframeInitDelay / 200) cadences of 200 ms each,
+     * the last of them cut short by the window.
      */
     const cadences = Math.ceil(CONFIG.playback.iframeInitDelay / 200);
 
-    assert.deepEqual(clock.requested, Array.from({ length: cadences }, () => 200), "every cadence the iframe window afforded was registered on the injected clock");
+    assert.equal(clock.requested.filter((ms) => ms === 200).length, cadences, "every cadence the iframe window afforded was registered on the injected clock");
     assert.equal(clock.pending, 0, "nothing stayed registered on the clock once the search ended");
 
     const messages = debug.mock.calls.map((call) => String(call.arguments[1]));
 
     assert.ok(messages.some((m) => m.includes("falling back to the main page context")), "the search reported its fallback to the main page");
+  });
+});
+
+describe("initializePlayback - the click-to-play wait on the shared page wait", () => {
+
+  // The format string of the warning a click-to-play target that never appears writes, before the tune goes on to its video wait.
+  const CLICK_WARNING = "Could not click %s to initiate playback: %s.";
+
+  // The stream the stream-end row runs under.
+  const CLICK_STREAM = "click-to-play-stream";
+
+  beforeEach(async () => {
+
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  /**
+   * Starts a click-to-play tune whose click target never appears and whose video wait rejects, on the row's clock.
+   * @param clock - The row's virtual clock.
+   * @param streamId - The stream the tune runs under, when the row names one.
+   * @returns The tune's outcome reader.
+   */
+  function startTune(clock: TestClock, streamId?: string): () => unknown {
+
+    const fake = makeFakePage({
+
+      clock,
+      documentReadyState: "complete",
+      onEvaluate: (call): void => { call.resolve(undefined); },
+      onWaitForSelector: (call): void => {
+
+        if(call.args[0] === "video") {
+
+          call.reject(new Error(VIDEO_WAIT_FAILURE));
+        }
+      }
+    });
+    const tune = async (): Promise<unknown> => initializePlayback(fake.page, makeProfile({ clickSelector: "button.play", clickToPlay: true }),
+      { skipChannelSelection: true }, { ...deps, clock });
+    let outcome: unknown = "pending";
+
+    ((streamId === undefined) ? tune() : runWithStreamContext({ streamId }, tune)).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
+
+    return (): unknown => outcome;
+  }
+
+  test("holds the click target's wait for the video timeout on the tune's clock, then warns it could not click and goes on to the video wait", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const outcome = startTune(clock);
+
+    await settle();
+    clock.advance(CONFIG.streaming.videoTimeout - 1);
+    await settle();
+
+    assert.equal(outcome(), "pending", "the click target's wait holds for the video timeout");
+
+    clock.advance(1);
+    await settle();
+
+    const clickWarnings = warn.mock.calls.filter((call) => call.arguments[0] === CLICK_WARNING);
+
+    assert.equal((outcome() as Error).message, VIDEO_WAIT_FAILURE, "then the tune goes on to its video wait");
+    assert.equal(clickWarnings.length, 1, "having warned once that it could not click");
+    assert.equal(clickWarnings.at(0)?.arguments[1], "button.play", "naming the target");
+    assert.match(String(clickWarnings.at(0)?.arguments[2]), /the click-to-play target button\.play reached its \d+ms ceiling/, "and the page wait's give-up");
+  });
+
+  test("ends the click target's wait at once when the stream ends, and the tune ends with the stream", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const stream = new AbortController();
+
+    registerAbortController(CLICK_STREAM, stream);
+    t.after(() => { unregisterAbortController(CLICK_STREAM); });
+
+    const clock = new TestClock();
+    const outcome = startTune(clock, CLICK_STREAM);
+
+    await settle();
+    clock.advance(1000);
+    stream.abort(new Error("The stream ended."));
+    await settle();
+
+    assert.equal((outcome() as Error).message, "The stream ended.", "the tune ends with the stream's reason");
+    assert.equal(clock.now(), 1000, "at once, well ahead of the video timeout");
+    assert.equal(warn.mock.calls.find((call) => call.arguments[0] === CLICK_WARNING)?.arguments[2], "The stream ended",
+      "the click step's own answer, its warning, carrying the stream's reason as the warning formats it");
+  });
+
+  test("waits for the click target in the frame the video context found, while the wait watches the page around it", async (t) => {
+
+    /* An iframe profile's video context is the player's frame, and its click-to-play target renders there. The page never shows the target and the frame shows
+     * it at once, so a wait that read the page would hold to the video timeout and warn, while the frame's wait lets the tune click and go on without the
+     * clock moving. The frame search finds the frame on its first scan.
+     */
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const clock = new TestClock();
+    const frameEvents: string[] = [];
+    const mainFrame = {};
+    const playerFrame = {
+
+      click: async (selector: string): Promise<void> => { frameEvents.push("click " + selector); },
+      evaluate: async (): Promise<unknown> => true,
+      page: (): Page => page,
+      waitForSelector: async (selector: string): Promise<unknown> => {
+
+        frameEvents.push("wait " + selector);
+
+        if(selector === "video") {
+
+          throw new Error(VIDEO_WAIT_FAILURE);
+        }
+
+        return {};
+      }
+    };
+    const page = {
+
+      evaluate: async (): Promise<unknown> => undefined,
+      frames: (): unknown[] => [ mainFrame, playerFrame ],
+      isClosed: (): boolean => false,
+      mainFrame: (): unknown => mainFrame,
+      off: (): void => { /* The stub delivers no page events. */ },
+      on: (): void => { /* The stub delivers no page events. */ },
+      url: (): string => "https://www.stub-guide-retry.test/embedded",
+      waitForSelector: async (selector: string): Promise<unknown> => (selector === "iframe") ? {} : Promise.withResolvers<never>().promise
+    } as unknown as Page;
+    const profile = makeProfile({ clickSelector: "button.play", clickToPlay: true, needsIframeHandling: true });
+    let outcome: unknown = "pending";
+
+    initializePlayback(page, profile, { skipChannelSelection: true }, { ...deps, clock }).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
+
+    for(let turn = 0; (turn < 50) && (outcome === "pending"); turn++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each turn lets the tune run up to its next page call before the outcome is read again.
+      await settle();
+    }
+
+    assert.equal((outcome as Error).message, VIDEO_WAIT_FAILURE, "the tune clicked through to its video wait without the clock moving");
+    assert.deepEqual(frameEvents.filter((event) => event.endsWith("button.play")), [ "wait button.play", "click button.play" ],
+      "the target was waited for and clicked in the player's frame");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === CLICK_WARNING).length, 0, "with no warning that it could not click");
   });
 });

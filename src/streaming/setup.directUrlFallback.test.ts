@@ -20,15 +20,16 @@ import { LOG, getAbortController, unregisterAbortController } from "../utils/ind
 import type { PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { evictPersistedWatchUrl, getPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
+import { getProviderBySlug, invalidateDirectUrl } from "../browser/channelSelection.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
+import { PageWaitError } from "../browser/pageWait.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { ProfilePickerError } from "../browser/profilePicker.ts";
 import { Readable } from "node:stream";
 import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
-import { getProviderBySlug } from "../browser/channelSelection.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
@@ -36,6 +37,7 @@ import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import os from "node:os";
 import path from "node:path";
 import { settleProviderLineupWrites } from "../config/providerLineups.helpers.ts";
+import { tuneToChannel } from "../browser/video.ts";
 
 // The HBO Max guide URL and the channel the persisted lineup names. HBO is incidental: it is simply a registered provider whose strategy publishes both a
 // resolveDirectUrl hook and an invalidateDirectUrl hook, so the coordinator's whole decision path is live rather than partially stubbed.
@@ -87,6 +89,12 @@ function makeStubPage(): Page {
       throw gotoFailure;
     },
     isClosed: (): boolean => false,
+
+    // A document load waits through the page wait, which listens to the page while it runs; the stub delivers no events, so a load answers when its goto
+    // does.
+    mainFrame: (): unknown => ({ url: (): string => GUIDE_URL }),
+    off: (): void => { /* The stub delivers no page events. */ },
+    on: (): void => { /* The stub delivers no page events. */ },
     setBypassCSP: async (): Promise<void> => { /* Nothing to bypass on a stub. */ },
     url: (): string => GUIDE_URL
   } as unknown as Page;
@@ -264,6 +272,92 @@ describe("createPageWithCapture - direct watch URL failure classification", () =
 
       CONFIG.streaming.maxNavigationRetries = originalRetries;
     }
+  });
+
+  test("a page wait's give-up, raw or as the navigate lapse carrying it, is evidence against the URL and evicts the hint", async () => {
+
+    // A tune whose load stalled or ran out its ceiling reached a page that never became the channel, which says as much about the URL as a refused load does.
+    const profile = makeOptions().profile;
+    const giveUp = new PageWaitError({ describe: "the page at " + PERSISTED_WATCH_URL + " to load", elapsedMs: 11000, kind: "stalled", lastActivity: null,
+      windowMs: 11000 });
+
+    assert.equal(invalidateDirectUrl(profile, new Error("Operation timed out after 10000ms.", { cause: giveUp })), true, "the navigate lapse blames the URL");
+    assert.equal(getPersistedWatchUrl("hbomax", "HBO"), null, "and evicts the persisted hint");
+
+    await persistProviderLineup("hbomax", [{ channelSelector: "HBO", name: "HBO", watchUrl: PERSISTED_WATCH_URL }]);
+
+    assert.equal(invalidateDirectUrl(profile, giveUp), true, "the give-up itself, as the recovery re-tune meets it, blames the URL too");
+    assert.equal(getPersistedWatchUrl("hbomax", "HBO"), null, "and evicts the hint the same way");
+  });
+});
+
+describe("the cached direct URL when the tune's stream ends its wait", () => {
+
+  /* A stream that ends while its tune waits rejects the wait with the reason its signal aborts with, an AbortError since the stream's termination names none,
+   * and that says nothing about the URL the tune was on. The stub navigation rejects with that same reason, standing in for a wait the stream ended on the
+   * cached URL. Each row spies on the strategy's own invalidation, which evicts the live cache entry, and reads the persisted hint from the store.
+   */
+  const abortedStreamReason = (): Error => {
+
+    const stream = new AbortController();
+
+    stream.abort();
+
+    return stream.signal.reason as Error;
+  };
+
+  test("a first tune keeps the live entry and the persisted hint, and its failure leaves raw", async (t) => {
+
+    const strategy = getProviderBySlug("hbomax")?.strategy;
+
+    assert.ok(strategy?.invalidateDirectUrl, "the HBO strategy publishes an invalidateDirectUrl hook");
+
+    const invalidate = t.mock.method(strategy as Required<Pick<typeof strategy, "invalidateDirectUrl">>, "invalidateDirectUrl");
+
+    gotoFailure = abortedStreamReason();
+
+    await assert.rejects(createPageWithCapture(makeOptions(), deps), (error: unknown) => {
+
+      assert.ok(!(error instanceof DirectUrlEstablishmentError), "untyped, with no guide fallback to drive");
+      assert.equal((error as Error).name, "AbortError", "carrying the stream's own reason");
+
+      return true;
+    }, "the stream's reason leaves the first tune raw");
+
+    assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "after the one load, on the cached URL");
+    assert.equal(invalidate.mock.calls.length, 0, "the live entry is kept");
+    assert.equal(getPersistedWatchUrl("hbomax", "HBO"), PERSISTED_WATCH_URL, "and so is the persisted hint");
+  });
+
+  test("the monitor's re-tune keeps them as well, while a page wait's give-up on the cached URL still evicts both", async (t) => {
+
+    // The re-tune falls back to the guide after a cached attempt that failed, which the stub refuses with the same failure, so each tune rejects.
+    t.mock.method(LOG, "warn", () => { /* The fallback's warning is not what these rows read. */ });
+
+    const strategy = getProviderBySlug("hbomax")?.strategy;
+
+    assert.ok(strategy?.invalidateDirectUrl, "the HBO strategy publishes an invalidateDirectUrl hook");
+
+    const invalidate = t.mock.method(strategy as Required<Pick<typeof strategy, "invalidateDirectUrl">>, "invalidateDirectUrl");
+    const profile = makeOptions().profile;
+
+    gotoFailure = abortedStreamReason();
+
+    await assert.rejects(tuneToChannel(makeStubPage(), GUIDE_URL, profile), { name: "AbortError" }, "the stream's reason leaves the re-tune");
+
+    assert.equal(gotoUrls[0], PERSISTED_WATCH_URL, "whose first load was the cached URL");
+    assert.equal(invalidate.mock.calls.length, 0, "the live entry is kept");
+    assert.equal(getPersistedWatchUrl("hbomax", "HBO"), PERSISTED_WATCH_URL, "and so is the persisted hint");
+
+    gotoFailure = new PageWaitError({ describe: "the page at " + PERSISTED_WATCH_URL + " to load", elapsedMs: 11000, kind: "stalled", lastActivity: null,
+      windowMs: 11000 });
+    gotoUrls = [];
+
+    await assert.rejects(tuneToChannel(makeStubPage(), GUIDE_URL, profile), { name: "PageWaitError" }, "a window lapse leaves the re-tune too");
+
+    assert.equal(gotoUrls[0], PERSISTED_WATCH_URL, "after the same first load");
+    assert.equal(invalidate.mock.calls.length, 1, "and that lapse evicts the live entry");
+    assert.equal(getPersistedWatchUrl("hbomax", "HBO"), null, "and the persisted hint");
   });
 });
 

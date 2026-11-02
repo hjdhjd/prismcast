@@ -7,13 +7,16 @@
  * order of the transition to the active state against the sync is observed.
  */
 import type { Browser, Page } from "puppeteer-core";
+import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearLoginState, endLoginMode, getLoginPage, getLoginStatus, isLoginModeActive, isLoginOnScreen, setLoginDeps, setLoginModeEndObserver,
   startLoginMode } from "./login.ts";
+import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
+import { setImmediate as immediate } from "node:timers/promises";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
 
 // The answer of a start whose claim was withdrawn before its tab finished opening. Stated here because the constant is module-private in login.ts.
@@ -36,7 +39,8 @@ function makeGate<T>(): Gate<T> {
 /* PageStub is the minimal Page surface that startLoginMode and endLoginMode read. We capture the close listeners installed by startLoginMode in onCloseHandlers
  * so tests can dispatch a synthetic "close" event the same way Puppeteer would, without spinning up a real browser. Every page operation the start path issues
  * also appends its name to ops, so a row that cares about the order of those operations has it recorded, and each load records the URL and options it was issued
- * with in loads, so a row can read what the tab was asked to load rather than only that it loaded.
+ * with in loads, so a row can read what the tab was asked to load rather than only that it loaded. Every event a listener is registered for lands in listenedFor,
+ * so a row can read which document event the load waits on.
  */
 interface PageStub {
 
@@ -46,7 +50,9 @@ interface PageStub {
   goto: (url: string, options?: unknown) => Promise<void>;
   isClosed: () => boolean;
   isClosedReturn: boolean;
+  listenedFor: string[];
   loads: { options?: unknown; url: string }[];
+  off: (event: string, handler: () => void) => void;
   on: (event: string, handler: () => void) => void;
   onCloseHandlers: (() => void)[];
   ops: string[];
@@ -62,6 +68,7 @@ interface PageStub {
  */
 function makePageStub(overrides: Partial<{ closeRejectsLoad: boolean; closeShouldThrow: boolean; isClosedReturn: boolean; loadGate: Gate<undefined> }> = {}): PageStub {
 
+  const listenedFor: string[] = [];
   const loads: { options?: unknown; url: string }[] = [];
   const onCloseHandlers: (() => void)[] = [];
   const ops: string[] = [];
@@ -106,8 +113,22 @@ function makePageStub(overrides: Partial<{ closeRejectsLoad: boolean; closeShoul
       return this.isClosedReturn;
     },
     isClosedReturn: overrides.isClosedReturn ?? false,
+    listenedFor,
     loads,
+
+    // The load's page wait takes its close handler back off as it ends, as an event emitter removes a listener, so the handlers left are the ones still listening.
+    off: (event: string, handler: () => void): void => {
+
+      const index = onCloseHandlers.indexOf(handler);
+
+      if((event === "close") && (index >= 0)) {
+
+        onCloseHandlers.splice(index, 1);
+      }
+    },
     on: (event: string, handler: () => void): void => {
+
+      listenedFor.push(event);
 
       if(event === "close") {
 
@@ -408,7 +429,9 @@ describe("startLoginMode", () => {
   test("prepares the tab with its page and URL before the tab loads, then loads it once at the login URL", async () => {
 
     /* A preparer's installs have to be registered before the document that needs them exists, so the tab's own operation record has to read the preparation
-     * ahead of the load. The load's arguments are read too, because preparing the tab must leave what it loads, and how it waits, exactly as they were.
+     * ahead of the load. The load's arguments are read too, because preparing the tab must leave what it loads, and how it waits, exactly as they were: the
+     * shared load issues the goto with Puppeteer's own timer just past the load's default ceiling and ends at the main frame's DOMContentLoaded, which it
+     * listens for on the page.
      */
     const pageStub = makePageStub();
     const prepared: { page: Page; url: string }[] = [];
@@ -431,8 +454,40 @@ describe("startLoginMode", () => {
     assert.equal(prepared[0]?.page, pageStub as unknown as Page, "the preparer received the login tab");
     assert.equal(prepared[0].url, "https://example.test/login", "and the URL the tab is about to load");
     assert.deepEqual(pageStub.ops, [ "prepare", "goto" ], "the preparation precedes the load");
-    assert.deepEqual(pageStub.loads, [{ options: { waitUntil: "domcontentloaded" }, url: "https://example.test/login" }],
-      "and the tab still loads once, at the login URL, waiting for domcontentloaded");
+    assert.deepEqual(pageStub.loads, [{ options: { timeout: DOCUMENT_LOAD_CEILING_MS + NAVIGATION_RELEASE_MARGIN_MS }, url: "https://example.test/login" }],
+      "and the tab still loads once, at the login URL, through the shared load");
+    assert.ok(pageStub.listenedFor.includes("domcontentloaded"), "which waits for the page's DOMContentLoaded");
+  });
+
+  test("holds a login tab still loading past the navigation timeout, giving up at the shared load's default ceiling", async (t) => {
+
+    /* The login tab loads through the shared load under its default ceiling, so a tab still loading holds the start past the navigation timeout. The row sets
+     * the stall window past that ceiling, so the ceiling alone ends the load, and the start fails with the give-up.
+     */
+    const videoTimeout = CONFIG.streaming.videoTimeout;
+
+    CONFIG.streaming.videoTimeout = DOCUMENT_LOAD_CEILING_MS * 2;
+    t.after(() => { CONFIG.streaming.videoTimeout = videoTimeout; });
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const loadGate = makeGate<undefined>();
+    let outcome: unknown = "pending";
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub({ loadGate }) }));
+
+    void startLoginMode("https://example.test/login").then((value) => { outcome = value; });
+
+    await loadGate.reached.promise;
+    t.mock.timers.tick(DOCUMENT_LOAD_CEILING_MS - 1);
+    await immediate();
+
+    assert.equal(outcome, "pending", "the tab still loading holds the start past the navigation timeout");
+
+    t.mock.timers.tick(1);
+    await immediate();
+
+    assert.deepEqual(outcome, { error: "The wait for the page at https://example.test/login to load reached its " + String(DOCUMENT_LOAD_CEILING_MS) +
+      "ms ceiling; the page showed no activity", success: false }, "and the start fails with the give-up at the default ceiling");
   });
 
   test("returns failure when login mode is already active (refuses to start a second session)", async () => {

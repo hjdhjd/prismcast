@@ -17,10 +17,13 @@
  * settle it returns, which steps the mocked clock until the provider answers.
  */
 import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
-import type { FakePage, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
+import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
+import type { FakePage, FakePageOptions, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
-import { loadedUrlsOf, makeFakePage, mockPagePauses } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
+import { CONFIG } from "../../config/index.ts";
+import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
@@ -84,12 +87,17 @@ async function navigateHbo(page: Page, url: string): Promise<void> {
 
   assert.ok(navigate, "the HBO Max strategy registers its own navigator");
 
-  await navigate(page, url);
+  await navigate(page, url, {});
 }
+
+// The plain load wait's goto options under the default ceiling: Puppeteer's own timer just past that ceiling, so the page wait decides how long the load may
+// take, and no wait option of another kind.
+const PLAIN_LOAD = { timeout: DOCUMENT_LOAD_CEILING_MS + NAVIGATION_RELEASE_MARGIN_MS };
 
 /**
  * Reads back the arguments of every document load a page double received. The navigator loads with the plain load wait, which is a load handed its URL and
- * nothing else, so a row reads the whole argument list rather than the URL alone: a wait option beside the URL is a load under another wait.
+ * the options that set Puppeteer's own timer past the load's ceiling and nothing more, so a row reads the whole argument list rather than the URL alone: a
+ * wait option beside the URL is a load under another wait.
  * @param fake - The page double to read.
  * @returns Each load's arguments, in issue order.
  */
@@ -122,7 +130,7 @@ describe("HBO Max navigator", () => {
 
     for(const fake of [ withSlash, withoutSlash ]) {
 
-      assert.deepEqual(loadArguments(fake), [[HUB_URL]], "one document load, to the hub, under the plain load wait");
+      assert.deepEqual(loadArguments(fake), [[ HUB_URL, PLAIN_LOAD ]], "one document load, to the hub, under the plain load wait");
     }
   });
 
@@ -133,7 +141,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, WATCH_URL);
 
-    assert.deepEqual(loadArguments(fake), [[WATCH_URL]], "one document load, to the watch URL unchanged, under the plain load wait");
+    assert.deepEqual(loadArguments(fake), [[ WATCH_URL, PLAIN_LOAD ]], "one document load, to the watch URL unchanged, under the plain load wait");
   });
 
   test("loads the hub as given when handed the hub, which is a reload of a page on the hub", async () => {
@@ -143,7 +151,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, HUB_URL);
 
-    assert.deepEqual(loadArguments(fake), [[HUB_URL]], "one document load, to the hub unchanged, under the plain load wait");
+    assert.deepEqual(loadArguments(fake), [[ HUB_URL, PLAIN_LOAD ]], "one document load, to the hub unchanged, under the plain load wait");
   });
 
   test("loads a content page a user names as given", async () => {
@@ -153,7 +161,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, CONTENT_URL);
 
-    assert.deepEqual(loadArguments(fake), [[CONTENT_URL]], "one document load, to the content page unchanged, under the plain load wait");
+    assert.deepEqual(loadArguments(fake), [[ CONTENT_URL, PLAIN_LOAD ]], "one document load, to the content page unchanged, under the plain load wait");
   });
 
   test("loads a content page whose path carries no watch segment as given", async () => {
@@ -163,7 +171,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, SERIES_URL);
 
-    assert.deepEqual(loadArguments(fake), [[SERIES_URL]], "one document load, to the content page unchanged, under the plain load wait");
+    assert.deepEqual(loadArguments(fake), [[ SERIES_URL, PLAIN_LOAD ]], "one document load, to the content page unchanged, under the plain load wait");
   });
 
   test("loads an address the URL parser refuses as given, rather than throwing before the load", async () => {
@@ -175,7 +183,7 @@ describe("HBO Max navigator", () => {
 
     await navigateHbo(fake.page, UNPARSEABLE_URL);
 
-    assert.deepEqual(loadArguments(fake), [[UNPARSEABLE_URL]], "one document load, to the address unchanged, under the plain load wait");
+    assert.deepEqual(loadArguments(fake), [[ UNPARSEABLE_URL, PLAIN_LOAD ]], "one document load, to the address unchanged, under the plain load wait");
   });
 });
 
@@ -236,15 +244,17 @@ describe("HBO Max tune from a cold cache", () => {
     [ { name: "HBO", watchPath: WATCH_PATH }, { name: "HBO Hits", watchPath: "/channel/watch/hits/1" } ] ];
 
   /**
-   * Builds a page double that carries a cold tune: every document load and selector wait settles at once, and the rail read's page reads answer from the rail
-   * answers given in the order the strategy issues them, a read the answers do not script rejecting.
+   * Builds a page double that carries a cold tune: every document load and selector wait settles at once unless the row answers the loads itself, and the rail
+   * read's page reads answer from the rail answers given in the order the strategy issues them, a read the answers do not script rejecting.
    * @param answers - The rail read's page answers, the rail fixture's unless a row reads another rail.
+   * @param onGoto - Answers each document load, settling it at once unless the row hands its own.
    * @returns The page double.
    */
-  function makeColdTunePage(answers: readonly unknown[] = RAIL_READ_ANSWERS): FakePage {
+  function makeColdTunePage(answers: readonly unknown[] = RAIL_READ_ANSWERS, onGoto: FakePageOptions["onGoto"] = (call): void => { call.resolve(null); }): FakePage {
 
     return makeFakePage({
 
+      documentReadyState: "complete",
       onEvaluate: (call, index) => {
 
         if(index >= answers.length) {
@@ -256,7 +266,7 @@ describe("HBO Max tune from a cold cache", () => {
 
         call.resolve(answers[index]);
       },
-      onGoto: (call) => { call.resolve(null); },
+      onGoto,
       onWaitForSelector: (call) => { call.resolve({}); }
     });
   }
@@ -299,6 +309,29 @@ describe("HBO Max tune from a cold cache", () => {
     hboProvider.strategy.clearCache?.();
 
     assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), null, "the cache clear empties the cache the cold tune filled");
+  });
+
+  test("a watch page that never loads gives up at the navigation timeout, its answer keeping its prefix", async (t) => {
+
+    // The watch page loads on the tune path, so its ceiling is the navigation timeout. A page that never loads and shows no progress gives up there, before the
+    // stall window, and the answer carries the give-up after its own prefix. The rail read's pauses and the load's ceiling together run past the default
+    // settle's cap, so the row settles the tune on a longer one.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeColdTunePage(RAIL_READ_ANSWERS, (call): void => {
+
+      if(call.args[0] !== WATCH_URL) {
+
+        call.resolve(null);
+      }
+    });
+
+    await settleOnMockTimers(navigateHbo(fake.page, HOME_URL), { timers: t.mock.timers });
+
+    assert.deepEqual(await settleOnMockTimers(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO")), { maxSteps: 300, timers: t.mock.timers }),
+      { reason: "Failed to navigate to HBO Max watch page: The wait for the page at " + WATCH_URL + " to load reached its " +
+        String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity.", success: false },
+      "the load gave up at the navigation timeout, answered with its prefix and the give-up");
   });
 
   test("after a cold tune, invalidating HBO's direct URL leaves the next tune nothing to resolve", async (t) => {
@@ -370,6 +403,7 @@ describe("HBO Max's profile screen", () => {
 
     const fake = makeFakePage({
 
+      documentReadyState: "complete",
       onEvaluate: (call) => {
 
         switch((call.args[0] as { name?: string }).name) {
@@ -433,6 +467,8 @@ describe("HBO Max's profile screen", () => {
 
     assert.deepEqual(result, { success: true }, "the tune found HBO on the rail past the screen");
     assert.deepEqual(loadedUrlsOf(fake), [ HUB_URL, WATCH_URL ], "the hub was loaded back from the home page, then the channel's watch page");
+    assert.equal((fake.navigations[0]?.args[1] as { timeout?: number } | undefined)?.timeout, CONFIG.streaming.navigationTimeout + NAVIGATION_RELEASE_MARGIN_MS,
+      "the load back ran under a ceiling of the navigation timeout, the goto's timer just past it, as a tune's load back does");
     assert.equal(fake.mouseClicks.length, 1, "the first profile was pressed once");
     assert.ok(lines.includes(HBO_CHOSE), "the choice is logged");
   });
@@ -476,6 +512,7 @@ describe("HBO Max channel discovery", () => {
 
     return makeFakePage({
 
+      documentReadyState: "complete",
       onEvaluate: (call, index) => {
 
         if((hold?.call === "extraction") && (index === (answers.length - 1))) {
@@ -555,5 +592,21 @@ describe("HBO Max channel discovery", () => {
 
     assert.deepEqual((await settle(walk)).map((channel) => channel.name), [ "HBO", "HBO Family" ], "the walk answers the read it made after the close");
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "and the held lineup stands");
+  });
+});
+
+describe("HBO Max's guide waits", () => {
+
+  test("a walk whose guide is still loading holds its rail wait past the video timeout, to the walk's budget", async (t) => {
+
+    // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "interactive" });
+
+    const channels = await settleOnMockTimers(hboProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
   });
 });

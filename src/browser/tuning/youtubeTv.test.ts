@@ -18,11 +18,15 @@
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { afterEach, describe, test } from "node:test";
-import { loadedUrlsOf, makeFakePage, withDocument } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
 import { readYttvLineup, yttvProvider } from "./youtubeTv.ts";
+import { CONFIG } from "../../config/index.ts";
+import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import { LOG } from "../../utils/index.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import type { YttvLineupRow } from "./youtubeTv.ts";
 import assert from "node:assert/strict";
+import { setImmediate as immediate } from "node:timers/promises";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { runInNewContext } from "node:vm";
 
@@ -37,15 +41,16 @@ interface GuidePage extends FakePage {
 /* makeGuidePage builds a page double answering the calls the provider makes - the grid wait, the evaluate that reads the lineup, and the navigation to a watch
  * URL - each at once. evaluateWithAbort only ever calls .evaluate() on the context it is handed, so a double whose evaluate answers the canned lineup is a
  * faithful stand-in for the whole read. It answers only when handed the exported reader itself and rejects any other page function, so a strategy that evaluates
- * an inline copy of the reader, or anything else, fails every row built on the double. A row that holds the guide wait or the read open hands in its own handler
- * for it.
+ * an inline copy of the reader, or anything else, fails every row built on the double. A row that holds the guide wait, the read or the watch page's load open
+ * hands in its own handler for it.
  */
-function makeGuidePage(rows: YttvLineupRow[] = [], handlers: Pick<FakePageOptions, "onEvaluate" | "onWaitForSelector"> = {}): GuidePage {
+function makeGuidePage(rows: YttvLineupRow[] = [], handlers: Pick<FakePageOptions, "onEvaluate" | "onGoto" | "onWaitForSelector"> = {}): GuidePage {
 
   let lineup = rows;
 
   const fake = makeFakePage({
 
+    documentReadyState: "complete",
     onEvaluate: (call) => {
 
       if(call.args[0] !== readYttvLineup) {
@@ -248,6 +253,7 @@ describe("youtubeGrid tune flow", () => {
     assert.equal(result.success, true, "a channel present in the guide tunes successfully");
     assert.deepEqual(loadedUrlsOf(guide), ["https://tv.youtube.com/watch/alpha"], "the strategy navigates to the matched channel's full watch URL");
     assert.equal(guide.evaluations.length, 1, "the entire lineup is read in a single evaluate round-trip");
+    assert.equal((guide.selectorWaits[0]?.args[1] as { timeout?: number }).timeout, 0, "after a row wait the shared guide wait bounds, its own timer off");
   });
 
   test("reports the empty-guide failure distinctly from a channel-name mismatch", async () => {
@@ -261,6 +267,28 @@ describe("youtubeGrid tune flow", () => {
     assert.equal(result.success, false, "a guide that yields no channels fails the tune");
     assert.match(result.reason ?? "", /guide is empty/, "the reason names the empty guide rather than a missing channel");
     assert.deepEqual(loadedUrlsOf(guide), [], "nothing is navigated to when there is no channel to tune");
+  });
+
+  test("a watch page that never loads gives up at the navigation timeout, its answer keeping its prefix", async (t) => {
+
+    // The watch page loads on the tune path, so its ceiling is the navigation timeout. A page that never loads and shows no progress gives up there, before
+    // the stall window, and the answer carries the give-up after its own prefix.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const guide = makeGuidePage(FULL_LINEUP, { onGoto: () => { /* The watch page never loads. */ } });
+    const result = yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
+
+    await immediate();
+
+    // The load's ceiling shows in its goto's own timer, read before the clock moves, so a load under any other ceiling fails here by name.
+    assert.equal((guide.navigations[0]?.args[1] as { timeout?: number } | undefined)?.timeout, CONFIG.streaming.navigationTimeout + NAVIGATION_RELEASE_MARGIN_MS,
+      "the watch page loads under a ceiling of the navigation timeout, the goto's timer just past it");
+
+    t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
+
+    assert.deepEqual(await result, { reason: "Failed to navigate to YouTube TV watch page: The wait for the page at https://tv.youtube.com/watch/alpha to load " +
+      "reached its " + String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity.", success: false },
+    "the load gave up at the navigation timeout, answered with its prefix and the give-up");
   });
 });
 
@@ -471,5 +499,21 @@ describe("channel cache lifecycle", () => {
     yttvProvider.strategy.clearCache?.();
 
     assert.equal(yttvProvider.getCachedChannels(), null, "a cleared cache reports that no enumeration has happened rather than an empty lineup");
+  });
+});
+
+describe("YouTube TV's guide waits", () => {
+
+  test("a walk whose guide is still loading holds its row wait past the video timeout, to the walk's budget", async (t) => {
+
+    // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "interactive" });
+
+    const channels = await settleOnMockTimers(yttvProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
   });
 });

@@ -423,6 +423,7 @@ describe("setupAuthEndpoint - POST /auth/login (the service the session carries)
     close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
     goto: async (): Promise<void> => { /* Nothing to load on a stub. */ },
     isClosed: (): boolean => false,
+    off: (): void => { /* Nothing to remove on a stub. */ },
     on: (): void => { /* The tab never closes on its own here. */ }
   }) as unknown as Page;
 

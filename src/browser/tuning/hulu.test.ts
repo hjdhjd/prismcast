@@ -22,13 +22,15 @@ import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
 import type { FakePage, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { findCurrentEabFromPrograms, huluProvider } from "./hulu.ts";
-import { flushMicrotasks, loadedUrlsOf, makeDocumentResponse, makeFakePage, mockPagePauses } from "../../testing.helpers.ts";
+import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
 import { initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
+import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { HuluListingProgram } from "./hulu.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
+import { isPageWaitError } from "../pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 
 // One guide row as readRenderedChannels reads it out of the DOM: the lowercased data-testid name it matches on, the original-cased display name, and the
@@ -143,6 +145,12 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
     const source = String(pageFunction);
 
     await Promise.resolve();
+
+    // The page wait's read of the document's readiness, which every guide wait makes as it starts, finds a parsed document.
+    if(isDocumentReadinessRead(pageFunction)) {
+
+      return "complete";
+    }
 
     // The profile picker pass's reads, recognized by their names in their source: whether the screen shows, and its first profile's name while it does.
     if(source.includes("readProfilePickerOverlay")) {
@@ -266,6 +274,12 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
         return undefined;
       }
     },
+
+    // The guide waits run through the page wait, which listens to the page while it runs; the stub delivers no page events, so each wait answers when its
+    // selector does.
+    off: (): void => { /* The stub delivers no page events. */ },
+    on: (): void => { /* The stub delivers no page events. */ },
+
     // Every wait is logged, and a selector on the reject list fails its first wait the way a lapsed wait does, answering every later one.
     waitForSelector: async (selector: string): Promise<null> => {
 
@@ -627,14 +641,26 @@ interface EntryPage {
   readonly fake: FakePage;
 }
 
+// What a guide-entry row varies about its page double.
+interface EntryPageOptions {
+
+  readonly holdSelectors?: readonly string[];
+  readonly loading?: boolean;
+  readonly profileScreen?: "clears" | "stays";
+  readonly rejectSelectors?: readonly string[];
+  readonly routeNeverLands?: boolean;
+  readonly routeWaitError?: Error;
+}
+
 /**
  * Builds the page double the guide-entry rows run against. Every asynchronous member is answered as it is issued, so the entry runs to completion without the row
  * driving it, and each answer is logged in issue order first.
- * @param options - The selectors whose waits never resolve, the error the frame wait rejects with when a row wants a route that never lands, and a "Who's
- *   Watching?" screen over the hub from the start, which a press on its first profile clears or leaves standing.
+ * @param options - The selectors whose waits stay open, a document still loading, the selectors whose waits reject, a route that never lands, which holds the
+ *   frame wait open, the error the frame wait rejects with when a row wants it to fail, and a "Who's Watching?" screen over the hub from the start, which a
+ *   press on its first profile clears or leaves standing.
  * @returns The double and its event log.
  */
-function makeEntryPage(options: { profileScreen?: "clears" | "stays"; rejectSelectors?: readonly string[]; routeWaitError?: Error } = {}): EntryPage {
+function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
 
   const events: string[] = [];
   const rejectSelectors = options.rejectSelectors ?? [];
@@ -645,6 +671,7 @@ function makeEntryPage(options: { profileScreen?: "clears" | "stays"; rejectSele
 
   const fake = makeFakePage({
 
+    documentReadyState: (options.loading === true) ? "interactive" : "complete",
     onElementEvaluate: (call) => {
 
       events.push("$eval:" + String(call.args[0]));
@@ -723,6 +750,11 @@ function makeEntryPage(options: { profileScreen?: "clears" | "stays"; rejectSele
 
       events.push("waitForFrame");
 
+      if(options.routeNeverLands === true) {
+
+        return;
+      }
+
       if(options.routeWaitError) {
 
         call.reject(options.routeWaitError);
@@ -733,11 +765,21 @@ function makeEntryPage(options: { profileScreen?: "clears" | "stays"; rejectSele
       // The route reads nothing from the frame it waited for, so what the wait answers with is never observed.
       call.resolve(undefined);
     },
+    onWaitForNetworkIdle: (call) => {
+
+      events.push("settle");
+      call.resolve(undefined);
+    },
     onWaitForSelector: (call) => {
 
       const selector = String(call.args[0]);
 
       events.push("wait:" + selector);
+
+      if(options.holdSelectors?.includes(selector) === true) {
+
+        return;
+      }
 
       if(rejectSelectors.includes(selector)) {
 
@@ -765,12 +807,12 @@ async function navigateHulu(page: Page, url: string): Promise<void> {
 
   assert.ok(navigate, "the Hulu strategy registers its own navigator");
 
-  await navigate(page, url);
+  await navigate(page, url, {});
 }
 
 describe("live guide entry", () => {
 
-  test("enters through the hub: loads it, waits for the Live link past any profile screen, arms the frame wait, then clicks the link where it sits", async (t) => {
+  test("enters through the hub: loads and settles it, waits for the Live link past any profile screen, arms the frame wait, then clicks the link", async (t) => {
 
     /* The whole route, in issue order. The guide's own URL is never requested: the hub is the entry, whatever URL the caller asked to be put on. The Live link's
      * wait races a watch for the "Who's Watching?" screen, whose first read follows the wait's start, and the wait's answer is followed by one more read of the
@@ -781,9 +823,9 @@ describe("live guide entry", () => {
 
     await settle(navigateHulu(hulu.fake.page, HULU_LIVE_URL));
 
-    assert.deepEqual(hulu.events, [ "goto:" + HULU_HUB_URL, "wait:" + HULU_LIVE_NAV_SELECTOR, "probe", "probe", "waitForFrame",
+    assert.deepEqual(hulu.events, [ "goto:" + HULU_HUB_URL, "settle", "wait:" + HULU_LIVE_NAV_SELECTOR, "probe", "probe", "waitForFrame",
       "locate:" + HULU_LIVE_NAV_SELECTOR, "hit:" + HULU_LIVE_NAV_SELECTOR, "click" ],
-    "the entry loaded the hub, waited for the Live link past the screen's reads, armed the frame wait, then clicked the link where it sits");
+    "the entry loaded the hub and settled its network, waited for the Live link past the screen's reads, armed the frame wait, then clicked the link");
     assert.deepEqual(loadedUrlsOf(hulu.fake), [HULU_HUB_URL], "one document load, at the hub rather than the URL the caller named");
   });
 
@@ -834,10 +876,11 @@ describe("live guide entry", () => {
 
     assert.ok(routeWait, "the route waited on a frame");
 
-    const options = routeWait.args[1] as { timeout?: number };
+    const options = routeWait.args[1] as { signal?: unknown; timeout?: number };
     const predicate = routeWait.args[0] as (frame: unknown) => boolean;
 
-    assert.equal(options.timeout, CONFIG.streaming.navigationTimeout, "the wait is bounded by the navigation timeout");
+    assert.equal(options.timeout, 0, "the wait's own timer is off, so the page wait around it bounds it");
+    assert.ok(options.signal instanceof AbortSignal, "and ends it through its signal");
 
     hulu.fake.setUrl(HULU_HUB_URL);
 
@@ -871,21 +914,27 @@ describe("live guide entry", () => {
       "the Live link's wait rejects the whole entry");
   });
 
-  test("fails the navigation in the route's own words when the route never lands", async () => {
+  test("fails the navigation in the route's own words when the route never lands, its frame wait given up at the navigation timeout", async (t) => {
 
-    /* The wait's own timeout says only that some wait lapsed, and the capture-fault classifier reads a "timed out" substring off this failure path, answers the
-     * client a 503 and notes the browser impaired. So the route names what did not happen, in words no classifier matches, and carries the wait's own error as
-     * the cause for anyone reading the chain.
+    /* The frame wait runs through the page wait, which gives it up at the navigation timeout. The page wait's give-up names only the frame wait, and the
+     * capture-fault classifier reads a "timed out" substring off this failure path, answers the client a 503 and notes the browser impaired. So the route names
+     * what did not happen, in words no classifier matches, and carries the page wait's give-up as the cause for anyone reading the chain. The hub's document is
+     * still loading, as Hulu's documents always are, so the ceiling alone ends the wait. The clock steps past the navigation timeout, so the settle takes twice
+     * its default steps.
      */
-    const routeWaitError = Object.assign(new Error("Timed out after waiting 10000ms"), { name: "TimeoutError" });
-    const hulu = makeEntryPage({ routeWaitError });
+    mockPagePauses(t);
 
-    await assert.rejects(navigateHulu(hulu.fake.page, HULU_LIVE_URL), (error: unknown) => {
+    const hulu = makeEntryPage({ loading: true, routeNeverLands: true });
+
+    await assert.rejects(settleOnMockTimers(navigateHulu(hulu.fake.page, HULU_LIVE_URL), { maxSteps: 200, timers: t.mock.timers }), (error: unknown) => {
 
       assert.ok(error instanceof Error, "the failure is an Error");
-      assert.match(error.message, /did not route to the live guide within/, "the route names what did not happen");
+      assert.equal(error.message, "Hulu's home hub did not route to the live guide within " + String(CONFIG.streaming.navigationTimeout) + "ms.",
+        "the route names what did not happen");
       assert.doesNotMatch(error.message, /timed out/i, "in words the capture-fault classifier does not read as an infrastructure failure");
-      assert.equal(error.cause, routeWaitError, "and carries the wait's own error as the cause");
+      assert.ok(isPageWaitError(error.cause), "and carries the page wait's give-up as the cause");
+      assert.equal(error.cause.describe, "Hulu's route to the live guide", "named for the route");
+      assert.equal(error.cause.elapsedMs, CONFIG.streaming.navigationTimeout, "which gave the frame wait up at the navigation timeout");
 
       return true;
     });
@@ -893,9 +942,36 @@ describe("live guide entry", () => {
     assert.ok(hulu.events.includes("locate:" + HULU_LIVE_NAV_SELECTOR), "the click was issued before the wait was given up on");
   });
 
-  test("propagates a frame-wait rejection that is not a timeout unchanged", async () => {
+  test("gives the route up at the navigation timeout when the Live link never shows, naming its own lapse over the page wait's give-up", async (t) => {
 
-    // Only the wait's own timeout is reworded. A page closed under the wait - an aborted walk, or a browser that went away - is the caller's to read as it
+    // The link wait runs through the page wait with the navigation timeout as its ceiling and its stall window, on a tune and a walk alike, and the route words
+    // its give-up as its own lapse, as it does the frame wait's, so the navigate step retries the hub. The hub's document is still loading, as Hulu's documents
+    // always are, so the ceiling alone ends the wait.
+    mockPagePauses(t);
+
+    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], loading: true });
+
+    await assert.rejects(settleOnMockTimers(navigateHulu(hulu.fake.page, HULU_LIVE_URL), { maxSteps: 200, timers: t.mock.timers }), (error: unknown) => {
+
+      assert.ok(!isPageWaitError(error), "the route fails with its own lapse rather than the page wait's give-up");
+      assert.equal((error as Error).message, "Hulu's home hub did not route to the live guide within " + String(CONFIG.streaming.navigationTimeout) + "ms.",
+        "worded as the route's");
+
+      const giveUp = (error as Error).cause;
+
+      assert.ok(isPageWaitError(giveUp), "carrying the page wait's give-up as its cause");
+      assert.equal(giveUp.describe, "Hulu's Live link", "named for the link");
+      assert.equal(giveUp.elapsedMs, CONFIG.streaming.navigationTimeout, "at the navigation timeout");
+
+      return true;
+    });
+
+    assert.equal(hulu.events.includes("waitForFrame"), false, "and the route never armed its frame wait");
+  });
+
+  test("propagates a frame-wait rejection that is not the page wait's give-up unchanged", async () => {
+
+    // Only the page wait's give-up is reworded. A page closed under the wait - an aborted walk, or a browser that went away - is the caller's to read as it
     // stands, so it travels back by reference rather than being described as a route that did not land.
     const routeWaitError = Object.assign(new Error("Page closed."), { name: "TargetCloseError" });
     const hulu = makeEntryPage({ routeWaitError });
@@ -967,16 +1043,16 @@ interface WalkPage extends FakePage {
 }
 
 /**
- * Builds a page double for a whole discovery walk over the rows given. The entry's waits, loads and clicks settle at once, the scan's grid read reports one
+ * Builds a page double for a whole discovery walk over the rows given. The entry's waits, loads, settles and clicks settle at once, the scan's grid read reports one
  * screenful of rows, and each scan read answers the rows.
  * @param rows - The guide rows the scan reads.
  * @param options - A selector whose waits reject on the page's first walk, which is the walk's fast exit; the page reads a row holds open to settle itself,
- *   the grid read or the row read; and a "Who's Watching?" screen laid over the hub from the start or over the guide at the Channels tab's wait, which a press on
- *   its first profile clears or leaves standing.
+ *   the grid read or the row read; a "Who's Watching?" screen laid over the hub from the start or over the guide at the Channels tab's wait, which a press on
+ *   its first profile clears or leaves standing; a document still loading; and guide rows that never render, whose waits stay open.
  * @returns The page double.
  */
-function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "rows"; profileScreen?: { at: "hub" | "tab"; clears: boolean };
-  rejectFirstWalkAt?: string; } = {}): WalkPage {
+function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "rows"; loading?: boolean; profileScreen?: { at: "hub" | "tab"; clears: boolean };
+  rejectFirstWalkAt?: string; rowsNeverRender?: boolean; } = {}): WalkPage {
 
   const held = Promise.withResolvers<PendingPageCall<unknown>>();
 
@@ -987,6 +1063,7 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
 
   const fake = makeFakePage({
 
+    documentReadyState: (options.loading === true) ? "interactive" : "complete",
     onEvaluate: (call) => {
 
       const source = String(call.args[0]);
@@ -1067,6 +1144,7 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
       call.resolve(undefined);
     },
     onWaitForFrame: (call) => { call.resolve(undefined); },
+    onWaitForNetworkIdle: (call) => { call.resolve(undefined); },
     onWaitForSelector: (call) => {
 
       // A screen laid over the guide arrives with the Channels tab's first wait.
@@ -1074,6 +1152,11 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
 
         screenShown = true;
         screenShows = true;
+      }
+
+      if((options.rowsNeverRender === true) && (call.args[0] === GUIDE_ROW_SELECTOR)) {
+
+        return;
       }
 
       if(!rejected && (call.args[0] === options.rejectFirstWalkAt)) {
@@ -1350,5 +1433,30 @@ describe("Hulu channel discovery", () => {
     await assert.rejects(settle(huluProvider.discoverChannels(fake.page)), { constructor: ProfilePickerError, message: HULU_STAYED_OPEN },
       "the pass's own error leaves the walk");
     assert.ok(!fake.selectorWaits.some((call) => call.args[0] === GUIDE_ROW_SELECTOR), "before the walk waited for any row");
+  });
+});
+
+describe("Hulu's guide waits", () => {
+
+  test("a walk whose guide is still loading probes its rows for the short window, then holds the full rows wait to the walk's budget", async (t) => {
+
+    /* The first rows wait is a short probe ahead of a second click of the tab, on a walk as on a tune, and the full wait after it takes the walk's path, so a
+     * guide still loading holds it to the walk's budget. The Channels tab's wait runs through the shared guide wait as well. The clock steps in tenths of a second
+     * past the walk's budget, so the settle takes more steps than its default.
+     */
+    mockPagePauses(t);
+
+    const walkPage = makeWalkPage([], { loading: true, rowsNeverRender: true });
+    const channels = await settleOnMockTimers(huluProvider.discoverChannels(walkPage.page), { maxSteps: 800, timers: t.mock.timers });
+    const rowWaits = walkPage.selectorWaits.filter((call) => call.args[0] === GUIDE_ROW_SELECTOR);
+    const tabWait = walkPage.selectorWaits.find((call) => call.args[0] === "#CHANNELS");
+    const probe = (rowWaits[1]?.at ?? 0) - (rowWaits[0]?.at ?? 0);
+    const full = Date.now() - (rowWaits[1]?.at ?? 0);
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(rowWaits.length, 2, "the rows were waited for twice, around the tab's second click");
+    assert.ok((probe >= 5000) && (probe < CONFIG.streaming.videoTimeout), "the first for the short window alone, " + String(probe) + "ms");
+    assert.ok((full >= DISCOVERY_WALK_TIMEOUT) && (full < (DISCOVERY_WALK_TIMEOUT + 100)), "the second to the walk's budget, " + String(full) + "ms");
+    assert.equal((tabWait?.args[1] as { timeout?: number }).timeout, 0, "and the tab's wait ran through the shared guide wait, its own timer off");
   });
 });

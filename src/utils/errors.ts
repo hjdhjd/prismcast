@@ -143,6 +143,21 @@ export function isNavigationTimeoutError(error: unknown): boolean {
 }
 
 /**
+ * Checks whether an error is a cancellation: the DOMException named AbortError an AbortSignal aborts with when its controller names no reason, which a wait that
+ * signal ends rejects with, or any error carrying that name. The name decides rather than the class, as isNavigationTimeoutError's does, because a
+ * cancellation reaches a caller as a DOMException from the platform and as an Error from a library alike.
+ *
+ * A cancelled operation was stopped by its owner and reached no verdict on its own subject, so a caller deciding whether to discard cached state about that
+ * subject learns nothing from it and must keep the state. Any value is accepted, and one that carries no such name reads false.
+ * @param error - The error to check.
+ * @returns True if the error carries the name a cancellation is given.
+ */
+export function isAbortError(error: unknown): boolean {
+
+  return (error as { readonly name?: unknown } | null | undefined)?.name === "AbortError";
+}
+
+/**
  * Checks whether an error is a DevTools Protocol command that ran past the protocol timeout the launch sets. Puppeteer rejects such a command with a
  * ProtocolError whose message names the command and asks for a higher protocolTimeout, and both halves are needed: the class alone also matches a target-closed
  * or connection-closed error and every error reply Chrome sends, and the message alone also matches an error that carries a lapse's text inside its own

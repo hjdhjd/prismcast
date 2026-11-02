@@ -47,7 +47,7 @@ export interface RetryOptions<T> {
   description: string;
 
   // Optional async function called after timeout errors. If it returns a truthy value, the operation is considered successful and retrying stops. Useful for
-  // cases where the operation succeeded but took too long (e.g., page loaded and video started playing, but networkidle2 never completed).
+  // cases where the operation succeeded but took too long (e.g., the video started playing while a wait for something else on the page ran out).
   earlySuccessCheck?: () => Promise<boolean>;
 
   // Maximum number of attempts before giving up.
@@ -67,8 +67,13 @@ export interface RetryOptions<T> {
   // leaves at once, unwarned and unretried, exactly as a closed session does.
   shouldPassThrough?: (error: unknown) => boolean;
 
-  // Timeout in milliseconds for each individual attempt.
-  timeoutMs: number;
+  // Timeout in milliseconds for each individual attempt: one number every attempt shares, or a function of the attempt's number, counted from 1, answering that
+  // attempt's own bound, for a caller whose attempts share one deadline and so each get the time left of it.
+  timeoutMs: number | ((attempt: number) => number);
+
+  // The error an attempt's bound throws when it lapses, the same object on every attempt, so a caller can tell its own bound's lapse from an attempt's failure
+  // by reference. Defaults to an error naming the bound's duration.
+  timeoutReason?: Error;
 }
 
 /**
@@ -84,7 +89,7 @@ export interface RetryOptions<T> {
 export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | undefined> {
 
   const { backoffJitter = DEFAULT_BACKOFF_JITTER, clock = systemClock, description, earlySuccessCheck, maxAttempts, maxBackoffDelay = DEFAULT_MAX_BACKOFF_DELAY,
-    operation, shouldAbort, shouldPassThrough, timeoutMs } = options;
+    operation, shouldAbort, shouldPassThrough, timeoutMs, timeoutReason } = options;
 
   // The ladder is the library's exponential backoff at the configured ceiling; the jitter added to each wait is PrismCast's, so concurrent retries never synchronize.
   const ladder = exponentialBackoff({ ceilingMs: maxBackoffDelay });
@@ -113,7 +118,7 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | u
 
     try {
 
-      return await waitWithTimeout(operation(), timeoutMs, { clock });
+      return await waitWithTimeout(operation(), (typeof timeoutMs === "number") ? timeoutMs : timeoutMs(attempt), { clock, reason: timeoutReason });
     } catch(error) {
 
       // A failure no retry can change leaves immediately without a warning, since we're not going to retry it, and ahead of the early-success check, since it is
@@ -131,8 +136,8 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | u
         throw error;
       }
 
-      // For timeout errors, check if the operation actually succeeded despite the timeout. This handles cases where the page loaded and video started playing, but
-      // some wait condition like networkidle2 never completed. We check this before logging a warning because if early success passes, there's nothing to warn about.
+      // For timeout errors, check if the operation actually succeeded despite the timeout. This handles cases where the video started playing, but some other
+      // wait condition never completed. We check this before logging a warning because if early success passes, there's nothing to warn about.
       if(earlySuccessCheck && formatError(error).includes("timed out")) {
 
         try {

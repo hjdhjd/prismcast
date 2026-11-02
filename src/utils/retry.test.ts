@@ -145,6 +145,73 @@ describe("retryOperation over the library's retry loop", () => {
     assert.deepEqual(clock.requested, [ 1000, 100, 1000, 100, 1000 ], "no backoff after the final failed attempt");
   });
 
+  test("bounds each attempt at what a timeoutMs function answers for that attempt's number", async () => {
+
+    // A caller whose attempts share one deadline hands each attempt the time left of it, so every attempt's bound is its own.
+    const clock = new TestClock();
+    const asked: number[] = [];
+
+    const running = retryOperation({
+
+      backoffJitter: 0,
+      clock,
+      description: "shrinking-bound",
+      maxAttempts: 3,
+      maxBackoffDelay: 100,
+      operation: async () => Promise.withResolvers<never>().promise,
+      timeoutMs: (attempt: number): number => {
+
+        asked.push(attempt);
+
+        return 3000 - (attempt * 1000);
+      }
+    });
+
+    const rejection = assert.rejects(running, /Operation timed out after 0ms/, "the last attempt's own bound is the one that lapses");
+
+    await advanceThroughSchedule(clock, [ 2000, 100, 1000, 100, 0 ]);
+    await rejection;
+
+    assert.deepEqual(asked, [ 1, 2, 3 ], "the function is asked once per attempt, with that attempt's number");
+    assert.deepEqual(clock.requested, [ 2000, 100, 1000, 100, 0 ], "and each attempt is bounded at its own answer");
+  });
+
+  test("an attempt's bound that lapses throws the caller's timeoutReason, the same object on every attempt", async (t) => {
+
+    const warnings: string[] = [];
+    const unsubscribe = subscribeToLogs((entry) => {
+
+      if(entry.level === "warn") {
+
+        warnings.push(entry.message);
+      }
+    });
+
+    t.after(unsubscribe);
+
+    const clock = new TestClock();
+    const reason = new Error("The test operation ran out of time.");
+
+    const running = retryOperation({
+
+      backoffJitter: 0,
+      clock,
+      description: "reasoned-bound",
+      maxAttempts: 2,
+      maxBackoffDelay: 100,
+      operation: async () => Promise.withResolvers<never>().promise,
+      timeoutMs: 1000,
+      timeoutReason: reason
+    });
+
+    const rejection = assert.rejects(running, (error) => error === reason, "the last attempt's lapse is the caller's own error");
+
+    await advanceThroughSchedule(clock, [ 1000, 100, 1000 ]);
+    await rejection;
+
+    assert.equal(warnings.filter((message) => message.includes(reason.message)).length, 2, "and each attempt's lapse warned with it");
+  });
+
   test("schedules exponential backoff capped by maxBackoffDelay and growing below it", async () => {
 
     const cap = new TestClock();

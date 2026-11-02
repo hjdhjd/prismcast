@@ -93,6 +93,12 @@ function makeStubPage(): StubPage {
       return navigation.promise;
     },
     isClosed: (): boolean => closed,
+
+    // A document load waits through the page wait, which listens to the page while it runs; the stub delivers no events, so a load answers when its goto
+    // does.
+    mainFrame: (): unknown => ({ url: (): string => GUIDE_URL }),
+    off: (): void => { /* The stub delivers no page events. */ },
+    on: (): void => { /* The stub delivers no page events. */ },
     setBypassCSP: async (): Promise<void> => { /* Nothing to bypass on a stub. */ },
     url: (): string => GUIDE_URL
   } as unknown as Page;

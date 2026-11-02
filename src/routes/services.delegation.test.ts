@@ -129,8 +129,8 @@ function sequencedUrl(slug: string, query = ""): string {
 }
 
 /* Builds a stub Page satisfying the surface the guarded guide-page session touches. The mute injection, the navigation and the close push to pageEvents so the
- * delegation test can assert their order, and goto also records its target URL; the remaining members are inert answers the session's reads need and record
- * nothing. The double-cast documents that the session touches this subset, not the full Page shape.
+ * delegation test can assert their order, and goto also records its target URL; the remaining members, the shared load's listener registrations among them, are
+ * inert answers the session's reads need and record nothing. The double-cast documents that the session touches this subset, not the full Page shape.
  */
 function makeStubPage(): Page {
 
@@ -145,6 +145,8 @@ function makeStubPage(): Page {
       gotoUrls.push(url);
     },
     isClosed: (): boolean => false,
+    off: (): void => { /* No listener is recorded. */ },
+    on: (): void => { /* No listener is recorded. */ },
     url: (): string => STUB_GUIDE_URL
   } as unknown as Page;
 }
@@ -1071,7 +1073,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
     await holding.session;
   });
 
-  test("a refresh whose wait outlasts the bound a raised navigation timeout gives fails as busy, opening nothing and arming nothing", async (t) => {
+  test("a refresh whose wait outlasts the bound fails as busy, opening nothing and arming nothing, the bound standing at a raised navigation timeout", async (t) => {
 
     const warn = t.mock.method(LOG, "warn", () => { /* The failure's warning is read from the mock's calls. */ });
     const original = CONFIG.streaming.navigationTimeout;
@@ -1088,9 +1090,10 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
 
       await service.lookup(0).promise;
 
-      assert.deepEqual(service.waits, [70000], "the wait took the bound the raised navigation timeout gives, read as the wait began");
+      // The renewal page a channel browser read waits beside loads under the document load's ceiling, which no navigation timeout moves, so neither does the bound.
+      assert.deepEqual(service.waits, [80000], "the wait took the bound the load ceiling and the allowance give, whatever the navigation timeout");
 
-      sequencedClock.advance(69999);
+      sequencedClock.advance(79999);
       await settle(SETTLE_TURNS);
 
       assert.equal(service.started(), 0, "the refresh still waits a moment short of the bound");
@@ -1101,7 +1104,7 @@ describe("setupServicesEndpoint - a request that would walk the guide waits for 
       const body = await res.json() as { error: string };
 
       assert.equal(res.status, 500, "the wait that ran out is a failed read, with no lineup held to fall back on");
-      assert.equal(body.error, "Channel discovery failed: Another page of " + slug + " stayed open for 70 seconds.", "naming the bound in force");
+      assert.equal(body.error, "Channel discovery failed: Another page of " + slug + " stayed open for 80 seconds.", "naming the bound in force");
       assert.equal(warn.mock.callCount(), 1, "logged as every discovery failure the route answers is");
       assert.equal(service.started(), 0, "with no page opened");
       assert.deepEqual(reattempts, [], "and no re-attempt armed, since no walk ran");

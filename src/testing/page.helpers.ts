@@ -2,7 +2,7 @@
  *
  * page.helpers.ts: A general Puppeteer Page double for tests that drive page-shaped production code without a browser.
  */
-import type { HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
+import type { HTTPRequest, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -39,6 +39,11 @@ export interface PendingPageCall<T> {
 }
 
 /**
+ * A lifecycle event a frame's document reports, by the name a goto's or a reload's waitUntil gives it.
+ */
+export type DocumentLifecycleEvent = "domcontentloaded" | "load";
+
+/**
  * Construction options for the Page double. Every handler receives the call as it is issued, along with its zero-based index in that member's call list; a
  * handler that settles the call decides the answer, and one that leaves it alone leaves the call pending for the test to settle later.
  */
@@ -48,9 +53,17 @@ export interface FakePageOptions {
   // Puppeteer's does on a page that cannot open one.
   cdpSession?: unknown;
 
+  // How many child frames the main frame holds, reachable through mainFrame().childFrames() and the double's childFrames, each reporting its own document's
+  // lifecycle events through reportLifecycle. Defaults to none.
+  childFrames?: number;
+
   // The clock each call's issue timestamp is read from. A test driving production code on a virtual clock passes that clock, so the stamps it reads back sit on
   // the same timeline as the code it is driving. Defaults to the system clock.
   clock?: Clock;
+
+  // Answers the page wait's read of the document's readiness at once with this state, keeping the read out of evaluations and onEvaluate, for a row whose flow
+  // runs a guide wait through the page wait while the row scripts and counts the reads of its own. Unset, that read is an evaluate like any other.
+  documentReadyState?: DocumentReadyState;
 
   // What frames() reports. Defaults to an empty list.
   frames?: readonly unknown[];
@@ -80,7 +93,8 @@ export interface FakePageOptions {
   // Answers a waitForFunction call as it is issued.
   onWaitForFunction?: (call: PendingPageCall<unknown>, index: number) => void;
 
-  // Answers a waitForNetworkIdle call as it is issued. Puppeteer's own waitForNetworkIdle resolves with nothing, and the double mirrors that.
+  // Answers a waitForNetworkIdle call as it is issued. Puppeteer's own waitForNetworkIdle resolves with nothing, and the double mirrors that. A call left open
+  // that names a timeout lapses there, as Puppeteer's does.
   onWaitForNetworkIdle?: (call: PendingPageCall<undefined>, index: number) => void;
 
   // Answers a waitForSelector call as it is issued.
@@ -97,6 +111,14 @@ export interface FakePageOptions {
  * The double plus the handles a test drives it with.
  */
 export interface FakePage {
+
+  // The frame doubles the main frame holds, in order, for a row that reports their lifecycle events through reportLifecycle.
+  readonly childFrames: readonly unknown[];
+
+  // Commits a main-frame navigation the way the browser does once a goto or a reload is under way: emits the main frame's navigation request, puts the page on
+  // the URL (the page's current one unless another is named), and emits the main frame's framenavigated. No frame of the new document has reported a lifecycle
+  // event yet.
+  readonly commitNavigation: (url?: string) => void;
 
   // Every $eval call received, in issue order.
   readonly elementEvaluations: PendingPageCall<unknown>[];
@@ -137,6 +159,12 @@ export interface FakePage {
   // Every reload call received, in issue order.
   readonly reloads: PendingPageCall<Nullable<HTTPResponse>>[];
 
+  // Reports a lifecycle event of one frame's document, the main frame's unless a child frame is named. The main frame's event is also raised as the page's own
+  // event of that name, as Puppeteer raises DOMContentLoaded and load for the main frame alone. Each goto and reload whose wait names only events the main
+  // frame and every child frame have reported by then resolves with null, as Puppeteer's lifecycle wait settles only once every frame reports each event it waits
+  // for; a call already settled is left as it stands.
+  readonly reportLifecycle: (event: DocumentLifecycleEvent, frame?: unknown) => void;
+
   // Every waitForSelector call received, in issue order.
   readonly selectorWaits: PendingPageCall<unknown>[];
 
@@ -176,9 +204,57 @@ export function makeDocumentResponse(status: number): HTTPResponse {
 }
 
 /**
+ * What a request double reports.
+ */
+export interface PageRequestOptions {
+
+  // The frame that started the request. Production code compares it by identity against page.mainFrame(), so a row passes the page double's own main frame for
+  // a main-frame request. Defaults to null, which Puppeteer's frame() answers for a request no frame started.
+  readonly frame?: unknown;
+
+  // Whether the request drives its frame's navigation. Defaults to false.
+  readonly navigation?: boolean;
+
+  // The request's URL. Defaults to a placeholder test URL.
+  readonly url?: string;
+}
+
+/**
+ * Builds a request double for a row that emits a page's request events, for code under test that tells a navigation of the main frame apart from every other
+ * request by the frame that started it and whether it navigates that frame.
+ * @param options - What the request reports. See PageRequestOptions.
+ * @returns The request double.
+ */
+export function makePageRequest(options: PageRequestOptions = {}): HTTPRequest {
+
+  return {
+
+    frame: (): unknown => options.frame ?? null,
+    isNavigationRequest: (): boolean => options.navigation ?? false,
+    url: (): string => options.url ?? "https://page.helpers.test/request"
+  } as unknown as HTTPRequest;
+}
+
+// The page function the page wait reads a document's readiness with, as its source reads once its types are stripped: no parameters, answering the document's
+// readyState alone.
+const DOCUMENT_READINESS_READ = /^\(\)\s*=>\s*document\.readyState$/;
+
+/**
+ * Answers whether a page function is the page wait's read of the document's readiness, by its source, since the page wait keeps the function to itself. The
+ * page double answers that read itself when asked to, and a hand-built page stub answers it the same way.
+ * @param pageFunction - The function an evaluate call was issued with.
+ * @returns True when the function is that read.
+ */
+export function isDocumentReadinessRead(pageFunction: unknown): boolean {
+
+  return (typeof pageFunction === "function") && DOCUMENT_READINESS_READ.test(String(pageFunction));
+}
+
+/**
  * Builds a Page double covering the members page-driving production code reaches for: reading and navigating a document, waiting on the DOM and on network idle,
  * clicking with the mouse, registering scripts to run on every new document, opening a CDP session, and registering and removing event listeners, which the test
- * fires through emit.
+ * fires through emit. A row stands in for a navigation committing and for each frame's document reaching DOMContentLoaded and load through commitNavigation and
+ * reportLifecycle, with child frames that report on their own.
  * The cast through unknown is the established convention for these doubles: the double implements what the code under test calls and nothing else, so a
  * structural conformance to Puppeteer's full Page interface would be noise rather than safety.
  * @param options - Handlers and initial values for the double's members.
@@ -203,8 +279,33 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
   let currentUrl = options.url ?? "https://page.helpers.test/";
 
   // One object for the page's life, so a predicate that tests a frame's identity against mainFrame() sees the same frame each time; its url follows setUrl the
-  // way Puppeteer's main frame carries the page's URL.
-  const mainFrame = { url: (): string => currentUrl };
+  // way Puppeteer's main frame carries the page's URL, and it holds the child frames the options ask for.
+  const mainFrame = { childFrames: (): readonly unknown[] => childFrames, url: (): string => currentUrl };
+  const childFrames = Array.from({ length: options.childFrames ?? 0 }, (_unused, index) => ({ childFrames: (): readonly unknown[] => [],
+    parentFrame: (): unknown => mainFrame, url: (): string => "https://page.helpers.test/frame/" + String(index) }));
+
+  // The lifecycle events each frame's document has reported, cleared when a navigation commits a new document.
+  const reported = new Map<unknown, Set<string>>();
+
+  // A copy of the registrations, so a listener that removes itself while it runs does not shift the ones after it out of this emission.
+  const emit = (event: string, ...args: unknown[]): void => {
+
+    for(const registration of listeners.filter((candidate) => candidate.event === event)) {
+
+      registration.listener(...args);
+    }
+  };
+
+  // Whether the events a goto's or a reload's options wait for have each been reported by the main frame and every child frame. Puppeteer waits for the load
+  // event when no wait is named.
+  const lifecycleSettled = (navigationOptions: unknown): boolean => {
+
+    const waitUntil = (navigationOptions as Nullable<{ waitUntil?: string | readonly string[] }> | undefined)?.waitUntil ?? "load";
+
+    const frames = [ mainFrame, ...childFrames ];
+
+    return ((typeof waitUntil === "string") ? [waitUntil] : waitUntil).every((event) => frames.every((frame) => reported.get(frame)?.has(event) ?? false));
+  };
 
   const page = {
 
@@ -233,6 +334,11 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
       return options.cdpSession;
     },
     evaluate: (...args: unknown[]): Promise<unknown> => {
+
+      if((options.documentReadyState !== undefined) && isDocumentReadinessRead(args[0])) {
+
+        return Promise.resolve(options.documentReadyState);
+      }
 
       const { call, promise } = openCall<unknown>(clock, ...args);
 
@@ -327,6 +433,20 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
     waitForNetworkIdle: (...args: unknown[]): Promise<undefined> => {
 
       const { call, promise } = openCall<undefined>(clock, ...args);
+      const timeoutMs = (args[0] as Nullable<{ timeout?: number }> | undefined)?.timeout ?? 0;
+
+      // A call that names a timeout lapses there unless the row settles it first, with the error Puppeteer's settle lapses with. The timer goes with the call,
+      // and it never holds the row's process open.
+      if(timeoutMs > 0) {
+
+        const lapse = clock.schedule((): void => {
+
+          call.reject(Object.assign(new Error("Timed out after waiting " + String(timeoutMs) + "ms"), { name: "TimeoutError" }));
+        }, timeoutMs, { unref: true });
+        const dispose = (): void => { lapse[Symbol.dispose](); };
+
+        void promise.then(dispose, dispose);
+      }
 
       networkIdleWaits.push(call);
       options.onWaitForNetworkIdle?.(call, networkIdleWaits.length - 1);
@@ -346,15 +466,16 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
 
   return {
 
-    elementEvaluations,
-    emit: (event: string, ...args: unknown[]): void => {
+    childFrames,
+    commitNavigation: (url: string = currentUrl): void => {
 
-      // A copy of the registrations, so a listener that removes itself while it runs does not shift the ones after it out of this emission.
-      for(const registration of listeners.filter((candidate) => candidate.event === event)) {
-
-        registration.listener(...args);
-      }
+      reported.clear();
+      emit("request", makePageRequest({ frame: mainFrame, navigation: true, url }));
+      currentUrl = url;
+      emit("framenavigated", mainFrame);
     },
+    elementEvaluations,
+    emit,
     evaluations,
     frameWaits,
     functionWaits,
@@ -365,6 +486,34 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
     newDocumentScripts,
     page,
     reloads,
+    reportLifecycle: (event: DocumentLifecycleEvent, frame: unknown = mainFrame): void => {
+
+      const events = reported.get(frame) ?? new Set<string>();
+
+      events.add(event);
+      reported.set(frame, events);
+
+      if(frame === mainFrame) {
+
+        emit(event);
+      }
+
+      for(const call of navigations) {
+
+        if(lifecycleSettled(call.args[1])) {
+
+          call.resolve(null);
+        }
+      }
+
+      for(const call of reloads) {
+
+        if(lifecycleSettled(call.args[0])) {
+
+          call.resolve(null);
+        }
+      }
+    },
     selectorWaits,
     setClosed: (value: boolean): void => {
 

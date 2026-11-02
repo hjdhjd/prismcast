@@ -19,16 +19,29 @@
  * cached site data via CDP, reloads the guide, and re-runs the provider's own discovery. Both are exercised here against page and CDP-session stubs, which asserts
  * the choreography, the counter semantics, and every failure-path return. What no test tier can reach is a genuinely degraded provider guide, so whether clearing
  * site data actually revives one remains a field observation rather than something asserted here.
+ *
+ * waitOnGuide and waitOnTunePage hold a stream's page waits on the shared page wait, with the readinesses untilSelector and untilRead build. Their rows drive
+ * the general page double on a mocked or virtual clock: each window, the stream's and the caller's endings and the page's close, and what a wait leaves behind.
  */
-import type { Browser, CDPSession, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, nthOf, withDocument } from "../../testing.helpers.ts";
+import type { Browser, CDPSession, Frame, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
+import { DISCOVERY_WALK_TIMEOUT, attemptGuideRecovery, createEmptyDiscoveryGuard, installOncePerPage, installOrReplaceOnNewDocument, installReduxStoreFinder,
+  logAvailableChannels, normalizeChannelName, resolveMatchSelector, untilRead, untilSelector, waitOnGuide, waitOnTunePage } from "./shared.ts";
+import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, makePageRequest, nthOf, withDocument } from "../../testing.helpers.ts";
+import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { attemptGuideRecovery, createEmptyDiscoveryGuard, installOncePerPage, installOrReplaceOnNewDocument, installReduxStoreFinder, logAvailableChannels,
-  normalizeChannelName, resolveMatchSelector } from "./shared.ts";
 import { CHANNELS } from "../../channels/index.ts";
+import { CONFIG } from "../../config/index.ts";
 import type { ChannelSelectionProfile } from "../../types/index.ts";
+import type { FakePage } from "../../testing.helpers.ts";
 import type { LogEntry } from "../../utils/logEmitter.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
+import type { PageWaitError } from "../pageWait.ts";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
+import { setImmediate as immediate } from "node:timers/promises";
+import { isPageWaitError } from "../pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { subscribeToLogs } from "../../utils/logEmitter.ts";
 
@@ -730,6 +743,9 @@ describe("attemptGuideRecovery", () => {
     // Makes page.goto reject, standing in for a guide reload that never lands.
     readonly gotoFails?: boolean;
 
+    // Holds page.goto open, standing in for a guide reload that never finishes and shows no progress.
+    readonly gotoHeld?: boolean;
+
     // Makes browser.pages() reject, standing in for a browser that cannot report what it has open.
     readonly pagesFails?: boolean;
 
@@ -745,11 +761,20 @@ describe("attemptGuideRecovery", () => {
 
   interface RecoveryPage {
 
+    // The options of every navigation, in the order of navigations.
+    readonly gotoOptions: unknown[];
+
+    // Every page event a listener was registered for, in order, which tells a load ending at the load event from one listening for an earlier readiness.
+    readonly listenedEvents: string[];
+
     // Every URL the routine navigated to, in order.
     readonly navigations: string[];
 
     // The Page-shaped stub to hand the routine.
     readonly page: Page;
+
+    // The options of every selector wait, in the order of selectors.
+    readonly selectorOptions: unknown[];
 
     // Every selector the routine waited on, in order.
     readonly selectors: string[];
@@ -760,7 +785,10 @@ describe("attemptGuideRecovery", () => {
 
   function makeRecoveryPage(options: RecoveryPageOptions = {}): RecoveryPage {
 
+    const gotoOptions: unknown[] = [];
+    const listenedEvents: string[] = [];
     const navigations: string[] = [];
+    const selectorOptions: unknown[] = [];
     const selectors: string[] = [];
     const session = options.session ?? new FakeCdpSession(null);
 
@@ -795,9 +823,15 @@ describe("attemptGuideRecovery", () => {
 
         return session as unknown as CDPSession;
       },
-      goto: async (url: string): Promise<null> => {
+      goto: async (url: string, loadOptions: unknown): Promise<null> => {
 
+        gotoOptions.push(loadOptions);
         navigations.push(url);
+
+        if(options.gotoHeld) {
+
+          return new Promise<null>(() => { /* The reload never finishes. */ });
+        }
 
         await Promise.resolve();
 
@@ -808,11 +842,23 @@ describe("attemptGuideRecovery", () => {
 
         return null;
       },
+
+      // The shared load's page wait listens on the page for its life, and nothing here raises an event, so a registration is answered with only its event
+      // recorded.
+      off: (): Page => page,
+      on: (event: string): Page => {
+
+        listenedEvents.push(event);
+
+        return page;
+      },
+
       // The recovering page sits on the origin under test. It has to, for the sibling gate's identity exclusion to mean anything: a gate that excluded pages by
       // URL instead would find this page matching and refuse every clear.
       url: (): string => "https://guide.example/guide",
-      waitForSelector: async (selector: string): Promise<null> => {
+      waitForSelector: async (selector: string, waitOptions: unknown): Promise<null> => {
 
+        selectorOptions.push(waitOptions);
         selectors.push(selector);
 
         await Promise.resolve();
@@ -828,7 +874,7 @@ describe("attemptGuideRecovery", () => {
 
     openPages.push(page, ...(options.siblingPages ?? []));
 
-    return { navigations, page, selectors, session };
+    return { gotoOptions, listenedEvents, navigations, page, selectorOptions, selectors, session };
   }
 
   // makeOpenPage returns a bare page stub that reports the given URL, standing in for some other tab the browser happens to have open.
@@ -872,7 +918,7 @@ describe("attemptGuideRecovery", () => {
 
     // The full choreography in order. The CDP command is asserted with the caller's own origin and storage types because those are the provider policy the
     // chassis exists to carry: a chassis that cleared a hardcoded origin would silently clear the wrong site for every provider but the first.
-    const { navigations, page, selectors, session } = makeRecoveryPage();
+    const { navigations, page, selectorOptions, selectors, session } = makeRecoveryPage();
     const { calls, discover } = makeDiscover(twoChannels);
 
     const channels = await runRecovery(page, discover);
@@ -882,6 +928,9 @@ describe("attemptGuideRecovery", () => {
       "exactly one clear is issued, carrying the caller's origin and storage types");
     assert.deepEqual(navigations, ["https://guide.example/guide"], "the guide is reloaded once, at the caller's reload URL");
     assert.deepEqual(selectors, ["li.channel-row"], "the routine waits for the caller's grid selector");
+    assert.deepEqual(Object.keys(firstOf(selectorOptions, "grid wait") as object), [ "signal", "timeout" ],
+      "through the shared guide wait, which hands the element wait its slice's signal");
+    assert.equal((firstOf(selectorOptions, "grid wait") as { timeout: number }).timeout, 0, "with Puppeteer's timer off");
     assert.deepEqual(calls, [page], "re-discovery runs against the reloaded page");
 
     const outcome = captured.find((line) => line.message.includes("guide recovery succeeded"));
@@ -929,6 +978,37 @@ describe("attemptGuideRecovery", () => {
     assert.deepEqual(channels, [], "a failed reload ends recovery with an empty result");
     assert.deepEqual(selectors, [], "the routine does not wait for the grid on a page it could not reload");
     assert.deepEqual(calls, [], "re-discovery does not run");
+  });
+
+  test("returns empty when the guide reload gives up at the navigation timeout, warning with the give-up", async (t) => {
+
+    // The reload runs while a tune waits, so its ceiling is the navigation timeout. A guide that never reloads and shows no progress gives up there, before the
+    // stall window, and recovery answers it as any failed reload, its warning carrying the give-up.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const { gotoOptions, listenedEvents, page, selectors } = makeRecoveryPage({ gotoHeld: true });
+    const { calls, discover } = makeDiscover(twoChannels);
+    const recovery = runRecovery(page, discover);
+
+    await immediate();
+
+    // The load's ceiling shows in its goto's own timer and its readiness in the events it listens for, both read before the clock moves, so a reload under any
+    // other ceiling or readiness fails here by name.
+    assert.deepEqual(gotoOptions, [{ timeout: CONFIG.streaming.navigationTimeout + NAVIGATION_RELEASE_MARGIN_MS }],
+      "the guide reloads under a ceiling of the navigation timeout, the goto's timer just past it");
+    assert.ok(!listenedEvents.includes("domcontentloaded"), "and ends at the load event, listening for no earlier readiness");
+
+    t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
+
+    assert.deepEqual(await recovery, [], "a reload that gave up ends recovery with an empty result");
+    assert.deepEqual(selectors, [], "the routine does not wait for the grid on a page that did not reload");
+    assert.deepEqual(calls, [], "re-discovery does not run");
+
+    const failure = captured.find((line) => line.message.startsWith("Failed to reload Test Provider guide after clearing site data"));
+
+    assert.equal(failure?.message, "Failed to reload Test Provider guide after clearing site data: The wait for the page at https://guide.example/guide to load " +
+      "reached its " + String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity.",
+    "the warning carries the give-up at the navigation timeout");
   });
 
   test("returns empty when the guide grid never renders after the reload", async () => {
@@ -1108,5 +1188,470 @@ describe("attemptGuideRecovery", () => {
 
     assert.ok(refusal, "the skip is logged with the dedicated no-count message");
     assert.match(refusal.message, /Test Provider/, "the refusal names the provider");
+  });
+});
+
+describe("waitOnGuide", () => {
+
+  // The stream the tune rows run under, as every tune does.
+  const TUNE_STREAM = "shared-guide-wait";
+
+  /**
+   * Tracks a promise's outcome, so a row can move the clock and read whether it has settled without awaiting it.
+   * @param promise - The promise.
+   * @returns A reader answering "pending" while it runs, its value once it resolves, and its error once it rejects.
+   */
+  function track(promise: Promise<unknown>): () => unknown {
+
+    let outcome: unknown = "pending";
+
+    promise.then((value) => { outcome = value; }, (error: unknown) => { outcome = error; });
+
+    return (): unknown => outcome;
+  }
+
+  /**
+   * Moves the row's mocked clock and lets every continuation the move released run.
+   * @param t - The row's test context.
+   * @param ms - How far to move it.
+   */
+  async function tick(t: TestContext, ms: number): Promise<void> {
+
+    t.mock.timers.tick(ms);
+
+    await immediate();
+    await immediate();
+  }
+
+  /**
+   * Moves the row's mocked clock in steps, raising a request on the page after each, so the page keeps making progress the whole way.
+   * @param t - The row's test context.
+   * @param fake - The page double.
+   * @param ms - How far to move the clock.
+   */
+  async function tickBusy(t: TestContext, fake: FakePage, ms: number): Promise<void> {
+
+    for(let moved = 0; moved < ms; moved += 5000) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each step lets the wait read the request before the clock moves on.
+      await tick(t, Math.min(5000, ms - moved));
+      fake.emit("request", makePageRequest({ url: "https://guide.example/beacon" }));
+    }
+  }
+
+  /**
+   * Starts a guide wait for an element that never renders, under the tune's stream when the row asks for one, on the row's mock timers.
+   * @param t - The row's test context.
+   * @param options - The caller's signal, whether the wait runs under the tune's stream, and the window the wait names.
+   * @returns The page double and the wait's outcome reader.
+   */
+  function startWait(t: TestContext, options: { signal?: AbortSignal; tune?: boolean; windowMs?: number } = {}): { fake: FakePage; outcome: () => unknown } {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "complete" });
+    const wait = async (): Promise<void> => waitOnGuide({ describe: "the test guide", page: fake.page, ready: untilSelector(fake.page, "li.channel-row"),
+      signal: options.signal, windowMs: options.windowMs });
+
+    return { fake, outcome: track((options.tune === true) ? runWithStreamContext({ streamId: TUNE_STREAM }, wait) : wait()) };
+  }
+
+  test("on a tune, holds the video timeout as its ceiling and its stall window, so a busy page that never renders the guide gives up there", async (t) => {
+
+    const { fake, outcome } = startWait(t, { tune: true });
+
+    await tickBusy(t, fake, CONFIG.streaming.videoTimeout - 1);
+
+    assert.equal(outcome(), "pending", "the busy page holds the wait up to the video timeout");
+
+    await tick(t, 1);
+
+    const error = outcome();
+
+    assert.ok(isPageWaitError(error), "where the wait gives up with the page wait's give-up");
+    assert.equal(error.kind, "ceiling", "at its ceiling");
+    assert.equal(error.elapsedMs, CONFIG.streaming.videoTimeout, "one video timeout in");
+    assert.equal(fake.listeners.length, 0, "and the wait left nothing on the page");
+  });
+
+  test("on a tune, ends at once when the tune's stream ends, leaving no listener and no timer behind", async (t) => {
+
+    const controller = new AbortController();
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
+
+    registerAbortController(TUNE_STREAM, controller);
+    t.after(() => { unregisterAbortController(TUNE_STREAM); });
+
+    const { fake, outcome } = startWait(t, { tune: true });
+
+    await tick(t, 1000);
+
+    assert.equal(getEventListeners(controller.signal, "abort").length, 1, "precondition: the wait listens to the stream's signal");
+
+    controller.abort(new Error("The stream ended."));
+    await tick(t, 0);
+
+    assert.equal((outcome() as Error).message, "The stream ended.", "the stream's end ends the wait at once, with the stream's reason");
+    assert.equal(fake.listeners.length, 0, "the wait left no listener on the page");
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0, "nor on the stream's signal");
+
+    await tick(t, DISCOVERY_WALK_TIMEOUT);
+
+    assert.equal(debug.mock.calls.filter((call) => call.arguments[0] === "browser:pageWait").length, 0, "and no timer of the wait fired after it ended");
+  });
+
+  test("on a tune, ends at once when the page closes", async (t) => {
+
+    const { fake, outcome } = startWait(t, { tune: true });
+
+    await tick(t, 1000);
+    fake.emit("close");
+    await tick(t, 0);
+
+    assert.equal((outcome() as Error).message, "Target closed while waiting for the test guide.", "the page's close ends the wait at once");
+  });
+
+  test("on a background read, holds while the page makes progress past the video timeout, up to the walk's budget", async (t) => {
+
+    const { fake, outcome } = startWait(t);
+
+    await tickBusy(t, fake, DISCOVERY_WALK_TIMEOUT - 1);
+
+    assert.equal(outcome(), "pending", "the busy page holds the wait past the video timeout, to the walk's budget");
+
+    await tick(t, 1);
+
+    const error = outcome();
+
+    assert.ok(isPageWaitError(error), "where the wait gives up with the page wait's give-up");
+    assert.equal(error.kind, "ceiling", "at its ceiling");
+    assert.equal(error.elapsedMs, DISCOVERY_WALK_TIMEOUT, "the walk's budget in");
+  });
+
+  test("on a background read, gives a page that shows no progress up at the video timeout", async (t) => {
+
+    const { outcome } = startWait(t);
+
+    await tick(t, CONFIG.streaming.videoTimeout - 1);
+
+    assert.equal(outcome(), "pending", "the quiet page holds the wait for the stall window");
+
+    await tick(t, 1);
+
+    const error = outcome();
+
+    assert.ok(isPageWaitError(error), "where the wait gives up with the page wait's give-up");
+    assert.equal(error.kind, "stalled", "on the stall");
+  });
+
+  test("a named window holds as the ceiling and the stall window on a tune and a background read alike", async (t) => {
+
+    for(const tune of [ true, false ]) {
+
+      const { fake, outcome } = startWait(t, { tune, windowMs: 5000 });
+
+      // eslint-disable-next-line no-await-in-loop -- Each path's wait runs on the clock in turn.
+      await tickBusy(t, fake, 4999);
+
+      assert.equal(outcome(), "pending", "the busy page holds the wait to its window, " + (tune ? "on a tune" : "on a background read"));
+
+      // eslint-disable-next-line no-await-in-loop -- Each path's wait runs on the clock in turn.
+      await tick(t, 1);
+
+      assert.equal((outcome() as PageWaitError).elapsedMs, 5000, "and the wait gives up there, " + (tune ? "on a tune" : "on a background read"));
+
+      t.mock.timers.reset();
+    }
+  });
+
+  test("the caller's own signal ends the wait beside the tune's stream, and a joined wait that ends otherwise leaves nothing on the signal it joined", async (t) => {
+
+    /* The stream's signal and the caller's join into one signal the wait listens on, and the join adds no listener to the signals it joins, so the joined
+     * signal is where the wait's own cleanup shows. The row reads each joined signal off the join as the join builds it. A wait the joined signal ends loses
+     * its once-only listener with the abort, so the cleanup that can fail is a joined wait's that ends any other way, here at its window.
+     */
+    const stream = new AbortController();
+    const caller = new AbortController();
+    const joins: { joined: AbortSignal; sources: AbortSignal[] }[] = [];
+    const join = AbortSignal.any.bind(AbortSignal);
+    const joinedFor = (signal: AbortSignal): AbortSignal | undefined => joins.find(({ sources }) => sources.includes(signal) &&
+      sources.includes(stream.signal))?.joined;
+
+    t.mock.method(AbortSignal, "any", (sources: AbortSignal[]): AbortSignal => {
+
+      const joined = join(sources);
+
+      joins.push({ joined, sources });
+
+      return joined;
+    });
+    registerAbortController(TUNE_STREAM, stream);
+    t.after(() => { unregisterAbortController(TUNE_STREAM); });
+
+    const { fake, outcome } = startWait(t, { signal: caller.signal, tune: true });
+
+    await tick(t, 1000);
+
+    const joined = joinedFor(caller.signal);
+
+    assert.ok(joined, "precondition: the wait joined the stream's signal and the caller's");
+    assert.equal(getEventListeners(joined, "abort").length, 1, "precondition: the wait listens on the joined signal");
+
+    caller.abort(new Error("The pass superseded the wait."));
+    await tick(t, 0);
+
+    assert.equal((outcome() as Error).message, "The pass superseded the wait.", "the caller's signal ends the wait with its reason");
+    assert.equal(fake.listeners.length, 0, "and the wait left nothing on the page");
+
+    t.mock.timers.reset();
+
+    const live = new AbortController();
+    const { outcome: windowOutcome } = startWait(t, { signal: live.signal, tune: true, windowMs: 5000 });
+
+    await tick(t, 0);
+
+    const windowJoined = joinedFor(live.signal);
+
+    assert.ok(windowJoined && (getEventListeners(windowJoined, "abort").length === 1), "precondition: a second joined wait listens on its own joined signal");
+
+    await tick(t, 5000);
+
+    assert.ok(isPageWaitError(windowOutcome()), "precondition: that wait gave up at its window, with neither signal aborted");
+    assert.equal(getEventListeners(windowJoined, "abort").length, 0, "and took its listener off the signal it joined");
+  });
+
+  test("the tune's stream ends a wait that also carries the caller's own signal", async (t) => {
+
+    // A profile pass hands every wait it races a signal of its own, so a raced guide wait runs on the joined path, and the stream's end ends it at once there.
+    const stream = new AbortController();
+    const caller = new AbortController();
+
+    registerAbortController(TUNE_STREAM, stream);
+    t.after(() => { unregisterAbortController(TUNE_STREAM); });
+
+    const { fake, outcome } = startWait(t, { signal: caller.signal, tune: true });
+
+    await tick(t, 1000);
+    stream.abort(new Error("The stream ended."));
+    await tick(t, 0);
+
+    assert.equal((outcome() as Error).message, "The stream ended.", "the stream's end ends the wait at once with its reason, the caller's signal still live");
+    assert.equal(fake.listeners.length, 0, "and the wait left nothing on the page");
+  });
+
+  test("an element readiness waits with each slice's signal, Puppeteer's timer off, and visible only when asked", () => {
+
+    const fake = makeFakePage();
+    const slice = new AbortController();
+
+    void untilSelector(fake.page, "li.channel-row")({ signal: slice.signal, timeoutMs: 1000 });
+    void untilSelector(fake.page, "li.channel-row", { visible: true })({ signal: slice.signal, timeoutMs: 1000 });
+
+    assert.deepEqual(fake.selectorWaits.map((call) => call.args), [ [ "li.channel-row", { signal: slice.signal, timeout: 0 } ],
+      [ "li.channel-row", { signal: slice.signal, timeout: 0, visible: true } ] ], "each wait takes the slice's signal with its own timer off");
+  });
+
+  test("a read readiness reads on its cadence until a read answers, and rejects with its slice's reason when the slice ends", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const answers = [ 0, 0, 2 ];
+    const reads: number[] = [];
+    const read = async (): Promise<number> => {
+
+      reads.push(Date.now());
+
+      return answers[reads.length - 1] ?? 0;
+    };
+    const answered = track(untilRead({ cadenceMs: 250, read, until: (count: number): boolean => count > 0 })({ signal: new AbortController().signal,
+      timeoutMs: 1000 }));
+
+    await tick(t, 0);
+    await tick(t, 250);
+    await tick(t, 250);
+
+    assert.equal(answered(), 2, "the readiness answers with the read that met the condition");
+    assert.deepEqual(reads, [ 0, 250, 500 ], "reading once per cadence");
+
+    const slice = new AbortController();
+    const ended = track(untilRead({ cadenceMs: 250, read: async (): Promise<number> => 0, until: (count: number): boolean => count > 0 })({ signal: slice.signal,
+      timeoutMs: 1000 }));
+
+    await tick(t, 250);
+    slice.abort(new Error("The slice ended."));
+    await tick(t, 0);
+
+    assert.equal((ended() as Error).message, "The slice ended.", "a slice that ends rejects the readiness with its reason");
+  });
+});
+
+describe("waitOnTunePage", () => {
+
+  // The stream the rows run under, and the window every row's wait holds.
+  const TUNE_STREAM = "shared-tune-page-wait";
+  const WINDOW_MS = 7000;
+
+  /**
+   * Starts a wait for an element that never renders, under the tune's stream, on the row's virtual clock.
+   * @param clock - The row's virtual clock.
+   * @param signal - The caller's own signal, when the row hands one.
+   * @returns The page double and the wait's outcome reader.
+   */
+  function startWait(clock: TestClock, signal?: AbortSignal): { fake: FakePage; outcome: () => unknown } {
+
+    const fake = makeFakePage({ clock, documentReadyState: "complete" });
+    let outcome: unknown = "pending";
+
+    runWithStreamContext({ streamId: TUNE_STREAM }, async () => waitOnTunePage({ clock, describe: "the test element", page: fake.page,
+      ready: untilSelector(fake.page, "div.player"), signal, windowMs: WINDOW_MS })).then((value) => { outcome = value; }, (error: unknown) => { outcome = error; });
+
+    return { fake, outcome: (): unknown => outcome };
+  }
+
+  test("holds its window as its ceiling and its stall window on the clock it is handed, on a busy page and a quiet page alike", async () => {
+
+    for(const busy of [ true, false ]) {
+
+      const clock = new TestClock();
+      const { fake, outcome } = startWait(clock);
+
+      for(let moved = 0; moved < (WINDOW_MS - 1); moved += 1000) {
+
+        clock.advance(Math.min(1000, WINDOW_MS - 1 - moved));
+
+        if(busy) {
+
+          fake.emit("request", makePageRequest({ url: "https://player.example/beacon" }));
+        }
+
+        // eslint-disable-next-line no-await-in-loop -- Each step lets the wait read the clock's move before the next.
+        await settle();
+      }
+
+      assert.equal(outcome(), "pending", "the wait holds to its window, " + (busy ? "on a busy page" : "on a quiet page"));
+
+      clock.advance(1);
+      // eslint-disable-next-line no-await-in-loop -- Each page's wait runs on its own clock in turn.
+      await settle();
+
+      const error = outcome();
+
+      assert.ok(isPageWaitError(error), "and gives up there with the page wait's give-up, " + (busy ? "on a busy page" : "on a quiet page"));
+      assert.equal(error.elapsedMs, WINDOW_MS, "one window in");
+      assert.equal(fake.listeners.length, 0, "leaving nothing on the page");
+      assert.equal(clock.pending, 0, "and no timer on the clock");
+    }
+  });
+
+  test("holds a window past the video timeout on a quiet page, giving up only at the window", async () => {
+
+    // A domain's own video timeout above the global one, or a frame or selection delay set high, hands the wait a window past the video timeout. The window is
+    // the wait's stall window as well as its ceiling, so a quiet page is held to the window it was given.
+    const clock = new TestClock();
+    const windowMs = CONFIG.streaming.videoTimeout + 4000;
+    const fake = makeFakePage({ clock, documentReadyState: "complete" });
+    let result: unknown = "pending";
+    const outcome = (): unknown => result;
+
+    runWithStreamContext({ streamId: TUNE_STREAM }, async () => waitOnTunePage({ clock, describe: "the test element", page: fake.page,
+      ready: untilSelector(fake.page, "div.player"), windowMs })).then((value) => { result = value; }, (error: unknown) => { result = error; });
+
+    for(let moved = 0; moved < (windowMs - 1); moved += 1000) {
+
+      clock.advance(Math.min(1000, windowMs - 1 - moved));
+
+      // eslint-disable-next-line no-await-in-loop -- Each step lets the wait read the clock's move before the next.
+      await settle();
+    }
+
+    assert.equal(outcome(), "pending", "the quiet page is held past the video timeout, to the wait's window");
+
+    clock.advance(1);
+    await settle();
+
+    const error = outcome();
+
+    assert.ok(isPageWaitError(error), "where the wait gives up with the page wait's give-up");
+    assert.equal(error.elapsedMs, windowMs, "one window in");
+  });
+
+  test("ends at once when the stream ends, with the stream's reason, leaving no listener and no timer behind", async (t) => {
+
+    const stream = new AbortController();
+
+    registerAbortController(TUNE_STREAM, stream);
+    t.after(() => { unregisterAbortController(TUNE_STREAM); });
+
+    const clock = new TestClock();
+    const { fake, outcome } = startWait(clock);
+
+    clock.advance(1000);
+    await settle();
+    stream.abort(new Error("The stream ended."));
+    await settle();
+
+    assert.equal((outcome() as Error).message, "The stream ended.", "the stream's end ends the wait at once, with its reason");
+    assert.equal(fake.listeners.length, 0, "the wait left no listener on the page");
+    assert.equal(getEventListeners(stream.signal, "abort").length, 0, "nor on the stream's signal");
+    assert.equal(clock.pending, 0, "nor a timer on the clock");
+  });
+
+  test("ends with the caller's own signal beside the stream's", async (t) => {
+
+    const stream = new AbortController();
+    const caller = new AbortController();
+
+    registerAbortController(TUNE_STREAM, stream);
+    t.after(() => { unregisterAbortController(TUNE_STREAM); });
+
+    const clock = new TestClock();
+    const { outcome } = startWait(clock, caller.signal);
+
+    clock.advance(1000);
+    await settle();
+    caller.abort(new Error("The caller superseded the wait."));
+    await settle();
+
+    assert.equal((outcome() as Error).message, "The caller superseded the wait.", "the caller's signal ends the wait with its reason");
+    assert.equal(getEventListeners(stream.signal, "abort").length, 0, "and leaves nothing on the stream's signal");
+  });
+
+  test("ends at once when the page closes", async () => {
+
+    const clock = new TestClock();
+    const { fake, outcome } = startWait(clock);
+
+    clock.advance(1000);
+    await settle();
+    fake.emit("close");
+    await settle();
+
+    assert.equal((outcome() as Error).message, "Target closed while waiting for the test element.", "the page's close ends the wait at once");
+  });
+
+  test("an element readiness waits on the frame it is handed, and a read readiness keeps its cadence on the clock it is handed", async () => {
+
+    const frameWaits: unknown[][] = [];
+    const frame = { waitForSelector: async (...args: unknown[]): Promise<void> => { frameWaits.push(args); } } as unknown as Frame;
+    const slice = new AbortController();
+
+    await untilSelector(frame, "video")({ signal: slice.signal, timeoutMs: 1000 });
+
+    assert.deepEqual(frameWaits, [[ "video", { signal: slice.signal, timeout: 0 } ]], "the element wait runs on the frame, its own timer off");
+
+    const clock = new TestClock();
+    const reads: number[] = [];
+
+    // Each read records when it ran and answers how many reads have run, so the third read meets the condition.
+    const read = async (): Promise<number> => reads.push(clock.now());
+    const answered = untilRead({ cadenceMs: 250, clock, read, until: (count: number): boolean => count > 2 })({ signal: slice.signal, timeoutMs: 1000 });
+
+    await settle();
+    clock.advance(250);
+    await settle();
+    clock.advance(250);
+
+    assert.equal(await answered, 3, "the read readiness answers with the read that met the condition");
+    assert.deepEqual(reads, [ 0, 250, 500 ], "reading once per cadence on the clock it is handed");
   });
 });

@@ -2,12 +2,17 @@
  *
  * shared.ts: Shared utilities for channel selection tuning strategies.
  */
-import type { CDPSession, ConsoleMessage, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
+import type { CDPSession, ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page, WaitForSelectorOptions } from "puppeteer-core";
 import type { ChannelSelectionProfile, DiscoveredChannel } from "../../types/index.ts";
-import { LOG, formatError } from "../../utils/index.ts";
+import { LOG, formatError, getAbortSignal, getStreamId, pollUntil } from "../../utils/index.ts";
 import type { ProviderChannelCache, ProviderChannelCacheDraft } from "./cache.ts";
 import { CHANNELS } from "../../channels/index.ts";
 import { CONFIG } from "../../config/index.ts";
+import type { Clock } from "homebridge-plugin-utils";
+import type { PageWaitSlice } from "../pageWait.ts";
+import type { PollUntilOptions } from "../../utils/index.ts";
+import { loadDocument } from "../navigation.ts";
+import { waitForPage } from "../pageWait.ts";
 
 /* These utility functions are used by multiple tuning strategy files (hulu, sling, fox, etc.) and the channel selection coordinator. They live in this shared module
  * to avoid circular imports - the coordinator imports tuning strategy modules, and those modules need these utilities. Placing the utilities in the coordinator would
@@ -230,6 +235,163 @@ export interface GuideReadListeners {
 
   // Receives the page's network responses, for a provider that reads the lineup from the guide's API responses.
   readonly response?: (response: HTTPResponse) => void;
+}
+
+/**
+ * The ceiling on a single discovery walk, in milliseconds. Measured walks finish in a few seconds to about seventeen, and an empty walk's reload-and-retry gets a
+ * budget of its own, so a minute is far past anything a healthy walk needs: a walk still running at that point is wedged on a page that is not going to answer.
+ * The ceiling is a failure to report rather than a delay anyone pays, and it sits deliberately low because the alternative is worse - the stale-page sweep is a
+ * safety net for pages nothing owns, not this walk's timer, so a walk without a ceiling of its own has none at all. Failing fast hands the service to the
+ * deferred re-attempt, which tries again on a settled system. The precache cycle closes the walk's page at this ceiling, and a provider whose walk waits on its
+ * page holds that wait to the same ceiling, so the page's close, never a timer of the provider's own, ends it.
+ */
+export const DISCOVERY_WALK_TIMEOUT = 60000;
+
+/**
+ * Options for waitOnGuide().
+ */
+export interface GuideWaitOptions<T> {
+
+  // What the wait is for, as a noun phrase the page wait's give-up and log lines name.
+  readonly describe: string;
+
+  // The page the wait watches.
+  readonly page: Page;
+
+  // Resolves once the guide is ready, handed each slice of the wait. untilSelector and untilRead build the readinesses most guide waits share.
+  readonly ready: (slice: PageWaitSlice) => Promise<T>;
+
+  // The caller's own signal, such as the profile pass's race ending a wait it superseded, which ends the wait beside the stream's.
+  readonly signal?: AbortSignal;
+
+  // The window the wait holds as its ceiling and its stall window, in milliseconds, on a tune and a background read alike, for a wait whose own bound
+  // outranks its path's. Without one, the wait takes its path's windows.
+  readonly windowMs?: number;
+}
+
+/**
+ * Waits on a guide through the shared page wait. This is the one place a guide wait takes its windows from the path it runs on, which the stream context names,
+ * so a wait a tune and a background read share needs no path of its own. A tune's wait holds the video timeout as its ceiling and its stall window, so a
+ * busy page that never renders the guide answers within one video timeout, the cost the coordinator's guide retry counts a failed selection at, and it ends at
+ * once with the tune's stream. A background read has no viewer waiting on it, so its wait holds while the page makes progress, giving up once the page shows
+ * none for the video timeout, up to the walk's budget, whose deadline closes the page first and ends the wait through its close. A tune's wait and a wait at a
+ * window of its own hold one window as their ceiling and their stall window alike, which is waitOnTunePage's wait, so they go through it and one function
+ * builds a window wait. Each caller keeps its own answer to a wait that gives up.
+ * @param options - The page, the readiness, its description, the caller's signal and the window. See GuideWaitOptions.
+ * @returns What the readiness resolved with.
+ * @throws PageWaitError when the page stalls or the ceiling arrives, a signal's reason when the stream or the caller ends the wait, an error naming the closed
+ *   target when the page closes, and the readiness's own rejection otherwise.
+ */
+export async function waitOnGuide<T>({ describe, page, ready, signal, windowMs }: GuideWaitOptions<T>): Promise<T> {
+
+  if((windowMs !== undefined) || (getStreamId() !== undefined)) {
+
+    return waitOnTunePage({ describe, page, ready, signal, windowMs: windowMs ?? CONFIG.streaming.videoTimeout });
+  }
+
+  // A background read runs under no stream, so the caller's signal is the only one it ends on.
+  return waitForPage({ ceilingMs: DISCOVERY_WALK_TIMEOUT, describe, page, ready, signal, stallMs: CONFIG.streaming.videoTimeout });
+}
+
+/**
+ * Options for waitOnTunePage().
+ */
+export interface TunePageWaitOptions<T> {
+
+  // The clock the window runs on. Defaults to the system clock; a tune that runs on an injected clock passes it.
+  readonly clock?: Clock;
+
+  // What the wait is for, as a noun phrase the page wait's give-up and log lines name.
+  readonly describe: string;
+
+  // The page the wait watches: for a wait on a frame, the frame's own page.
+  readonly page: Page;
+
+  // Resolves once the page is ready, handed each slice of the wait.
+  readonly ready: (slice: PageWaitSlice) => Promise<T>;
+
+  // The caller's own signal, such as a video wait's supersession, which ends the wait beside the stream's.
+  readonly signal?: AbortSignal;
+
+  // The window the wait holds as its ceiling and its stall window, in milliseconds.
+  readonly windowMs: number;
+}
+
+/**
+ * Waits on a stream's page through the shared page wait at the one window the wait holds, as its ceiling and its stall window alike, so the wait answers no
+ * later than its window and ends at once with the stream or the page's close. The video, frame and channel-selection waits a tune and the stream's frame
+ * re-search hold take this wait, each keeping its own answer to a wait that gives up.
+ * @param options - The page, the readiness, its description, the window, the clock and the caller's signal. See TunePageWaitOptions.
+ * @returns What the readiness resolved with.
+ * @throws PageWaitError when the window runs out, a signal's reason when the stream or the caller ends the wait, an error naming the closed target when the page
+ *   closes, and the readiness's own rejection otherwise.
+ */
+export async function waitOnTunePage<T>({ clock, describe, page, ready, signal, windowMs }: TunePageWaitOptions<T>): Promise<T> {
+
+  return waitForPage({ ceilingMs: windowMs, clock, describe, page, ready, signal: streamWaitSignal(signal), stallMs: windowMs });
+}
+
+/**
+ * Answers the signal of the stream the caller runs under, which aborts when that stream ends. Every reader that asks whether a tune's own stream ended - a
+ * stream's page wait, and the coordinator before it reads a failed wait as evidence about the page - reads it here.
+ * @returns The stream's signal, or undefined outside a stream or for a stream with no registered signal.
+ */
+export function getStreamSignal(): AbortSignal | undefined {
+
+  const streamId = getStreamId();
+
+  return (streamId === undefined) ? undefined : getAbortSignal(streamId);
+}
+
+/**
+ * Answers the signal a stream's page wait ends on: the stream's own, when the wait runs under a stream, joined with the caller's, so the wait ends at once with
+ * its stream and a wait its caller supersedes ends with the caller.
+ * @param signal - The caller's own signal, when it has one.
+ * @returns The joined signal, the one signal there is, or undefined when there is none.
+ */
+function streamWaitSignal(signal?: AbortSignal): AbortSignal | undefined {
+
+  const signals = [ getStreamSignal(), signal ].filter((candidate) => candidate !== undefined);
+
+  return (signals.length > 1) ? AbortSignal.any(signals) : signals.at(0);
+}
+
+/**
+ * Builds a page wait's readiness for an element matching a selector. The element wait takes each slice's signal with a timeout of 0, so the page wait alone
+ * bounds it.
+ * @param context - The page or frame the element renders in.
+ * @param selector - The element's selector.
+ * @param options - Whether the element must also be visible.
+ * @returns The readiness.
+ */
+export function untilSelector(context: Frame | Page, selector: string,
+  options: Pick<WaitForSelectorOptions, "visible"> = {}): (slice: PageWaitSlice) => Promise<void> {
+
+  return async ({ signal }: PageWaitSlice): Promise<void> => {
+
+    await context.waitForSelector(selector, { ...options, signal, timeout: 0 });
+  };
+}
+
+/**
+ * Builds a page wait's readiness for a state only a read can report: it reads the state on a cadence until a read answers, and ends with each slice, rejecting
+ * with the slice's reason so the page wait reads the slice's end.
+ * @param poll - What to read, how often, which value ends the wait, and the clock the cadence runs on, the system clock unless one is named.
+ * @returns The readiness, which resolves with the read that answered.
+ */
+export function untilRead<T>(poll: Pick<PollUntilOptions<T>, "cadenceMs" | "clock" | "read" | "until">): (slice: PageWaitSlice) => Promise<T> {
+
+  return async ({ signal }: PageWaitSlice): Promise<T> => {
+
+    const outcome = await pollUntil({ ...poll, ceilingMs: Number.POSITIVE_INFINITY, signal });
+
+    if(outcome.status === "aborted") {
+
+      throw signal.reason;
+    }
+
+    return outcome.value;
+  };
 }
 
 /**
@@ -585,11 +747,11 @@ export async function attemptGuideRecovery<T>(page: Page, options: {
     }
   }
 
-  // Reload the guide page with fresh state. This runs on both paths: a reload is page-scoped, so it is safe even when the clear was skipped, and it is the half
-  // of recovery that costs sibling streams nothing.
+  // Reload the guide page with fresh state, under the navigation timeout since a tune is waiting on it. This runs on both paths: a reload is page-scoped, so it is
+  // safe even when the clear was skipped, and it is the half of recovery that costs sibling streams nothing.
   try {
 
-    await page.goto(reloadUrl, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+    await loadDocument(page, reloadUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
   } catch(error) {
 
     LOG.warn("Failed to reload %s guide after clearing site data: %s.", providerName, formatError(error));
@@ -600,7 +762,7 @@ export async function attemptGuideRecovery<T>(page: Page, options: {
   // Wait for the guide grid to render after reload.
   try {
 
-    await page.waitForSelector(waitSelector, { timeout: CONFIG.streaming.videoTimeout });
+    await waitOnGuide({ describe: "the " + providerName + " guide grid", page, ready: untilSelector(page, waitSelector) });
   } catch {
 
     LOG.warn("%s guide grid did not load after clearing site data.", providerName);

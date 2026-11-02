@@ -19,14 +19,17 @@
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
-import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers } from "../../testing.helpers.ts";
+import { runWithStreamContext, subscribeToLogs } from "../../utils/index.ts";
+import { CONFIG } from "../../config/index.ts";
+import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { FakePage } from "../../testing.helpers.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
 import { getProfilePicker } from "../../config/services.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { slingProvider } from "./sling.ts";
-import { subscribeToLogs } from "../../utils/index.ts";
 
 // The provider's completeness threshold: a walk reaching this many channels marks its lineup complete.
 const COMPLETE_LINEUP_SIZE = 200;
@@ -400,10 +403,10 @@ function slingScreen(): { confirm: string; control: string; path: string; tile: 
 /**
  * Builds a page double that plays Sling's profile screen. The page starts on the screen, as a tune's guide load leaves it, or on the guide for a walk to load,
  * whose first guide load routes to the screen.
- * @param options - Where the page starts, and whether the first profile is locked, which sends its press to /modal.
+ * @param options - Where the page starts, whether the first profile is locked, which sends its press to /modal, and whether the load back is held loading.
  * @returns The double, its record of presses and the walk's first network-idle wait.
  */
-function makeSlingScreenPage(options: { profileLocked?: boolean; startOnScreen: boolean }): SlingScreenPage {
+function makeSlingScreenPage(options: { holdLoadBack?: boolean; profileLocked?: boolean; startOnScreen: boolean }): SlingScreenPage {
 
   const { confirm, control, path, tile } = slingScreen();
   const clicks: string[] = [];
@@ -455,6 +458,14 @@ function makeSlingScreenPage(options: { profileLocked?: boolean; startOnScreen: 
       }
     },
     onGoto: (call) => {
+
+      // A held load back commits its navigation and never finishes, so the page reads as loading for as long as the load waits.
+      if(options.holdLoadBack && !asked) {
+
+        fake.commitNavigation(String(call.args[0]));
+
+        return;
+      }
 
       // The first guide load of a walk is routed to the screen; every other load lands where it was asked to.
       fake.setUrl(asked ? SLING_PICKER_URL : String(call.args[0]));
@@ -595,6 +606,83 @@ describe("Sling's profile screen", () => {
     assert.ok(lines.includes(SLING_STAYED_OPEN), "the pass's warning is logged");
     assert.deepEqual(screen.fake.navigations, [], "and nothing was loaded back");
   });
+
+  test("a tune's load back that never finishes loading is bounded at the navigation timeout, and the rows wait runs again after it", async (t) => {
+
+    /* The load back runs while a tune waits, so it holds the navigation timeout, its bound before the shared load. Its document keeps loading, so only that
+     * ceiling ends it, and the pass answers the give-up as it answers any failed load back: the rows wait runs again. The tune runs past the default settle's
+     * cap, so the row settles it on a longer one.
+     */
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    await tuneDelivers(["Zulu Channel"]);
+
+    const screen = makeSlingScreenPage({ holdLoadBack: true, startOnScreen: true });
+    const result = await settleOnMockTimers(slingProvider.strategy.execute(screen.fake.page, alphaProfile()), { maxSteps: 400, timers: t.mock.timers });
+    const loadBack = nthOf(screen.fake.navigations, 0, "load back");
+    const rowsAgain = screen.fake.selectorWaits.at(-1);
+
+    assert.deepEqual(result, { reason: "Could not locate Sling TV guide grid scroll container.", success: false }, "the strategy went on past its rows wait");
+    assert.equal(loadBack.args[0], SLING_GUIDE_URL, "after loading the guide back");
+    assert.equal((rowsAgain?.at ?? 0) - loadBack.at, CONFIG.streaming.navigationTimeout, "whose give-up came at the navigation timeout");
+    assert.equal(rowsAgain?.args[0], "[data-testid^=\"channel-\"]", "the rows wait reads the channel rows");
+    assert.equal((rowsAgain.args[1] as { visible?: boolean } | undefined)?.visible, true, "and asks for them visible, rendered rather than merely present");
+  });
+});
+
+describe("Sling's direct loads", () => {
+
+  test("the fast path loads the player under the navigation timeout to its DOMContentLoaded, answering a give-up with its prefix", async (t) => {
+
+    // The fast path's player load runs while a tune waits, so its ceiling is the navigation timeout, and it ends at the player's own DOMContentLoaded. A player
+    // that never loads and shows no progress gives up at that ceiling, before the stall window.
+    t.mock.method(globalThis, "fetch", async (): Promise<Response> => Response.json({ "playback_info": { asset: { guid: "asset-alpha" } } }));
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    await tuneDelivers(["Alpha"]);
+
+    const fake = makeSlingPage({ holdGoto: true });
+    const result = slingProvider.strategy.execute(fake.page, alphaProfile());
+
+    for(let turn = 0; (turn < 50) && !fake.navigations[0]; turn++) {
+
+      // eslint-disable-next-line no-await-in-loop
+      await immediate();
+    }
+
+    assert.ok(fake.listeners.some((registration) => registration.event === "domcontentloaded"), "the player load waits for its DOMContentLoaded");
+
+    // The load's ceiling shows in its goto's own timer, read before the clock moves, so a load under any other ceiling fails here by name.
+    assert.equal((nthOf(fake.navigations, 0, "player load").args[1] as { timeout: number }).timeout,
+      CONFIG.streaming.navigationTimeout + NAVIGATION_RELEASE_MARGIN_MS, "under a ceiling of the navigation timeout, the goto's timer just past it");
+
+    t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
+
+    assert.match((await result).reason ?? "", new RegExp("^Sling TV API fast path navigation failed: The wait for the page at \\S+ to load reached its " +
+      String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity\\.$"), "the give-up came at the navigation timeout, after the prefix");
+  });
+
+  test("a walk's guide load that never finishes holds past the navigation timeout and gives up at the stall window, failing the walk", async (t) => {
+
+    // A walk's guide load runs under the shared load's default ceiling, so a guide that never loads and shows no progress outlasts the navigation timeout and
+    // gives up only once it has shown none for the stall window. The walk does not catch its load, so the give-up fails the walk.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeSlingPage({ holdGoto: true });
+    const walk = slingProvider.discoverChannels(fake.page);
+
+    void walk.catch(() => { /* Read below. */ });
+    await immediate();
+    t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
+    await immediate();
+
+    assert.deepEqual(loadedUrlsOf(fake), [SLING_GUIDE_URL], "the walk loaded the guide once");
+
+    t.mock.timers.tick(CONFIG.streaming.videoTimeout - CONFIG.streaming.navigationTimeout);
+
+    await assert.rejects(walk, { message: "The page made no progress for " + String(CONFIG.streaming.videoTimeout) + "ms while waiting for the page at " +
+      SLING_GUIDE_URL + " to load; the page showed no activity.", name: "PageWaitError" }, "the walk fails with the load's give-up at the stall window");
+  });
 });
 
 describe("Sling channel lookup", () => {
@@ -634,5 +722,33 @@ describe("Sling channel lookup", () => {
 
     assert.ok(await slingProvider.strategy.resolveDirectUrl?.("ABC", fake.page), "the bare name resolves after the exact capture");
     assert.equal(nthOf(requested, 1, "playback info request"), playbackInfoUrl("guid-abc"), "the exact capture took the bare name's key from the affiliate");
+  });
+});
+
+describe("Sling's guide rows wait", () => {
+
+  test("a walk whose guide is still loading holds its rows wait past the video timeout, to the walk's budget", async (t) => {
+
+    // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "interactive", onGoto: (call) => { call.resolve(null); } });
+
+    const channels = await settleOnMockTimers(slingProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its rows wait, past the video timeout");
+  });
+
+  test("a tune's rows wait holds the video timeout, the window every first-row wait holds, before the guide answers as unrendered", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "interactive" });
+    const result = await settleOnMockTimers(runWithStreamContext({ streamId: "sling-tune" }, async () => slingProvider.strategy.execute(fake.page, alphaProfile())),
+      { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.deepEqual(result, { guideUnavailable: true, reason: "Sling TV guide grid did not load.", success: false }, "the unrendered guide answers as unavailable");
+    assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "at the video timeout");
   });
 });

@@ -68,6 +68,8 @@ function makeStubPage(): Page {
     evaluateOnNewDocument: async (): Promise<void> => { /* The injected video-selector helper needs no real document on a stub. */ },
     goto: async (): Promise<void> => { /* The static branch's one navigation needs no real destination. */ },
     isClosed: (): boolean => false,
+    off: (): void => { /* The shared load's listeners need no record on a stub. */ },
+    on: (): void => { /* The shared load's listeners need no record on a stub. */ },
     setBypassCSP: async (): Promise<void> => { /* Nothing to bypass on a stub. */ }
   } as unknown as Page;
 }

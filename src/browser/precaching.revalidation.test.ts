@@ -28,12 +28,14 @@
  */
 import type { Browser, Page } from "puppeteer-core";
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
+import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS, documentReloadCeilingMs } from "./navigation.ts";
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceFilterPicks, armDeferredRetry, awaitProviderPageNotice, heldPageWaitMs,
   isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestLoginCheck, requestServiceReads, resumeRequestedReads,
   setLoginCheckObserver, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage, withdrawServiceReads } from "./precaching.ts";
 import { LOG, extractDomain, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { LoginCheck, PrecachingDeps } from "./precaching.ts";
+import { TMPDIR_PREFIX, makeFakePage } from "../testing.helpers.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { clearLoginState, endLoginMode, setLoginDeps, setLoginModeEndObserver, startLoginMode } from "./login.ts";
@@ -47,11 +49,11 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigStore } from "../config/index.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { StartOverlayHandlingOptions } from "./consent.ts";
-import { TMPDIR_PREFIX } from "../testing.helpers.ts";
 import assert from "node:assert/strict";
 import express from "express";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
+import { isPageWaitError } from "./pageWait.ts";
 import os from "node:os";
 import path from "node:path";
 import { providerNeedsLogin } from "./channelSelection.ts";
@@ -218,7 +220,8 @@ let disposeHealthStore: () => Promise<void>;
 // Builds a stub Page satisfying the surface the guarded guide-page session touches. The evaluate stub answers false to every probe unless a row hands one of its
 // own, and the embed-gate probe reads any answer other than null as a located gate, so an empty walk against this page classifies as a consent overlay and the
 // session never retries it. The login checks' happy paths return non-empty discoveries and never reach classification. Every page operation pushes to
-// pageEvents so the withProviderGuidePage tests can assert the order of the mute injection, the navigation, and the close.
+// pageEvents so the withProviderGuidePage tests can assert the order of the mute injection, the navigation, and the close. The shared load's page wait listens
+// on the page for its life, and nothing here raises an event, so its registrations are answered and left unrecorded.
 function makeStubPage(evaluate = async (): Promise<unknown> => false): Page {
 
   return {
@@ -228,6 +231,8 @@ function makeStubPage(evaluate = async (): Promise<unknown> => false): Page {
     evaluateOnNewDocument: async (): Promise<void> => { pageEvents.push("mute"); },
     goto: async (): Promise<void> => { pageEvents.push("goto"); },
     isClosed: (): boolean => false,
+    off: (): void => { /* No listener is recorded. */ },
+    on: (): void => { /* No listener is recorded. */ },
     url: (): string => "https://www.stub-check.test/guide"
   } as unknown as Page;
 }
@@ -259,6 +264,7 @@ function makeLoginPageStub(): Page {
     close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
     goto: async (): Promise<void> => { /* Nothing to navigate on a stub. */ },
     isClosed: (): boolean => false,
+    off: (): void => { /* Listener removal is irrelevant here. */ },
     on: (): void => { /* Close-handler registration is irrelevant here. */ }
   } as unknown as Page;
 }
@@ -271,8 +277,8 @@ const PRECACHE_BUSY_RECHECK = 60000;
 const PRECACHE_INTERVAL = 21600000;
 const PRECACHE_RETRY_DELAY = 300000;
 
-/* The ceiling the session holds a single discovery walk to, mirroring DISCOVERY_WALK_TIMEOUT in precaching.ts. The module keeps that constant to itself, so the
- * rows here name the same value and go red against a budget that moves without them.
+/* The ceiling the session holds a single discovery walk to, mirroring DISCOVERY_WALK_TIMEOUT in tuning/shared.ts. The rows name the value rather than importing
+ * it, so they go red against a budget that moves without them.
  */
 const WALK_BUDGET = 60000;
 
@@ -874,18 +880,15 @@ describe("the deferred discovery re-attempt", () => {
     setEnabledServices(providers.map((provider) => provider.slug));
   }
 
-  /* Builds a browser whose guide pages never finish loading: each page's goto rejects the way Puppeteer's navigation does when it runs past its timeout, naming
-   * the error TimeoutError rather than saying so only in its message. Everything else on the page is the file's stub, so a provider that leaves its navigation
-   * to the session fails at the guide load and never begins its walk.
+  /* Builds a browser whose guide pages never finish loading: each page's goto never settles and the page shows no progress, so the session's guide load gives up
+   * once the stall window has passed on the row's clock. Everything else on the page is the file's stub, so a provider that leaves its navigation to the
+   * session fails at the guide load and never begins its walk.
    */
-  function timingOutBrowser(): Browser {
+  function stallingBrowser(): Browser {
 
     return {
 
-      newPage: async (): Promise<Page> => Object.assign(makeStubPage(), { goto: async (): Promise<never> => {
-
-        throw Object.assign(new Error("Navigation timeout of 10000 ms exceeded"), { name: "TimeoutError" });
-      } })
+      newPage: async (): Promise<Page> => Object.assign(makeStubPage(), { goto: async (): Promise<never> => new Promise<never>(() => { /* Never loads. */ }) })
     } as unknown as Browser;
   }
 
@@ -1267,40 +1270,43 @@ describe("the deferred discovery re-attempt", () => {
     hang.resolve([]);
   });
 
-  test("a guide navigation that times out is queued for the re-attempt and counted on the completion line", async (t) => {
+  test("a guide load that gives up is queued for the re-attempt and counted on the completion line", async (t) => {
 
-    /* A guide page still loading when the navigation timeout ended it says no more about the guide than a walk stopped at its budget does, so the service goes
-     * to the same deferred pass. The row drives the session's own guide load: the provider leaves its navigation to the session, and the page's goto rejects as
-     * Puppeteer's does when it runs past its timeout. A background cycle's timeout usually heals at that pass, so its line is debug under precache.
+    /* A guide page still not ready when its load gave up says no more about the guide than a walk stopped at its budget does, so the service goes to the same
+     * deferred pass. The row drives the session's own guide load: the provider leaves its navigation to the session, and the page never loads and shows no
+     * progress, so the load gives up at the stall window on the row's clock. A background cycle's give-up usually heals at that pass, so its line is debug under
+     * precache, naming the seconds the load waited.
      */
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
     enable({ ...deferredProvider("deferred-slow"), handlesOwnNavigation: false });
-    stubBrowser = timingOutBrowser();
+    stubBrowser = stallingBrowser();
 
     startPrecaching(deps);
 
     await fire(PRECACHE_DELAY);
+    await fire(CONFIG.streaming.videoTimeout);
 
     assert.equal(browserAcquisitions, 1, "the cycle attempted the service, acquiring a browser for its page");
     assert.deepEqual(walks, {}, "and its walk never began, because the guide page never finished loading");
 
     const naming = debug.mock.calls.filter((call) => (call.arguments[0] === "precache") &&
-      call.arguments.map((argument) => String(argument)).includes("deferred-slow") && String(call.arguments[1]).includes("did not finish loading"));
+      call.arguments.map((argument) => String(argument)).includes("deferred-slow") && String(call.arguments[1]).includes("was still not ready"));
 
-    assert.equal(naming.length, 1, "one debug line under precache names the service's timeout");
+    assert.equal(naming.length, 1, "one debug line under precache names the service's give-up");
 
     const timeoutCall = naming[0];
 
-    assert.ok(timeoutCall, "the cycle reported the timeout");
-    assert.ok(String(timeoutCall.arguments[1]).includes("will be re-attempted"), "promising the re-attempt the service is queued for");
-    assert.deepEqual(timeoutCall.arguments.slice(2), [ "deferred-slow", CONFIG.streaming.navigationTimeout / 1000 ], "and names the service and the timeout in seconds");
+    assert.ok(timeoutCall, "the cycle reported the give-up");
+    assert.equal(timeoutCall.arguments[1], "%s's guide page was still not ready after %d seconds; the service will be re-attempted.",
+      "in the guide give-up's own line, promising the re-attempt the service is queued for");
+    assert.deepEqual(timeoutCall.arguments.slice(2), [ "deferred-slow", CONFIG.streaming.videoTimeout / 1000 ], "and names the service and the seconds the load waited");
     assert.equal(warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow")).length, 0,
       "and no warning names the service, the general precache failure's included");
     assert.ok(completionLine(info.mock.calls)?.includes("1 failed and will be re-attempted"),
-      "the completion line counts the timed-out walk among the services the re-attempt will read");
+      "the completion line counts the walk that gave up among the services the re-attempt will read");
 
     // The service was queued, so the pass minutes later walks it again, and this time its guide loads.
     stubBrowser = { newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser;
@@ -1308,37 +1314,39 @@ describe("the deferred discovery re-attempt", () => {
 
     await fire(PRECACHE_RETRY_DELAY);
 
-    assert.equal(browserAcquisitions, 2, "the timed-out service was re-attempted");
+    assert.equal(browserAcquisitions, 2, "the service whose load gave up was re-attempted");
     assert.deepEqual(walks, { "deferred-slow": 1 }, "and walked once its guide loaded");
   });
 
-  test("a guide navigation that times out again in the deferred pass is reported and not re-armed", async (t) => {
+  test("a guide load that gives up again in the deferred pass is reported and not re-armed", async (t) => {
 
-    /* The pass is the one more attempt the timeout earned. A guide that still does not load on a settled system has a standing problem another walk will not
-     * solve, so the pass reports it in a line of its own and stops there rather than queuing it again. The cycle's own timeout line is debug, so the pass's
-     * warning is the one warning the service's timeouts write.
+    /* The pass is the one more attempt the give-up earned. A guide that still does not load on a settled system has a standing problem another walk will not
+     * solve, so the pass reports it in a line of its own and stops there rather than queuing it again. The cycle's own give-up line is debug, so the pass's
+     * warning is the one warning the service's give-ups write.
      */
     const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
     enable({ ...deferredProvider("deferred-slow"), handlesOwnNavigation: false });
-    stubBrowser = timingOutBrowser();
+    stubBrowser = stallingBrowser();
 
     startPrecaching(deps);
 
     await fire(PRECACHE_DELAY);
+    await fire(CONFIG.streaming.videoTimeout);
 
     assert.equal(browserAcquisitions, 1, "the cycle attempted the service and queued it");
 
-    // The pass meets the same timeout.
+    // The pass meets the same give-up.
     await fire(PRECACHE_RETRY_DELAY);
+    await fire(CONFIG.streaming.videoTimeout);
 
     assert.equal(browserAcquisitions, 2, "the pass attempted the service once more");
 
     const cycleLines = debug.mock.calls.filter((call) => (call.arguments[0] === "precache") &&
-      call.arguments.map((argument) => String(argument)).includes("deferred-slow") && String(call.arguments[1]).includes("did not finish loading"));
+      call.arguments.map((argument) => String(argument)).includes("deferred-slow") && String(call.arguments[1]).includes("was still not ready"));
 
-    assert.equal(cycleLines.length, 1, "the cycle names the service's timeout once at debug");
+    assert.equal(cycleLines.length, 1, "the cycle names the service's give-up once at debug");
 
     const naming = warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow"));
 
@@ -1346,11 +1354,10 @@ describe("the deferred discovery re-attempt", () => {
 
     const passCall = naming[0];
 
-    assert.ok(passCall, "the pass reports the timeout");
-    assert.ok(String(passCall.arguments[0]).includes("did not finish loading"), "as the timeout's own line rather than the general re-attempt failure line");
-    assert.ok(String(passCall.arguments[0]).includes("on the re-attempt"), "the re-attempt's line rather than the cycle's");
-    assert.ok(!String(passCall.arguments[0]).includes("will be re-attempted"), "and does not promise another attempt it will never make");
-    assert.deepEqual(passCall.arguments.slice(1), [ "deferred-slow", CONFIG.streaming.navigationTimeout / 1000 ], "naming the service and the timeout in seconds");
+    assert.ok(passCall, "the pass reports the give-up");
+    assert.equal(passCall.arguments[0], "%s's guide page was still not ready after %d seconds on the re-attempt.",
+      "in the re-attempt's own give-up line rather than the general re-attempt failure line, promising no attempt it will never make");
+    assert.deepEqual(passCall.arguments.slice(1), [ "deferred-slow", CONFIG.streaming.videoTimeout / 1000 ], "naming the service and the seconds the load waited");
     assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "the pass armed nothing past the cycle's one re-attempt");
 
     // Nothing was re-armed, so advancing another full delay walks nothing at all, even with a guide that loads.
@@ -1359,7 +1366,7 @@ describe("the deferred discovery re-attempt", () => {
 
     await fire(PRECACHE_RETRY_DELAY);
 
-    assert.equal(browserAcquisitions, 2, "the timeout ended the schedule rather than restarting it");
+    assert.equal(browserAcquisitions, 2, "the give-up ended the schedule rather than restarting it");
   });
 
   test("a walk that throws is reported once and queued for the re-attempt, and the cycle goes on to walk the next service", async (t) => {
@@ -3141,27 +3148,28 @@ describe("the deferred discovery re-attempt", () => {
       assert.equal(armed(PRECACHE_RETRY_DELAY), 2, "each failed read armed the re-attempt");
     });
 
-    test("a requested read whose guide page times out warns with the service and the timeout in seconds, writes no debug copy, and earns the re-attempt",
+    test("a requested read whose guide load gives up warns with the service and the seconds it waited, writes no debug copy, and earns the re-attempt",
       async (t) => {
 
-        // A read the user started is one the user is waiting on, so its guide timeout warns where a background cycle's is debug. The provider leaves its
-        // navigation to the session, whose guide load rejects as Puppeteer's does when it runs past its timeout.
+        // A read the user started is one the user is waiting on, so its guide give-up warns where a background cycle's is debug. The provider leaves its
+        // navigation to the session, whose guide load gives up at the stall window on a page that never loads.
         const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
         const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
         mockProviders = { "req-slow": { ...deferredProvider("req-slow"), handlesOwnNavigation: false } };
-        stubBrowser = timingOutBrowser();
+        stubBrowser = stallingBrowser();
 
         requestServiceReads(new Set(["req-slow"]), deps);
 
         await settle(SETTLE_TURNS);
+        await fire(CONFIG.streaming.videoTimeout);
 
-        const timeouts = warn.mock.calls.filter((call) => String(call.arguments[0]).includes("did not finish loading"));
+        const timeouts = warn.mock.calls.filter((call) => String(call.arguments[0]).includes("was still not ready"));
 
-        assert.equal(timeouts.length, 1, "one warning reports the timeout");
+        assert.equal(timeouts.length, 1, "one warning reports the give-up");
         assert.ok(String(timeouts[0]?.arguments[0]).includes("will be re-attempted"), "promising the re-attempt the service is queued for");
-        assert.deepEqual(timeouts[0]?.arguments.slice(1), [ "req-slow", CONFIG.streaming.navigationTimeout / 1000 ], "naming the service and the timeout in seconds");
-        assert.equal(debug.mock.calls.filter((call) => String(call.arguments[1]).includes("did not finish loading")).length, 0, "with no debug copy of the line");
+        assert.deepEqual(timeouts[0]?.arguments.slice(1), [ "req-slow", CONFIG.streaming.videoTimeout / 1000 ], "naming the service and the seconds the load waited");
+        assert.equal(debug.mock.calls.filter((call) => String(call.arguments[1]).includes("was still not ready")).length, 0, "with no debug copy of the line");
         assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and the failed read armed the re-attempt");
       });
 
@@ -4105,16 +4113,16 @@ describe("the deferred discovery re-attempt", () => {
         assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and earns the check's re-attempt");
       });
 
-      test("a check whose guide read times out warns the timeout's line once, writes no debug copy of it, and answers unconfirmed with its re-attempt armed",
+      test("a check whose guide load gives up warns the give-up's line once, writes no debug copy of it, and answers unconfirmed with its re-attempt armed",
         async (t) => {
 
-          /* A login check is a read the user is waiting on, so its guide page's timeout is reported in the timeout's own line at warn, and the check answers
-           * unconfirmed, which earns its re-attempt. The provider leaves its navigation to the session, and the page's goto rejects as Puppeteer's does past
-           * its timeout, so the walk never begins.
+          /* A login check is a read the user is waiting on, so its guide page's give-up is reported in the give-up's own line at warn, and the check answers
+           * unconfirmed, which earns its re-attempt. The provider leaves its navigation to the session, and the page never loads, so its load gives up at the
+           * stall window and the walk never begins.
            */
           const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
           const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
-          const TIMEOUT_LINE = "%s's guide page did not finish loading within the %d second navigation timeout; the service will be re-attempted.";
+          const TIMEOUT_LINE = "%s's guide page was still not ready after %d seconds; the service will be re-attempted.";
           const timeoutCalls = (calls: readonly { readonly arguments: readonly unknown[] }[]): (readonly unknown[])[] => {
 
             return calls.filter((call) => call.arguments.includes(TIMEOUT_LINE)).map((call) => call.arguments);
@@ -4122,14 +4130,15 @@ describe("the deferred discovery re-attempt", () => {
 
           t.mock.method(LOG, "info", () => { /* The check's result line is not under test here. */ });
           mockProviders = { "slow-check": { ...deferredProvider("slow-check"), handlesOwnNavigation: false } };
-          stubBrowser = timingOutBrowser();
+          stubBrowser = stallingBrowser();
 
           checkLogin("slow-check");
 
           await settle(SETTLE_TURNS);
+          await fire(CONFIG.streaming.videoTimeout);
 
-          assert.deepEqual(timeoutCalls(warn.mock.calls), [[ TIMEOUT_LINE, "slow-check", CONFIG.streaming.navigationTimeout / 1000 ]],
-            "the timeout warns once in its own line, naming the service and the timeout in seconds");
+          assert.deepEqual(timeoutCalls(warn.mock.calls), [[ TIMEOUT_LINE, "slow-check", CONFIG.streaming.videoTimeout / 1000 ]],
+            "the give-up warns once in its own line, naming the service and the seconds the load waited");
           assert.deepEqual(timeoutCalls(debug.mock.calls), [], "and writes no debug copy of it");
           assert.deepEqual(attempts, {}, "the walk never began");
           assert.deepEqual(statesOf("slow-check"), [ "checking", "unconfirmed" ], "the check could not confirm the login");
@@ -5106,6 +5115,8 @@ describe("precacheService - navigation and cleanup", () => {
         gotoCalls.push({ options, url });
       },
       isClosed: (): boolean => false,
+      off: (): void => { /* No listener is recorded. */ },
+      on: (): void => { /* No listener is recorded. */ },
       url: (): string => "https://www.stub-check.test/guide"
     } as unknown as Page;
 
@@ -5131,7 +5142,7 @@ describe("precacheService - navigation and cleanup", () => {
     assert.equal(firstGoto.url, "https://www.stub-check.test/guide", "the goto targets the provider guide URL");
   });
 
-  test("loads the guide at the load event under the navigation timeout, the way the provider's tune loads it", async () => {
+  test("loads the guide through the shared load at the load event, the way the provider's tune loads it", async () => {
 
     // A guide whose network never goes quiet still fires its load event, so its read goes on to the walk, which waits for its own first row.
     const gotoOptions: unknown[] = [];
@@ -5143,7 +5154,36 @@ describe("precacheService - navigation and cleanup", () => {
 
     await precacheService({ ...makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), handlesOwnNavigation: false }, {}, deps);
 
-    assert.deepEqual(gotoOptions, [{ timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" }], "the guide loaded once, at the load event under the timeout");
+    assert.deepEqual(gotoOptions, [{ timeout: DOCUMENT_LOAD_CEILING_MS + NAVIGATION_RELEASE_MARGIN_MS }],
+      "the guide loaded once under the load's default ceiling, Puppeteer's own timer just past it");
+  });
+
+  test("holds a guide still loading past the navigation timeout and the stall window, giving up only at the load's default ceiling", async () => {
+
+    /* The guide's main-frame navigation is under way and its load event never comes, so the page reads as loading and the stall window stands down: the load
+     * holds on the session's clock until the shared load's default ceiling, then gives up.
+     */
+    const fake = makeFakePage({ clock, onEvaluateOnNewDocument: (call) => { call.resolve({ identifier: "mute" }); } });
+
+    stubBrowser = { newPage: async (): Promise<Page> => fake.page } as unknown as Browser;
+
+    let outcome: unknown = "pending";
+    const read = precacheService({ ...makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), handlesOwnNavigation: false }, {}, deps);
+
+    void read.then((value) => { outcome = value; }, (error: unknown) => { outcome = error; });
+
+    await settle(SETTLE_TURNS);
+    fake.commitNavigation("https://www.stub-check.test/guide");
+    clock.advance(DOCUMENT_LOAD_CEILING_MS - 1);
+    await settle(SETTLE_TURNS);
+
+    assert.equal(outcome, "pending", "the loading guide holds its load past the navigation timeout and the stall window");
+
+    clock.advance(1);
+    await settle(SETTLE_TURNS);
+
+    assert.ok(isPageWaitError(outcome) && (outcome.kind === "ceiling") && (outcome.elapsedMs === DOCUMENT_LOAD_CEILING_MS),
+      "and gives up at the load's default ceiling, on the session's clock");
   });
 
   test("skips navigation when the provider handles its own navigation", async () => {
@@ -5625,7 +5665,8 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
    * returning a record rather than null. A string array holding the row's declared login marker is the declared-marker read instead, which answers the marker
    * shown. consentPresent flips the CMP probe so a page can be made to classify as a consent overlay; reloadFails makes the reload throw the way a navigation
    * timeout would. Every operation is recorded, every read included, which is how the rows below tell "reloaded once" apart from "never reloaded". The page
-   * reads as open after its close is called, as Puppeteer's does until the close's round trip completes.
+   * reads as open after its close is called, as Puppeteer's does until the close's round trip completes, and the shared load's listeners are answered and left
+   * unrecorded.
    */
   function makeRetryPage(options: { consentPresent?: boolean; marker?: string; reloadFails?: boolean } = {}): Page {
 
@@ -5647,6 +5688,8 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
       evaluateOnNewDocument: async (): Promise<void> => { retryEvents.push("mute"); },
       goto: async (): Promise<void> => { retryEvents.push("goto"); },
       isClosed: (): boolean => false,
+      off: (): void => { /* No listener is recorded. */ },
+      on: (): void => { /* No listener is recorded. */ },
       reload: async (): Promise<void> => {
 
         retryEvents.push("reload");
@@ -5711,20 +5754,59 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
       "classification");
   });
 
-  test("reloads at the load event under the navigation timeout, the wait the guide's first load takes", async () => {
+  test("reloads through the shared reload at the load event on the walk's clock, the readiness the guide's first load takes", async () => {
 
+    // A load ending at an earlier readiness listens for the page's DOMContentLoaded, so a reload that never does ends at the load event, and its ceiling
+    // arms on the clock the walk runs on.
+    const listenedEvents: string[] = [];
     const reloadOptions: unknown[] = [];
 
     walkResults = [ [], ONE_CHANNEL ];
-    stubBrowser = { newPage: async (): Promise<Page> => Object.assign(makeRetryPage(), { reload: async (options: unknown): Promise<void> => {
+    stubBrowser = { newPage: async (): Promise<Page> => Object.assign(makeRetryPage(), {
 
-      reloadOptions.push(options);
-    } }) } as unknown as Browser;
+      on: (event: string): void => { listenedEvents.push(event); },
+      reload: async (options: unknown): Promise<void> => { reloadOptions.push(options); }
+    }) } as unknown as Browser;
 
     await withProviderGuidePage(retryProvider(), { afterWalk }, deps);
 
-    assert.deepEqual(reloadOptions, [{ timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" }], "the page reloaded once, at the load event under the timeout");
+    assert.deepEqual(reloadOptions, [{ timeout: documentReloadCeilingMs() + NAVIGATION_RELEASE_MARGIN_MS, waitUntil: "load" }],
+      "the page reloaded once, Puppeteer's own timer just past the reload's ceiling");
+    assert.ok(!listenedEvents.includes("domcontentloaded"), "at the load event, listening for no earlier readiness");
+    assert.ok(clock.requested.includes(documentReloadCeilingMs()), "with its ceiling armed on the walk's clock");
     assert.equal(walks, 2, "and the second walk ran on the reloaded page");
+  });
+
+  test("a reload that gives up ends the retry with its debug line and records the first walk's outcome", async (t) => {
+
+    /* The shared reload throws its give-up for its caller to answer, and the retry answers it as it answers any failed reload: one debug line and the first
+     * walk's outcome, never a second walk on a page that did not reload. The page never reloads and shows no progress, so the reload gives up at its ceiling on
+     * the session's clock.
+     */
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+
+    walkResults = [ [], ONE_CHANNEL ];
+    stubBrowser = { newPage: async (): Promise<Page> => Object.assign(makeRetryPage(), { reload: async (): Promise<never> => {
+
+      retryEvents.push("reload");
+
+      return new Promise<never>(() => { /* Never reloads. */ });
+    } }) } as unknown as Browser;
+
+    const session = withProviderGuidePage(retryProvider(), { afterWalk }, deps);
+
+    await settle(SETTLE_TURNS);
+    clock.advance(documentReloadCeilingMs());
+
+    const channels = await session;
+    const failed = debug.mock.calls.find((call) => call.arguments[1] === "The reload before retrying %s failed: %s. Recording the first walk's outcome instead.");
+
+    assert.deepEqual(channels, [], "the session answers the first walk's empty result");
+    assert.equal(walks, 1, "and never walks the page that did not reload");
+    assert.equal(retryEvents.filter((event) => event === "reload").length, 1, "the reload was issued once");
+    assert.match(String(failed?.arguments[3]), /^The wait for the page to reload reached its \d+ms ceiling/, "the debug line carries the reload's give-up");
+    assert.equal(recorded.length, 1, "the outcome was recorded once");
+    assert.equal(recorded[0]?.classification?.kind, "unknown", "with the first walk's classification");
   });
 
   test("runs a fresh overlay poll for the second walk", async () => {

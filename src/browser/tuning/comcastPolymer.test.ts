@@ -17,17 +17,19 @@
  * its cdpSession option and pause requests on that session as the browser would. The session records every command the replay sends, which is what the replay
  * rows read: the pattern it pauses, and for each paused request whether it was fulfilled from the replay cells, with what bytes and headers, or continued.
  */
-import type { DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
-import { FakeCdpSession, assertNoUnhandledRejections, makeFakePage, mockPagePauses, nthOf } from "../../testing.helpers.ts";
+import type { ChannelSelectionProfile, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
+import { FakeCdpSession, assertNoUnhandledRejections, makeFakePage, makePageRequest, mockPagePauses, nthOf } from "../../testing.helpers.ts";
 import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
+import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { describe, test } from "node:test";
 import { CONFIG } from "../../config/index.ts";
 import type { ComcastPolymerProviderConfig } from "./comcastPolymer.ts";
-import { LOG } from "../../utils/index.ts";
 import type { Page } from "puppeteer-core";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createComcastPolymerProvider } from "./comcastPolymer.ts";
 import { setImmediate as immediate } from "node:timers/promises";
+import { makeProfile } from "../../config/profiles.helpers.ts";
 
 // The guide URL the test provider loads, and the channelmap URL its response arrives on. The URL carries the API's host and path the provider matches on.
 const GUIDE_URL = "https://comcast-polymer.test/stream/listings";
@@ -358,15 +360,17 @@ describe("Comcast Polymer channel discovery", () => {
     const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
     const videoTimeout = CONFIG.streaming.videoTimeout;
 
-    // A zero ceiling reads the draft once, so the poll lapses on its first read rather than waiting out the video timeout on the system clock.
+    // A zero stall window gives the read up at once on a guide that shows no progress, rather than waiting out the video timeout on the system clock.
     CONFIG.streaming.videoTimeout = 0;
     t.after(() => { CONFIG.streaming.videoTimeout = videoTimeout; });
 
     const fake = makeFakePage({ onGoto: (call) => { call.resolve(null); } });
 
     assert.deepEqual(await makeProvider().discoverChannels(fake.page), [], "the empty walk answers an empty list");
-    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "%s channel lineup did not return any channels.", "Comcast Polymer Test" ]],
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments.slice(0, 2)), [[ "%s channel lineup did not return any channels: %s.", "Comcast Polymer Test" ]],
       "the empty read warns once");
+    assert.ok(String(warn.mock.calls[0]?.arguments[2]).startsWith("The page made no progress for 0ms while waiting for the Comcast Polymer Test channel lineup"),
+      "carrying the page wait's give-up");
     assert.equal(linesOf(debug.mock.calls, CLOSED_READ_LINE), 0, "and records no closed page");
   });
 
@@ -377,9 +381,11 @@ describe("Comcast Polymer channel discovery", () => {
     const fake = makeFakePage();
     const walk = makeProvider().discoverChannels(fake.page);
 
-    // The caller closed the page to end the walk, so the poll's first read after the load finds the page gone and the draft empty.
-    fake.setClosed(true);
+    // The caller closed the page to end the walk, and the page's close ends the lineup wait after the load with the draft empty.
     nthOf(fake.navigations, 0, "guide load").resolve(null);
+    await immediate();
+    fake.setClosed(true);
+    fake.emit("close");
 
     assert.deepEqual(await walk, [], "the stopped walk answers an empty list");
     assert.equal(warn.mock.calls.length, 0, "the close's empty read warns nothing");
@@ -398,6 +404,201 @@ describe("Comcast Polymer channel discovery", () => {
     await immediate();
 
     assert.deepEqual(namesOf(provider.getCachedChannels()), [ "Alpha Network", "Bravo Network" ], "the tune's own listener filed the lineup in the live cache");
+  });
+});
+
+describe("Comcast Polymer guide waits", () => {
+
+  // The tune's profile, naming a channel the rows' lineups carry.
+  const TUNE_PROFILE = makeProfile({ channelSelection: { strategy: "xfinityDirect" }, channelSelector: "Alpha Network" }) as ChannelSelectionProfile;
+
+  // The line the provider logs when it clears the replay cells.
+  const INVALIDATED_LINE = "Channelmap API: invalidated cached response - next tune will fetch from network.";
+
+  /**
+   * Tracks a promise's outcome, so a row can move the clock and read whether it has settled without awaiting it.
+   * @param promise - The promise.
+   * @returns A reader answering "pending" while it runs, and its value once it resolves.
+   */
+  function track(promise: Promise<unknown>): () => unknown {
+
+    let outcome: unknown = "pending";
+
+    void promise.then((value) => { outcome = value; });
+
+    return (): unknown => outcome;
+  }
+
+  /**
+   * Moves the row's mocked clock and lets every continuation the move released run.
+   * @param t - The row's test context.
+   * @param ms - How far to move it.
+   */
+  async function tick(t: TestContext, ms: number): Promise<void> {
+
+    t.mock.timers.tick(ms);
+
+    await immediate();
+    await immediate();
+  }
+
+  test("a guide still loading once its network went idle holds the walk's read past the video timeout until its lineup lands", async (t) => {
+
+    // The guide fires its load long after the network goes idle, and its channelmap lands after the load: the read holds through that whole stretch.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const provider = makeProvider();
+    const fake = makeFakePage({ onEvaluate: (call) => { call.resolve("interactive"); }, onGoto: (call) => { call.resolve(null); } });
+    const walk = track(provider.discoverChannels(fake.page));
+
+    await tick(t, 0);
+    await tick(t, CONFIG.streaming.videoTimeout + 1000);
+
+    assert.equal(walk(), "pending", "the guide still loading its document holds the read past the video timeout");
+
+    fake.emit("load");
+    await tick(t, 3500);
+    fake.emit("response", channelmapResponse(FIRST_LINEUP));
+    await tick(t, 400);
+
+    assert.deepEqual(namesOf(walk() as DiscoveredChannel[]), [ "Alpha Network", "Bravo Network" ], "and the read answers the lineup once it lands");
+  });
+
+  test("a guide whose TV-APP element never shows answers that the guide did not render, so the coordinator reloads it", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage();
+    const outcome = track(makeProvider().strategy.execute(fake.page, TUNE_PROFILE));
+
+    await tick(t, CONFIG.streaming.videoTimeout - 1);
+
+    assert.equal(outcome(), "pending", "the element's wait holds for the stall window");
+
+    await tick(t, 1);
+
+    assert.deepEqual(outcome(), { guideUnavailable: true, reason: "Comcast Polymer Test guide page did not load within timeout.", success: false },
+      "and the stalled guide answers as unrendered, with its reason");
+    assert.equal(fake.listeners.length, 0, "and the wait left nothing on the page");
+  });
+
+  test("a channel map that never fills clears the replayed response and answers its reason", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
+    const provider = makeProvider();
+    const fake = makeFakePage({ cdpSession: new FakeCdpSession(null), onWaitForSelector: (call) => { call.resolve({}); } });
+
+    await provider.strategy.resolveDirectUrl?.("Alpha Network", fake.page);
+    fake.emit("response", channelmapResponse(FIRST_LINEUP));
+    await immediate();
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const outcome = track(provider.strategy.execute(fake.page, TUNE_PROFILE));
+
+    // The waits ahead of this one answer at once, so the chain reaches it before the clock moves.
+    for(let turn = 0; turn < 3; turn++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each turn lets the chain reach its next wait.
+      await tick(t, 0);
+    }
+
+    await tick(t, CONFIG.streaming.videoTimeout);
+
+    assert.deepEqual(outcome(), { reason: "Comcast Polymer Test channel lineup did not load within timeout.", success: false }, "the stalled map answers its reason");
+    assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === INVALIDATED_LINE).length, 1, "and the replayed response was cleared");
+  });
+
+  test("a lineup that never reaches the Node-side cache answers its reason", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ onWaitForFunction: (call) => { call.resolve(true); }, onWaitForSelector: (call) => { call.resolve({}); } });
+    const outcome = track(makeProvider().strategy.execute(fake.page, TUNE_PROFILE));
+
+    // The waits ahead of this one answer at once, so the chain reaches it before the clock moves.
+    for(let turn = 0; turn < 3; turn++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each turn lets the chain reach its next wait.
+      await tick(t, 0);
+    }
+
+    await tick(t, CONFIG.streaming.videoTimeout - 1);
+
+    assert.equal(outcome(), "pending", "the cache's wait holds for the stall window");
+
+    await tick(t, 1);
+
+    assert.deepEqual(outcome(), { reason: "Comcast Polymer Test channel lineup API did not respond within timeout.", success: false },
+      "and the empty cache answers its reason");
+  });
+
+  test("each of the tune's waits holds one video timeout as its ceiling, measured from its own start", async (t) => {
+
+    // Every read of the document answers that it is still loading, so no wait stalls and each wait's own ceiling alone ends it.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ onEvaluate: (call) => { call.resolve("loading"); } });
+    const outcome = track(makeProvider().strategy.execute(fake.page, TUNE_PROFILE));
+
+    // Each wait answers 10 seconds in, inside its own ceiling, and the chain moves to the next wait before the clock moves on.
+    await tick(t, 10000);
+    nthOf(fake.selectorWaits, 0, "element wait").resolve({});
+    await tick(t, 0);
+    await tick(t, 10000);
+    nthOf(fake.functionWaits, 0, "channel map wait").resolve(true);
+    await tick(t, 0);
+    await tick(t, CONFIG.streaming.videoTimeout - 1);
+
+    assert.equal(outcome(), "pending", "the third wait holds a whole video timeout from its own start");
+
+    await tick(t, 1);
+
+    assert.deepEqual(outcome(), { reason: "Comcast Polymer Test channel lineup API did not respond within timeout.", success: false },
+      "and ends there, at its own ceiling, whatever the waits before it spent");
+  });
+
+  test("a busy guide that never renders its TV-APP element answers that the guide did not render at one video timeout", async (t) => {
+
+    // The page makes a request every 5 seconds, so its stall window never runs out, and its document reads complete: the element wait's ceiling alone ends it.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ onEvaluate: (call) => { call.resolve("complete"); } });
+    const outcome = track(makeProvider().strategy.execute(fake.page, TUNE_PROFILE));
+    const beacon = (): void => { fake.emit("request", makePageRequest({ url: "https://comcast-polymer.test/beacon" })); };
+
+    await tick(t, 5000);
+    beacon();
+    await tick(t, 5000);
+    beacon();
+    await tick(t, CONFIG.streaming.videoTimeout - 10001);
+
+    assert.equal(outcome(), "pending", "the busy guide holds the element's wait up to its ceiling");
+
+    await tick(t, 1);
+
+    assert.deepEqual(outcome(), { guideUnavailable: true, reason: "Comcast Polymer Test guide page did not load within timeout.", success: false },
+      "where it answers that the guide did not render, so the coordinator's reload runs one video timeout in");
+    assert.equal(fake.listeners.length, 0, "and the wait left nothing on the page");
+  });
+
+  test("a tune whose stream is terminated mid-chain ends its wait with the stream", async (t) => {
+
+    const controller = new AbortController();
+
+    registerAbortController("comcast-guide-wait", controller);
+    t.after(() => { unregisterAbortController("comcast-guide-wait"); });
+
+    const fake = makeFakePage();
+    const outcome = track(runWithStreamContext({ streamId: "comcast-guide-wait" }, async () => makeProvider().strategy.execute(fake.page, TUNE_PROFILE)));
+
+    await immediate();
+    controller.abort();
+    await immediate();
+    await immediate();
+
+    assert.deepEqual(outcome(), { guideUnavailable: true, reason: "Comcast Polymer Test guide page did not load within timeout.", success: false },
+      "the stream's end ended the element's wait at once, with the step's own answer");
   });
 });
 

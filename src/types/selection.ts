@@ -4,6 +4,7 @@
  */
 import type { ChannelSelectionStrategy, ResolvedSiteProfile, SiteProfile } from "./profiles.ts";
 import type { Frame, Page } from "puppeteer-core";
+import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "./shared.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 
@@ -54,9 +55,23 @@ export interface ChannelSelectorResult {
 export type ChannelStrategyHandler = (page: Page, profile: ChannelSelectionProfile) => Promise<ChannelSelectorResult>;
 
 /**
- * A strategy's own route onto a URL, taking the place of the plain document load for every navigation and reload of a profile on that strategy.
+ * What a caller with a budget of its own hands a document load, whichever route the page takes onto its URL: the plain document load, or a strategy's own
+ * navigator, which hands it to the loads its route issues.
  */
-export type StrategyNavigator = (page: Page, url: string) => Promise<void>;
+export interface DocumentLoadBudget {
+
+  // The longest the load waits, in milliseconds, whatever progress the page shows. A load handed none waits under the default document ceiling.
+  readonly ceilingMs?: number;
+
+  // The clock the load's waits and its settle's remainder run on. Defaults to the system clock; a tune hands its own, so the load runs on the clock the tune does.
+  readonly clock?: Clock;
+}
+
+/**
+ * A strategy's own route onto a URL, taking the place of the plain document load for every navigation and reload of a profile on that strategy. The caller's
+ * budget goes to the loads the route issues.
+ */
+export type StrategyNavigator = (page: Page, url: string, budget: DocumentLoadBudget) => Promise<void>;
 
 /**
  * The complete contract for a channel selection strategy. Each provider file exports a single object implementing this interface. The coordinator accesses all

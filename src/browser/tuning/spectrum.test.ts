@@ -16,9 +16,13 @@
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { afterEach, describe, test } from "node:test";
-import { loadedUrlsOf, makeFakePage } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, settleOnMockTimers } from "../../testing.helpers.ts";
+import { CONFIG } from "../../config/index.ts";
+import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import { LOG } from "../../utils/index.ts";
+import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import assert from "node:assert/strict";
+import { setImmediate as immediate } from "node:timers/promises";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { spectrumProvider } from "./spectrum.ts";
 
@@ -36,13 +40,14 @@ interface GuideRow {
  * each at once, the read with the rows given and the navigation with a null response. evaluateWithAbort only ever calls evaluate() on the context it is
  * handed, so a double whose evaluate ignores the page function and answers the canned rows is a faithful stand-in for the whole read.
  * @param rows - The guide rows the read answers with.
- * @param handlers - The handlers a row answers the guide wait or the read with itself, in place of the double's own.
+ * @param handlers - The handlers a row answers the guide wait, the read or the watch page's load with itself, in place of the double's own.
  * @returns The page double.
  */
-function makeGuidePage(rows: GuideRow[], handlers: Pick<FakePageOptions, "onEvaluate" | "onWaitForSelector"> = {}): FakePage {
+function makeGuidePage(rows: GuideRow[], handlers: Pick<FakePageOptions, "onEvaluate" | "onGoto" | "onWaitForSelector"> = {}): FakePage {
 
   return makeFakePage({
 
+    documentReadyState: "complete",
     onEvaluate: (call) => { call.resolve(rows); },
     onGoto: (call) => { call.resolve(null); },
     onWaitForSelector: (call) => { call.resolve(null); },
@@ -124,6 +129,29 @@ describe("watch address construction", () => {
 
     assert.equal(result.success, true, "a channel present in the guide tunes successfully");
     assert.deepEqual(loadedUrlsOf(guide), [ESPN_WATCH_URL], "the strategy navigated to the address built from the matched channel's station ID");
+    assert.equal((guide.selectorWaits[0]?.args[1] as { timeout?: number }).timeout, 0, "after a row wait the shared guide wait bounds, its own timer off");
+  });
+
+  test("a watch page that never loads gives up at the navigation timeout, its answer keeping its prefix", async (t) => {
+
+    // The watch page loads on the tune path, so its ceiling is the navigation timeout. A page that never loads and shows no progress gives up there, before
+    // the stall window, and the answer carries the give-up after its own prefix.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const guide = makeGuidePage(LINEUP, { onGoto: () => { /* The watch page never loads. */ } });
+    const result = spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("ESPN"));
+
+    await immediate();
+
+    // The load's ceiling shows in its goto's own timer, read before the clock moves, so a load under any other ceiling fails here by name.
+    assert.equal((guide.navigations[0]?.args[1] as { timeout?: number } | undefined)?.timeout, CONFIG.streaming.navigationTimeout + NAVIGATION_RELEASE_MARGIN_MS,
+      "the watch page loads under a ceiling of the navigation timeout, the goto's timer just past it");
+
+    t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
+
+    assert.deepEqual(await result, { reason: "Failed to navigate to Spectrum watch page: The wait for the page at " + ESPN_WATCH_URL + " to load reached its " +
+      String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity.", success: false },
+    "the load gave up at the navigation timeout, answered with its prefix and the give-up");
   });
 
   test("all three consumers produce the identical address for one channel", async () => {
@@ -331,5 +359,21 @@ describe("channel cache keys", () => {
 
     assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Fox", makeGuidePage([]).page), FOX_CABLE_WATCH_URL,
       "the colliding key resolves to the cable channel, the channel earlier in the guide");
+  });
+});
+
+describe("Spectrum's guide waits", () => {
+
+  test("a walk whose guide is still loading holds its row wait past the video timeout, to the walk's budget", async (t) => {
+
+    // A document still loading is progress, so the shared guide wait holds the walk's wait until the walk's own budget ends it, and the walk answers nothing.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "interactive" });
+
+    const channels = await settleOnMockTimers(spectrumProvider.discoverChannels(fake.page), { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(Date.now(), DISCOVERY_WALK_TIMEOUT, "once the walk's budget ended its wait, past the video timeout");
   });
 });

@@ -102,7 +102,8 @@ const deps: VideoTuneDeps = {
 
 /* Builds a stub Page satisfying the surface the exercised initializePlayback paths touch: evaluate for the best-effort video mute, and waitForSelector for the
  * video-readiness wait (site B) and the iframe context resolution (site C). A test drives a failure site by passing a waitForSelector that rejects; the default
- * resolves so selection-failure tests (site A) never reach it.
+ * resolves so selection-failure tests (site A) never reach it. Each wait runs through the shared page wait, which listens to the page while it runs; the stub
+ * delivers no page events, so a wait answers when its selector does.
  */
 function makeStubPage(waitForSelector?: (selector: string, options?: unknown) => Promise<unknown>): Page {
 
@@ -110,6 +111,8 @@ function makeStubPage(waitForSelector?: (selector: string, options?: unknown) =>
 
     evaluate: async (): Promise<unknown> => undefined,
     isClosed: (): boolean => false,
+    off: (): void => { /* The stub delivers no page events. */ },
+    on: (): void => { /* The stub delivers no page events. */ },
     url: (): string => "https://www.stub-tune.test/landed",
     waitForSelector: waitForSelector ?? (async (): Promise<unknown> => ({}))
   } as unknown as Page;
@@ -402,11 +405,17 @@ describe("initializePlayback - phase-scoped overlay poll lifecycle", () => {
     mockSelectResult = { success: true };
 
     let reloadCount = 0;
+    let selectorWaits = 0;
 
     const page = {
 
       evaluate: async (): Promise<unknown> => undefined,
       isClosed: (): boolean => false,
+
+      // The reload waits through the page wait, which listens to the page while it runs; the stub delivers no events, so the reload answers when it resolves.
+      mainFrame: (): unknown => ({ url: (): string => "https://www.stub-pg.test/landed" }),
+      off: (): void => { /* The stub delivers no page events. */ },
+      on: (): void => { /* The stub delivers no page events. */ },
       reload: async (): Promise<unknown> => {
 
         reloadCount++;
@@ -416,13 +425,15 @@ describe("initializePlayback - phase-scoped overlay poll lifecycle", () => {
       url: (): string => "https://www.stub-pg.test/landed",
       waitForSelector: async (_selector: string, options?: { signal?: AbortSignal }): Promise<unknown> => {
 
-        // The first video wait carries the wait-abandonment signal; it pends until the accepted gate aborts it. The post-reload wait carries no signal and rejects,
-        // settling the postReload span so its poll is aborted.
-        if(options?.signal) {
+        selectorWaits++;
+
+        // Every video wait hands Puppeteer its page wait's slice signal, so the waits are told apart by order. The first pends until the accepted gate abandons it,
+        // which aborts that signal; the post-reload wait, the second, rejects at once, settling the postReload span so its poll is aborted.
+        if(selectorWaits === 1) {
 
           const abandoned = Promise.withResolvers<never>();
 
-          options.signal.addEventListener("abort", () => { abandoned.reject(new Error("first video wait abandoned")); }, { once: true });
+          options?.signal?.addEventListener("abort", () => { abandoned.reject(new Error("first video wait abandoned")); }, { once: true });
 
           return abandoned.promise;
         }
