@@ -182,8 +182,8 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "Examples: NBC, ABC, Paramount+, USA Network.</p>",
 
     "<h4>Guide-Based Services &mdash; First Tune (~5&ndash;10 seconds)</h4>",
-    "<p>Sites where PrismCast navigates a live TV guide to find and select the channel. The first tune for a given channel is slower because the ",
-    "guide grid must be searched. Examples: " + providerInfo.map((p) => escapeHtml(p.label)).sort().join(", ") + ".</p>",
+    "<p>Sites where PrismCast navigates a live TV guide to find and select the channel. The first tune for a given channel can be slower because the ",
+    "guide grid may have to be searched. Examples: " + providerInfo.map((p) => escapeHtml(p.label)).sort().join(", ") + ".</p>",
     ...(slowProviderLabels.length > 0 ? [
       "<p class=\"description-hint\">Note: " + SERVICE_LIST_FORMAT.format(slowProviderLabels) +
       " players are slow to initialize &mdash; expect 15&ndash;30 seconds for channel changes. " +
@@ -211,15 +211,21 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "<p>Many streaming channels require a TV provider login before content can be accessed. To log in:</p>",
     "<ol>",
     "<li>Go to the <a href=\"#channels\">Channels tab</a>.</li>",
-    "<li>Click the <strong>Log in</strong> button next to the channel you want to log in to.</li>",
+    "<li>Click the <strong>login icon</strong> next to the channel you want to log in to.</li>",
     "<li>A browser window will open with the channel's streaming page.</li>",
     "<li>Finish logging in to your TV provider in the browser.</li>",
     "<li>Click <strong>Done</strong> when your login is complete.</li>",
     "</ol>",
+    "<p>While the login box is open, PrismCast starts no new streams, recordings included, until you click <strong>Done</strong>, and the login closes ",
+    "on its own after 15 minutes. After you click Done, PrismCast checks the service's login with a fresh guide read and shows the result. ",
+    "If you do not want to log in to a service the alert names, click its <strong>Dismiss</strong>.</p>",
+    "<p>You can also log in by service: open <strong>Manage Channels &rarr; Service Setup</strong> on the <a href=\"#channels\">Channels tab</a>, ",
+    "pick your services, and click <strong>Log in</strong> for each.</p>",
     "<p>Your login credentials are saved in the browser profile and persist across restarts. You only need to log in once per TV provider. ",
     "The <a href=\"#channels\">Channels tab</a> shows <strong>green and red indicators</strong> next to each channel reflecting the last tune result, ",
     "and <strong>login badges</strong> that confirm which services have active sessions. Some TV providers periodically expire ",
-    "sessions on their end, requiring you to log in again. This is a service limitation, not a PrismCast issue &mdash; click Log in again.</p>",
+    "sessions on their end, requiring you to log in again. This is a service limitation, not a PrismCast issue &mdash; log in again from the login alert ",
+    "or the channel's login icon.</p>",
     "<p class=\"description-hint\">If PrismCast is running headless or on a remote server, use a VNC client to access the browser to log in.</p>",
     "</div>",
 
@@ -375,7 +381,7 @@ export function generateHelpContent(): string {
     "<table>",
     "<tr><th>Problem</th><th>Cause</th><th>Solution</th></tr>",
     "<tr>",
-    "<td>\"Browser Offline\" or \"Browser is not connected\"</td>",
+    "<td>\"Browser offline\" or \"Browser is not connected\"</td>",
     "<td>An existing Chrome process is running.</td>",
     "<td>Quit all Chrome instances, then restart PrismCast.</td>",
     "</tr>",
@@ -401,9 +407,9 @@ export function generateHelpContent(): string {
     "</tr>",
     "<tr>",
     "<td>Slow first tune (~5&ndash;10 seconds)</td>",
-    "<td>Guide-based services need to search their channel grid on the first tune.</td>",
-    "<td>This is normal. Subsequent tunes of the same channel are faster due to caching. PrismCast also reads the guides of your enabled services in the ",
-    "background after Chrome starts and about every six hours, which makes first tunes faster too.</td>",
+    "<td>Guide-based services may need to search their channel grid on the first tune.</td>",
+    "<td>This is normal. Subsequent tunes of the same channel are faster due to caching. PrismCast also reads the guides of the services you use in the ",
+    "background after Chrome starts and about every six hours while nothing is streaming, which makes first tunes faster too.</td>",
     "</tr>",
     "<tr>",
     "<td>\"Channel not found\" or wrong channel plays</td>",
@@ -414,12 +420,24 @@ export function generateHelpContent(): string {
     "<tr>",
     "<td>Channel worked before but now fails to tune</td>",
     "<td>TV provider session expired.</td>",
-    "<td>Click Log in on the channel to log in to your TV provider again. Sessions expire periodically on the provider's end.</td>",
+    "<td>Log in again from the alert at the top of the page, or from the channel's login icon on the <a href=\"#channels\">Channels tab</a>. ",
+    "Sessions expire periodically on the provider's end.</td>",
+    "</tr>",
+    "<tr>",
+    "<td>A tune fails because the channel plays only on the account's home network</td>",
+    "<td>The provider allows that channel only on the network tied to your account, and PrismCast is running on a different one.</td>",
+    "<td>Run PrismCast on that network, or choose another service for the channel. Logging in again does not help.</td>",
     "</tr>",
     "<tr>",
     "<td>" + slowProviderLabels.join(" / ") + " tunes take 15&ndash;30 seconds</td>",
     "<td>The web player is inherently slow to initialize.</td>",
     "<td>This is a limitation of the web player, not PrismCast. Each tune requires a full page load of the player.</td>",
+    "</tr>",
+    "<tr>",
+    "<td>A tune stops at a who's watching screen</td>",
+    "<td>The account's first profile is locked, or the screen would not clear.</td>",
+    "<td>PrismCast picks the account's first profile. Make an unlocked profile the first one in the account, or open any channel of the service with its ",
+    "login icon and choose another profile.</td>",
     "</tr>",
     "</table>",
     "</div>",
@@ -429,8 +447,9 @@ export function generateHelpContent(): string {
     "<div class=\"section\">",
     "<h3>Known Limitations</h3>",
     "<ul>",
-    "<li><strong>Bitrate is approximate.</strong> Chrome's media encoder treats the configured bitrate as a target, not a hard limit. ",
-    "Actual bitrate may vary based on content complexity.</li>",
+    "<li><strong>Bitrate is a ceiling in variable mode.</strong> Under the default Video Bitrate Mode, variable, the encoder spends up to the configured ",
+    "bitrate, so a calm picture uses far less and a busy one fills it. Constant mode holds the configured rate, and Chrome offers it only with a hardware ",
+    "encoder on Linux or Windows.</li>",
     "<li><strong>Frame rate follows the source.</strong> If the streaming site delivers 30fps, capture will be 30fps regardless of the configured ",
     "frame rate setting.</li>",
     "<li><strong>No closed captions.</strong> Chrome's capture API does not include caption data. Subtitles are not available in PrismCast streams.</li>",
@@ -440,6 +459,10 @@ export function generateHelpContent(): string {
     "automatically restarts Chrome during idle periods to mitigate this.</li>",
     "<li><strong>Windows virtualization can break capture.</strong> Hyper-V, WSL, and Docker Desktop can interfere with Chrome's capture pipeline. ",
     "Installing PrismCast natively is recommended on Windows.</li>",
+    "<li><strong>Fios TV lists the channels you can play.</strong> Some channels carry restrictions, such as ones your subscription does not include or ones ",
+    "Verizon makes unavailable to you, and those stay out of the list.</li>",
+    "<li><strong>Fios TV's login needs PrismCast running.</strong> Its login lasts at most 30 minutes without one of its pages open, so PrismCast renews it while ",
+    "running. A short restart keeps it, and after a longer time off you log in again.</li>",
     "</ul>",
     "</div>"
   ].join("\n");
@@ -453,7 +476,8 @@ export function generateApiReferenceContent(): string {
 
   return [
     "<div class=\"section\">",
-    "<p>PrismCast provides a RESTful HTTP API for streaming, management, and diagnostics.</p>",
+    "<p>PrismCast provides a RESTful HTTP API for streaming, management, and diagnostics. Request bodies are JSON of up to 10 MB, and a route that reads a " +
+    "body refuses a request without one with status 400.</p>",
     "<div class=\"api-index\">",
 
     "<div class=\"api-index-group\">",
@@ -665,8 +689,7 @@ export function generateApiReferenceContent(): string {
     getProviderModuleInfo().map((p) => "<code>" + escapeHtml(p.slug) + "</code>").sort().join(", ") +
     ". Returns cached results instantly when a prior tune or discovery call has already " +
     "enumerated the lineup. " +
-    "A read that would open a second page of a service first shares a background read of it under way, or waits for the other page to close, " +
-    "a minute by default and longer when the navigation timeout is raised. " +
+    "A read that would open a second page of a service first shares a background read of it under way, or waits up to 80 seconds for the other page to close. " +
     "Add <code>?refresh=true</code> to ask for a fresh read of the guide rather than the cached lineup; " +
     "the cached lineup is kept until a read succeeds and replaces it. " +
     "When a refresh's walk finds nothing or fails, the background read it shares fails, the other page of the service stays open past that wait, or PrismCast " +
@@ -747,7 +770,7 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /auth/done</code></td>",
-    "<td>End login mode and close the login browser tab.</td>",
+    "<td>End login mode and close the login browser tab. PrismCast then checks the service's login with a fresh guide read and shows the result on the page.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /auth/dismiss</code></td>",

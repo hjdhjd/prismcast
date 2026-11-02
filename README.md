@@ -24,31 +24,35 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 
 ### Channels and Streaming
 - **10 builtin services** - Hulu, YouTube TV, Sling TV, Fox One, HBO Max, DirecTV Stream, Spectrum TV, Xfinity Stream, Cox Contour TV, and Fios TV with hundreds of preconfigured channels ready to stream. Just log in to your TV provider and you're ready to go.
+- **Fios TV channels you can play** - Fios TV lists the channels you can play. Some channels carry restrictions, such as ones your subscription doesn't include or ones Verizon makes unavailable to you, and those stay out of the list.
 - **Native HLS streaming** - For TV Everywhere sites that deliver non-DRMed streams, PrismCast automatically bypasses screen capture and consumes the stream directly — delivering full service quality with significantly lower CPU usage. This is especially valuable for Hulu + Live TV subscribers who can use their TVE credentials to stream channels like A&E, Food Network, HGTV, History, Discovery, and many more at native quality through those networks' own sites. Also works with Fox One, Fox Sports, BET, C-SPAN, VH1, and others. DRM-protected services automatically fall back to screen capture.
 - **User-defined service profiles** - Add support for any streaming site without waiting for a builtin update. A step-by-step builder wizard guides you through profile creation, and shareable service packs let you export and import complete service setups.
 - **Custom channel support** - Easily add your own streaming sources through the web interface, from YouTube live streams to niche international channels. If a site plays video in Chrome, there's a good chance PrismCast can capture it.
 - **Plex integration** - Builtin HDHomeRun emulation lets Plex discover PrismCast as a network tuner. Add it as a DVR source in Plex for live TV and recording.
 - **Multiple concurrent streams** - Stream up to 10 channels simultaneously (configurable), perfect for recording multiple shows at once.
-- **Session persistence** - Log in to your TV provider once and Chrome remembers your session across restarts.
+- **Session persistence** - Log in to your TV provider once and Chrome remembers your session across restarts. Fios TV's login lasts at most 30 minutes without one of its pages open, so PrismCast renews it while running. A short restart keeps it, and after a longer time off you log in again.
 - **Quality presets** - Choose from 480p to 4K presets that cap the capture resolution. A capture matches the resolution its channel delivers, up to the preset, unless Always Capture at Preset is on. These presets influence the resolution that services deliver, though Chrome and the service ultimately determine the actual stream quality.
 
 ### Web Interface
 - **Real-time dashboard** - Monitor all active streams with live health status, duration, memory usage, and (when recording via Channels DVR) the name of the show being recorded.
 - **Channel health indicators** - Green/red status dots and login badges show at-a-glance which channels are working and which services are logged in.
-- **Login alert** - When a service needs you to log in, PrismCast shows an alert at the top of its web page with a Log in button.
+- **Login alert** - When a service needs you to log in, PrismCast shows an alert at the top of its web page with Log in and Dismiss buttons, and once you finish logging in it checks the login with a fresh guide read and shows the result.
 - **Channel management** - Add, edit, and delete custom channels directly in the browser. No config files to edit.
 - **Live log viewer** - Stream server logs in real-time with level filtering, perfect for troubleshooting.
 - **Configuration UI** - Adjust all settings through an intuitive web interface with instant validation.
 - **Dark mode** - Automatic dark theme based on your system preferences.
 - **Backup and restore** - Download your settings and channels for safekeeping, restore them anytime.
+- **Works on a phone** - The web interface fits a phone's screen, with form labels above their fields and wide tables scrolling inside their own boxes.
 
 ### Reliability
 - **Intelligent playback recovery** - Issue-aware recovery system that chooses the right fix for different problems. Buffering issues get different treatment than paused playback.
-- **Resolution degradation detection** - Monitors video quality and recovers automatically when the stream drops to a lower resolution than expected.
+- **Resolution degradation detection** - Monitors video quality and recovers automatically when a stream has dropped below the best resolution it has delivered and has gone five minutes without climbing back.
 - **Predictive pretuning** - Reads the Channels DVR programming schedule and pre-tunes upcoming channels before recordings start, reducing tune latency to near zero.
 - **Circuit breaker protection** - Streams that fail repeatedly are automatically terminated, preventing resource exhaustion.
 - **Health monitoring** - Builtin `/health` endpoint for integration with monitoring systems.
 - **Graceful degradation** - If your display can't support your chosen quality preset, PrismCast automatically uses the best available resolution.
+- **Channel guide precaching** - PrismCast reads the channel guides of the services you use after Chrome starts and about every six hours while nothing is streaming, and at once when you pick a service, so even a first tune can skip the guide search.
+- **Who's watching screens** - When a site asks who's watching, PrismCast picks the account's first profile and carries on. Make the profile you want PrismCast to use the first unlocked one in your account.
 
 ### Technical
 - **Native HLS segmentation** - Builtin fMP4 segmenter with no external dependencies for segment generation.
@@ -151,7 +155,7 @@ prismcast service uninstall # Remove the service
 ## Quick Start with Channels DVR
 
 1. **Start PrismCast** and open `http://localhost:5589` in your browser
-2. **Log in to your TV provider** - Click "Log in" on any channel that requires a TV provider login, complete the login in the browser window that opens, then click "Done"
+2. **Log in to your TV provider** - In Service Setup, which opens on your first visit and later from **Manage Channels → Service Setup** on the Channels tab, pick your services and click "Log in" for each. You can also click the login icon on any channel that needs a TV provider login. Finish logging in in the Chrome window that opens, then click "Done". PrismCast starts no new streams, recordings included, until you do.
 3. **Add to Channels DVR**:
    - Go to Settings → Custom Channels → Add Source
    - Select **M3U Playlist**
@@ -253,7 +257,7 @@ docker run -d \
 
 Logging in to a TV provider requires interacting with the Chrome browser running inside the container. The container includes two builtin options:
 
-1. **noVNC (recommended)** - Open `http://localhost:6080/vnc.html` in any browser for a web-based view of the Chrome instance. No VNC client needed. Use this to complete TV provider logins, then return to the PrismCast web interface and click "Done" on the channel.
+1. **noVNC (recommended)** - Open `http://localhost:6080/vnc.html` in any browser for a web-based view of the Chrome instance. No VNC client needed. Use this to complete TV provider logins, then return to the PrismCast web interface and click "Done" in its login box.
 2. **VNC** - Connect any VNC client to `localhost:5900` for direct access. Set the `NOVNC_PASSWORD` environment variable to require a password for VNC connections.
 
 Your TV provider sessions are stored in the persistent volume and survive container restarts.
