@@ -6,13 +6,17 @@ import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError,
   waitWithTimeout } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { Nullable, ResolvedSiteProfile, TuneResult, VideoSelectorType } from "../types/index.ts";
+import { ProfilePickerError, passProfilePicker, watchForProfilePicker } from "./profilePicker.ts";
 import { getProvidersForDomain, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
 import { loadDocument, reloadDocument } from "./navigation.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import type { DeclaredProfilePicker } from "../config/services.ts";
 import type { EvaluateOptions } from "../utils/index.ts";
 import type { OverlayPhase } from "./consent.ts";
+import type { ProfilePickerOutcome } from "./profilePicker.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
+import { getProfilePicker } from "../config/services.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { markDomainAuthRequired } from "../config/health.ts";
 import { startOverlayHandling } from "./consent.ts";
@@ -1674,8 +1678,10 @@ export function firstTuneReloadFits({ boundMs, elapsedMs, iframe, iframeInitDela
   return (elapsedMs + firstTuneSecondPassMs({ iframe, iframeInitDelayMs, iframeWaitMs, navigationTimeoutMs, videoTimeoutMs })) <= boundMs;
 }
 
-// The outcome of the video wait's race: the wait resolved, an embed gate was accepted, or a first tune's first manifest was refused and the grace ran out.
-type VideoWaitOutcome = { readonly kind: "gate" } | { readonly kind: "refused"; readonly status: number } | { readonly kind: "video" };
+// The outcome of the video wait's race: the wait resolved, an embed gate was accepted, a first tune's first manifest was refused and the grace ran out, or the
+// requested site's profile selection screen showed, carrying the declared screen and the address to load back once it is passed.
+type VideoWaitOutcome = { readonly kind: "gate" } | { readonly declared: DeclaredProfilePicker; readonly kind: "picker"; readonly returnTo: string } |
+  { readonly kind: "refused"; readonly status: number } | { readonly kind: "video" };
 
 /**
  * Optional behaviors for initializePlayback(). All fields are optional; an empty options object preserves the default tune flow.
@@ -1699,8 +1705,9 @@ export interface InitializePlaybackOptions {
 
   /**
    * The URL this tune navigated to. When present, a failed tune diagnoses the still-open blocked page: a confirmed sign-in wall or consent overlay replaces the
-   * generic failure with an actionable error, and an unrecognized page rethrows the original failure unchanged. When absent, every failure propagates exactly as
-   * it occurred with no classifier pass.
+   * generic failure with an actionable error, and an unrecognized page rethrows the original failure unchanged. A profile selection screen its site declares is
+   * watched for during the video wait and passed after a failed channel selection. When absent, every failure propagates exactly as it occurred with no
+   * classifier pass, and no profile selection screen is watched for or passed.
    */
   requestedUrl?: string;
 
@@ -1750,10 +1757,15 @@ async function withOverlayGuard<T>(page: Page, profile: ResolvedSiteProfile, pha
  * transient - a rail whose lazy tiles never populated, an SPA shell that did not come up - and a reload is what cures it. A failure on a guide that did render,
  * such as a channel name that is simply not in the lineup, gets no retry: reading the same rendered guide again would fail the same way, more slowly.
  *
- * The video wait reloads the page at most once: after an accepted embed gate, or on a first tune that ran no channel selection when its player's own first load
- * failed - the first manifest refused and the video still not playable after a grace, or the readiness wait lapsed on a page that classifies as unknown. Each
- * reload re-runs context resolution and a second readiness wait, never a third, and a first tune reloads only when that second pass fits what is left of the
- * establishment's bound and its stream is still running.
+ * A requested site that declares a profile selection screen can show it over its guide or route to it in the guide's place, so a failed selection passes the
+ * screen before anything else. A pass that answered the screen selects once more in place of that reload, and a screen the pass could not answer ends the tune
+ * on the pass's error, which no reload or diagnosis could change.
+ *
+ * The video wait runs one second pass at most: after an accepted embed gate, after the requested site's profile selection screen showed during the wait and
+ * was passed, or on a first tune that ran no channel selection when its player's own first load failed - the first manifest refused and the video still not
+ * playable after a grace, or the readiness wait lapsed on a page that classifies as unknown. The screen enters the second pass through its pass and every
+ * other trigger through a reload. Each second pass re-runs context resolution and a second readiness wait, never a third, and a first tune reloads only when
+ * that second pass fits what is left of the establishment's bound and its stream is still running.
  *
  * @param page - The Puppeteer page object.
  * @param profile - The site profile containing all behavior flags.
@@ -1770,6 +1782,21 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   // A first tune may reload only when it ran no channel selection, because a reload after a guide walk lands on whatever the page then shows, a different channel
   // included, while a direct URL or a single-channel page reloads onto the channel it asked for.
   const reloadEligible = (firstTune !== undefined) && (skipChannelSelection || !isChannelSelectionProfile(profile));
+
+  // The profile selection screen the requested site declares, with the URL the tune loaded. The video wait watches for it and a failed selection passes it, and
+  // a tune with no requested URL, or on a site that declares no screen, runs neither.
+  const declaredPicker = (requestedUrl === undefined) ? null : getProfilePicker(requestedUrl);
+  const picker = ((requestedUrl === undefined) || (declaredPicker === null)) ? null : { declared: declaredPicker, url: requestedUrl };
+
+  // Passes a declared screen for a return address, loading the page back through the tune's own route, bounded at the navigation timeout so a load that never
+  // settles cannot hold the tune.
+  const passPicker = async (declared: DeclaredProfilePicker, returnTo: string): Promise<ProfilePickerOutcome> => passProfilePicker(page, {
+
+    clock: deps.clock,
+    declared,
+    navigate: async (url: string): Promise<void> => waitWithTimeout(navigateToPage(page, url, profile), CONFIG.streaming.navigationTimeout, { clock: deps.clock }),
+    returnTo
+  });
 
   // Mute any existing video elements to suppress wrong-channel audio during tuning. On SPA-based providers (Hulu, Fox, USA Network, etc.), a default livestream
   // auto-plays when the page loads. Since the capture pipeline is already running, this audio bleeds into the stream until channel selection completes and
@@ -1792,9 +1819,31 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
       if(!channelResult.success) {
 
+        /* A selection can fail on the requested site's profile selection screen, which a site lays over its guide or routes to in the guide's place, so the
+         * screen is passed first, on the page the selection left. A pass that answered it selects once more in place of the guide retry below; a screen the pass
+         * could not answer ends the tune on the pass's error, which no reload or diagnosis could change. With no screen showing, the failure takes the guide
+         * retry and the diagnosis as it would have. A ProfilePickerError the selection raised itself leaves from the call above and never reaches the pass.
+         */
+        const pass: ProfilePickerOutcome = (picker === null) ? { kind: "absent" } : await passPicker(picker.declared, picker.url);
+
+        if(pass.kind === "failed") {
+
+          throw pass.error;
+        }
+
+        if(pass.kind === "passed") {
+
+          // The pass may have loaded the page back, which auto-plays its default channel again, so the page is muted before the second selection as it is after
+          // the guide retry's reload.
+          await muteExistingVideos(page);
+
+          channelResult = await deps.selectChannel(page, profile, { clock: deps.clock, persistResolution });
+        }
+
         /* The guide surface never rendered, so there was nothing for the strategy to read. That is the transient class - lazy tiles that never populated, an SPA
          * shell that did not come up, a stale overlay left across the grid - and a reload clears all of it at once, more thoroughly than dismissing anything
-         * would. This is the one whole-selection retry in the system: providers own the cheap retries inside a single attempt, the coordinator owns this one.
+         * would. This is the coordinator's whole-selection retry, and a pass that answered a profile selection screen above takes its place: providers own the
+         * cheap retries inside a single attempt, the coordinator owns this one.
          *
          * The budget it spends: the retry only fires after a selection has already failed, which for most providers costs up to videoTimeout and for Hulu - whose
          * grid strategy chains a list wait and a two-phase rows wait - closer to half a minute. The reload adds up to navigationTimeout, and a second selection
@@ -1803,7 +1852,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
          * The video wait's first-tune reload never adds to this budget, because a tune that ran selection takes none, and it runs only when its own second pass
          * fits the ceiling.
          */
-        if(channelResult.guideUnavailable === true) {
+        if((pass.kind === "absent") && (channelResult.guideUnavailable === true)) {
 
           LOG.warn("Channel selection failed because the guide did not render: %s. Reloading the page and retrying once.", channelResult.reason ?? "Unknown reason");
 
@@ -1892,8 +1941,9 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   // accept embedded-player consent gates, and dismiss the profile's per-site modal. The poll never blocks the wait. If it accepts an embed gate, the in-flight wait
   // is abandoned and the page is reloaded once so the now-permitted player iframe is created and the video resolves on the second pass. A first tune reloads the
   // same way when its player's own first load failed: its first manifest was refused and the video is still not playable a grace later, or the wait lapsed on a
-  // page that classifies as unknown. If the wait fails with a consent prompt still blocking the page, an actionable detect-and-guide error replaces the cryptic
-  // selector timeout.
+  // page that classifies as unknown. The requested site's profile selection screen, showing during the wait, abandons it the same way, and the screen's pass
+  // takes the reload's place before the second pass. If the wait fails with a consent prompt still blocking the page, an actionable detect-and-guide error
+  // replaces the cryptic selector timeout.
 
   // Signals an embed-gate acceptance, so the video wait below can be raced against it.
   const embedGate = Promise.withResolvers<"gate">();
@@ -1901,11 +1951,11 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   // Stops the overlay poll once the wait settles, so it does not keep interacting with a page that is already done.
   const overlayController = new AbortController();
 
-  // Abandons the in-flight video wait when a reload supersedes it, so the superseded wait rejects silently instead of logging a misleading readiness timeout, and
-  // cancels a refused manifest's grace once the race has settled, so no timer outlives the wait.
+  // Abandons the in-flight video wait when a second pass supersedes it, so the superseded wait rejects silently instead of logging a misleading readiness
+  // timeout, and cancels a refused manifest's grace and ends the profile selection screen's watch once the race has settled, so no timer outlives the wait.
   const waitController = new AbortController();
 
-  // Holds the tune to one reload across the embed gate, the refused first manifest and the lapsed first load.
+  // Holds the tune to one second pass across every trigger: the embed gate, the profile selection screen, the refused first manifest and the lapsed first load.
   let reloaded = false;
 
   void deps.startOverlayHandling(page, profile, {
@@ -1952,21 +2002,22 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
     return false;
   };
 
-  /* The video wait's one reload, the sequence every trigger shares. The video wait's own overlay poll is stopped first: it may accept an embed gate, which the
-   * reloaded page must never see, and the post-reload poll takes over. The superseded first wait is abandoned, the page reloaded, and context resolution and a
-   * second wait run under the postReload poll, so a cookie banner or per-site modal that re-renders after the reload is still cleared. That poll's policy forbids
-   * the embed-gate accept: a second acceptance would re-detect unrelated consent overlays elsewhere on the page (carousel video tiles on a site like france24),
-   * scroll one into view, and click it - yanking the main player offscreen and suppressing its autoplay. The phase makes that misfire structurally impossible
-   * while keeping cookie rejection and modal dismissal live. Nothing is muted after the reload, because ensurePlayback follows the second wait. The second wait
-   * takes a fresh full deadline of its own.
+  /* The video wait's one second pass, the sequence every trigger shares, entered through the step its trigger hands it: the page reloaded, or the requested
+   * site's profile selection screen passed. The video wait's own overlay poll is stopped first: it may accept an embed gate, which the page after the entry must
+   * never see, and the post-reload poll takes over. The superseded first wait is abandoned, the entry runs, and context resolution and a second wait run under
+   * the postReload poll, so a cookie banner or per-site modal that re-renders after the entry is still cleared. That poll's policy forbids the embed-gate accept:
+   * a second acceptance would re-detect unrelated consent overlays elsewhere on the page (carousel video tiles on a site like france24), scroll one into view,
+   * and click it - yanking the main player offscreen and suppressing its autoplay. The phase makes that misfire structurally impossible while keeping cookie
+   * rejection and modal dismissal live. Nothing is muted after the entry, because ensurePlayback follows the second wait. The second wait takes a fresh full
+   * deadline of its own.
    */
-  const reloadOnce = async (): Promise<Frame | Page> => {
+  const reloadOnce = async (enter: () => Promise<void>): Promise<Frame | Page> => {
 
     reloaded = true;
     overlayController.abort();
     waitController.abort();
 
-    await reloadPage(page, profile);
+    await enter();
 
     return withOverlayGuard(page, profile, "postReload", deps, async (): Promise<Frame | Page> => {
 
@@ -1978,11 +2029,23 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
     });
   };
 
+  // The entry the embed gate, the refused first manifest and the lapsed first load take into the second pass: the page loaded again.
+  const reload = async (): Promise<void> => reloadPage(page, profile);
+
   try {
 
     // The first wait, held apart from the race so a refusal that cannot reload keeps waiting on it.
     const firstWait = waitForVideoReady(context, profile, { clock: deps.clock, signal: waitController.signal }).then((): VideoWaitOutcome => ({ kind: "video" }));
     const gate = embedGate.promise.then((): VideoWaitOutcome => ({ kind: "gate" }));
+
+    // The watch for the requested site's profile selection screen runs under the wait's controller, so it ends with the race. It answers null only once that
+    // controller has ended it, when no race is left to answer, so that answer becomes a promise that never settles rather than an outcome.
+    const screen = (picker === null) ? null : watchForProfilePicker(page, { clock: deps.clock, declared: picker.declared, signal: waitController.signal,
+      url: picker.url }).then(async (returnTo): Promise<VideoWaitOutcome> => (returnTo === null) ? Promise.withResolvers<never>().promise :
+      { declared: picker.declared, kind: "picker", returnTo });
+
+    // The entries every race holds: the wait, the gate and, on a site that declares a profile selection screen, the watch for it.
+    const racers = (screen === null) ? [ firstWait, gate ] : [ firstWait, gate, screen ];
 
     // A first tune whose first manifest the server refused gives its player the grace to recover on its own, then answers "refused" with the status. The grace
     // runs under the wait's controller, so it ends with the race rather than outliving it.
@@ -1993,17 +2056,19 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
       return { kind: "refused", status };
     }) : null;
 
-    /* Race the video wait against an embed-gate acceptance and a first tune's refused first manifest. A present gate is accepted within a few seconds, so it
-     * reliably wins against the much longer video timeout; a plain successful tune resolves "video" with the overlay poll a cheap no-op, and a video that plays
-     * within the refusal's grace wins as well. A rejection of the wait - a lapse, a closed page - rejects the race, and the catch below diagnoses it and, for a
-     * first tune's lapse on an unrecognized page, reloads.
+    /* Race the video wait against an embed-gate acceptance, the requested site's profile selection screen and a first tune's refused first manifest. A present
+     * gate is accepted within a few seconds, so it reliably wins against the much longer video timeout, and a screen wins as soon as the watch reads it; a plain
+     * successful tune resolves "video" with the overlay poll and the watch cheap no-ops, and a video that plays within the refusal's grace wins as well. A
+     * rejection of the wait - a lapse, a closed page - rejects the race, and the catch below diagnoses it and, for a first tune's lapse on an unrecognized page,
+     * reloads.
      */
-    let outcome = await Promise.race(refusal ? [ firstWait, gate, refusal ] : [ firstWait, gate ]);
+    let outcome = await Promise.race(refusal ? [ ...racers, refusal ] : racers);
 
-    // A refusal that may not reload drops out of the race, and the tune waits on as a plain tune would, an accepted embed gate included.
+    // A refusal that may not reload drops out of the race, and the tune waits on as a plain tune would, an accepted embed gate and a profile selection screen
+    // included.
     if((outcome.kind === "refused") && !reloadPermitted()) {
 
-      outcome = await Promise.race([ firstWait, gate ]);
+      outcome = await Promise.race(racers);
     }
 
     switch(outcome.kind) {
@@ -2015,7 +2080,26 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
         // below.
         LOG.debug("browser:consent", "Embedded-player consent gate accepted; reloading to resolve the player.");
 
-        context = await reloadOnce();
+        context = await reloadOnce(reload);
+
+        break;
+      }
+
+      case "picker": {
+
+        // The site showed its profile selection screen over the wait. The screen's pass enters the second pass in place of a reload, loading back the address the
+        // page had before the screen where the screen routed away from it, and a screen the pass could not answer ends the tune on the pass's error.
+        const { declared, returnTo } = outcome;
+
+        context = await reloadOnce(async (): Promise<void> => {
+
+          const pass = await passPicker(declared, returnTo);
+
+          if(pass.kind === "failed") {
+
+            throw pass.error;
+          }
+        });
 
         break;
       }
@@ -2025,7 +2109,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
         LOG.warn("The first manifest this tune observed was refused with HTTP %s and the video is not playing %s seconds later, so the page is reloaded once.",
           outcome.status, MANIFEST_REFUSAL_GRACE_MS / 1000);
 
-        context = await reloadOnce();
+        context = await reloadOnce(reload);
 
         break;
       }
@@ -2037,8 +2121,15 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
     }
   } catch(videoError) {
 
-    // The race is over, so a refused manifest's grace still pending is cancelled.
+    // The race is over, so a refused manifest's grace still pending is cancelled and the profile selection screen's watch ended.
     waitController.abort();
+
+    // A profile selection screen the pass could not answer, met by the video wait's own pass or by a reload's navigator, is the tune's answer as it stands,
+    // because the classifier could read the screen, or a PIN prompt behind it, as a sign-in wall.
+    if(videoError instanceof ProfilePickerError) {
+
+      throw videoError;
+    }
 
     // Playback never became ready. Without the requested URL there is nothing to classify the page against, so the failure propagates exactly as it occurred.
     if(requestedUrl === undefined) {
@@ -2071,8 +2162,15 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
     // other route through the wait does.
     try {
 
-      context = await reloadOnce();
+      context = await reloadOnce(reload);
     } catch(reloadError) {
+
+      // The reload re-enters the strategy's navigator, which can meet a profile screen (Hulu's hub). A pass that could not answer it is the tune's answer as it
+      // stands, because the classifier could read the screen, or a PIN prompt behind it, as a sign-in wall.
+      if(reloadError instanceof ProfilePickerError) {
+
+        throw reloadError;
+      }
 
       await diagnoseBlockedTune(page, requestedUrl, reloadError, deps);
 
@@ -2101,8 +2199,9 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
  * channel selection, video detection, and playback steps a recovered stream runs are the steps a fresh one ran.
  *
  * The tuning process:
- * 0. Check cache: If a direct watch URL is cached, navigate to it and skip channel selection. On failure, fall through, and let the cache coordinator classify
- *    the cause to decide whether the entry survives.
+ * 0. Check cache: If a direct watch URL is cached, navigate to it and skip channel selection. On failure, let the cache coordinator classify the cause to
+ *    decide whether the entry survives, and fall through - unless a profile screen the pass could not answer stopped the attempt, which ends the tune, because
+ *    the guide route enters through the same navigator and would meet the same screen.
  * 1. Navigate: Load the target URL using site-appropriate wait conditions
  * 2. Select channel: For multi-channel players, click the desired channel in the UI
  * 3. Find video: Locate the video element (which may be in an iframe)
@@ -2124,8 +2223,8 @@ export async function tuneToChannel(page: Page, url: string, profile: ResolvedSi
   const tuneElapsed = startTimer(clock);
 
   // Check for a direct watch URL. If available, navigate directly to it and skip channel selection, avoiding guide page navigation entirely. On failure, hand the
-  // cause to the cache coordinator - which keeps the entry when the failure describes a dead page rather than a bad URL - and fall through to the normal
-  // guide-based flow either way.
+  // cause to the cache coordinator - which keeps the entry when the failure says nothing about the URL - and fall through to the normal guide-based flow, unless
+  // a profile screen the pass could not answer stopped the attempt.
   const cachedUrl = await resolveDirectUrl(profile, page);
 
   if(cachedUrl) {
@@ -2150,6 +2249,12 @@ export async function tuneToChannel(page: Page, url: string, profile: ResolvedSi
 
       invalidateDirectUrl(profile, error);
 
+      // The guide route enters the site through the same navigator, so a profile screen the pass could not answer here would stop the fallback as well.
+      if(error instanceof ProfilePickerError) {
+
+        throw error;
+      }
+
       LOG.warn("Cached direct URL failed for %s: %s. Falling back to guide navigation.", profile.channelSelector ?? "unknown", formatError(error));
     }
   }
@@ -2160,8 +2265,8 @@ export async function tuneToChannel(page: Page, url: string, profile: ResolvedSi
   LOG.debug("timing:tune", "Navigation complete. (+%sms)", tuneElapsed());
 
   // Perform all post-navigation initialization: channel selection, video context resolution, click to play, video readiness, and fullscreen. The guide URL is carried
-  // along so a failed tune can diagnose the blocked page; the cached-direct attempt above deliberately does not pass it, since its failure is swallowed and retried
-  // through this authoritative path.
+  // along so a failed tune can diagnose the blocked page; the cached-direct attempt above deliberately does not pass it, since every failure there but a profile
+  // screen's falls back to this authoritative path.
   const result = await initializePlayback(page, profile, { requestedUrl: url }, { ...defaultVideoTuneDeps, clock });
 
   LOG.debug("timing:tune", "Tune complete. Total: %sms.", tuneElapsed());

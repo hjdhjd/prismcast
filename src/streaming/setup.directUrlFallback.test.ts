@@ -16,13 +16,14 @@ import type { AcquireCaptureStreamContext, CaptureStream, CaptureStreamOptions }
 import type { Browser, Page } from "puppeteer-core";
 import type { CaptureProbeOutcome, CreatePageWithCaptureDeps } from "./setup.ts";
 import { DirectUrlEstablishmentError, StreamSetupError, createPageWithCapture, setupStream } from "./setup.ts";
+import { LOG, getAbortController, unregisterAbortController } from "../utils/index.ts";
 import type { PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { evictPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
-import { getAbortController, unregisterAbortController } from "../utils/index.ts";
+import { evictPersistedWatchUrl, getPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
+import { ProfilePickerError } from "../browser/profilePicker.ts";
 import { Readable } from "node:stream";
 import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
@@ -214,6 +215,34 @@ describe("createPageWithCapture - direct watch URL failure classification", () =
     assert.equal(resolve.mock.calls.length, 0, "the strategy's resolver is never consulted");
     assert.deepEqual(gotoUrls, [GUIDE_URL], "the establishment navigated to the guide even though a hint was available");
   });
+
+  test("rethrows a profile screen's error raw after one load, unwarned, and keeps the persisted hint", async (t) => {
+
+    /* A navigator that enters its site through a profile screen meets the pass's error inside the navigation closure. A second navigation attempt would meet the
+     * same screen, so the closure lets the error through unretried and unwarned, and the cache coordinator keeps the hint the screen said nothing about. The row
+     * allows the closure a second attempt, which is what makes the single load an observation of the pass-through rather than of the suite's one-attempt setting.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const originalRetries = CONFIG.streaming.maxNavigationRetries;
+
+    CONFIG.streaming.maxNavigationRetries = 2;
+
+    try {
+
+      const screenError = new ProfilePickerError("HBO Max's profile selection screen stayed open after its first profile was chosen.");
+
+      gotoFailure = screenError;
+
+      await assert.rejects(createPageWithCapture(makeOptions(), deps), (error: unknown) => error === screenError, "the pass's error leaves raw, untyped");
+
+      assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "one load, with no second navigation attempt");
+      assert.ok(!warn.mock.calls.some((call) => String(call.arguments[0]).startsWith("Attempt ")), "and no attempt warning");
+      assert.equal(getPersistedWatchUrl("hbomax", "HBO"), PERSISTED_WATCH_URL, "the persisted hint is kept");
+    } finally {
+
+      CONFIG.streaming.maxNavigationRetries = originalRetries;
+    }
+  });
 });
 
 describe("setupStream - the guide fallback", () => {
@@ -254,6 +283,28 @@ describe("setupStream - the guide fallback", () => {
     isSetupFailure("detached Frame"), "the untyped failure surfaces to the caller");
 
     assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "only the first establishment ran");
+  });
+
+  test("makes no guide attempt after a profile screen's error", async () => {
+
+    // The guide route enters the site through the same screen, so the raw error the establishment rethrows meets no fallback.
+    const originalRetries = CONFIG.streaming.maxNavigationRetries;
+
+    CONFIG.streaming.maxNavigationRetries = 2;
+
+    try {
+
+      gotoFailure = new ProfilePickerError("HBO Max's profile selection screen stayed open after its first profile was chosen.");
+
+      await assert.rejects(setupStream({ bitrateMode: "variable", channelSelector: "HBO", codecString: "avc1.64002A", numericStreamId: 9421,
+        probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(), startTime: STREAM_START_TIME, streamId: "direct-url-fallback", surface: SURFACE,
+        url: GUIDE_URL }, (): void => { /* No circuit break here. */ }, deps), isSetupFailure("stayed open"), "the pass's error surfaces to the caller");
+
+      assert.deepEqual(gotoUrls, [PERSISTED_WATCH_URL], "only the first establishment ran, with one load");
+    } finally {
+
+      CONFIG.streaming.maxNavigationRetries = originalRetries;
+    }
   });
 
   test("runs a single establishment when no direct URL was in play at all", async () => {

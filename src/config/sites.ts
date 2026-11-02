@@ -2,7 +2,7 @@
  *
  * sites.ts: Site profile definitions and domain-to-profile mappings for PrismCast.
  */
-import type { DomainConfig, ResolvedSiteProfile, SiteProfile } from "../types/index.ts";
+import type { BuiltinDomainConfig, ResolvedSiteProfile, SiteProfile } from "../types/index.ts";
 
 /* Streaming sites implement their video players in wildly different ways. Some use standard HTML5 video with keyboard shortcuts, others embed players in iframes,
  * and many have unique quirks like auto-muting or requiring specific fullscreen methods. Rather than scattering site-specific conditionals throughout the streaming
@@ -296,8 +296,11 @@ export const PROVIDER_PROFILES: Record<string, SiteProfile> = {
  * no entry in this map at all, will display the concise domain string (e.g., a hypothetical "example.com") in the UI. Entries with a serviceTag participate in
  * the service filter system - channels whose canonical URL maps to a tagged domain are identified as belonging to that subscription service rather than being
  * tagged as "direct" (free network sites).
+ *
+ * An entry with a profilePicker declares the site's "who's watching" screen, which the profile picker pass in browser/profilePicker.ts answers. Only a builtin
+ * entry carries one, because it names selectors on the site's own markup, which is why this table is typed as BuiltinDomainConfig rather than DomainConfig.
  */
-export const DOMAIN_CONFIG: Record<string, DomainConfig> = {
+export const DOMAIN_CONFIG: Record<string, BuiltinDomainConfig> = {
 
   "abc.com": { profile: "keyboardMultiVideo", service: "ABC.com" },
   "aetv.com": { profile: "fullscreenApi", service: "A&E" },
@@ -309,7 +312,8 @@ export const DOMAIN_CONFIG: Record<string, DomainConfig> = {
   "cnn.com": { hideSelector: "#piano-bottom-bar", profile: "fullscreenApi", service: "CNN.com" },
   "disneynow.com": { profile: "disneyNow", service: "DisneyNOW" },
   "disneyplus.com": { iconUrl: "https://static-assets.bamgrid.com/product/disneyplus/favicons/apple-touch-icon-aurora.d3af81fe0571b495a3c80ff8c3d0c8e7.png",
-    profile: "disneyPlus", service: "Disney+", serviceTag: "disneyplus" },
+    profile: "disneyPlus", profilePicker: { kind: "route", lock: ["/enter-pin"], path: "/select-profile", tile: "[data-testid=\"profile-avatar-0\"]" },
+    service: "Disney+", serviceTag: "disneyplus" },
   "espn.com": { profile: "keyboardMultiVideo", service: "ESPN.com" },
   "foodnetwork.com": { profile: "fullscreenApi", service: "Food Network" },
   "fox.com": { loginUrl: "https://www.fox.com", profile: "foxLive", service: "Fox One", serviceTag: "foxone" },
@@ -320,9 +324,12 @@ export const DOMAIN_CONFIG: Record<string, DomainConfig> = {
   "freeform.com": { profile: "fullscreenApi", service: "Freeform" },
   "fyi.tv": { profile: "fullscreenApi", service: "FYI" },
   "golfchannel.com": { profile: "fullscreenApi", service: "Golf Channel" },
-  "hbomax.com": { profile: "hboMax", service: "HBO Max", serviceTag: "hbomax" },
+  "hbomax.com": { profile: "hboMax", profilePicker: { kind: "route", lock: [ "/confirm-pin", "/kids-proof-exit-intercept" ], path: "/profile-picker",
+    tile: "[data-test-default-profile]" }, service: "HBO Max", serviceTag: "hbomax" },
   "history.com": { profile: "fullscreenApi", service: "History.com" },
-  "hulu.com": { iconUrl: "https://www.hulu.com/static/icons/apple-touch-icon.png", profile: "huluLive", service: "Hulu", serviceTag: "hulu" },
+  "hulu.com": { iconUrl: "https://www.hulu.com/static/icons/apple-touch-icon.png", profile: "huluLive",
+    profilePicker: { kind: "overlay", selector: "[data-testid=\"ProfileSelectorModal\"]",
+      tile: "[data-testid=\"ProfileSelectorModal\"] a.ProfileList__profile-item--modal" }, service: "Hulu", serviceTag: "hulu" },
   "lakeshorepbs.org": { profile: "embeddedPlayer", service: "Lakeshore PBS" },
   "ms.now": { profile: "keyboardDynamic", service: "MS NOW" },
   "mylifetime.com": { profile: "fullscreenApi", service: "Lifetime" },
@@ -332,7 +339,8 @@ export const DOMAIN_CONFIG: Record<string, DomainConfig> = {
   // proactive page reload just before that cap is reached.
   "nbc.com": { maxContinuousPlayback: 4, profile: "keyboardDynamic", service: "NBC.com" },
   "paramountplus.com": { dismissSelector: ".ppp-watch", iconUrl: "https://www.paramountplus.com/assets/images/pplus_App_Icon-Blue-144x144.png",
-    profile: "fullscreenApi", service: "Paramount+", serviceTag: "paramountplus" },
+    profile: "fullscreenApi", profilePicker: { kind: "route", lock: ["/user-profile/enter-pin"], path: "/user-profile/whos-watching",
+      tile: ".vds-interactive-avatar" }, service: "Paramount+", serviceTag: "paramountplus" },
   "sling.com": { profile: "embeddedVolumeLock", service: "Sling TV" },
   "starz.com": { profile: "fullscreenApi", service: "Starz" },
   "stream.directv.com": { loginUrl: "https://stream.directv.com", profile: "directvStream", service: "DirecTV Stream", serviceTag: "directv" },
@@ -345,7 +353,10 @@ export const DOMAIN_CONFIG: Record<string, DomainConfig> = {
   "usanetwork.com": { iconUrl: "https://usanetwork.asset.viewlift.com/images/brand/2025/09/30/usa_favicon-1759230411162.ico",
     profile: "keyboardDynamicMultiVideo", service: "USA Network", serviceTag: "usa" },
   "vh1.com": { profile: "fullscreenApi", service: "VH1.com" },
-  "watch.sling.com": { profile: "slingLive", service: "Sling TV", serviceTag: "sling" },
+  "watch.sling.com": { profile: "slingLive",
+    profilePicker: { dontAsk: { confirm: "[data-testid=\"global-modal-content-group-button-0\"] button", control: "[data-testid=\"profile-preference-button\"]",
+      label: "Don't Ask Again" }, kind: "route", lock: ["/modal"], path: "/switch_user_profile", tile: "[data-testid=\"SwitchUserProfilesIcons-0-userIcon-icon\"]" },
+    service: "Sling TV", serviceTag: "sling" },
   "watch.spectrum.net": { iconUrl: "https://watch.spectrum.net/assets/17.28.0/images/apple-touch-icon.png", profile: "spectrum", service: "Spectrum TV",
     serviceTag: "spectrum" },
   "watchhallmarktv.com": { profile: "fullscreenApi", service: "Hallmark" },

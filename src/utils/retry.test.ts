@@ -10,6 +10,8 @@ import { TestClock, advanceThroughSchedule, drainClock, settle } from "homebridg
 import { describe, mock, test } from "node:test";
 import { maxRetryDuration, retryOperation } from "./retry.ts";
 import assert from "node:assert/strict";
+import { initDebugFilter } from "./debugFilter.ts";
+import { subscribeToLogs } from "./logEmitter.ts";
 
 describe("retryOperation over the library's retry loop", () => {
 
@@ -216,6 +218,76 @@ describe("retryOperation over the library's retry loop", () => {
 
     assert.equal(attempts, 1, "no retries attempted after session closed");
     assert.deepEqual(clock.requested, [1000], "no backoff is registered after a closed session");
+  });
+
+  test("a failure shouldPassThrough names leaves after one attempt, unwarned, with its own debug line", async (t) => {
+
+    const lines: { level: string; message: string }[] = [];
+    const unsubscribe = subscribeToLogs((entry) => { lines.push({ level: entry.level, message: entry.message }); });
+
+    initDebugFilter("retry");
+    t.after(() => {
+
+      unsubscribe();
+      initDebugFilter("");
+    });
+
+    const clock = new TestClock();
+    let attempts = 0;
+
+    await assert.rejects(() => retryOperation({
+
+      clock,
+      description: "named-failure",
+      maxAttempts: 5,
+      operation: async () => {
+
+        attempts++;
+
+        throw new Error("The screen stayed open.");
+      },
+      shouldPassThrough: (error: unknown): boolean => (error instanceof Error) && (error.message === "The screen stayed open."),
+      timeoutMs: 1000
+    }), /The screen stayed open/, "the named failure propagates as it stands");
+
+    assert.equal(attempts, 1, "no retries attempted after a named failure");
+    assert.deepEqual(clock.requested, [1000], "no backoff is registered, as after a closed session");
+    assert.deepEqual(lines.filter((line) => line.level === "warn"), [], "no attempt warning is logged");
+    assert.deepEqual(lines.filter((line) => line.level === "debug").map((line) => line.message), ["Not retrying named-failure: The screen stayed open."],
+      "the failure's own debug line, not the closed session's");
+  });
+
+  test("a failure shouldPassThrough does not name still retries", async () => {
+
+    const clock = new TestClock();
+    let attempts = 0;
+
+    const running = retryOperation({
+
+      backoffJitter: 0,
+      clock,
+      description: "unnamed-failure",
+      maxAttempts: 2,
+      maxBackoffDelay: 100,
+      operation: async () => {
+
+        attempts++;
+
+        if(attempts === 1) {
+
+          throw new Error("A transient failure.");
+        }
+
+        return "second";
+      },
+      shouldPassThrough: (): boolean => false,
+      timeoutMs: 1000
+    });
+
+    await advanceThroughSchedule(clock, [100]);
+
+    assert.equal(await running, "second", "the second attempt's value");
+    assert.equal(attempts, 2, "the unnamed failure was retried");
   });
 
   test("aborts before the first attempt when shouldAbort returns true upfront", async () => {

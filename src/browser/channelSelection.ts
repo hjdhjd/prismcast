@@ -10,6 +10,7 @@ import { getEnabledServices, isServiceTagEnabled } from "../config/services.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
+import { ProfilePickerError } from "./profilePicker.ts";
 import { coxProvider } from "./tuning/cox.ts";
 import { directvProvider } from "./tuning/directv.ts";
 import { fiosProvider } from "./tuning/fios.ts";
@@ -115,11 +116,11 @@ export async function resolveDirectUrl(profile: ResolvedSiteProfile, page: Page)
   return provider ? getPersistedWatchUrl(provider.slug, channelSelector) : null;
 }
 
-/* The retention policy for cached watch URLs, named once so the two conditions it unions stay one concept rather than an expression a later edit can drop an arm
+/* The retention policy for cached watch URLs, named once so the conditions it unions stay one concept rather than an expression a later edit can drop an arm
  * from. A tune that died because the page, context, or frame went away, or because the stream itself was cancelled, produced no evidence about the URL it was
- * navigating to.
+ * navigating to, and neither did a tune a site's profile selection screen stopped: the screen stands in front of every URL on the site, the good one included.
  */
-const retainsCachedUrl = (cause: unknown): boolean => isPageDeathError(cause) || (cause instanceof EvaluateAbortError);
+const retainsCachedUrl = (cause: unknown): boolean => isPageDeathError(cause) || (cause instanceof EvaluateAbortError) || (cause instanceof ProfilePickerError);
 
 /**
  * Invalidates the direct watch URL for the channel specified in the profile, in both the strategy's live cache and the persisted lineup, when the failure that
@@ -128,7 +129,9 @@ const retainsCachedUrl = (cause: unknown): boolean => isPageDeathError(cause) ||
  * The decision of what counts as evidence lives here rather than at the tune sites, so every caller gets one policy. A failure that reflects the death of the
  * page or the stream's own cancellation says nothing about whether the cached URL still resolves to the right channel, and evicting on it costs the next tune
  * dearly: every subsequent tune for that channel is forced through guide navigation, which during an incident is exactly the path most likely to be broken too.
- * A genuine tune failure - the video never becomes ready, the channel is not on the page, navigation is refused - is evidence, and evicts.
+ * A tune a site's profile selection screen stopped says nothing about the URL either, so the URL is kept, createPageWithCapture rethrows that failure raw, and
+ * setupStream makes no guide retry, which would enter through the same screen. A genuine tune failure - the video never becomes ready, the channel is not on the
+ * page, navigation is refused - is evidence, and evicts.
  *
  * The verdict is returned so that one policy statement serves every consumer: a caller that only needs the eviction ignores it, and a caller whose next move
  * depends on whether the URL was blamed reads it here rather than re-deriving the retention predicate for itself.

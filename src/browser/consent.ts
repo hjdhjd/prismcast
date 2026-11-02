@@ -28,6 +28,10 @@ import { systemClock } from "homebridge-plugin-utils";
  *    they remain per-site configuration rather than a global pattern. They are folded into this one poll so a single mechanism - and a single auto-dismiss logging
  *    convention - owns all "click an overlay out of the way" behavior.
  *
+ * A site's "who's watching" profile selection screen is the one interstitial answered outside this poll: the profile picker pass in profilePicker.ts runs inside
+ * the waits it is raced against, because answering the screen can mean loading the requested page back and waiting again, which a poll running beside its
+ * consumer cannot do. The pass reports what it chose through this module's auto-dismiss logging convention.
+ *
  * Which of the permitted actions a given poll may take, and how long it may run, is not a call-site decision: it is declared by an OverlayPhase and read from the
  * PHASE_POLICY table below. The video wait is the only phase that composes with an embed-gate accept - accepting a gate is a page-mutating, reload-triggering action
  * whose only safe home is the caller that owns the reload - so every other phase forbids the accept and never runs the acting gate probe. This keeps the
@@ -204,7 +208,7 @@ export const CMP_REGISTRY: readonly CmpVendor[] = [
 /**
  * The kind of overlay that was automatically handled, for the unified auto-dismiss log convention.
  */
-type AutoDismissKind = "cookie-consent" | "embed-gate" | "modal";
+type AutoDismissKind = "cookie-consent" | "embed-gate" | "modal" | "profile-dont-ask" | "profile-picker";
 
 /**
  * The result of clickSelectorSynthetic's in-page attempt to dismiss a per-site modal. All three are non-empty strings so the caller MUST branch with a switch, never
@@ -221,11 +225,15 @@ type SyntheticClickResult = "absent" | "clicked" | "invalid-selector";
  */
 interface AutoDismissDetail {
 
-  // Short snippet of the acted-on control's label, carried by embed-gate acceptances and text-matched modal dismissals (such as the Comcast "Watch Now" modal).
+  // Short snippet of the acted-on control's label, carried by embed-gate acceptances and text-matched modal dismissals (such as the Comcast "Watch Now" modal),
+  // and the chosen profile's name on a profile selection screen.
   readonly label?: string;
 
   // The CSS selector that matched, for CMP rejects and per-site modal dismissals.
   readonly selector?: string;
+
+  // The service's display name, which the profile selection screen's lines call the site by.
+  readonly service?: string;
 
   // The CMP vendor name, for cookie-consent rejects.
   readonly vendor?: string;
@@ -294,13 +302,17 @@ interface OverlayTickOptions {
 }
 
 /**
- * Emits the unified auto-dismiss log line. Every path that automatically acts on an overlay - CMP reject, embed-gate accept, per-site modal dismiss, and the Comcast
- * "Watch Now" modal - routes through here so the behavior is reported consistently at INFO with the same voice, plus a verbose DEBUG companion under the
- * browser:consent category. This is the single source of truth for "we interacted with an on-page prompt on the viewer's behalf" reporting.
+ * Emits the unified auto-dismiss log line. Every path that automatically acts on an overlay - CMP reject, embed-gate accept, per-site modal dismiss, the Comcast
+ * "Watch Now" modal, and the profile picker pass in profilePicker.ts choosing a site's first profile or its "Don't Ask Again" - routes through here so the behavior
+ * is reported consistently at INFO with the same voice, plus a verbose DEBUG companion under the browser:consent category. This is the single source of truth for
+ * "we interacted with an on-page prompt on the viewer's behalf" reporting.
  * @param kind - Which overlay class was handled.
- * @param detail - Identifying detail for the overlay (vendor, selector, or label).
+ * @param detail - Identifying detail for the overlay (vendor, selector, label, or service).
  */
 export function logAutoDismiss(kind: AutoDismissKind, detail: AutoDismissDetail = {}): void {
+
+  // The profile selection screen's lines call the site by its service name, and by a generic name when the caller has none.
+  const service = detail.service ?? "the site";
 
   switch(kind) {
 
@@ -321,6 +333,20 @@ export function logAutoDismiss(kind: AutoDismissKind, detail: AutoDismissDetail 
     case "modal": {
 
       LOG.info("Automatically dismissed an interstitial modal.");
+
+      break;
+    }
+
+    case "profile-dont-ask": {
+
+      LOG.info("Automatically chose \"Don't Ask Again\" on %s's profile selection screen, so %s stops asking which profile is watching.", service, service);
+
+      break;
+    }
+
+    case "profile-picker": {
+
+      LOG.info("Automatically chose the first profile on %s's profile selection screen.", service);
 
       break;
     }

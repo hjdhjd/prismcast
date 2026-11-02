@@ -23,7 +23,9 @@ import { CONFIG } from "../../config/index.ts";
 import type { FakePage } from "../../testing.helpers.ts";
 import type { HuluListingProgram } from "./hulu.ts";
 import type { Page } from "puppeteer-core";
+import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 
 // One guide row as readRenderedChannels reads it out of the DOM: the lowercased data-testid name it matches on, the original-cased display name, and the
@@ -65,9 +67,11 @@ interface GuidePage {
   readonly waits: string[];
 }
 
-// What a guide stub can be told to withhold: selectors whose first wait rejects, and the tab's layout, which leaves the pointer click answering false.
+// What a guide stub can be told to withhold: selectors whose first wait rejects, and the tab's layout, which leaves the pointer click answering false. It can also
+// lay the "Who's Watching?" screen over the guide from the start, which a press on its first profile either clears or leaves standing.
 interface GuidePageOptions {
 
+  readonly profileScreen?: "clears" | "stays";
   readonly rejectFirstWaits?: readonly string[];
   readonly tabUnlocated?: boolean;
 }
@@ -84,6 +88,15 @@ const GUIDE_ROW_SELECTOR = "[data-testid=\"live-guide-row\"]";
 
 // Where the on-now cell sits in the guide fixture's viewport, the click that ends a tune's selection.
 const ON_NOW_CENTER = { x: 10, y: 20 };
+
+// Where the "Who's Watching?" screen's first profile sits in the guide fixture's viewport, and the name its tile reads as.
+const TILE_CENTER = { x: 300, y: 200 };
+const PROFILE_NAME = "Switch profile to Alex";
+
+// The lines the profile picker pass logs on Hulu's screen: the choice of its first profile, and the warning for a screen that stays open after it.
+const HULU_CHOSE = "Automatically chose the first profile on Hulu's profile selection screen.";
+const HULU_STAYED_OPEN = "Hulu's profile selection screen stayed open after its first profile was chosen. If that profile is locked, make an unlocked profile " +
+  "the first one in your Hulu account, or click any Hulu channel's login icon in the channel table and choose another profile.";
 
 /* An affiliate market. The call sign occupies the DOM position where its network name would sort, which is exactly what position inference reads: "abc" sorts
  * after "aaa" and before "zulu", and the only call-sign-shaped row between those two anchors is the affiliate.
@@ -119,6 +132,7 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
   let lineup = rows;
   let releases = 0;
   let resolveChecks = 0;
+  let screenShows = options.profileScreen !== undefined;
   let selfResolved = false;
 
   const evaluate = async (pageFunction: unknown, ...args: unknown[]): Promise<unknown> => {
@@ -127,15 +141,25 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
 
     await Promise.resolve();
 
-    // The profile-selector probe, answered as an account that was never prompted.
-    if(source.includes("ProfileSelectorModal")) {
+    // The profile picker pass's reads, recognized by their names in their source: whether the screen shows, and its first profile's name while it does.
+    if(source.includes("readProfilePickerOverlay")) {
 
-      return { present: false };
+      return { present: screenShows };
     }
 
-    // The coordinate resolver behind every pointer click, recognized by the rectangle it re-reads once the element has been scrolled into view. A tab with no
-    // layout resolves to nothing, which is the pointer click answering false.
+    if(source.includes("readProfilePickerTile")) {
+
+      return screenShows ? PROFILE_NAME : null;
+    }
+
+    // The coordinate resolver behind every pointer click, recognized by the rectangle it re-reads once the element has been scrolled into view. The screen's
+    // profile resolves to its own point, and a tab with no layout resolves to nothing, which is the pointer click answering false.
     if(source.includes("scrolled")) {
+
+      if(String(args[0]).includes("ProfileSelectorModal")) {
+
+        return TILE_CENTER;
+      }
 
       return (options.tabUnlocated === true) ? null : TAB_CENTER;
     }
@@ -212,6 +236,7 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
       return undefined;
     },
     evaluate,
+    isClosed: (): boolean => false,
     keyboard: {
 
       press: async (): Promise<undefined> => {
@@ -223,9 +248,15 @@ function makeGuidePage(rows: RenderedRow[] = [], options: GuidePageOptions = {})
     },
     mouse: {
 
+      // A press on the screen's first profile clears a screen that clears, and leaves one that stays.
       click: async (x: number, y: number): Promise<undefined> => {
 
         clicks.push({ x, y });
+
+        if((x === TILE_CENTER.x) && (y === TILE_CENTER.y) && (options.profileScreen === "clears")) {
+
+          screenShows = false;
+        }
 
         await Promise.resolve();
 
@@ -450,6 +481,32 @@ describe("guide channel list", () => {
     assert.ok(!captured.some((message) => message.includes("Could not click channel list selector")), "nothing is warned about the click");
     assert.deepEqual(guide.clicks, [ON_NOW_CENTER], "and the on-now cell is the only pointer click");
   });
+
+  test("passes a profile screen over the guide, then opens the channel list", async () => {
+
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { profileScreen: "clears" });
+
+    const result = await huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu"));
+
+    assert.equal(result.success, true, "the tune succeeds past the screen");
+    assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
+    assert.deepEqual(guide.waits, [ "#CHANNELS", "#CHANNELS", GUIDE_ROW_SELECTOR ], "the tab was waited for again once the screen was passed");
+    assert.deepEqual(guide.clicks, [ TILE_CENTER, TAB_CENTER, ON_NOW_CENTER ], "the first profile, the tab, then the on-now cell");
+  });
+
+  test("ends the tune on the pass's own error when the profile screen stays, with no tab warning and no row wait", async () => {
+
+    // The screen stands over every control in the guide, so a tab that cannot be opened behind it is not warned about and waited past: the tune ends on the
+    // sentence the pass logged.
+    const guide = makeGuidePage(AFFILIATE_LINEUP, { profileScreen: "stays" });
+
+    await assert.rejects(huluProvider.strategy.execute(guide.stub, makeHuluProfile("zulu")), (error: unknown) => (error instanceof ProfilePickerError) &&
+      (error.message === HULU_STAYED_OPEN), "the pass's own error leaves the strategy");
+
+    assert.ok(captured.includes(HULU_STAYED_OPEN), "the pass's warning is the one logged");
+    assert.ok(!captured.some((message) => message.includes("Could not click channel list selector")), "nothing is warned about the tab");
+    assert.deepEqual(guide.waits, ["#CHANNELS"], "and no row wait ran");
+  });
 });
 
 describe("findCurrentEabFromPrograms", () => {
@@ -516,13 +573,18 @@ interface EntryPage {
 /**
  * Builds the page double the guide-entry rows run against. Every asynchronous member is answered as it is issued, so the entry runs to completion without the row
  * driving it, and each answer is logged in issue order first.
- * @param options - The selectors whose waits never resolve, and the error the frame wait rejects with when a row wants a route that never lands.
+ * @param options - The selectors whose waits never resolve, the error the frame wait rejects with when a row wants a route that never lands, and a "Who's
+ *   Watching?" screen over the hub from the start, which a press on its first profile clears or leaves standing.
  * @returns The double and its event log.
  */
-function makeEntryPage(options: { rejectSelectors?: readonly string[]; routeWaitError?: Error } = {}): EntryPage {
+function makeEntryPage(options: { profileScreen?: "clears" | "stays"; rejectSelectors?: readonly string[]; routeWaitError?: Error } = {}): EntryPage {
 
   const events: string[] = [];
   const rejectSelectors = options.rejectSelectors ?? [];
+
+  // The selector the last pointer click was resolved for, and whether the screen shows.
+  let located = "";
+  let screenShows = options.profileScreen !== undefined;
 
   const fake = makeFakePage({
 
@@ -540,7 +602,8 @@ function makeEntryPage(options: { rejectSelectors?: readonly string[]; routeWait
 
         case "locateSelectorCoordinate": {
 
-          events.push("locate:" + String(call.args[1]));
+          located = String(call.args[1]);
+          events.push("locate:" + located);
           call.resolve(LIVE_LINK_CENTER);
 
           break;
@@ -557,11 +620,26 @@ function makeEntryPage(options: { rejectSelectors?: readonly string[]; routeWait
           break;
         }
 
+        case "readProfilePickerOverlay": {
+
+          events.push("probe");
+          call.resolve({ present: screenShows });
+
+          break;
+        }
+
+        case "readProfilePickerTile": {
+
+          events.push("tile");
+          call.resolve(screenShows ? PROFILE_NAME : null);
+
+          break;
+        }
+
         default: {
 
-          // Every other evaluate the entry makes is the profile-selector probe, answered as an account that was never prompted.
           events.push("evaluate");
-          call.resolve({ present: false });
+          call.reject(new Error("The entry evaluated a page function this double does not answer."));
 
           break;
         }
@@ -575,6 +653,13 @@ function makeEntryPage(options: { rejectSelectors?: readonly string[]; routeWait
     onMouseClick: (call) => {
 
       events.push("click");
+
+      // A press on the screen's first profile clears a screen that clears, and leaves one that stays.
+      if(located.includes("ProfileSelectorModal") && (options.profileScreen === "clears")) {
+
+        screenShows = false;
+      }
+
       call.resolve(undefined);
     },
     onWaitForFrame: (call) => {
@@ -638,17 +723,35 @@ function loadedUrls(page: EntryPage): string[] {
 
 describe("live guide entry", () => {
 
-  test("enters through the hub: loads it, clears the profile picker, arms the frame wait, then clicks the Live link where it sits", async () => {
+  test("enters through the hub: loads it, waits for the Live link past any profile screen, arms the frame wait, then clicks the link where it sits", async () => {
 
-    // The whole route, in issue order. The guide's own URL is never requested: the hub is the entry, whatever URL the caller asked to be put on.
+    /* The whole route, in issue order. The guide's own URL is never requested: the hub is the entry, whatever URL the caller asked to be put on. The Live link's
+     * wait races a watch for the "Who's Watching?" screen, whose first read follows the wait's start, and the wait's answer is followed by one more read of the
+     * screen, so an account that was never prompted reads the screen twice and presses nothing.
+     */
     const hulu = makeEntryPage();
 
     await navigateHulu(hulu.fake.page, HULU_LIVE_URL);
 
-    assert.deepEqual(hulu.events, [ "goto:" + HULU_HUB_URL, "evaluate", "wait:" + HULU_LIVE_NAV_SELECTOR, "waitForFrame", "locate:" + HULU_LIVE_NAV_SELECTOR,
-      "hit:" + HULU_LIVE_NAV_SELECTOR, "click" ],
-    "the entry loaded the hub, cleared the profile picker, armed the frame wait, then clicked the Live link where it sits");
+    assert.deepEqual(hulu.events, [ "goto:" + HULU_HUB_URL, "wait:" + HULU_LIVE_NAV_SELECTOR, "probe", "probe", "waitForFrame",
+      "locate:" + HULU_LIVE_NAV_SELECTOR, "hit:" + HULU_LIVE_NAV_SELECTOR, "click" ],
+    "the entry loaded the hub, waited for the Live link past the screen's reads, armed the frame wait, then clicked the link where it sits");
     assert.deepEqual(loadedUrls(hulu), [HULU_HUB_URL], "one document load, at the hub rather than the URL the caller named");
+  });
+
+  test("passes a profile screen over the hub, then waits for the Live link again and clicks it", async () => {
+
+    // The screen arrives with the hub and would swallow the Live link's click, so the wait's answer is followed by the pass, and the link is waited for again on
+    // the cleared hub before the route clicks it.
+    const hulu = makeEntryPage({ profileScreen: "clears" });
+
+    await navigateHulu(hulu.fake.page, HULU_LIVE_URL);
+
+    assert.equal(hulu.events.filter((event) => event === "wait:" + HULU_LIVE_NAV_SELECTOR).length, 2, "the Live link was waited for before and after the pass");
+    assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
+    assert.equal(hulu.fake.mouseClicks.length, 2, "the first profile, then the Live link");
+    assert.equal(hulu.events.at(-1), "click", "the route ends on the Live link's click");
+    assert.deepEqual(loadedUrls(hulu), [HULU_HUB_URL], "the hub was loaded once, the screen passed in place");
   });
 
   test("clicks the Live link with the pointer, at the coordinates the link was located at", async () => {
@@ -808,13 +911,18 @@ const AFFILIATE_GUIDE = guideRows([ "AAA Network", "WXXD", "Alpha Network" ]);
  * Builds a page double for a whole discovery walk over the rows given. The entry's waits, loads and clicks settle at once, the scan's grid read reports one
  * screenful of rows, and each scan read answers the rows.
  * @param rows - The guide rows the scan reads.
- * @param options - A selector whose waits reject on the page's first walk, which is the walk's fast exit; and the page reads a row holds open to settle itself,
- *   the grid read or the row read.
+ * @param options - A selector whose waits reject on the page's first walk, which is the walk's fast exit; the page reads a row holds open to settle itself,
+ *   the grid read or the row read; and a "Who's Watching?" screen laid over the hub from the start or over the guide at the Channels tab's wait, which a press on
+ *   its first profile clears or leaves standing.
  * @returns The page double.
  */
-function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "rows"; rejectFirstWalkAt?: string } = {}): FakePage {
+function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "rows"; profileScreen?: { at: "hub" | "tab"; clears: boolean };
+  rejectFirstWalkAt?: string; } = {}): FakePage {
 
+  let located = "";
   let rejected = false;
+  let screenShown = options.profileScreen?.at === "hub";
+  let screenShows = screenShown;
 
   return makeFakePage({
 
@@ -826,7 +934,22 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
 
         case "locateSelectorCoordinate": {
 
+          located = String(call.args[1]);
           call.resolve(LIVE_LINK_CENTER);
+
+          return;
+        }
+
+        case "readProfilePickerOverlay": {
+
+          call.resolve({ present: screenShows });
+
+          return;
+        }
+
+        case "readProfilePickerTile": {
+
+          call.resolve(screenShows ? PROFILE_NAME : null);
 
           return;
         }
@@ -844,10 +967,7 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
         }
       }
 
-      if(source.includes("ProfileSelectorModal")) {
-
-        call.resolve({ present: false });
-      } else if(source.includes("spacerHeight")) {
+      if(source.includes("spacerHeight")) {
 
         if(options.hold !== "grid") {
 
@@ -869,9 +989,25 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
     },
     onEvaluateOnNewDocument: (call, index) => { call.resolve({ identifier: "script-" + String(index) }); },
     onGoto: (call) => { call.resolve(makeDocumentResponse(200)); },
-    onMouseClick: (call) => { call.resolve(undefined); },
+    onMouseClick: (call) => {
+
+      // A press on the screen's first profile clears a screen that clears, and leaves one that stays.
+      if(located.includes("ProfileSelectorModal") && (options.profileScreen?.clears === true)) {
+
+        screenShows = false;
+      }
+
+      call.resolve(undefined);
+    },
     onWaitForFrame: (call) => { call.resolve(undefined); },
     onWaitForSelector: (call) => {
+
+      // A screen laid over the guide arrives with the Channels tab's first wait.
+      if((call.args[0] === "#CHANNELS") && (options.profileScreen?.at === "tab") && !screenShown) {
+
+        screenShown = true;
+        screenShows = true;
+      }
 
       if(!rejected && (call.args[0] === options.rejectFirstWalkAt)) {
 
@@ -887,8 +1023,8 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
 }
 
 /**
- * Waits, one turn of the event loop at a time, until the page double has received an evaluate whose source carries the marker given, so a row can act while the
- * walk is held at that read.
+ * Waits, one short sleep at a time, until the page double has received an evaluate whose source carries the marker given, so a row can act while the walk is held at
+ * that read.
  * @param fake - The page double.
  * @param marker - The marker the read's source carries.
  * @returns The read, still pending.
@@ -907,7 +1043,7 @@ async function heldRead(fake: FakePage, marker: string): Promise<FakePage["evalu
     // Sequential by definition: each turn lets the walk run up to its next wait before the double is read again. The walk's own delays run on real timers, so a
     // turn here is a short sleep rather than a single event loop turn.
     // eslint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    await delay(10);
   }
 
   throw new Error("The walk never reached the read carrying " + marker + ".");
@@ -1011,7 +1147,7 @@ describe("Hulu channel discovery", () => {
 
     fake.emit("response", detailsResponse([{ id: "uuid-walked", name: "Walked Network" }]));
 
-    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    await delay(10);
 
     read.reject(new Error("The grid read failed."));
 
@@ -1036,7 +1172,7 @@ describe("Hulu channel discovery", () => {
 
     fake.emit("response", detailsResponse([{ id: "uuid-walked", name: "Walked Network" }]));
 
-    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    await delay(10);
 
     read.resolve(null);
 
@@ -1055,7 +1191,7 @@ describe("Hulu channel discovery", () => {
 
     fake.emit("response", detailsResponse([{ id: "uuid-wxxd", name: "WXXD" }]));
 
-    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    await delay(10);
 
     read.resolve(AFFILIATE_GUIDE);
 
@@ -1078,7 +1214,7 @@ describe("Hulu channel discovery", () => {
 
     fake.emit("response", detailsResponse([{ id: "uuid-alpha", name: "Alpha Network" }]));
 
-    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    await delay(10);
 
     read.resolve(FIRST_GUIDE);
 
@@ -1096,7 +1232,7 @@ describe("Hulu channel discovery", () => {
 
     tunePage.emit("response", detailsResponse([{ id: "uuid-tuned", name: "Tuned Network" }]));
 
-    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    await delay(10);
 
     assert.equal(await liveHoldsIdentifier("Tuned Network"), true, "the tune's own listener filed the channel's identifier in the live cache");
   });
@@ -1114,5 +1250,33 @@ describe("Hulu channel discovery", () => {
       "the Live link's wait, the tab's wait, the first row window, then the full row wait");
     assert.equal(tabLocates(), 2, "the tab was clicked twice");
     assert.ok(captured.some((message) => message.includes("Retrying tab click for #CHANNELS")), "and the walk announces its retry as the tune does");
+  });
+
+  test("a walk passes a profile screen over the guide and reads the lineup", async () => {
+
+    const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "tab", clears: true } });
+
+    assert.deepEqual(lineupNames(await huluProvider.discoverChannels(fake.page)), [ "Alpha Network", "Bravo Network" ], "the walk reads the guide past the screen");
+    assert.ok(captured.includes(HULU_CHOSE), "the choice of the first profile is logged");
+    assert.equal(fake.selectorWaits.filter((call) => call.args[0] === "#CHANNELS").length, 2, "the tab was waited for again once the screen was passed");
+  });
+
+  test("a walk whose hub shows a profile screen the pass cannot answer ends on the pass's error rather than finding nothing", async () => {
+
+    // Finding nothing would earn the walk its empty-walk retry, which would enter through the same screen, so the pass's own error ends the walk at the hub.
+    const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "hub", clears: false } });
+
+    await assert.rejects(huluProvider.discoverChannels(fake.page), (error: unknown) => (error instanceof ProfilePickerError) &&
+      (error.message === HULU_STAYED_OPEN), "the pass's own error leaves the walk");
+    assert.ok(!fake.selectorWaits.some((call) => call.args[0] === "#CHANNELS"), "before the walk reached the Channels tab");
+  });
+
+  test("a walk whose guide shows a profile screen the pass cannot answer ends on the pass's error rather than finding nothing", async () => {
+
+    const fake = makeWalkPage(FIRST_GUIDE, { profileScreen: { at: "tab", clears: false } });
+
+    await assert.rejects(huluProvider.discoverChannels(fake.page), (error: unknown) => (error instanceof ProfilePickerError) &&
+      (error.message === HULU_STAYED_OPEN), "the pass's own error leaves the walk");
+    assert.ok(!fake.selectorWaits.some((call) => call.args[0] === GUIDE_ROW_SELECTOR), "before the walk waited for any row");
   });
 });

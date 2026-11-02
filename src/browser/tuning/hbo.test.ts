@@ -16,6 +16,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
 import type { FakePage } from "../../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
+import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
 import { hboProvider } from "./hbo.ts";
 import { makeFakePage } from "../../testing.helpers.ts";
@@ -310,6 +311,123 @@ describe("HBO Max tune from a cold cache", () => {
     hboProvider.strategy.invalidateDirectUrl?.("HBO");
 
     assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), null, "the invalidated watch URL resolves to nothing");
+  });
+});
+
+/* The profile screen describe drives HBO Max's "Who's watching?" screen through the rail's first wait. The page starts on the screen's route, as a hub load can
+ * leave it; the first profile's press lands on the home page, or on the PIN prompt for a locked profile; the hub is loaded back through the strategy's own
+ * navigator; and the rail's page reads answer in the order the strategy issues them, as every other row's do, the pass's own reads answered by name apart from
+ * them.
+ */
+describe("HBO Max's profile screen", () => {
+
+  const PICKER_URL = "https://play.hbomax.com/profile-picker";
+  const PIN_URL = "https://play.hbomax.com/confirm-pin";
+  const HBO_CHOSE = "Automatically chose the first profile on HBO Max's profile selection screen.";
+  const HBO_STAYED_OPEN = "HBO Max's profile selection screen stayed open after its first profile was chosen. If that profile is locked, make an unlocked " +
+    "profile the first one in your HBO Max account, or click any HBO Max channel's login icon in the channel table and choose another profile.";
+
+  let lines: string[] = [];
+  let unsubscribe: Nullable<() => void> = null;
+
+  beforeEach(() => {
+
+    lines = [];
+    unsubscribe = subscribeToLogs((entry) => { lines.push(entry.message); });
+  });
+
+  afterEach(() => {
+
+    unsubscribe?.();
+    unsubscribe = null;
+    hboProvider.strategy.clearCache?.();
+  });
+
+  /**
+   * Builds a page double on HBO Max's profile screen.
+   * @param pressLandsOn - Where the first profile's press lands.
+   * @returns The page double.
+   */
+  function makeScreenPage(pressLandsOn: string): FakePage {
+
+    let railReads = 0;
+
+    const fake = makeFakePage({
+
+      onEvaluate: (call) => {
+
+        switch((call.args[0] as { name?: string }).name) {
+
+          case "readProfilePickerTile": {
+
+            call.resolve(fake.page.url().startsWith(PICKER_URL) ? "Alex" : null);
+
+            return;
+          }
+
+          case "locateSelectorCoordinate": {
+
+            call.resolve({ x: 10, y: 10 });
+
+            return;
+          }
+
+          case "isSelectorAtPoint": {
+
+            call.resolve(true);
+
+            return;
+          }
+
+          default: {
+
+            call.resolve(RAIL_READ_ANSWERS[railReads++]);
+          }
+        }
+      },
+      onGoto: (call) => {
+
+        fake.setUrl(String(call.args[0]));
+        call.resolve(null);
+      },
+      onMouseClick: (call) => {
+
+        fake.setUrl(pressLandsOn);
+        call.resolve(undefined);
+      },
+      onWaitForSelector: (call) => {
+
+        // The rail renders wherever the screen is not showing, and a wait made over the screen is left to the pass, which abandons it.
+        if(!fake.page.url().startsWith(PICKER_URL)) {
+
+          call.resolve({});
+        }
+      },
+      url: PICKER_URL
+    });
+
+    return fake;
+  }
+
+  test("a tune whose hub routed to the screen passes it, loads the hub back, reads the rail and loads the watch page", async () => {
+
+    const fake = makeScreenPage(HOME_URL);
+    const result = await hboProvider.strategy.execute(fake.page, makeHboProfile("HBO"));
+
+    assert.deepEqual(result, { success: true }, "the tune found HBO on the rail past the screen");
+    assert.deepEqual(loadedUrls(fake), [ HUB_URL, WATCH_URL ], "the hub was loaded back from the home page, then the channel's watch page");
+    assert.equal(fake.mouseClicks.length, 1, "the first profile was pressed once");
+    assert.ok(lines.includes(HBO_CHOSE), "the choice is logged");
+  });
+
+  test("a tune whose first profile is locked ends on the pass's own error rather than a missing rail", async () => {
+
+    const fake = makeScreenPage(PIN_URL);
+
+    await assert.rejects(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO")), (error: unknown) => (error instanceof ProfilePickerError) &&
+      (error.message === HBO_STAYED_OPEN), "the pass's own error leaves the strategy");
+    assert.ok(lines.includes(HBO_STAYED_OPEN), "the pass's warning is logged");
+    assert.deepEqual(loadedUrls(fake), [], "and nothing was loaded back");
   });
 });
 

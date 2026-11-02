@@ -5,6 +5,7 @@
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import type { HTTPResponse, Page } from "puppeteer-core";
 import { LOG, chromeFetch, delay, formatError, pollUntil, startTimer } from "../../utils/index.ts";
+import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { logAvailableChannels, normalizeChannelName, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
@@ -584,13 +585,36 @@ function invalidateSlingDirectUrl(channelSelector: string): void {
 }
 
 /**
+ * Loads a Sling page under the navigation timeout, returning at the load event: how the discovery walk loads the guide, and how a profile screen Sling routed to
+ * is loaded back from.
+ * @param page - The Puppeteer page object.
+ * @param url - The page to load.
+ */
+async function loadSlingPage(page: Page, url: string): Promise<void> {
+
+  await page.goto(url, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+}
+
+/**
+ * Waits for the guide grid's channel entries to render, as data-testid="channel-{NAME}" elements within the virtualized list, passing the "Who's watching?"
+ * screen Sling routes to on a page load. Sling asks on every load until its own "Don't Ask Again" is set, and a pick lands on the dashboard home rather than the
+ * guide, so the profile picker pass sets that option once and loads the guide back. A pass that cannot answer the screen rejects with its ProfilePickerError.
+ * @param page - The Puppeteer page object, on the guide.
+ */
+async function waitForSlingRows(page: Page): Promise<void> {
+
+  await waitPastProfilePicker(page, { navigate: async (url: string) => loadSlingPage(page, url), url: SLING_GUIDE_URL,
+    wait: async (signal: AbortSignal) => page.waitForSelector("[data-testid^=\"channel-\"]", { signal, timeout: 5000, visible: true }) });
+}
+
+/**
  * Sling TV grid strategy: finds a channel in the virtualized, alphabetically sorted guide grid at watch.sling.com/dashboard/grid_guide/grid_guide_a_z using binary
  * search on the .guide-cell scroll container, then clicks the on-now program cell to navigate to the player page. The guide renders ~8-10 of ~638 rows at a time,
  * sorted A-Z by channel name. Row height and scroll offset are measured dynamically from rendered elements. Channel identification uses
  * data-testid="channel-{NAME}" attributes.
  *
  * The selection process:
- * 1. Wait for channel entries to appear in the DOM (confirms guide grid has loaded and API data is flowing)
+ * 1. Wait for channel entries to appear in the DOM (confirms guide grid has loaded and API data is flowing), passing any profile screen Sling routes to first
  * 2. API fast path with frontier polling: poll the channel cache until the target channel appears, the cache frontier passes the target's position, or 5 seconds
  *    elapse - then fetch the current asset_id and navigate directly, skipping all steps below
  * 3. Read grid metadata: locate the .guide-cell scroll host, measure row height from a rendered .guide-row-container, and compute total rows from
@@ -607,11 +631,17 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   const channelName = profile.channelSelector;
   const normalizedName = normalizeChannelName(channelName);
 
-  // Phase 1: Wait for the guide grid to render. Channel entries appear as data-testid="channel-{NAME}" elements within the virtualized list.
+  // Phase 1: Wait for the guide grid to render, passing the profile screen Sling may route to first. A profile screen the pass could not answer ends the tune on
+  // the pass's own error rather than as a guide that did not render, which would reload the page into the same screen.
   try {
 
-    await page.waitForSelector("[data-testid^=\"channel-\"]", { timeout: 5000, visible: true });
-  } catch {
+    await waitForSlingRows(page);
+  } catch(error) {
+
+    if(error instanceof ProfilePickerError) {
+
+      throw error;
+    }
 
     return { guideUnavailable: true, reason: "Sling TV guide grid did not load.", success: false };
   }
@@ -849,13 +879,19 @@ async function walkSlingGuide(
   page: Page, draft: Pick<ProviderChannelCacheDraft<SlingChannelEntry>, "discovered" | "map" | "markComplete">
 ): Promise<DiscoveredChannel[]> {
 
-  await page.goto(SLING_GUIDE_URL, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" });
+  await loadSlingPage(page, SLING_GUIDE_URL);
 
-  // Wait for channel entries to appear in the DOM (confirms guide grid has loaded).
+  // Wait for channel entries to appear in the DOM (confirms guide grid has loaded), passing the profile screen Sling may route to first. A profile screen the pass
+  // could not answer ends the walk on the pass's own error, because the empty-walk retry an empty answer would earn meets the same screen.
   try {
 
-    await page.waitForSelector("[data-testid^=\"channel-\"]", { timeout: 5000, visible: true });
-  } catch {
+    await waitForSlingRows(page);
+  } catch(error) {
+
+    if(error instanceof ProfilePickerError) {
+
+      throw error;
+    }
 
     return [];
   }

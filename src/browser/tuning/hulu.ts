@@ -6,6 +6,7 @@ import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, delay, evaluateWithAbort, formatError, isNavigationTimeoutError } from "../../utils/index.ts";
+import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
@@ -859,81 +860,18 @@ async function releaseHeldPlaylist(page: Page): Promise<void> {
 }
 
 /**
- * Hulu surfaces a "Who's Watching?" profile-selector modal when an account has more than one profile, and re-prompts intermittently across sessions. The modal
- * blocks all guide and channel UI until a profile is chosen, so PrismCast's tuning logic (#CHANNELS click, guide-grid binary search) never gets a chance to run.
- * This helper detects the modal and clicks the first profile, restoring the normal /live page flow. Both the tuning path (guideGridStrategy) and the discovery
- * path (discoverHuluChannels) call this immediately after navigation so they share one source of truth for the profile-selector workaround.
- *
- * Selection policy: always the first profile. We do not expose a configurable name because the typical PrismCast deployment has a single primary profile, and an
- * operator who wants a different one can reorder profiles in Hulu's account settings. The selected profile name is logged at INFO so the operator always
- * knows which one was picked.
- *
- * The probe is cheap when no modal is present (one DOM evaluate) and best-effort when it is: any failure between detection and post-click navigation is logged
- * and returns silently. The downstream #CHANNELS-wait timeout becomes the failure signal of last resort, so the existing error path stays intact.
+ * Waits for an element of Hulu's hub or guide to become visible, passing the "Who's Watching?" screen Hulu lays over either page when the account has more than
+ * one profile. The screen blocks every control beneath it until a profile is chosen, and it arrives at no fixed moment, so the wait is raced against the profile
+ * picker pass rather than preceded by a single probe. A pass that cannot answer the screen rejects with its ProfilePickerError.
  * @param page - The Puppeteer page object.
+ * @param selector - The element to wait for.
+ * @param timeout - The wait's timeout in milliseconds.
  */
-async function handleProfileSelectorIfPresent(page: Page): Promise<void> {
+async function waitPastHuluProfiles(page: Page, selector: string, timeout: number): Promise<void> {
 
-  const probe = await page.evaluate((): { name?: string; present: boolean; tile?: { x: number; y: number } } => {
-
-    const modal = document.querySelector("[data-testid=\"ProfileSelectorModal\"]");
-
-    if(!modal) {
-
-      return { present: false };
-    }
-
-    const tile = modal.querySelector("a.ProfileList__profile-item--modal");
-
-    if(!tile) {
-
-      return { present: true };
-    }
-
-    const rect = tile.getBoundingClientRect();
-    const ariaLabel = tile.getAttribute("aria-label") ?? "";
-
-    // "Switch profile to <name>" is the format Hulu emits today; we strip the prefix to surface the name in the log. A future relabel falls through to the
-    // literal "(unnamed)" rather than failing, so a Hulu UX rename never blocks tuning - it only loses the friendly name in the audit line.
-    const match = (/^Switch profile to (.+)$/).exec(ariaLabel);
-
-    return {
-
-      name: match ? match[1] : "(unnamed)",
-      present: true,
-      tile: { x: rect.left + (rect.width / 2), y: rect.top + (rect.height / 2) }
-    };
-  });
-
-  if(!probe.present) {
-
-    return;
-  }
-
-  if(!probe.tile) {
-
-    LOG.warn("Hulu prompted for profile selection but no profile tile was found. Tuning may fail; sign into Hulu in this browser to investigate.");
-
-    return;
-  }
-
-  LOG.info("Hulu prompted for profile selection. Defaulting to the first profile, \"%s\".", probe.name ?? "(unnamed)");
-
-  try {
-
-    // Coordinate-based click. Synthetic element.click() inside page.evaluate() does not reliably reach React's handlers on Hulu's SPA; the project's tuning code
-    // standardizes on page.mouse.click() with computed centers for this reason.
-    await page.mouse.click(probe.tile.x, probe.tile.y);
-
-    // Wait for the URL to leave /profiles, indicating the navigation triggered by the profile click has begun. The caller's downstream wait for #CHANNELS picks
-    // up the rest of the page settling; we only need to confirm the picker is out of the way before yielding back. The 5s timeout is a "post-click settle"
-    // budget - longer than a synchronous URL update needs, shorter than CONFIG.streaming.videoTimeout (which is sized for page-render waits); a real failure
-    // bubbles up via the catch and the downstream #CHANNELS-wait becomes the final timeout.
-    await page.waitForFunction(() => !window.location.pathname.startsWith("/profiles"), { timeout: 5000 });
-  } catch(error) {
-
-    LOG.warn("Hulu profile selection click did not complete cleanly: %s.", formatError(error));
-  }
+  // The screen is an overlay, which a pass clears in place, so the route back the pass takes for a routed screen is never taken here; it is the hub's own load.
+  await waitPastProfilePicker(page, { navigate: async (url: string) => loadDocument(page, url, HULU_DOCUMENT_LOAD), url: HULU_HUB_URL,
+    wait: async (signal: AbortSignal) => page.waitForSelector(selector, { signal, timeout, visible: true }) });
 }
 
 /**
@@ -964,15 +902,13 @@ async function enterHuluGuide(page: Page): Promise<void> {
 
   await loadDocument(page, HULU_HUB_URL, HULU_DOCUMENT_LOAD);
 
-  // The "Who's Watching?" picker can front the hub exactly as it fronts the guide, and it would swallow the Live link click.
-  await handleProfileSelectorIfPresent(page);
-
   // We wait for the link to become VISIBLE rather than merely present, for the same reason the Channels tab wait does: the header renders before it is
-  // interactive, and clicking it early dispatches an event the application ignores. The click goes through the real pointer chain, so the page receives the
-  // pointer's arrival (the move, the press, the release) and the user activation a trusted click grants. Hulu's live page reveals its guide chrome on pointer
-  // activity, and a DOM click carries none of that: the route lands and the guide never renders (measured 2026-09-13). The helper hit-tests the point before
-  // it dispatches, falling back to the in-page click only when another element covers the link.
-  await page.waitForSelector(HULU_LIVE_NAV_SELECTOR, { timeout: CONFIG.streaming.navigationTimeout, visible: true });
+  // interactive, and clicking it early dispatches an event the application ignores. The wait passes the "Who's Watching?" screen, which can front the hub
+  // exactly as it fronts the guide and would swallow the click. The click goes through the real pointer chain, so the page receives the pointer's arrival (the
+  // move, the press, the release) and the user activation a trusted click grants. Hulu's live page reveals its guide chrome on pointer activity, and a DOM click
+  // carries none of that: the route lands and the guide never renders (measured 2026-09-13). The helper hit-tests the point before it dispatches, falling back
+  // to the in-page click only when another element covers the link.
+  await waitPastHuluProfiles(page, HULU_LIVE_NAV_SELECTOR, CONFIG.streaming.navigationTimeout);
 
   /* The route is awaited on the navigation signal the application's own history push raises: Chrome reports the main frame's new URL over the protocol and
    * Puppeteer raises its frame-navigated event on it, so the wait needs nothing from inside the page - a condition polled from within the document is never
@@ -1003,16 +939,17 @@ async function enterHuluGuide(page: Page): Promise<void> {
 /**
  * Opens the guide's channel list: waits for the tab to become visible, clicks it, and settles for the tab switch and the virtualizer's start. The wait is for
  * VISIBLE rather than present because the guide overlay may exist in the DOM while still hidden during page initialization or animation, and clicking a hidden
- * tab dispatches a DOM event with no visual effect - the guide remains hidden and the virtualizer never populates rows. The click is dispatched as a real pointer
- * chain at the tab's own coordinates, which is what React's handlers on Hulu's application answer to, and the click helper hit-tests the point first, so a
- * spinner or an overlay covering the tab is reached by the in-page click instead. The click's answer is not read, so only a rejection of the wait or the click
- * leaves this function, and each caller decides what that rejection means for its own path.
+ * tab dispatches a DOM event with no visual effect - the guide remains hidden and the virtualizer never populates rows. The wait passes the "Who's Watching?"
+ * screen, which blocks the tab and the rows beneath it. The click is dispatched as a real pointer chain at the tab's own coordinates, which is what React's
+ * handlers on Hulu's application answer to, and the click helper hit-tests the point first, so a spinner or an overlay covering the tab is reached by the
+ * in-page click instead. The click's answer is not read, so only a rejection of the wait or the click leaves this function, and each caller decides what that
+ * rejection means for its own path, a ProfilePickerError ending each caller's path at once.
  * @param page - The Puppeteer page object, on the live guide.
  * @param tabSelector - The selector of the tab that reveals the channel list.
  */
 async function openChannelList(page: Page, tabSelector: string): Promise<void> {
 
-  await page.waitForSelector(tabSelector, { timeout: CONFIG.streaming.videoTimeout, visible: true });
+  await waitPastHuluProfiles(page, tabSelector, CONFIG.streaming.videoTimeout);
   await clickSelectorByCoordinate(page, tabSelector);
 
   // Brief delay for the tab switch animation and virtualizer initialization.
@@ -1078,15 +1015,14 @@ async function waitForGuideRows(page: Page, tabSelector?: string): Promise<boole
  *    self-resolution; a successful outcome returns success without reaching the on-now-cell click or play-button steps
  *
  * The selection process:
- * 1. Clear any "Who's Watching?" profile-selector modal that intercepts before guide interaction (see handleProfileSelectorIfPresent)
- * 2. If listSelector is provided, click the tab/button to reveal the channel list (e.g., a "Channels" tab)
- * 3. Wait for the channel grid rows to render in the DOM
- * 4. Check the unified cache for a row number direct-scroll shortcut
- * 5. Binary search: scroll to the midpoint row, read rendered channels (caching row numbers), check for exact match or infer local affiliate
- * 6. If binary search fails, linear scan from top to bottom as a universal fallback
- * 7. Attempt a fast-path direct tune via tryFastPathTune; on success, return immediately, skipping steps 8 and 9
- * 8. Click the on-now program cell (`.LiveGuideProgram--first`) in the target channel's row to open the playback overlay
- * 9. If playSelector is provided, wait for and click the play button to start live playback
+ * 1. If listSelector is provided, click the tab/button to reveal the channel list (e.g., a "Channels" tab), passing any "Who's Watching?" screen over the guide
+ * 2. Wait for the channel grid rows to render in the DOM
+ * 3. Check the unified cache for a row number direct-scroll shortcut
+ * 4. Binary search: scroll to the midpoint row, read rendered channels (caching row numbers), check for exact match or infer local affiliate
+ * 5. If binary search fails, linear scan from top to bottom as a universal fallback
+ * 6. Attempt a fast-path direct tune via tryFastPathTune; on success, return immediately, skipping steps 7 and 8
+ * 7. Click the on-now program cell (`.LiveGuideProgram--first`) in the target channel's row to open the playback overlay
+ * 8. If playSelector is provided, wait for and click the play button to start live playback
  * @param page - The Puppeteer page object.
  * @param profile - The resolved site profile with a non-null channelSelector (channel name) and channelSelection config.
  * @returns Result object with success status and optional failure reason.
@@ -1096,18 +1032,20 @@ async function guideGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   const { channelSelection, channelSelector: channelName } = profile;
   const { listSelector, playSelector } = channelSelection;
 
-  // Clear the "Who's Watching?" profile-selector modal before any guide interaction. Hulu prompts for profile selection intermittently across sessions; without
-  // this step, all downstream selectors (#CHANNELS, live-guide-row) fail because the picker overlay blocks them.
-  await handleProfileSelectorIfPresent(page);
-
   // Ensure the guide is open and on the correct tab. A tab that cannot be opened is warned about rather than fatal to the tune, because the row wait below still
-  // decides whether the guide rendered, clicking the tab once more when the rows are slow to appear.
+  // decides whether the guide rendered, clicking the tab once more when the rows are slow to appear. A profile screen the pass could not answer is the exception:
+  // the rows beneath it never render, so the tune ends on the pass's own error.
   if(listSelector) {
 
     try {
 
       await openChannelList(page, listSelector);
     } catch(error) {
+
+      if(error instanceof ProfilePickerError) {
+
+        throw error;
+      }
 
       LOG.warn("Could not click channel list selector %s: %s.", listSelector, formatError(error));
     }
@@ -2141,23 +2079,33 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
  */
 async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluChannelEntry>): Promise<DiscoveredChannel[]> {
 
+  // A guide the walk cannot enter ends it with nothing found, which the empty-walk retry in withProviderGuidePage answers. A profile screen the pass could not
+  // answer ends it on the pass's own error instead, because a retry would meet the same screen.
   try {
 
     await enterHuluGuide(page);
-  } catch {
+  } catch(error) {
+
+    if(error instanceof ProfilePickerError) {
+
+      throw error;
+    }
 
     return [];
   }
 
-  // Clear the "Who's Watching?" profile-selector modal before any guide interaction (same logic guideGridStrategy uses on the tuning path).
-  await handleProfileSelectorIfPresent(page);
-
   // Click the Channels tab to reveal the channel list and trigger full API expansion, through the same tab click and row wait the tuning path opens the list
-  // with. A walk has no use for a guide it cannot open, so a tab that fails or rows that never render end it with nothing found.
+  // with. A walk has no use for a guide it cannot open, so a tab that fails or rows that never render end it with nothing found, and a profile screen the pass
+  // could not answer ends it on the pass's error.
   try {
 
     await openChannelList(page, HULU_CHANNELS_TAB_SELECTOR);
-  } catch {
+  } catch(error) {
+
+    if(error instanceof ProfilePickerError) {
+
+      throw error;
+    }
 
     return [];
   }

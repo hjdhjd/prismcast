@@ -156,6 +156,36 @@ describe("logAutoDismiss", () => {
 
     assert.equal(callArgs(info.mock.calls, 0)[1], "site");
   });
+
+  test("profile-picker names the service on its INFO line, and the site when no service is supplied", (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+
+    logAutoDismiss("profile-picker", { label: "Switch profile to Alex", service: "Hulu" });
+    logAutoDismiss("profile-picker");
+
+    assert.deepEqual(callArgs(info.mock.calls, 0), [ "Automatically chose the first profile on %s's profile selection screen.", "Hulu" ],
+      "the line names the service");
+    assert.deepEqual(callArgs(info.mock.calls, 1), [ "Automatically chose the first profile on %s's profile selection screen.", "the site" ],
+      "and the site when there is none");
+    assert.equal(callArgs(debug.mock.calls, 0)[5], "Switch profile to Alex", "the chosen profile's name stays in the debug detail's label");
+  });
+
+  test("profile-dont-ask names the service on its INFO line twice, and the site when no service is supplied", (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+    logAutoDismiss("profile-dont-ask", { service: "Sling TV" });
+    logAutoDismiss("profile-dont-ask");
+
+    const message = "Automatically chose \"Don't Ask Again\" on %s's profile selection screen, so %s stops asking which profile is watching.";
+
+    assert.deepEqual(callArgs(info.mock.calls, 0), [ message, "Sling TV", "Sling TV" ], "the line names the service in both places");
+    assert.deepEqual(callArgs(info.mock.calls, 1), [ message, "the site", "the site" ], "and the site when there is none");
+  });
 });
 
 describe("startOverlayHandling", () => {

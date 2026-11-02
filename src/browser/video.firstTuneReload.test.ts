@@ -11,9 +11,13 @@
  * classifier, a page stub - with a TestClock in the deps, so the grace, the fit's elapsed time and the playback step's fullscreen settle all run on one virtual
  * timeline the row advances. Each video readiness wait the page is asked for is answered by the next entry of the row's script: a wait that pends until its
  * signal aborts it, one that lapses with Puppeteer's TimeoutError after advancing the clock by the video timeout, or one that resolves.
+ *
+ * The video wait's other second pass is held here too: the requested site's profile selection screen, showing during the wait, is passed in place of a reload.
+ * Those rows run on Paramount+'s declared screen, with the page double playing the site: the page sits on the screen when the wait begins, the first profile's
+ * tile reads while the page is there, a pointer click on it lands the page where the row says, and a document load moves the page or pends forever.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
-import type { ChannelSelectorResult, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
+import type { ChannelSelectorResult, ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
 import type { FirstTuneReload, VideoTuneDeps } from "./video.ts";
 import { MANIFEST_REFUSAL_GRACE_MS, POST_RELOAD_ALLOWANCE_MS, firstTuneReloadFits, initializePlayback } from "./video.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
@@ -22,7 +26,9 @@ import { CONFIG } from "../config/index.ts";
 import { LOG } from "../utils/index.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
+import { ProfilePickerError } from "./profilePicker.ts";
 import assert from "node:assert/strict";
+import { huluProvider } from "./tuning/hulu.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
@@ -34,6 +40,24 @@ const BOUND_MS = 45000;
 const REFUSAL_WARNING = "The first manifest this tune observed was refused with HTTP %s and the video is not playing %s seconds later, so the page is reloaded once.";
 const LAPSE_WARNING = "The video did not become playable on this tune's first load, so the page is reloaded once.";
 const SKIPPED_LINE = "The first tune's reload is skipped because %s, with %sms left of the establishment bound and %sms needed for a reload.";
+
+// The address every row's page sits on unless the row plays a profile selection screen.
+const STUB_URL = "https://www.stub-first-tune.test/watch";
+
+// The Paramount+ addresses the profile selection screen rows run on: the live guide the tune loaded, the screen the site routes to, a locked profile's PIN
+// prompt and the home page a pick lands on.
+const PARAMOUNT_URL = "https://www.paramountplus.com/live-tv/";
+const PARAMOUNT_PICKER_URL = "https://www.paramountplus.com/user-profile/whos-watching/";
+const PARAMOUNT_PIN_URL = "https://www.paramountplus.com/user-profile/enter-pin/1/";
+const PARAMOUNT_HOME_URL = "https://www.paramountplus.com/home/";
+
+// The name the first profile's tile reads as.
+const PROFILE_NAME = "Alex";
+
+// The format string of the INFO line a pass's choice writes, and the warning a screen that cleared onto a locked profile's route writes and raises.
+const PICKER_CHOSE_LINE = "Automatically chose the first profile on %s's profile selection screen.";
+const PARAMOUNT_STAYED_OPEN = "Paramount+'s profile selection screen stayed open after its first profile was chosen. If that profile is locked, make an unlocked " +
+  "profile the first one in your Paramount+ account, or click any Paramount+ channel's login icon in the channel table and choose another profile.";
 
 // The teardown for the health store establishment each describe below holds, assigned by that describe's setup.
 let disposeHealthStore: () => Promise<void>;
@@ -124,28 +148,98 @@ function lapseAfterTimeout(clock: TestClock, lapse: Error): WaitAnswer {
 // A wait that resolves at once.
 const resolveNow: WaitAnswer = async (): Promise<unknown> => ({});
 
+// The site a row's page plays.
+interface TuneSite {
+
+  // The page's address, which a document load that settles and a pointer click on the first profile move.
+  address: string;
+
+  // Where a pointer click on the first profile lands the page.
+  readonly landing: string;
+
+  // Whether a document load settles. One that does not pends forever, leaving the page where it was.
+  readonly loadSettles: boolean;
+
+  // The address of the profile selection screen, whose first profile's tile reads while the page is there.
+  readonly screen: string;
+}
+
+/**
+ * Builds the site of a page that sits on Paramount+'s profile selection screen when the tune's video wait begins.
+ * @param landing - Where a pointer click on the first profile lands the page.
+ * @param loadSettles - Whether a document load settles.
+ * @returns The site.
+ */
+function makeScreenSite(landing: string, loadSettles = true): TuneSite {
+
+  return { address: PARAMOUNT_PICKER_URL, landing, loadSettles, screen: PARAMOUNT_PICKER_URL };
+}
+
 /**
  * Builds the page stub a tune runs against. Every video readiness wait takes the next answer of the script and records the options it was issued with; the
- * playable wait and every evaluate resolve, so a wait whose element appeared is playable and the playback step after it completes; a reload records itself in
- * the event log.
+ * playable wait and every evaluate the stub does not name resolve, so a wait whose element appeared is playable and the playback step after it completes; a
+ * reload records itself in the event log. The profile selection screen's reads are answered by name from the site: the first profile's tile reads while the
+ * page is on the screen and the click helper finds it laid out, and the pointer click on it and each document load record themselves and move the page.
  * @param script - The answers to the tune's video readiness waits, in the order they are issued.
+ * @param site - The site the page plays. Defaults to a page with no profile selection screen.
  * @returns The page and the options of every video wait it was asked for.
  */
-function makeTunePage(script: WaitAnswer[]): { page: Page; videoWaits: WaitOptions[] } {
+function makeTunePage(script: WaitAnswer[],
+  site: TuneSite = { address: STUB_URL, landing: STUB_URL, loadSettles: true, screen: "" }): { page: Page; videoWaits: WaitOptions[] } {
 
   const videoWaits: WaitOptions[] = [];
 
   const page = {
 
-    evaluate: async (): Promise<unknown> => true,
+    evaluate: async (pageFunction: { name?: string }): Promise<unknown> => {
+
+      switch(pageFunction.name) {
+
+        case "readProfilePickerTile": {
+
+          return (site.address === site.screen) ? PROFILE_NAME : null;
+        }
+
+        case "locateSelectorCoordinate": {
+
+          return { x: 10, y: 10 };
+        }
+
+        default: {
+
+          return true;
+        }
+      }
+    },
+    goto: async (url: string): Promise<unknown> => {
+
+      events.push("goto");
+
+      if(!site.loadSettles) {
+
+        return Promise.withResolvers<never>().promise;
+      }
+
+      site.address = url;
+
+      return null;
+    },
     isClosed: (): boolean => false,
+    mouse: {
+
+      click: async (): Promise<void> => {
+
+        events.push("pick");
+        site.address = site.landing;
+      }
+    },
     reload: async (): Promise<unknown> => {
 
       events.push("reload");
 
       return null;
     },
-    url: (): string => "https://www.stub-first-tune.test/watch",
+    url: (): string => site.address,
     waitForFunction: async (): Promise<unknown> => true,
     waitForSelector: async (_selector: string, options: WaitOptions = {}): Promise<unknown> => {
 
@@ -332,6 +426,35 @@ describe("initializePlayback - a first tune's reload", () => {
 
     assert.deepEqual(events, [ "classify", "reload", "classify" ], "each lapse is classified and the page reloaded once between them");
     assert.equal(videoWaits.length, 2, "no third wait runs");
+  });
+
+  test("rethrows a profile screen's error from the lapse's reload with no diagnosis", async (t) => {
+
+    /* A strategy that owns its route reloads through its navigator, which can meet a profile screen. The pass's error is the tune's answer as it stands: the
+     * diagnosis could read the screen, or a PIN prompt behind it, as a sign-in wall. The registry entry's own navigator is replaced for the row's duration with one
+     * that raises the error, and the mock restores it on the way out.
+     */
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "debug", () => undefined);
+
+    const screenError = new ProfilePickerError("Hulu's profile selection screen stayed open after its first profile was chosen.");
+
+    t.mock.method(huluProvider.strategy as Required<Pick<ChannelStrategyEntry, "navigate">>, "navigate", async (): Promise<void> => {
+
+      await Promise.resolve();
+
+      throw screenError;
+    });
+
+    const clock = new TestClock();
+    const { firstTune } = makeFirstTune();
+    const { page, videoWaits } = makeTunePage([lapseAfterTimeout(clock, makeTimeoutError("Waiting for selector `video` failed"))]);
+
+    await assert.rejects(initializePlayback(page, makeTuneProfile({ channelSelection: { strategy: "guideGrid" } }), { firstTune,
+      requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)), (error: unknown) => error === screenError, "the pass's error leaves the tune");
+
+    assert.deepEqual(events, ["classify"], "the lapse was classified before the reload, and the reload's failure was not");
+    assert.equal(videoWaits.length, 1, "no second wait runs");
   });
 
   test("fails a lapse after the refused manifest's reload with the diagnosis and no second reload", async (t) => {
@@ -542,6 +665,101 @@ describe("initializePlayback - a first tune's reload", () => {
       (error: unknown) => (error instanceof Error) && error.message.includes("is displaying a consent or cookie prompt"), "the overlay's actionable error is thrown");
 
     assert.deepEqual(events, ["classify"], "the page is classified and never reloaded");
+  });
+});
+
+describe("initializePlayback - a profile selection screen during the video wait", () => {
+
+  beforeEach(async () => {
+
+    classifyResult = { kind: "unknown" };
+    events = [];
+    phases = [];
+
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  test("passes the screen in place of a reload, loads the guide back and waits once more", async (t) => {
+
+    /* Paramount+ routes its live guide to its profile selection screen after the load, so the screen shows while the video wait runs. The watch the wait races
+     * reads it, the first wait is abandoned, the pass chooses the first profile and loads the guide back, and the second wait resolves the tune with the page
+     * never reloaded.
+     */
+    const info = t.mock.method(LOG, "info", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const clock = new TestClock();
+    const site = makeScreenSite(PARAMOUNT_HOME_URL);
+    const { page, videoWaits } = makeTunePage([ pendUntilAborted, resolveNow ], site);
+    const pending = initializePlayback(page, makeTuneProfile(), { requestedUrl: PARAMOUNT_URL }, makeDeps(clock));
+
+    await finish(clock);
+
+    const result = await pending;
+
+    assert.equal(result.context, page, "the tune completes on the page the pass loaded back");
+    assert.deepEqual(events, [ "pick", "goto" ], "the first profile is chosen and the guide loaded back, with no reload and no classification");
+    assert.equal(site.address, PARAMOUNT_URL, "the page is back on the guide the tune loaded");
+    assert.equal(videoWaits.length, 2, "the wait runs once more after the pass");
+    assert.deepEqual(phases, [ "tuneSetup", "videoWait", "postReload" ], "the second wait runs under the postReload poll");
+    assert.deepEqual(info.mock.calls.filter((call) => call.arguments[0] === PICKER_CHOSE_LINE).map((call) => call.arguments[1]), ["Paramount+"],
+      "the choice is logged once, naming the service");
+    assert.equal(clock.pending, 0, "no timer is left on the clock");
+  });
+
+  test("ends the tune on the pass's error when the screen clears onto a locked profile, before any classification", async (t) => {
+
+    // A pick that lands on the PIN prompt meets a fact no reload or diagnosis can change, and the classifier could read the prompt as a sign-in wall.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", () => undefined);
+
+    const clock = new TestClock();
+    const { page, videoWaits } = makeTunePage([pendUntilAborted], makeScreenSite(PARAMOUNT_PIN_URL));
+    const rejection = assert.rejects(initializePlayback(page, makeTuneProfile(), { requestedUrl: PARAMOUNT_URL }, makeDeps(clock)),
+      (error: unknown) => (error instanceof ProfilePickerError) && (error.message === PARAMOUNT_STAYED_OPEN), "the pass's error, carrying its warning, ends the tune");
+
+    await finish(clock);
+    await rejection;
+
+    assert.deepEqual(events, ["pick"], "the first profile is chosen, and the page is never classified, loaded back or reloaded");
+    assert.equal(videoWaits.length, 1, "no second wait runs");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === PARAMOUNT_STAYED_OPEN).length, 1, "the warning is written once");
+    assert.equal(clock.pending, 0, "no timer is left on the clock");
+  });
+
+  test("bounds the pass's load back at the navigation timeout, then waits once more", async (t) => {
+
+    // A load back that never settles holds the tune only until the navigation timeout: the bound lapses, the pass answers as passed, and the second wait,
+    // which decides whether the page loaded, runs.
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", () => undefined);
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const clock = new TestClock();
+    const site = makeScreenSite(PARAMOUNT_HOME_URL, false);
+    const { page, videoWaits } = makeTunePage([ pendUntilAborted, resolveNow ], site);
+    const pending = initializePlayback(page, makeTuneProfile(), { requestedUrl: PARAMOUNT_URL }, makeDeps(clock));
+
+    await finish(clock);
+
+    const result = await pending;
+
+    assert.equal(result.context, page, "the tune completes once the bound lapses");
+    assert.deepEqual(events, [ "pick", "goto" ], "the load back was issued once, with no reload");
+    assert.equal(site.address, PARAMOUNT_HOME_URL, "the load back never landed");
+    assert.ok(clock.requested.includes(CONFIG.streaming.navigationTimeout), "the load back was bounded at the navigation timeout on the tune's clock");
+    assert.ok(clock.now() >= CONFIG.streaming.navigationTimeout, "and the tune waited the bound out");
+    assert.equal(videoWaits.length, 2, "the wait runs once more after the lapse");
+    assert.equal(clock.pending, 0, "no timer is left on the clock");
   });
 });
 

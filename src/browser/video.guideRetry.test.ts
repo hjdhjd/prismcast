@@ -2,7 +2,8 @@
  *
  * video.guideRetry.test.ts: Unit tests for the single in-tune selection retry in initializePlayback. A channel selection that failed because the guide surface
  * never rendered gets one reload and one more attempt; a selection that failed on a guide that did render gets none, because re-reading the same rendered guide
- * would fail the same way and spend the tune's budget doing it.
+ * would fail the same way and spend the tune's budget doing it. A selection that failed on a site declaring a profile selection screen passes the screen first:
+ * a pass that answered it selects once more in place of the reload, and a screen the pass could not answer ends the tune on its error.
  *
  * The rows drive initializePlayback through its VideoTuneDeps injection point, exactly as video.diagnosis.test.ts does, with a page stub that records what it was
  * asked to do. Two bounds are deliberate. Every profile here names a NON-guideGrid strategy except the narrowing row, which keeps these tests sensitive to the
@@ -13,9 +14,11 @@
 import type { ChannelSelectionStrategy, ChannelSelectorResult, ResolvedSiteProfile } from "../types/index.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import type { BlockedPageClassification } from "./blockedPage.ts";
 import { CONFIG } from "../config/index.ts";
 import { LOG } from "../utils/index.ts";
 import type { Page } from "puppeteer-core";
+import { ProfilePickerError } from "./profilePicker.ts";
 import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
 import { initializePlayback } from "./video.ts";
@@ -35,8 +38,23 @@ let pageEvents: string[] = [];
 // The failure the video wait raises once selection has been accepted. Reaching it is the signal that the tune got past selection.
 const VIDEO_WAIT_FAILURE = "the video wait is where this row stops";
 
+// The Disney+ addresses the profile selection screen rows run on: the live page the tune loaded, the screen the site routes to in its place, a locked profile's
+// PIN prompt and the home page a pick lands on.
+const DISNEY_URL = "https://www.disneyplus.com/browse/live";
+const DISNEY_PICKER_URL = "https://www.disneyplus.com/select-profile";
+const DISNEY_PIN_URL = "https://www.disneyplus.com/enter-pin";
+const DISNEY_HOME_URL = "https://www.disneyplus.com/home";
+
+// The name the first profile's tile reads as.
+const PROFILE_NAME = "Alex";
+
+// The warning a screen that cleared onto a locked profile's route writes and raises, in Disney+'s name.
+const DISNEY_STAYED_OPEN = "Disney+'s profile selection screen stayed open after its first profile was chosen. If that profile is locked, make an unlocked " +
+  "profile the first one in your Disney+ account, or click any Disney+ channel's login icon in the channel table and choose another profile.";
+
 /* The injected tune collaborators. Only selection and the overlay poll are reached: with no requested URL supplied, every failure path rethrows its own error
- * rather than routing through the blocked-page diagnosis, so the classifier and provider lookup stay unused.
+ * rather than routing through the blocked-page diagnosis, so the classifier and provider lookup stay unused. The profile selection screen rows supply a requested
+ * URL, and with it a classifier and a clock of their own.
  */
 const deps: VideoTuneDeps = {
 
@@ -55,16 +73,30 @@ const deps: VideoTuneDeps = {
   startOverlayHandling: async (): Promise<void> => { /* The poll is not under test here. */ }
 };
 
+// A routed profile selection screen a row's page sits on when its selection runs.
+interface ScreenRoute {
+
+  // Where a pointer click on the screen's first profile lands the page.
+  readonly landing: string;
+
+  // The screen's address, where the page starts and where the first profile's tile reads.
+  readonly screen: string;
+}
+
 /**
  * Builds the page stub the rows run against. The mute is an evaluate, the reload and the document load are each their own call, and the video wait rejects so the
  * tune stops at a step the rows can name - each recorded in order, which is what makes "reloaded once, then muted, then selected again" an observed sequence
  * rather than three separate counts. The calls a provider's own route makes on its way into its site are answered without being recorded, because the route's
  * internals are its own suite's subject and the rows here read only the retry's shape: the Hulu route's profile probe answers an account never prompted, its
  * pointer click's two page functions answer a laid-out link, its Live link wait and frame wait resolve, and the video wait is told from the link wait by its
- * selector.
+ * selector. A row that plays a routed profile selection screen starts the page on it: the first profile's tile reads while the page is there, and a pointer
+ * click there records the pick and lands the page where the route says. A document load moves the page to the address it loaded.
+ * @param route - The routed screen the page starts on, when the row plays one.
  * @returns A stub page.
  */
-function makeStubPage(): Page {
+function makeStubPage(route?: ScreenRoute): Page {
+
+  let address = route?.screen ?? "https://www.stub-guide-retry.test/guide";
 
   return {
 
@@ -80,35 +112,49 @@ function makeStubPage(): Page {
 
           return true;
 
+        case "readProfilePickerOverlay":
+
+          return { present: false };
+
+        case "readProfilePickerTile":
+
+          return (address === route?.screen) ? PROFILE_NAME : null;
+
         default:
 
           break;
-      }
-
-      if(pageFunction.toString().includes("ProfileSelectorModal")) {
-
-        return { present: false };
       }
 
       pageEvents.push("mute");
 
       return undefined;
     },
-    goto: async (): Promise<unknown> => {
+    goto: async (url: string): Promise<unknown> => {
 
       pageEvents.push("goto");
+      address = url;
 
       return makeDocumentResponse(200);
     },
     isClosed: (): boolean => false,
-    mouse: { click: async (): Promise<void> => undefined },
+    mouse: {
+
+      click: async (): Promise<void> => {
+
+        if(route?.screen === address) {
+
+          pageEvents.push("pick");
+          address = route.landing;
+        }
+      }
+    },
     reload: async (): Promise<unknown> => {
 
       pageEvents.push("reload");
 
       return null;
     },
-    url: (): string => "https://www.stub-guide-retry.test/guide",
+    url: (): string => address,
     waitForFrame: async (): Promise<unknown> => undefined,
     waitForSelector: async (selector: string): Promise<unknown> => {
 
@@ -131,6 +177,27 @@ function makeStubPage(): Page {
 function makeGuideProfile(strategy: ChannelSelectionStrategy = "spectrumGrid"): ResolvedSiteProfile {
 
   return makeProfile({ channelSelection: { strategy }, channelSelector: "ESPN" });
+}
+
+/**
+ * Builds the collaborators a profile selection screen row runs on: the shared ones over the row's clock, with a classifier that records its call in the page
+ * events and reads the page as unknown, so a failure the diagnosis reaches rethrows as it was raised.
+ * @param clock - The row's virtual clock.
+ * @returns The deps.
+ */
+function makeScreenDeps(clock: TestClock): VideoTuneDeps {
+
+  return {
+
+    ...deps,
+    classifyBlockedPage: async (): Promise<BlockedPageClassification> => {
+
+      pageEvents.push("classify");
+
+      return { kind: "unknown" };
+    },
+    clock
+  };
 }
 
 describe("initializePlayback - the guide-unavailable retry", () => {
@@ -231,6 +298,125 @@ describe("initializePlayback - the guide-unavailable retry", () => {
     assert.equal(selectCalls, 2, "selection ran exactly twice");
     assert.deepEqual(pageEvents, [ "mute", "select", "goto", "mute", "select" ], "the retry loaded a document where a plain profile would have reloaded");
     assert.equal(pageEvents.filter((event) => event === "reload").length, 0, "and never asked the browser to reload the failing URL");
+  });
+});
+
+describe("initializePlayback - a profile selection screen after a failed selection", () => {
+
+  beforeEach(async () => {
+
+    pageEvents = [];
+    selectCalls = 0;
+    selectResults = [];
+
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  test("passes the screen in place of the reload, then mutes and selects once more", async (t) => {
+
+    /* Disney+ routes to its profile selection screen in the guide's place, so the selection fails, here carrying the guide-unavailable signal a reload would
+     * answer. The pass answers the screen first: it chooses the first profile and loads the requested page back, and the second selection runs there with no
+     * reload. The tune reaching the video wait, whose failure the row's classifier reads as unknown, proves the second selection was taken.
+     */
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", () => undefined);
+
+    selectResults = [ { guideUnavailable: true, reason: "Disney+ live tiles did not render.", success: false }, { success: true } ];
+
+    const clock = new TestClock();
+    const rejection = assert.rejects(initializePlayback(makeStubPage({ landing: DISNEY_HOME_URL, screen: DISNEY_PICKER_URL }), makeGuideProfile("tileClick"),
+      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock)), (error: unknown) => (error as Error).message === VIDEO_WAIT_FAILURE,
+    "the tune moved past selection and stopped at the video wait");
+
+    await drainClock(clock);
+    await rejection;
+
+    assert.equal(selectCalls, 2, "selection ran exactly twice");
+    assert.deepEqual(pageEvents, [ "mute", "select", "pick", "goto", "mute", "select", "classify" ],
+      "the pass chose the first profile and loaded the page back, the tune muted and selected again with no reload, and only the video wait was classified");
+  });
+
+  test("runs no guide retry after a pass, even when the second selection finds no guide either", async (t) => {
+
+    // The pass's second selection takes the guide retry's place rather than preceding it, so a second failure that would earn a reload is diagnosed as it
+    // stands.
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", () => undefined);
+
+    selectResults = [
+
+      { guideUnavailable: true, reason: "Disney+ live tiles did not render.", success: false },
+      { guideUnavailable: true, reason: "Disney+ live tiles did not render again.", success: false }
+    ];
+
+    const clock = new TestClock();
+    const rejection = assert.rejects(initializePlayback(makeStubPage({ landing: DISNEY_HOME_URL, screen: DISNEY_PICKER_URL }), makeGuideProfile("tileClick"),
+      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock)),
+    (error: unknown) => (error as Error).message === "Channel selection failed: Disney+ live tiles did not render again.", "the tune fails on the second reason");
+
+    await drainClock(clock);
+    await rejection;
+
+    assert.equal(selectCalls, 2, "selection ran exactly twice");
+    assert.deepEqual(pageEvents, [ "mute", "select", "pick", "goto", "mute", "select", "classify" ], "the second failure was diagnosed, and nothing was reloaded");
+  });
+
+  test("ends the tune on the pass's error when the screen clears onto a locked profile, with no reload or diagnosis", async (t) => {
+
+    // The guide-unavailable signal would earn a reload and the failure a diagnosis, but a locked profile is a fact neither can change.
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    t.mock.method(LOG, "debug", () => undefined);
+    t.mock.method(LOG, "info", () => undefined);
+
+    selectResults = [{ guideUnavailable: true, reason: "Disney+ live tiles did not render.", success: false }];
+
+    const clock = new TestClock();
+    const rejection = assert.rejects(initializePlayback(makeStubPage({ landing: DISNEY_PIN_URL, screen: DISNEY_PICKER_URL }), makeGuideProfile("tileClick"),
+      { requestedUrl: DISNEY_URL }, makeScreenDeps(clock)), (error: unknown) => (error instanceof ProfilePickerError) && (error.message === DISNEY_STAYED_OPEN),
+    "the pass's error, carrying its warning, ends the tune");
+
+    await drainClock(clock);
+    await rejection;
+
+    assert.equal(selectCalls, 1, "selection ran once");
+    assert.deepEqual(pageEvents, [ "mute", "select", "pick" ], "the pass chose the first profile, and nothing was reloaded, loaded back or classified");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === DISNEY_STAYED_OPEN).length, 1, "the warning is written once");
+  });
+
+  test("lets a profile screen's error the selection raised leave the tune with no pass, retry or diagnosis", async () => {
+
+    /* A strategy or a navigator that met the screen itself raises the pass's error, which the selection call passes up. The page still sits on the screen, so
+     * a pass run here would pick, and a reload or a diagnosis would record itself: none does.
+     */
+    const screenError = new ProfilePickerError(DISNEY_STAYED_OPEN);
+    const clock = new TestClock();
+    const raising: VideoTuneDeps = {
+
+      ...makeScreenDeps(clock),
+      selectChannel: async (): Promise<ChannelSelectorResult> => {
+
+        selectCalls++;
+        pageEvents.push("select");
+
+        throw screenError;
+      }
+    };
+
+    const rejection = assert.rejects(initializePlayback(makeStubPage({ landing: DISNEY_HOME_URL, screen: DISNEY_PICKER_URL }), makeGuideProfile("tileClick"),
+      { requestedUrl: DISNEY_URL }, raising), (error: unknown) => error === screenError, "the selection's error leaves the tune by reference");
+
+    // The clock is drained so a pass that ran here would finish its click and record itself rather than hold the row open.
+    await drainClock(clock);
+    await rejection;
+
+    assert.equal(selectCalls, 1, "selection ran once");
+    assert.deepEqual(pageEvents, [ "mute", "select" ], "no pass, reload or diagnosis ran");
   });
 });
 

@@ -9,9 +9,10 @@
  */
 import { CONFIG, initializeConfiguration } from "./index.ts";
 import { PREDEFINED_SUFFIX, applyServiceFilter, buildServiceGroups, findPredefinedByDomain, getAllServiceTags, getAuthDomainForChannel, getCanonicalKey,
-  getChannelServiceLabel, getChannelServiceTags, getEnabledServices, getServiceDisplayName, getServiceGroup, getServiceSelections, getServiceTagForChannel,
-  hasAlternativeService, hasMultipleServices, hasPredefinedSuffix, isChannelAvailableByService, isServiceTagEnabled, isServiceVariant, mutateEnabledServices,
-  resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey, setEnabledServices, setServiceFilterObserver, setServiceSelections } from "./services.ts";
+  getChannelServiceLabel, getChannelServiceTags, getEnabledServices, getProfilePicker, getServiceDisplayName, getServiceGroup, getServiceSelections,
+  getServiceTagForChannel, hasAlternativeService, hasMultipleServices, hasPredefinedSuffix, isChannelAvailableByService, isServiceTagEnabled, isServiceVariant,
+  mutateEnabledServices, resolveChannelAuthDomain, resolvePredefinedVariant, resolveServiceKey, setEnabledServices, setServiceFilterObserver,
+  setServiceSelections } from "./services.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { firstOf, withTempDir } from "../testing.helpers.ts";
 import type { ConfigStore } from "./index.ts";
@@ -65,6 +66,34 @@ describe("getServiceDisplayName", () => {
 
     // Boundary: extractDomain returns the input when URL parsing fails. The function then looks up by that input in DOMAIN_CONFIG and falls through.
     assert.equal(getServiceDisplayName("not a url"), "not a url");
+  });
+});
+
+describe("getProfilePicker", () => {
+
+  test("answers the screen a full hostname's entry declares, labeled with the service's display name", () => {
+
+    const declared = getProfilePicker("https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z");
+
+    assert.ok(declared, "watch.sling.com declares a screen");
+    assert.equal(declared.label, "Sling TV", "the label is the service's display name");
+    assert.equal((declared.picker.kind === "route") ? declared.picker.path : null, "/switch_user_profile", "Sling routes to the path its entry declares");
+  });
+
+  test("answers the screen a concise domain's entry declares, for a host the table does not name", () => {
+
+    const declared = getProfilePicker("https://www.hulu.com/hub/home");
+
+    assert.ok(declared, "hulu.com declares a screen");
+    assert.equal(declared.label, "Hulu", "the label is the service's display name");
+    assert.equal(declared.picker.kind, "overlay", "Hulu lays its screen over the page");
+  });
+
+  test("answers null for a host whose site declares no screen", () => {
+
+    assert.equal(getProfilePicker("https://www.nbc.com/live"), null, "a site with an entry but no screen");
+    assert.equal(getProfilePicker("https://example.example/"), null, "a site with no entry at all");
+    assert.equal(getProfilePicker("not a url"), null, "and an address that cannot be parsed");
   });
 });
 

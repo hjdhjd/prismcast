@@ -1,22 +1,28 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * sling.test.ts: Unit tests for the Sling TV provider's channel discovery. The guide's lineup arrives in paginated grid API responses during the guide's load,
- * so every row drives the provider from the general page double: the double settles the guide load, the channel-row wait and the scroll read at once, holds
- * the network-idle wait open until the row settles it, and the row delivers each grid response through the page's own response event, which is how Puppeteer
- * hands it to the provider.
+ * sling.test.ts: Unit tests for the Sling TV provider's channel discovery and its channel lookup. The guide's lineup arrives in paginated grid API responses
+ * during the guide's load, so every row drives the provider from the general page double: the double settles the guide load, the channel-row wait and the
+ * scroll read at once, holds the network-idle wait open until the row settles it, and the row delivers each grid response through the page's own response
+ * event, which is how Puppeteer hands it to the provider.
  *
- * The rows hold a lineup and then run a walk, because what discovery has to get right is what happens to a held lineup: a walk that reads the guide replaces
- * it whole, a walk that fails, is stopped, or throws leaves it in place, and a partial walk never replaces a complete lineup. A complete lineup takes the
- * provider's completeness threshold of channels, so the lineups here are generated. A tune leaves the live cache unmarked, so the rows that hold a tune's
- * entries read them back through the provider's tune validator, which reads the live cache entry by entry. Every channel name and identifier here is invented.
+ * The discovery rows hold a lineup and then run a walk, because what discovery has to get right is what happens to a held lineup: a walk that reads the guide
+ * replaces it whole, a walk that fails, is stopped, or throws leaves it in place, and a partial walk never replaces a complete lineup. A complete lineup takes
+ * the provider's completeness threshold of channels, so the lineups here are generated. A tune leaves the live cache unmarked, so the rows that hold a tune's
+ * entries read them back through the provider's tune validator, which reads the live cache entry by entry. The lookup row resolves one name on a tune's page
+ * before and after the guide captures the exact name, reading which channel each resolution chose from the playback info request it makes, whose path carries
+ * the channel's GUID. Every channel name and identifier here is invented.
  */
-import type { DiscoveredChannel, Nullable } from "../../types/index.ts";
-import { afterEach, describe, test } from "node:test";
+import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
 import { makeFakePage, nthOf } from "../../testing.helpers.ts";
 import type { FakePage } from "../../testing.helpers.ts";
+import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
-import { setImmediate as immediate } from "node:timers/promises";
+import { getProfilePicker } from "../../config/services.ts";
+import { makeProfile } from "../../config/profiles.helpers.ts";
 import { slingProvider } from "./sling.ts";
+import { subscribeToLogs } from "../../utils/index.ts";
 
 // The provider's completeness threshold: a walk reaching this many channels marks its lineup complete.
 const COMPLETE_LINEUP_SIZE = 200;
@@ -93,18 +99,19 @@ function makeSlingPage(options: { holdGoto?: boolean; rowWaitRejects?: boolean }
 }
 
 /**
- * Waits, one turn of the event loop at a time, until the page double has received a network-idle wait, so a row can deliver responses and settle it.
+ * Waits, one short sleep at a time, until the page double has received a network-idle wait, so a row can deliver responses and settle it.
  * @param fake - The page double.
  * @param index - The wait's position among the page's network-idle waits.
  * @returns The wait, still pending.
  */
 async function networkIdleWait(fake: FakePage, index = 0): Promise<FakePage["networkIdleWaits"][number]> {
 
-  for(let turn = 0; (turn < 50) && !fake.networkIdleWaits[index]; turn++) {
+  for(let turn = 0; (turn < 500) && !fake.networkIdleWaits[index]; turn++) {
 
-    // Sequential by definition: each turn lets the walk run up to its next wait before the double is read again.
+    // Sequential by definition: each turn lets the walk run up to its next wait before the double is read again. A walk that passes a profile screen first runs
+    // the pass's polls and settles on real timers, so a turn here is a short sleep rather than a single event loop turn.
     // eslint-disable-next-line no-await-in-loop
-    await immediate();
+    await delay(10);
   }
 
   return nthOf(fake.networkIdleWaits, index, "network-idle wait");
@@ -344,5 +351,272 @@ describe("Sling channel discovery", () => {
     await tuneDelivers(["Tuned Channel"]);
 
     assert.equal(liveHolds("Tuned Channel"), true, "the tune's own listener filed the channel in the live cache");
+  });
+});
+
+/* The profile screen describe drives Sling's "Who's watching?" screen through the provider's row waits, on a double that plays the live site's sequence: the
+ * guide load routes to the screen, whose tiles and "Don't Ask Again" control render; the control's press opens a confirmation on /modal; the confirmation's
+ * press returns the screen; and the first profile's press lands on the dashboard home, or on /modal for a locked profile. A load back lands where it was asked
+ * to, with the setting on, and the channel rows render wherever the screen is not showing.
+ */
+
+// The guide a tune and a walk load, the screen Sling routes it to, and where a press lands.
+const SLING_GUIDE_URL = "https://watch.sling.com/dashboard/grid_guide/grid_guide_a_z";
+const SLING_PICKER_URL = "https://watch.sling.com/switch_user_profile";
+const SLING_MODAL_URL = "https://watch.sling.com/modal";
+const SLING_HOME_URL = "https://watch.sling.com/dashboard/home";
+
+// The lines the pass logs on Sling's screen.
+const SLING_DONT_ASK = "Automatically chose \"Don't Ask Again\" on Sling TV's profile selection screen, so Sling TV stops asking which profile is watching.";
+const SLING_CHOSE = "Automatically chose the first profile on Sling TV's profile selection screen.";
+const SLING_STAYED_OPEN = "Sling TV's profile selection screen stayed open after its first profile was chosen. If that profile is locked, make an unlocked " +
+  "profile the first one in your Sling TV account, or click any Sling TV channel's login icon in the channel table and choose another profile.";
+
+// A Sling screen double and the selectors the pass pressed on it.
+interface SlingScreenPage {
+
+  readonly clicks: string[];
+  readonly fake: FakePage;
+}
+
+/**
+ * Reads Sling's declared screen, asserting it is a route with its own "Don't Ask Again".
+ * @returns The screen and its setting.
+ */
+function slingScreen(): { confirm: string; control: string; path: string; tile: string } {
+
+  const route = getProfilePicker(SLING_GUIDE_URL)?.picker;
+
+  assert.ok((route?.kind === "route") && route.dontAsk, "Sling declares a routed screen with its own setting");
+
+  return { confirm: route.dontAsk.confirm, control: route.dontAsk.control, path: route.path, tile: route.tile };
+}
+
+/**
+ * Builds a page double that plays Sling's profile screen. The page starts on the screen, as a tune's guide load leaves it, or on the guide for a walk to load,
+ * whose first guide load routes to the screen.
+ * @param options - Where the page starts, and whether the first profile is locked, which sends its press to /modal.
+ * @returns The double and its record of presses.
+ */
+function makeSlingScreenPage(options: { profileLocked?: boolean; startOnScreen: boolean }): SlingScreenPage {
+
+  const { confirm, control, path, tile } = slingScreen();
+  const clicks: string[] = [];
+
+  let asked = !options.startOnScreen;
+  let confirmOpen = false;
+  let located = "";
+
+  const fake = makeFakePage({
+
+    onEvaluate: (call) => {
+
+      const onScreen = new URL(fake.page.url()).pathname.startsWith(path);
+
+      switch((call.args[0] as { name?: string }).name) {
+
+        case "readProfilePickerTile": {
+
+          const tiles = new Map([ [ tile, onScreen ? "Alex" : null ], [ control, onScreen ? "Don't Ask Again" : null ],
+            [ confirm, confirmOpen ? "OKAY" : null ] ]);
+
+          call.resolve(tiles.get(String(call.args[1])) ?? null);
+
+          break;
+        }
+
+        case "locateSelectorCoordinate": {
+
+          located = String(call.args[1]);
+          call.resolve({ x: 10, y: 10 });
+
+          break;
+        }
+
+        case "isSelectorAtPoint": {
+
+          call.resolve(true);
+
+          break;
+        }
+
+        default: {
+
+          call.resolve(null);
+
+          break;
+        }
+      }
+    },
+    onGoto: (call) => {
+
+      // The first guide load of a walk is routed to the screen; every other load lands where it was asked to.
+      fake.setUrl(asked ? SLING_PICKER_URL : String(call.args[0]));
+      asked = false;
+      call.resolve(null);
+    },
+    onMouseClick: (call) => {
+
+      clicks.push(located);
+
+      switch(located) {
+
+        case control: {
+
+          confirmOpen = true;
+          fake.setUrl(SLING_MODAL_URL);
+
+          break;
+        }
+
+        case confirm: {
+
+          confirmOpen = false;
+          fake.setUrl(SLING_PICKER_URL);
+
+          break;
+        }
+
+        default: {
+
+          fake.setUrl((options.profileLocked === true) ? SLING_MODAL_URL : SLING_HOME_URL);
+
+          break;
+        }
+      }
+
+      call.resolve(undefined);
+    },
+    onWaitForNetworkIdle: (call, index) => {
+
+      if(index > 0) {
+
+        call.resolve(undefined);
+      }
+    },
+    onWaitForSelector: (call) => {
+
+      // The rows render wherever the screen is not showing, and a wait made over the screen is left to the pass, which abandons it.
+      if(!new URL(fake.page.url()).pathname.startsWith(path)) {
+
+        call.resolve({});
+      }
+    },
+    url: options.startOnScreen ? SLING_PICKER_URL : SLING_GUIDE_URL
+  });
+
+  return { clicks, fake };
+}
+
+/**
+ * Builds the profile a Sling tune selects with, for a channel the rows' live cache does not hold.
+ * @returns The profile.
+ */
+function alphaProfile(): ChannelSelectionProfile {
+
+  return makeProfile({ channelSelection: { strategy: "slingGrid" }, channelSelector: "Alpha" }) as ChannelSelectionProfile;
+}
+
+describe("Sling's profile screen", () => {
+
+  let lines: string[] = [];
+  let unsubscribe: Nullable<() => void> = null;
+
+  beforeEach(() => {
+
+    lines = [];
+    unsubscribe = subscribeToLogs((entry) => { lines.push(entry.message); });
+  });
+
+  afterEach(() => {
+
+    unsubscribe?.();
+    unsubscribe = null;
+  });
+
+  test("a walk presses \"Don't Ask Again\", chooses the first profile, loads the guide back and reads it", async () => {
+
+    const { confirm, control, tile } = slingScreen();
+    const screen = makeSlingScreenPage({ startOnScreen: false });
+    const walk = slingProvider.discoverChannels(screen.fake.page);
+    const idle = await networkIdleWait(screen.fake);
+
+    screen.fake.emit("response", gridResponse(FIRST_LINEUP));
+
+    await immediate();
+
+    idle.resolve(undefined);
+
+    assert.deepEqual(namesOf(await walk), FIRST_LINEUP, "the walk reads the guide past the screen");
+    assert.deepEqual(screen.clicks, [ control, confirm, tile ], "the setting, its confirmation, then the first profile");
+    assert.deepEqual(screen.fake.navigations.map((call) => call.args[0]), [ SLING_GUIDE_URL, SLING_GUIDE_URL ], "the guide load, then the load back");
+    assert.ok(lines.includes(SLING_DONT_ASK) && lines.includes(SLING_CHOSE), "both choices are logged");
+  });
+
+  test("a tune presses \"Don't Ask Again\", chooses the first profile, loads the guide back and selects from it", async () => {
+
+    // A tune's live cache whose alphabetically last channel sorts after the requested one ends the strategy's lineup poll at its first read, so the row reaches
+    // the guide read the strategy makes after its row wait without waiting out the poll's ceiling.
+    await tuneDelivers(["Zulu Channel"]);
+
+    const { confirm, control, tile } = slingScreen();
+    const screen = makeSlingScreenPage({ startOnScreen: true });
+    const result = await slingProvider.strategy.execute(screen.fake.page, alphaProfile());
+
+    assert.deepEqual(result, { reason: "Could not locate Sling TV guide grid scroll container.", success: false },
+      "the strategy got past its row wait to the guide read this double leaves empty");
+    assert.deepEqual(screen.clicks, [ control, confirm, tile ], "the setting, its confirmation, then the first profile");
+    assert.deepEqual(screen.fake.navigations.map((call) => call.args[0]), [SLING_GUIDE_URL], "the guide was loaded back from the dashboard home");
+    assert.ok(lines.includes(SLING_DONT_ASK) && lines.includes(SLING_CHOSE), "both choices are logged");
+  });
+
+  test("a tune whose first profile is locked ends on the pass's own error rather than a guide that did not load", async () => {
+
+    const screen = makeSlingScreenPage({ profileLocked: true, startOnScreen: true });
+
+    await assert.rejects(slingProvider.strategy.execute(screen.fake.page, alphaProfile()), (error: unknown) => (error instanceof ProfilePickerError) &&
+      (error.message === SLING_STAYED_OPEN), "the pass's own error leaves the strategy");
+    assert.ok(lines.includes(SLING_STAYED_OPEN), "the pass's warning is logged");
+    assert.deepEqual(screen.fake.navigations, [], "and nothing was loaded back");
+  });
+});
+
+describe("Sling channel lookup", () => {
+
+  // The playback info request a resolution makes for a channel, under the base the grid responses' playback URLs give, its path carrying the channel's GUID.
+  const playbackInfoUrl = (guid: string): string => "https://cdn.sling.test/cms/api/channels/" + guid + "/schedule/now/playback_info.qvt";
+
+  test("a prefix match gives way to a later capture of the exact name, which the next lookup resolves", async (t) => {
+
+    /* The lookup falls back from a name to its local affiliate, "abc" finding "abc (wxxd)", and files that entry under the bare name. The tune's page resolves
+     * cold first, which registers the tune's own listener, so the guide's later capture of the bare name reaches the live cache through that listener and
+     * takes the bare name's key, and the next lookup resolves the channel the name names exactly.
+     */
+    const requested: string[] = [];
+
+    t.mock.method(globalThis, "fetch", async (input: string | URL): Promise<Response> => {
+
+      requested.push(String(input));
+
+      return Response.json({ "playback_info": { asset: { guid: "asset-" + String(requested.length) } } });
+    });
+
+    const fake = makeSlingPage();
+
+    assert.equal(await slingProvider.strategy.resolveDirectUrl?.("ABC", fake.page), null, "precondition: the first resolution is cold");
+
+    fake.emit("response", gridResponse(["ABC (WXXD)"]));
+
+    await immediate();
+
+    assert.ok(await slingProvider.strategy.resolveDirectUrl?.("ABC", fake.page), "the bare name resolves through its affiliate");
+    assert.deepEqual(requested, [playbackInfoUrl("guid-abc-(wxxd)")], "the affiliate's channel is the one the prefix match chose");
+
+    fake.emit("response", gridResponse(["ABC"]));
+
+    await immediate();
+
+    assert.ok(await slingProvider.strategy.resolveDirectUrl?.("ABC", fake.page), "the bare name resolves after the exact capture");
+    assert.equal(nthOf(requested, 1, "playback info request"), playbackInfoUrl("guid-abc"), "the exact capture took the bare name's key from the affiliate");
   });
 });

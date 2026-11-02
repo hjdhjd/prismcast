@@ -17,13 +17,15 @@
  */
 import { describe, test } from "node:test";
 import { makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
+import { navigateToPage, tuneToChannel } from "./video.ts";
 import type { ChannelStrategyEntry } from "../types/index.ts";
 import type { FakePage } from "../testing.helpers.ts";
+import { LOG } from "../utils/index.ts";
 import type { Page } from "puppeteer-core";
+import { ProfilePickerError } from "./profilePicker.ts";
 import assert from "node:assert/strict";
 import { huluProvider } from "./tuning/hulu.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
-import { navigateToPage } from "./video.ts";
 import { thumbnailRowStrategy } from "./tuning/thumbnailRow.ts";
 
 // The Hulu hub, declared here because the module keeps it private: the rows observe which URL was requested rather than which constant produced it.
@@ -43,8 +45,9 @@ function makeRoutedPage(): FakePage {
     onElementEvaluate: (call) => call.resolve(undefined),
     onEvaluate: (call) => {
 
-      /* The Hulu route clicks through the pointer chain, which asks the page where its target sits and whether that target is what paints there. Both are
-       * answered by the page function's own name, so the click completes and the route runs on; every other evaluate is the profile-selector probe.
+      /* The Hulu route clicks through the pointer chain, which asks the page where its target sits and whether that target is what paints there, and its
+       * waits read whether the "Who's Watching?" screen shows. Each is answered by the page function's own name, so the click completes, no screen shows, and the
+       * route runs on; an evaluate this double does not know rejects, naming itself.
        */
       const pageFunction = call.args[0] as { name?: string };
 
@@ -62,9 +65,15 @@ function makeRoutedPage(): FakePage {
 
           break;
 
-        default:
+        case "readProfilePickerOverlay":
 
           call.resolve({ present: false });
+
+          break;
+
+        default:
+
+          call.reject(new Error("The route evaluated a page function this double does not answer."));
 
           break;
       }
@@ -182,5 +191,37 @@ describe("navigateToPage - the preparation that precedes whichever route it take
     assert.equal(runs[0]?.page, fake.page, "on the page being navigated");
     assert.equal(runs[0].priorCalls, 0, "before the navigator issued any call");
     assert.deepEqual(loadedUrls(fake), [HULU_HUB_URL], "and the provider's route still runs, entering at its hub");
+  });
+});
+
+describe("tuneToChannel - a profile screen on the cached-direct attempt", () => {
+
+  test("ends the tune on the pass's error after one navigation, with no fallback through the guide", async (t) => {
+
+    /* The guide route enters the site through the same navigator, and so through the same screen, so the pass's error leaves the tune as it stands rather than
+     * falling back. The registry entry's own direct-URL resolver and navigator are replaced for the row's duration, so the attempt runs on a cached URL and its
+     * navigator raises the pass's error; the mock restores both on the way out.
+     */
+    const strategy = huluProvider.strategy as Required<Pick<ChannelStrategyEntry, "navigate" | "resolveDirectUrl">>;
+    const screenError = new ProfilePickerError("Hulu's profile selection screen stayed open after its first profile was chosen.");
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    t.mock.method(strategy, "resolveDirectUrl", async (): Promise<string> => Promise.resolve("https://www.hulu.com/watch/cached"));
+
+    const navigate = t.mock.method(strategy, "navigate", async (): Promise<void> => {
+
+      await Promise.resolve();
+
+      throw screenError;
+    });
+
+    const fake = makeRoutedPage();
+    const profile = makeProfile({ channelSelection: { strategy: "guideGrid" }, channelSelector: "zulu", waitForNetworkIdle: false });
+
+    await assert.rejects(tuneToChannel(fake.page, HULU_LIVE_URL, profile), (error: unknown) => error === screenError, "the pass's error leaves the tune");
+
+    assert.equal(navigate.mock.calls.length, 1, "one navigation, the cached-direct attempt's");
+    assert.deepEqual(loadedUrls(fake), [], "no fallback load through the guide");
+    assert.ok(!warn.mock.calls.some((call) => String(call.arguments[0]).startsWith("Cached direct URL failed")), "and no fallback warning");
   });
 });

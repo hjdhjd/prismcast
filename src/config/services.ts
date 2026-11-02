@@ -2,8 +2,8 @@
  *
  * services.ts: Service group management for multi-service channels.
  */
+import type { BuiltinDomainConfig, Channel, ChannelMap, Config, Nullable, ProfilePicker, ResolvedChannel, ServiceGroup } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "./reactivity.ts";
-import type { Channel, ChannelMap, Config, Nullable, ResolvedChannel, ServiceGroup } from "../types/index.ts";
 import { LOG, extractDomain, formatError } from "../utils/index.ts";
 import { DOMAIN_CONFIG } from "./sites.ts";
 import { PREDEFINED_CHANNELS } from "../channels/index.ts";
@@ -732,6 +732,25 @@ export function getPredefinedDomainMap(): Record<string, PredefinedChannelSummar
 }
 
 /**
+ * Reads one field of the builtin DOMAIN_CONFIG entry for a URL: the full hostname's entry first, for subdomain-specific entries like tv.youtube.com, then the concise
+ * domain's (e.g., disneyplus.com) when the full hostname's entry is absent or does not set the field. User domain mappings are never read. An invalid URL reads as
+ * absent.
+ * @param url - The URL whose domain entry to read.
+ * @param field - The field to read.
+ * @returns The field's value, or undefined when neither entry sets it.
+ */
+function readBuiltinDomainField<K extends keyof BuiltinDomainConfig>(url: string, field: K): BuiltinDomainConfig[K] | undefined {
+
+  try {
+
+    return DOMAIN_CONFIG[new URL(url).hostname]?.[field] ?? DOMAIN_CONFIG[extractDomain(url)]?.[field];
+  } catch {
+
+    return undefined;
+  }
+}
+
+/**
  * Resolves a URL to a friendly service display name. Checks builtin DOMAIN_CONFIG first for a stable, well-known service name, then falls back to
  * getDomainConfig() which includes user domain mappings. This ordering prevents user domain overrides from corrupting display labels for predefined channel
  * variants - a user mapping a builtin domain to a custom profile should not rename every service dropdown entry that uses that domain.
@@ -740,36 +759,43 @@ export function getPredefinedDomainMap(): Record<string, PredefinedChannelSummar
  */
 export function getServiceDisplayName(url: string): string {
 
-  // Prefer builtin DOMAIN_CONFIG service names for stable display. Check by full hostname first (for subdomain-specific entries like tv.youtube.com), then by
-  // concise domain (e.g., disneyplus.com).
-  try {
+  // Prefer builtin DOMAIN_CONFIG service names for stable display.
+  const builtin = readBuiltinDomainField(url, "service");
 
-    const hostname = new URL(url).hostname;
-    const builtinFull = DOMAIN_CONFIG[hostname];
+  if(builtin) {
 
-
-    if(builtinFull?.service) {
-
-      return builtinFull.service;
-    }
-
-    const concise = extractDomain(url);
-    const builtinConcise = DOMAIN_CONFIG[concise];
-
-
-    if(builtinConcise?.service) {
-
-      return builtinConcise.service;
-    }
-  } catch {
-
-    // Invalid URL - fall through to getDomainConfig.
+    return builtin;
   }
 
   // For domains not in DOMAIN_CONFIG, fall back to getDomainConfig() which includes user domain mappings.
   const config = getDomainConfig(url);
 
   return config?.service ?? extractDomain(url);
+}
+
+/**
+ * A site's declared profile selection screen, paired with the service name its log lines and warnings call the site by.
+ */
+export interface DeclaredProfilePicker {
+
+  // The service's display name, as getServiceDisplayName answers it for the URL the screen was declared for.
+  readonly label: string;
+
+  // The screen the site declares.
+  readonly picker: ProfilePicker;
+}
+
+/**
+ * Answers the profile selection screen a URL's site declares, for the profile picker pass in browser/profilePicker.ts, or null for a site that declares none. Only
+ * the builtin DOMAIN_CONFIG is read, because a screen names selectors on a site's own markup, which user domain mappings do not carry.
+ * @param url - The URL whose site to read.
+ * @returns The declared screen with the service's display name, or null.
+ */
+export function getProfilePicker(url: string): Nullable<DeclaredProfilePicker> {
+
+  const picker = readBuiltinDomainField(url, "profilePicker");
+
+  return picker ? { label: getServiceDisplayName(url), picker } : null;
 }
 
 /**

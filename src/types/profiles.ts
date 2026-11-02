@@ -367,6 +367,74 @@ export interface DomainConfig {
 }
 
 /**
+ * A site's own setting that stops its profile selection screen from asking again, which the profile picker pass turns on once by pressing the control and then
+ * the confirmation the site opens for it.
+ */
+export interface ProfilePickerDontAsk {
+
+  // CSS selector for the button that confirms the setting, in the dialog the site opens once the control is pressed.
+  readonly confirm: string;
+
+  // CSS selector for the control that turns the setting on.
+  readonly control: string;
+
+  // The control's label while the setting is off. The control is pressed only while it reads exactly this, because pressing it again turns the setting back off.
+  readonly label: string;
+}
+
+/**
+ * A profile selection screen laid over the page the site loaded, which leaves the page's own address unchanged.
+ */
+export interface ProfilePickerOverlay {
+
+  readonly kind: "overlay";
+
+  // CSS selector for the screen itself. The screen shows while an element matches it, and it clears once none does.
+  readonly selector: string;
+
+  // CSS selector whose first match is the screen's first profile.
+  readonly tile: string;
+}
+
+/**
+ * A profile selection screen the site routes to after its load, recognized by the path it routes to and cleared once the page's path leaves it.
+ */
+export interface ProfilePickerRoute {
+
+  // The site's own setting that stops the screen from asking again. Omit for sites with no such setting.
+  readonly dontAsk?: ProfilePickerDontAsk;
+
+  readonly kind: "route";
+
+  // Path prefixes the site routes to when the chosen profile is locked behind a PIN or a confirmation. A screen that clears onto one of these did not let the
+  // profile through. Omit for sites whose profiles cannot be locked.
+  readonly lock?: readonly string[];
+
+  // The path prefix the site routes to for the screen.
+  readonly path: string;
+
+  // CSS selector whose first match is the screen's first profile.
+  readonly tile: string;
+}
+
+/**
+ * A site's "who's watching" profile selection screen, which the profile picker pass (browser/profilePicker.ts) answers with the account's first profile so a tune
+ * or a guide read continues past it. A discriminated union on kind, because a site lays the screen over the page it loaded or routes to the screen after
+ * its load, and the pass recognizes and clears each kind differently.
+ */
+export type ProfilePicker = ProfilePickerOverlay | ProfilePickerRoute;
+
+/**
+ * A builtin domain mapping in sites.ts: everything a user mapping in profiles.json declares, plus the facts about a site's own markup that only a release can keep
+ * current, which no user mapping carries.
+ */
+export interface BuiltinDomainConfig extends DomainConfig {
+
+  // The site's profile selection screen. Omit for sites that never ask which profile is watching.
+  readonly profilePicker?: ProfilePicker;
+}
+
+/**
  * Storage format for profiles.json. Contains user-defined site profiles and domain mappings that extend or override the builtin configurations.
  */
 export interface UserProfilesFile {

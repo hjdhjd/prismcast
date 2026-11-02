@@ -27,6 +27,7 @@ import type { CaptureSession } from "./captureSession.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { MonitorStreamInfo } from "./monitor.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
+import { ProfilePickerError } from "../browser/profilePicker.ts";
 import type { StreamSettings } from "../config/streamSettings.ts";
 import type { VideoBitrateMode } from "../capture/index.ts";
 import { createCaptureSession } from "./captureSession.ts";
@@ -926,7 +927,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
 
           // Navigate with retry. The configured navigationTimeout bounds each page load, and retryOperation reloads the page on genuine navigation failures. The
           // retry ladder is this path's own policy, kept separate from channel selection so its timeout does not race the internal click retry loops
-          // in channel selection strategies (guideGrid can take 15-20 seconds for binary search + click retries).
+          // in channel selection strategies (guideGrid can take 15-20 seconds for binary search + click retries). A profile screen the pass could not answer
+          // passes through unretried and unwarned: a navigator that enters its site through the screen (Hulu's hub) meets it inside this closure, a retry would
+          // meet it again, and an attempt warning would repeat the pass's own sentence.
           navigate: async (): Promise<void> => {
 
             await retryOperation({
@@ -940,6 +943,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
                 await navigateToPage(page, navigationUrl, profile);
               },
               shouldAbort: () => page.isClosed(),
+              shouldPassThrough: (error: unknown): boolean => error instanceof ProfilePickerError,
               timeoutMs: CONFIG.streaming.navigationTimeout
             });
           }
@@ -980,7 +984,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
     /* A failure the coordinator blamed on the URL is worth one more attempt down the guide path, so it leaves this function typed for setupStream to act on. An
      * establishment timeout qualifies: the retry is a whole fresh invocation, so there is no abandoned first attempt still driving a page, no one-shot manifest
      * interception handle to reuse, and no direct-tune marker to reset - the retry gets its own page, handle, and markers, which is exactly what a fresh tune
-     * would get. Page-death and abort failures, the ones the retention policy keeps the URL for, rethrow raw: nothing about them says the URL is wrong.
+     * would get. The failures the retention policy keeps the URL for rethrow raw: nothing about them says the URL is wrong.
      */
     if(urlEvidence) {
 

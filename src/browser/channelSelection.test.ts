@@ -22,6 +22,7 @@ import { getEnabledServices, setEnabledServices } from "../config/services.ts";
 import { getPersistedWatchUrl, loadProviderLineups, persistProviderLineup } from "../config/providerLineups.ts";
 import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import type { Page } from "puppeteer-core";
+import { ProfilePickerError } from "./profilePicker.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
@@ -557,6 +558,16 @@ describe("invalidateDirectUrl retention policy", () => {
     invalidateDirectUrl(hboProfile(), new EvaluateAbortError());
 
     assert.equal(invalidate.mock.calls.length, 0, "the stream's own cancellation is not evidence against the URL");
+  });
+
+  test("retains the cached URL when a profile selection screen stopped the tune", (t) => {
+
+    // The screen stands in front of every address on the site, the cached watch URL included, so a tune it stopped reached no verdict about that URL.
+    const strategy = hboStrategy();
+    const invalidate = t.mock.method(strategy, "invalidateDirectUrl", () => { /* Captured via the mock. */ });
+
+    assert.equal(invalidateDirectUrl(hboProfile(), new ProfilePickerError("The profile screen stayed open.")), false, "the coordinator reports the retention");
+    assert.equal(invalidate.mock.calls.length, 0, "a profile screen is not evidence against the URL");
   });
 });
 

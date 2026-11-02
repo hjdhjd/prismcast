@@ -2,9 +2,9 @@
  *
  * retry.ts: PrismCast's retry policy over the library's retry loop. homebridge-plugin-utils owns the attempt loop, the attempt budget, and the between-attempt
  * wait, together with the exponential ladder that wait is measured by; this file owns what one attempt is - the abort gate, the per-attempt bound, the
- * session-closed pass-through, the early-success check, the ladder's ceiling and jitter, and the logging - and the closed-form estimate of a run's worst-case
- * duration. The loop and the wait policies both run on the library's Clock, so a test drives an entire retry - every per-attempt bound and every backoff - from
- * one TestClock and asserts the schedule rather than waiting it out.
+ * pass-through of a closed session and of a failure the caller names, the early-success check, the ladder's ceiling and jitter, and the logging - and the
+ * closed-form estimate of a run's worst-case duration. The loop and the wait policies both run on the library's Clock, so a test drives an entire retry - every
+ * per-attempt bound and every backoff - from one TestClock and asserts the schedule rather than waiting it out.
  */
 import { exponentialBackoff, retry, systemClock } from "homebridge-plugin-utils";
 import { formatError, isSessionClosedError } from "./errors.ts";
@@ -63,6 +63,10 @@ export interface RetryOptions<T> {
   // backoff delay.
   shouldAbort?: () => boolean;
 
+  // Optional predicate naming the failures no retry can change beside a closed session, such as a site screen the operation cannot get past. A failure it names
+  // leaves at once, unwarned and unretried, exactly as a closed session does.
+  shouldPassThrough?: (error: unknown) => boolean;
+
   // Timeout in milliseconds for each individual attempt.
   timeoutMs: number;
 }
@@ -71,18 +75,23 @@ export interface RetryOptions<T> {
  * Implements a generic retry mechanism with exponential backoff and jitter. This function attempts an operation multiple times, waiting progressively longer between
  * attempts to avoid overwhelming failing services. The exponential backoff with jitter prevents thundering herd problems where many clients retry simultaneously.
  * The library's retry loop owns the attempt budget and the backoff wait; this policy owns the backoff ladder the loop waits on (seeded at one second, doubling,
- * capped, and jittered) and what one attempt is: the abort gate, the per-attempt bound, the session-closed pass-through, the early-success check, and the logging.
+ * capped, and jittered) and what one attempt is: the abort gate, the per-attempt bound, the pass-through of a closed session and of a failure the caller names,
+ * the early-success check, and the logging.
  * @param options - Retry configuration including the operation, attempt limits, timeouts, and optional backoff tuning.
  * @returns The result of the operation if successful, or undefined when earlySuccessCheck reports the operation already succeeded after a timeout-shaped error.
- * @throws The last error encountered if all attempts fail.
+ * @throws The last error encountered if all attempts fail, or at once a failure that passes through.
  */
 export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | undefined> {
 
   const { backoffJitter = DEFAULT_BACKOFF_JITTER, clock = systemClock, description, earlySuccessCheck, maxAttempts, maxBackoffDelay = DEFAULT_MAX_BACKOFF_DELAY,
-    operation, shouldAbort, timeoutMs } = options;
+    operation, shouldAbort, shouldPassThrough, timeoutMs } = options;
 
   // The ladder is the library's exponential backoff at the configured ceiling; the jitter added to each wait is PrismCast's, so concurrent retries never synchronize.
   const ladder = exponentialBackoff({ ceilingMs: maxBackoffDelay });
+
+  // The failures no retry can change: a closed session, and any failure the caller names. The attempt's catch and the loop's veto both read this one predicate, so
+  // a failure that leaves unwarned is one the loop never retries.
+  const passesThrough = (error: unknown): boolean => isSessionClosedError(error) || (shouldPassThrough?.(error) ?? false);
 
   // The attempt number the log lines report, advanced as each attempt starts; the loop that runs the attempts is the library's.
   let attempt = 0;
@@ -107,10 +116,17 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | u
       return await waitWithTimeout(operation(), timeoutMs, { clock });
     } catch(error) {
 
-      // If the page or session was closed, retrying is pointless. Abort immediately without warning since we're not going to retry.
-      if(isSessionClosedError(error)) {
+      // A failure no retry can change leaves immediately without a warning, since we're not going to retry it, and ahead of the early-success check, since it is
+      // no timeout of an operation that might have succeeded. Each kind says so in its own debug line.
+      if(passesThrough(error)) {
 
-        LOG.debug("retry", "Page was closed, aborting retries for %s.", description);
+        if(isSessionClosedError(error)) {
+
+          LOG.debug("retry", "Page was closed, aborting retries for %s.", description);
+        } else {
+
+          LOG.debug("retry", "Not retrying %s: %s.", description, formatError(error));
+        }
 
         throw error;
       }
@@ -143,8 +159,9 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | u
     backoff: (next: number): number => ladder(next) + (Math.random() * backoffJitter),
     clock,
 
-    // A closed session and a met abort condition are the failures the loop never retries; every other failure retries until the attempt budget runs out.
-    shouldRetry: (error: unknown): boolean => !isSessionClosedError(error) && !(error instanceof RetryAbortedError)
+    // A failure that passes through and a met abort condition are the failures the loop never retries; every other failure retries until the attempt budget runs
+    // out.
+    shouldRetry: (error: unknown): boolean => !passesThrough(error) && !(error instanceof RetryAbortedError)
   });
 }
 

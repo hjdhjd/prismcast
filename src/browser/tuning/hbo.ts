@@ -3,7 +3,8 @@
  * hbo.ts: HBO Max channel selection strategy. Lands on the /channels hub and reads the "Everything You Love From HBO" rail for live linear channel watch URLs.
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
-import { LOG, delay, evaluateWithAbort, formatError } from "../../utils/index.ts";
+import { LOG, delay, evaluateWithAbort, formatError, waitWithTimeout } from "../../utils/index.ts";
+import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
@@ -133,11 +134,21 @@ async function readHboChannelRail(page: Page): Promise<HboRailResult> {
 
   const HBO_RAIL_SELECTOR = "section[data-testid=\"channels-hub-page-everything-you-love-hbo-rail-us_rail\"]";
 
-  // Wait for the HBO channel rail section to appear. If it doesn't appear, the page structure may have changed or the user's HBO Max subscription may not be active.
+  /* Wait for the HBO channel rail section to appear. If it doesn't appear, the page structure may have changed or the user's HBO Max subscription may not be
+   * active. The wait passes the "Who's watching?" screen HBO Max can route to first, loading the hub back through the strategy's own navigator under the
+   * navigation timeout once a profile is chosen. A profile screen the pass could not answer ends the read on the pass's own error rather than as a missing rail,
+   * which a tune's guide retry or a walk's empty-walk retry would answer by loading the same screen again.
+   */
   try {
 
-    await page.waitForSelector(HBO_RAIL_SELECTOR, { timeout: CONFIG.streaming.videoTimeout });
-  } catch {
+    await waitPastProfilePicker(page, { navigate: async (url: string) => waitWithTimeout(enterHboMax(page, url), CONFIG.streaming.navigationTimeout),
+      url: HBO_CHANNELS_URL, wait: async (signal: AbortSignal) => page.waitForSelector(HBO_RAIL_SELECTOR, { signal, timeout: CONFIG.streaming.videoTimeout }) });
+  } catch(error) {
+
+    if(error instanceof ProfilePickerError) {
+
+      throw error;
+    }
 
     return { channels: [], railFound: false };
   }
@@ -165,9 +176,11 @@ async function readHboChannelRail(page: Page): Promise<HboRailResult> {
    * read to BE the current rail, so a partial read would shrink the cache on ordinary tuning traffic. Two consecutive equal, nonzero counts mean the tiles have
    * stopped arriving. The count reads through evaluateWithAbort, the same abort-aware primitive the extraction below uses, so a stream termination mid-wait
    * short-circuits the loop rather than relying on Puppeteer's default protocol timeout. At the iteration cap we extract whatever is present, which is what an
-   * immediate extraction would have returned anyway, only later. The budget sits inside its outer bound: a tune races the whole playback initialization against
-   * setup.ts's 45-second deadline, and this read's worst case - the section wait, the five-second anchor wait, and this loop's roughly three seconds - leaves
-   * that deadline ample room.
+   * immediate extraction would have returned anyway, only later. A tune races the whole playback initialization against setup.ts's 45-second deadline. On a page
+   * with no profile screen this read's worst case - the section wait, the five-second anchor wait, and this loop's roughly three seconds - leaves that deadline
+   * ample room. A page that shows the screen adds the passes the wait races, each bounded by its own ceilings and a load back under the navigation timeout, and the
+   * section wait taken again after each, which together can outrun the deadline; the deadline then ends the tune as it ends any overrun, and a pass that fails
+   * ends it sooner on its own error.
    */
   let previousAnchorCount = 0;
 
