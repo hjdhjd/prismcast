@@ -3,7 +3,7 @@
  * cdp.ts: Chrome DevTools Protocol helpers for PrismCast.
  */
 import type { CDPSession, Page } from "puppeteer-core";
-import { LOG, delay, formatError, pollUntil } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, delay, formatError, pollUntil, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -47,6 +47,10 @@ export const WINDOW_RESTORE_CEILING_MS = 2000;
  * session outlives the call that opened it. A fresh session per call keeps callers stateless, so no caller holds a session that a page close would leave
  * dangling. The price is an attach and a window lookup for every call, which is why the window lookup in index.ts caches its answer per page rather than
  * calling again on every tune.
+ *
+ * The attach, the window lookup and the operation each wait under the evaluate bound, and a session that attaches after its bound gave up is detached as it
+ * arrives. The bound carries the stream's abort when a stream's own work calls this, so the stream's end, like a page that closed under the call, is an
+ * expected ending and is logged at debug rather than warned about.
  * @param page - The Puppeteer page object to create a CDP session for.
  * @param operation - An async function that receives the CDP session and window ID. The operation can use any CDP commands via session.send().
  * @returns The result of the operation, or undefined if the page was closed or an error occurred.
@@ -66,13 +70,13 @@ export async function withCDPSession<T>(
 
     // Create a CDP session attached to the page's target. The session provides access to all CDP domains (Browser, Page, Network, etc.) for this specific
     // target. Each page has its own target in Chrome's DevTools architecture.
-    const session = await page.createCDPSession();
+    const session = await withDisposingBound(() => page.createCDPSession(), async (late) => late?.detach());
 
     try {
 
       // Get the browser window ID for this page. Chrome organizes pages into windows, and we need the window ID to perform window-level operations like resizing
       // or minimizing. The Browser.getWindowForTarget command returns the window ID for the current target.
-      const windowResult = await session.send("Browser.getWindowForTarget") as { windowId?: number };
+      const windowResult = await withEvaluateBound(() => session.send("Browser.getWindowForTarget")) as { windowId?: number };
       const windowId = windowResult.windowId;
 
       // If we couldn't get a window ID, the target may be in an invalid state. Return undefined to indicate the operation couldn't be performed.
@@ -82,7 +86,7 @@ export async function withCDPSession<T>(
       }
 
       // Execute the caller's operation with the session and window ID.
-      return await operation(session, windowId);
+      return await withEvaluateBound(() => operation(session, windowId));
     } finally {
 
       // Release the session on every path out of the lookup and the operation. The detach is fired rather than awaited, so the caller never waits on its round
@@ -93,12 +97,18 @@ export async function withCDPSession<T>(
 
     const message = formatError(error);
 
-    // "No target with given id" is a common error that occurs when the page closes during our operation. This is expected during stream termination and
-    // shouldn't be logged as a warning since it's not actionable. We also check if the page is closed, as errors during page closure are expected.
-    if(!message.includes("No target with given id") && !page.isClosed()) {
+    /* "No target with given id" is a common error that occurs when the page closes during our operation. This is expected during stream termination and
+     * shouldn't be logged as a warning since it's not actionable. We also check if the page is closed, as errors during page closure are expected, and whether
+     * the stream whose work made the call ended under it, which aborts the bound and is the same ordinary ending.
+     */
+    if(message.includes("No target with given id") || page.isClosed() || (error instanceof EvaluateAbortError)) {
 
-      LOG.warn("CDP operation failed: %s.", message);
+      LOG.debug("browser:lifecycle", "CDP operation ended with its page or its stream: %s.", message);
+
+      return undefined;
     }
+
+    LOG.warn("CDP operation failed: %s.", message);
 
     return undefined;
   }

@@ -5,8 +5,12 @@
 
 /* These helpers group the error-handling primitives shared across the application: normalizers that turn an arbitrary thrown value into log-ready text or into
  * an Error, and classifiers of browser-state failures, so a retry loop aborts as soon as the session it was retrying against is gone, a caller can tell a page
- * that died apart from a subject that was never there, and a page still loading when its navigation ran out of time reads apart from one that failed outright.
+ * that died apart from a subject that was never there, a page still loading when its navigation ran out of time reads apart from one that failed outright, and
+ * a command Chrome never answered reads apart from one it refused.
  */
+
+// The words Puppeteer's protocol timeout writes into the error it rejects a command with, after the command's method name.
+const PROTOCOL_TIMEOUT_MARKER = "timed out. Increase the 'protocolTimeout'";
 
 /**
  * Formats an error for logging by extracting the message if available, falling back to string conversion for non-Error objects. Trailing punctuation is stripped
@@ -136,5 +140,19 @@ export function isPageDeathError(error: unknown): boolean {
 export function isNavigationTimeoutError(error: unknown): boolean {
 
   return (error as { readonly name?: unknown } | null | undefined)?.name === "TimeoutError";
+}
+
+/**
+ * Checks whether an error is a DevTools Protocol command that ran past the protocol timeout the launch sets. Puppeteer rejects such a command with a
+ * ProtocolError whose message names the command and asks for a higher protocolTimeout, and both halves are needed: the class alone also matches a target-closed
+ * or connection-closed error and every error reply Chrome sends, and the message alone also matches an error that carries a lapse's text inside its own
+ * message, as a launch failure naming its cause does. The class is read by the name Puppeteer gives it, as isNavigationTimeoutError reads TimeoutError, so this
+ * module, which every importer of the utilities loads, carries no runtime import of Puppeteer.
+ * @param error - The error to check.
+ * @returns True if the error is Puppeteer's protocol timeout.
+ */
+export function isProtocolTimeoutError(error: unknown): boolean {
+
+  return (error instanceof Error) && (error.name === "ProtocolError") && error.message.includes(PROTOCOL_TIMEOUT_MARKER);
 }
 

@@ -3,11 +3,12 @@
  * index.ts: Configuration management for PrismCast.
  */
 import type { ApplyResult, ChangeRejection, ConfigChange, ConfigChangePartition } from "./reactivity.ts";
-import { CONFIG_METADATA, DEFAULTS, collectStoredCaptureCorrections, correctCaptureValues, correctStoredDeviceId, getNestedValue, getReactivityClass,
-  getSettingByPath, mergeConfiguration, mutateConfigThen, readConfig, setNestedValue } from "./userConfig.ts";
-import type { CaptureCorrection, DeviceIdCorrection, ProcessFieldPath, UserConfig } from "./userConfig.ts";
+import { CONFIG_METADATA, DEFAULTS, collectStoredCorrections, correctCaptureValues, correctPageWaits, correctStoredDeviceId, formatDisplayQuantity,
+  formatDisplayValue, formatStorageQuantity, getEnvOverrideValue, getNestedValue, getReactivityClass, getSettingByPath, mergeConfiguration, mutateConfigThen,
+  readConfig, setNestedValue } from "./userConfig.ts";
+import type { CaptureCorrection, DeviceIdCorrection, PageWaitCorrection, ProcessFieldPath, SettingMetadata, UserConfig } from "./userConfig.ts";
 import type { Config, Nullable } from "../types/index.ts";
-import { HTTP_LOG_LEVELS, VIDEO_BITRATE_MODES } from "../types/index.ts";
+import { HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, VIDEO_BITRATE_MODES } from "../types/index.ts";
 import { LOG, assertNever, canonicalizeDebugPattern, displayLine, formatError, getCurrentPattern, getPackageVersion, initDebugFilter, isAnyDebugEnabled,
   isPlainObject } from "../utils/index.ts";
 import { applyConfigChanges, computeConfigDiff, partitionConfigChanges, registerConfigChangeHandler } from "./reactivity.ts";
@@ -112,8 +113,8 @@ let envOrCliDebugOverride = false;
 /**
  * Initializes the configuration by loading the user config file, merging with defaults, applying environment variable overrides, and applying CLI overrides. This
  * must be called at startup before any code accesses CONFIG. After initialization, the CONFIG object contains the final merged values. A file whose stored
- * capture values need a correction, or whose HDHomeRun DeviceID the boot corrected, is written once through the store, the one write storing every correction
- * the file needs, unless the store could not read the file or the configuration carries a hard error.
+ * capture values or page waits need a correction, or whose HDHomeRun DeviceID the boot corrected, is written once through the store, the one write storing every
+ * correction the file needs, unless the store could not read the file or the configuration carries a hard error.
  * @param cliOverrides - Optional CLI flag overrides, applied at the highest priority level.
  * @param io - The config store the boot reads from and makes its one correcting write through.
  */
@@ -163,13 +164,13 @@ export async function initializeConfiguration(cliOverrides?: CliOverrides, io: C
     logConfigurationCorrection(correction);
   }
 
-  /* One write stores what the file itself needs and changes nothing else. The store corrects the stored capture values on every write, so a file whose own
-   * capture values need a correction gets a write that lets the store's hook store and log it, and a DeviceID the boot corrected is set on the file that write
+  /* One write stores what the file itself needs and changes nothing else. The store corrects the stored capture values and page waits on every write, so a file
+   * whose own values need a correction gets a write that lets the store's hook store and log it, and a DeviceID the boot corrected is set on the file that write
    * reads. A value the environment supplies asks for no write, because it is never stored. The write runs only when the store read the file itself, because
    * the boot has already said the store refuses writes on a file it could not read or parse, and only when the configuration has no hard error, because the boot
    * never writes a configuration it is about to refuse.
    */
-  const fileNeedsWrite = (collectStoredCaptureCorrections(result.config).length > 0) || (deviceIdCorrection !== null);
+  const fileNeedsWrite = (collectStoredCorrections(result.config).length > 0) || (deviceIdCorrection !== null);
 
   if(fileNeedsWrite && !result.readError && !result.parseError && (collectHardErrors(CONFIG).length === 0)) {
 
@@ -177,7 +178,7 @@ export async function initializeConfiguration(cliOverrides?: CliOverrides, io: C
 
       await io.mutateConfigThen((current) => {
 
-        // The store's write hook makes the capture correction, and the corrected DeviceID is set here.
+        // The store's write hook makes the stored values' corrections, and the corrected DeviceID is set here.
         if(deviceIdCorrection !== null) {
 
           if(!isPlainObject(current.hdhr)) {
@@ -508,10 +509,11 @@ async function reconcileConfiguration(candidate: Config): Promise<ApplyResult> {
  *
  * - frameRate: a frame rate outside the range its metadata declares is clamped to the nearer bound.
  * - httpLogLevel: an HTTP log level the request logger does not know becomes the level that logs every request.
+ * - pageWait: a navigation or video wait over PAGE_WAIT_LIMIT_MS is lowered to it, the correction saying whether the environment supplied the value.
  * - qualityPreset: a quality preset the server does not know becomes the default preset.
  * - videoBitrateMode: a video bitrate mode the server does not know becomes the default mode.
  */
-type ConfigurationCorrection = CaptureCorrection | DeviceIdCorrection |
+type ConfigurationCorrection = CaptureCorrection | DeviceIdCorrection | (PageWaitCorrection & { readonly fromEnvironment: boolean }) |
   { readonly applied: number; readonly configured: number; readonly kind: "frameRate"; readonly max: number; readonly min: number } |
   { readonly configured: string; readonly kind: "httpLogLevel"; readonly using: "all" } |
   { readonly configured: string; readonly kind: "qualityPreset"; readonly using: string } |
@@ -542,13 +544,13 @@ function buildCandidate(userConfig: UserConfig): BuiltCandidate {
 
 /**
  * Normalizes a configuration in place WITHOUT any global side effects: clamps an out-of-vocabulary quality preset to the default, corrects an unrecognized
- * video bitrate mode to the default, clamps an out-of-range frame rate to the nearer bound its metadata declares, corrects a codec list to one the server can
- * capture with, corrects an unrecognized HTTP log level to the level that logs every request, and rewrites the persisted debug-filter string to its canonical
- * form. It logs nothing and answers each correction it made, in order, because a configuration's corrections are announced by the boot and by a save whose write
- * has landed, never while a candidate a save may still refuse is built. Pure with respect to process state - it touches only the passed config - so it is safe to
- * run on a candidate a save may still refuse. Every configuration is built through buildCandidate, so the boot and the save cannot drift. The live runtime debug
- * filter is applied separately, by the boot and by the registered debug-filter handler a landed save dispatches, so a refused save never changes the running
- * filter.
+ * video bitrate mode to the default, clamps an out-of-range frame rate to the nearer bound its metadata declares, lowers a page wait over PAGE_WAIT_LIMIT_MS to
+ * that limit, corrects a codec list to one the server can capture with, corrects an unrecognized HTTP log level to the level that logs every request, and
+ * rewrites the persisted debug-filter string to its canonical form. It logs nothing and answers each correction it made, in order, because a configuration's
+ * corrections are announced by the boot and by a save whose write has landed, never while a candidate a save may still refuse is built. Pure with respect to
+ * process state - it touches only the passed config - so it is safe to run on a candidate a save may still refuse. Every configuration is built through
+ * buildCandidate, so the boot and the save cannot drift. The live runtime debug filter is applied separately, by the boot and by the registered debug-filter
+ * handler a landed save dispatches, so a refused save never changes the running filter.
  * @param config - The freshly merged configuration to normalize in place.
  * @returns The corrections made, in the order they were made; empty when the configuration needed none.
  */
@@ -604,6 +606,20 @@ function normalizeConfig(config: Config): readonly ConfigurationCorrection[] {
 
     config.streaming.frameRate = clampedFrameRate;
   }
+
+  /* Hold each page wait at or below PAGE_WAIT_LIMIT_MS, the longest wait the protocol limit lets run its course, so a wait over it is lowered with a warning
+   * rather than refused at startup, while a wait of the wrong type is left for the validation to refuse. Each correction says whether the environment supplied
+   * the value: the environment is re-applied to every candidate and never written, so its warning names the variable to change, while the file's own value is
+   * lowered once, by the store's write hook.
+   */
+  const waits = correctPageWaits(config.streaming);
+
+  for(const wait of waits.corrections) {
+
+    corrections.push({ ...wait, fromEnvironment: getEnvOverrideValue(wait.path) !== undefined });
+  }
+
+  config.streaming = { ...config.streaming, ...waits.values };
 
   /* Correct the capture values to ones the server can capture with. Every candidate passes here, the boot's and every save's, so a capture value from the file or
    * the environment is corrected by construction. The environment is re-applied to every candidate and never written, so a value it supplies warns at the boot
@@ -662,6 +678,27 @@ function logConfigurationCorrection(correction: ConfigurationCorrection): void {
     case "httpLogLevel": {
 
       LOG.warn("The configured HTTP log level '%s' is not one the server recognizes, so every request is logged.", correction.configured);
+
+      break;
+    }
+
+    case "pageWait": {
+
+      // The values read in the setting's display units, but the variable's own value is named in milliseconds, the units the variable takes.
+      const setting: Partial<SettingMetadata> = getSettingByPath(correction.path) ?? {};
+      const label = setting.label ?? correction.path;
+      const configured = formatDisplayValue(correction.configured, setting, PAGE_WAIT_LIMIT_MS);
+      const limit = formatDisplayValue(PAGE_WAIT_LIMIT_MS, setting);
+      const applied = formatDisplayValue(correction.applied, setting);
+
+      if(correction.fromEnvironment) {
+
+        LOG.warn("%s is set to %s seconds, above %s's %s second limit. PrismCast uses %s seconds. Set %s to %s or less to stop this warning.", setting.envVar,
+          configured, label, limit, applied, setting.envVar, String(PAGE_WAIT_LIMIT_MS));
+      } else {
+
+        LOG.warn("%s was set to %s seconds, above its %s second limit. PrismCast changed it to %s seconds.", label, configured, limit, applied);
+      }
 
       break;
     }
@@ -808,74 +845,102 @@ export function getDefaults(): Config {
  */
 
 /**
+ * The bounds and the units one numeric setting's validation reads: its inclusive floor and ceiling, and how a bound reads in a refusal, in the settings page's
+ * display units or in the units the setting is stored in. A SettingMetadata satisfies it, so every caller passes its setting.
+ */
+export type SettingBounds = Pick<SettingMetadata, "displayDivisor" | "displayUnit" | "max" | "min" | "unit">;
+
+/**
+ * Answers whether a configuration value is a number its bounds can be read against: a number other than the NaN an unparseable input yields, which compares
+ * false against every bound. Each validator refuses anything else as no number, before it reads a bound.
+ * @param value - The value as its configuration layer holds it.
+ * @returns True when the value is a number other than NaN.
+ */
+function isNumericValue(value: unknown): value is number {
+
+  return (typeof value === "number") && !Number.isNaN(value);
+}
+
+/**
  * Validates that a configuration value is an integer at or above its floor and at or below an optional ceiling. The floor is the minimum the setting's metadata
  * declares, and 1 when none is declared, so a setting whose metadata allows zero accepts it and an integer setting with no declared minimum stays positive. It
- * returns an error message rather than throwing, so the caller can collect every error before reporting them. Every message is a complete sentence naming the
- * value it refused, and a value below the floor draws a message naming the floor it applied, because a save joins the messages into the reason it answers with.
+ * returns an error message rather than throwing, so the caller can collect every error before reporting them. Every message is a complete sentence stating the
+ * rule the value breaks and naming no value, and a value out of range draws a message naming the bound it applied, because a save joins the messages into the
+ * reason it answers with.
  * @param name - The configuration name for error messages, typically the environment variable name or the setting's label.
- * @param value - The value to validate.
- * @param min - The declared minimum (inclusive). When it is omitted, the floor is 1.
- * @param max - Optional maximum allowed value (inclusive).
+ * @param value - The value to validate, as its configuration layer holds it.
+ * @param setting - The setting's bounds and units. With no declared minimum, the floor is 1.
+ * @param inStorageUnits - Whether a bound is named in the units the setting is stored in, as a refusal naming an environment variable states it, rather than
+ *   in the units the settings page shows.
  * @returns Error message if invalid, null if valid.
  */
-export function validateInteger(name: string, value: number, min?: number, max?: number): Nullable<string> {
+export function validateInteger(name: string, value: unknown, setting: SettingBounds, inStorageUnits = false): Nullable<string> {
 
-  // A non-integer, including the NaN an unparseable input yields, is refused before the bounds are read, because no bound makes it valid.
-  if(!Number.isInteger(value)) {
+  // A value that is no number, a quoted number from a hand-edited file included, is refused as validateNumber refuses it, and a number that is not whole as no
+  // integer, each before the bounds are read, because no bound makes either valid.
+  if(!isNumericValue(value)) {
 
-    return name + " must be an integer, but it is " + String(value) + ".";
+    return name + " must be a number.";
   }
 
-  return checkBounds(name, value, min ?? 1, max);
+  if(!Number.isInteger(value)) {
+
+    return name + " must be an integer.";
+  }
+
+  return checkBounds(name, value, { ...setting, min: setting.min ?? 1 }, inStorageUnits);
 }
 
 /**
  * Validates that a configuration value is a number, fractional or whole, at or above its floor and at or below an optional ceiling. The floor is the minimum the
  * setting's metadata declares, and when none is declared the value must be positive, so zero is accepted only where the metadata says it is. Every message is a
- * complete sentence naming the value it refused and, for a value below the floor, the floor it applied.
+ * complete sentence stating the rule the value breaks and naming no value, and a value out of range draws a message naming the bound it applied.
  * @param name - The configuration name for error messages.
- * @param value - The value to validate.
- * @param min - The declared minimum (inclusive). When it is omitted, the value must be greater than zero.
- * @param max - Optional maximum allowed value (inclusive).
+ * @param value - The value to validate, as its configuration layer holds it.
+ * @param setting - The setting's bounds and units. With no declared minimum, the value must be greater than zero.
+ * @param inStorageUnits - Whether a bound is named in the units the setting is stored in, as validateInteger reads it.
  * @returns Error message if invalid, null if valid.
  */
-export function validateNumber(name: string, value: number, min?: number, max?: number): Nullable<string> {
+export function validateNumber(name: string, value: unknown, setting: SettingBounds, inStorageUnits = false): Nullable<string> {
 
-  // NaN compares false against every bound, so it is refused by name before the bounds are read.
-  if(Number.isNaN(value)) {
+  if(!isNumericValue(value)) {
 
-    return name + " must be a number, but it is " + String(value) + ".";
+    return name + " must be a number.";
   }
 
   // With no declared minimum the floor excludes zero itself, which an inclusive minimum cannot state, so this validator applies it rather than checkBounds.
-  if((min === undefined) && (value <= 0)) {
+  if((setting.min === undefined) && (value <= 0)) {
 
-    return name + " must be a positive number, but it is " + String(value) + ".";
+    return name + " must be a positive number.";
   }
 
-  return checkBounds(name, value, min, max);
+  return checkBounds(name, value, setting, inStorageUnits);
 }
 
 /**
  * Shared bound check for validateInteger and validateNumber, run once a value has passed its validator's type check. The floor and the ceiling are inclusive,
  * and the floor is the one the validator applies: the declared minimum, or 1 for an integer with none declared. The validators answer a value out of range in
- * the same words, so the check lives in one place to keep them from drifting.
+ * the same words, so the check lives in one place to keep them from drifting. A refusal names the bound in the units of the name it carries: under a field's
+ * label, the units the settings page shows, through the display formatter, so a bound is never named in units its field does not read in; under an
+ * environment variable, the units the setting is stored in, which are the units the variable is set in.
  * @param name - The configuration name for error messages.
- * @param value - The value to bound-check.
- * @param min - The floor the validator applies (inclusive), or undefined when it applies none here.
- * @param max - Optional maximum allowed value (inclusive).
+ * @param value - The value to bound-check, a number its validator's type check has passed.
+ * @param setting - The bounds the validator applies (inclusive) and the setting's units. A bound left undefined constrains nothing.
+ * @param inStorageUnits - Whether a bound is named in the units the setting is stored in rather than the units the settings page shows.
  * @returns Error message if out of range, null if within bounds.
  */
-function checkBounds(name: string, value: number, min: number | undefined, max: number | undefined): Nullable<string> {
+function checkBounds(name: string, value: number, setting: SettingBounds, inStorageUnits: boolean): Nullable<string> {
 
-  if((min !== undefined) && (value < min)) {
+  const formatQuantity = inStorageUnits ? formatStorageQuantity : formatDisplayQuantity;
 
-    return name + " must be at least " + String(min) + ", but it is " + String(value) + ".";
+  if((setting.min !== undefined) && (value < setting.min)) {
+
+    return name + " must be at least " + formatQuantity(setting.min, setting) + ".";
   }
 
-  if((max !== undefined) && (value > max)) {
+  if((setting.max !== undefined) && (value > setting.max)) {
 
-    return name + " must be at most " + String(max) + ", but it is " + String(value) + ".";
+    return name + " must be at most " + formatQuantity(setting.max, setting) + ".";
   }
 
   return null;
@@ -935,8 +1000,8 @@ export const STARTUP_BOUNDED_SETTINGS: readonly string[] = [
 
 /**
  * Validates one bounded setting against the floor and ceiling its CONFIG_METADATA entry declares, naming the error by that entry's environment variable so the
- * message points at the knob an operator would turn. The metadata type picks the validator: an integer or port setting must be a whole number, while a float
- * setting may be fractional.
+ * message points at the knob an operator would turn, and naming a bound in the units the setting is stored in, the units that variable is set in. The metadata
+ * type picks the validator: an integer or port setting must be a whole number, while a float setting may be fractional.
  * @param config - The configuration to read the value from.
  * @param settingPath - The dot-separated CONFIG_METADATA path of the setting to validate.
  * @returns Error message if the value is invalid, null if it is within bounds.
@@ -955,19 +1020,22 @@ function validateBoundedSetting(config: Config, settingPath: string): Nullable<s
     return settingPath + " has no configuration metadata naming an environment variable, so its bounds cannot be validated.";
   }
 
-  const value = getNestedValue(config, settingPath) as number;
+  // The value is read as the configuration holds it, so a value of the wrong type, a quoted number from a hand-edited file among them, reaches the validator as
+  // it is and is refused by name.
+  const value = getNestedValue(config, settingPath);
 
+  // A refusal names the environment variable, so it states a bound in the variable's own units, the setting's storage units, rather than the settings page's.
   switch(setting.type) {
 
     case "float": {
 
-      return validateNumber(errorName, value, setting.min, setting.max);
+      return validateNumber(errorName, value, setting, true);
     }
 
     case "integer":
     case "port": {
 
-      return validateInteger(errorName, value, setting.min, setting.max);
+      return validateInteger(errorName, value, setting, true);
     }
 
     default: {
@@ -1000,12 +1068,12 @@ function collectHardErrors(config: Config): string[] {
   // Validate path overrides. When set, both chromeDataDir and logFile must be absolute paths to prevent ambiguity.
   if((config.paths.chromeDataDir !== null) && !path.isAbsolute(config.paths.chromeDataDir)) {
 
-    errors.push("paths.chromeDataDir must be an absolute path, but it is " + config.paths.chromeDataDir + ".");
+    errors.push("paths.chromeDataDir must be an absolute path.");
   }
 
   if((config.paths.logFile !== null) && !path.isAbsolute(config.paths.logFile)) {
 
-    errors.push("paths.logFile must be an absolute path, but it is " + config.paths.logFile + ".");
+    errors.push("paths.logFile must be an absolute path.");
   }
 
   // The HDHomeRun port is checked whenever HDHomeRun emulation is on, and only then, so a port setting that nothing binds never refuses a boot or a save.

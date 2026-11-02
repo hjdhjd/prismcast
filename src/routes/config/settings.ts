@@ -868,7 +868,7 @@ function validateSettingValue(setting: SettingMetadata, value: unknown): string 
 
       if(!Array.isArray(value)) {
 
-        return "Must be an array.";
+        return setting.label + " must be a list.";
       }
 
       // Derive valid values from the list item provider registry. Each checkboxList validates against its own provider's items, not a hardcoded set.
@@ -879,7 +879,7 @@ function validateSettingValue(setting: SettingMetadata, value: unknown): string 
 
         if(!validValues.has(entry)) {
 
-          return "Unrecognized value: " + entry + ".";
+          return setting.label + " includes an unsupported value: " + entry + ".";
         }
       }
 
@@ -894,7 +894,7 @@ function validateSettingValue(setting: SettingMetadata, value: unknown): string 
         return setting.label + " must be a number.";
       }
 
-      const error = validateInteger(setting.label, value, setting.min, setting.max);
+      const error = validateInteger(setting.label, value, setting);
 
       return error ?? undefined;
     }
@@ -906,7 +906,7 @@ function validateSettingValue(setting: SettingMetadata, value: unknown): string 
         return setting.label + " must be a number.";
       }
 
-      const error = validateNumber(setting.label, value, setting.min, setting.max);
+      const error = validateNumber(setting.label, value, setting);
 
       return error ?? undefined;
     }
@@ -1400,12 +1400,12 @@ export function setupSettingsRoutes(app: Express): void {
             setNestedValue(importedConfig as Record<string, unknown>, setting.path, sanitized);
           }
 
-          // Validate the value.
+          // Validate the value. Every refusal the validator composes opens with the setting's label, so it is pushed as composed and names the field once.
           const error = validateSettingValue(setting, sanitized);
 
           if(error) {
 
-            validationErrors.push(setting.label + ": " + error);
+            validationErrors.push(error);
           }
         }
       }

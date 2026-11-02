@@ -11,6 +11,7 @@
  */
 import type { Browser, Page, Target, WaitForTargetOptions } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension } from "../capture/index.ts";
+import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { LoginOnScreenError, OPEN_TARGET_WAIT_MS, TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE, defaultTabSelectionDeps, getCachedTabId, identifyTab,
   installStrayOpenTabReaper, onTabActivation, openSharedWindowTab, withTabSelected } from "./tabSelection.ts";
 import type { SharedWindowTabDeps, TabSelectionDeps } from "./tabSelection.ts";
@@ -19,7 +20,6 @@ import { beforeEach, describe, test } from "node:test";
 import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
 import { CONFIG } from "../config/index.ts";
 import { EventEmitter } from "node:events";
-import { LOG } from "../utils/index.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
@@ -1730,6 +1730,88 @@ describe("openSharedWindowTab", () => {
     assert.equal(page, world.opened[0]?.page, "the caller receives the tab the turn opened");
     assert.equal(world.fixture.timeline.at(-1), "update:7", "once the turn has given the selection back");
     assert.deepEqual(world.createdPages, [], "and nothing was created the plain way");
+  });
+
+  test("still closes a tab that landed in the wrong window when its opener's stream ends between the open and the placement", async (t) => {
+
+    // The turn runs as no stream's work once past its start check, so the opener's stream ending while the placement is read aborts none of the turn's
+    // bounded calls: the close of the tab that landed wrong goes out, and the turn runs on to its next pass.
+    const world = makeOpenWorld();
+    const controller = new AbortController();
+    const base = makeOpenDeps(world);
+    const deps: SharedWindowTabDeps = {
+
+      ...base,
+      confirmPlacement: async (page: Page): Promise<boolean> => {
+
+        if(world.confirmedPages.length === 0) {
+
+          controller.abort();
+        }
+
+        return base.confirmPlacement(page);
+      }
+    };
+
+    registerAbortController("opening-stream", controller);
+    t.after(() => { unregisterAbortController("opening-stream"); });
+
+    world.placements = [ false, true ];
+
+    const page = await runWithStreamContext({ streamId: "opening-stream" }, async () => openSharedWindowTab(world.browser, { deps }));
+
+    assert.equal(controller.signal.aborted, true, "precondition: the opener's stream ended as the first placement was read");
+    assert.equal(world.opened[0]?.closed, true, "the tab that landed in the wrong window was closed all the same");
+    assert.equal(page, world.opened[1]?.page, "and the turn ran on to its second pass and handed that tab over");
+  });
+
+  test("gives up a fallback create that never answers at its bound on the turn's clock, and closes the page it hands back later", async () => {
+
+    // A page the fallback creates after its bound gave up carries no open marker for the reaper and no registration for stale page cleanup, so the create's own
+    // late cleanup is the one thing that closes it.
+    const BOUND_MS = 15000;
+    const clock = new TestClock();
+    const world = makeOpenWorld();
+    const creates: PromiseWithResolvers<Page>[] = [];
+
+    world.opens = false;
+    (world.browser as unknown as { newPage: () => Promise<Page> }).newPage = async (): Promise<Page> => {
+
+      const create = Promise.withResolvers<Page>();
+
+      creates.push(create);
+
+      return create.promise;
+    };
+
+    const opening = openSharedWindowTab(world.browser, { clock, deps: makeOpenDeps(world) });
+
+    void opening.catch(() => { /* Read by the assertion below. */ });
+
+    // The refused open falls back, and the fallback that gives up at its bound is caught by the turn, which falls back once more.
+    for(let attempt = 0; attempt < 2; attempt++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each fallback has to be waiting on its create before its bound is spent.
+      await settle();
+      clock.advance(BOUND_MS);
+    }
+
+    await assert.rejects(opening, (error: unknown) => (error instanceof Error) && (error.message === "Evaluate timed out after " + String(BOUND_MS) + "ms."),
+      "the turn gives up the create at its bound");
+
+    const late = creates.map((create) => {
+
+      const page = makeRecordingPage(world, "about:blank");
+
+      create.resolve(page);
+
+      return page;
+    });
+
+    await settle();
+
+    assert.equal(creates.length, 2, "precondition: each fallback asked for a page of its own");
+    assert.deepEqual(late.map((page) => closesOf(world, page)), [ 1, 1 ], "and each page that landed afterward was closed once");
   });
 
   test("opens its tab unselected in the carrier's window through the extension while a login is on screen, leaving the login's tab selected", async () => {

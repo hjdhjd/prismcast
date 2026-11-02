@@ -2,7 +2,8 @@
  *
  * consent.ts: Automatic consent-overlay and interstitial handling for externally navigated pages in PrismCast.
  */
-import { LOG, pollUntil } from "../utils/index.ts";
+import { LOG, evaluateWithAbort, pollUntil } from "../utils/index.ts";
+import { clickSelectorByCoordinate, clickSelectorSynthetic } from "./pointerClick.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
@@ -45,11 +46,6 @@ import { systemClock } from "homebridge-plugin-utils";
 // Interval in milliseconds between overlay-handling poll checks. This cadence is responsive enough to catch a late-rendering overlay while keeping each tick cheap.
 const OVERLAY_POLL_INTERVAL = 500;
 
-// Settle delay in milliseconds after scrolling an element into view, before dispatching a coordinate click. Mirrors the shared scrollAndClick helper's settle so
-// lazy-loaded content and scroll animations finish before the pointer-event chain is dispatched. Named here (matching OVERLAY_POLL_INTERVAL's convention) rather than
-// repeated as a bare literal across every coordinate-click site in this module.
-const SCROLL_SETTLE_DELAY = 200;
-
 // Source for the accept-affordance match - the visible text or aria-label of a button that grants consent. Kept narrow (no "watch"/"play"/"continue") so a generic
 // media-play or navigation button is never mistaken for a consent accept; the embed-gate container phrasing below is the second, decisive guard. Passed to the
 // browser context as a string because a RegExp cannot cross the page.evaluate boundary. Exported so scanForEmbedGate and its DOM-fixture tests consume one definition
@@ -70,6 +66,10 @@ export const EMBED_GATE_SOURCE = "(enable .{0,40}(tracking|cookies)|advertisemen
 // scanForEmbedGate and its DOM-fixture tests consume one definition of the pattern rather than duplicating it.
 export const EXCLUDE_SOURCE = "\\b(sign[ -]?in|log[ -]?in|subscribe|subscription|paywall|provider|account|18\\+|adults?|age[ -]?gate|years? old|" +
   "must be (18|over|of)|create an? (free )?account)\\b";
+
+// The attribute the embed-gate scan's acting path sets on the accept control it matched, and the selector the pointer click resolves that control by.
+export const EMBED_GATE_TAG = "data-prismcast-gate";
+export const EMBED_GATE_TARGET = "[" + EMBED_GATE_TAG + "]";
 
 // Selectors whose configured dismissSelector value proved to be an invalid CSS selector, tracked process-wide so the warning about a malformed selector is emitted
 // exactly once per selector no matter how many poll instances encounter it. The per-poll dismiss state gates the action; this set gates the log.
@@ -211,16 +211,6 @@ export const CMP_REGISTRY: readonly CmpVendor[] = [
 type AutoDismissKind = "cookie-consent" | "embed-gate" | "modal" | "profile-dont-ask" | "profile-picker";
 
 /**
- * The result of clickSelectorSynthetic's in-page attempt to dismiss a per-site modal. All three are non-empty strings so the caller MUST branch with a switch, never
- * on truthiness - "invalid-selector" and "absent" are both "no click happened" yet demand opposite handling (disable versus keep trying).
- *
- * - "absent": the selector is valid but matched no element this tick; keep the dismiss action armed for a later tick.
- * - "clicked": the element was found and clicked; the dismiss action is done for this poll.
- * - "invalid-selector": querySelector rejected the selector as malformed; the dismiss action is disabled for the rest of this poll.
- */
-type SyntheticClickResult = "absent" | "clicked" | "invalid-selector";
-
-/**
  * Structured detail for an auto-dismiss event. Every field is optional; callers supply whichever identifies the overlay they acted on.
  */
 interface AutoDismissDetail {
@@ -288,7 +278,8 @@ interface OverlayPollState {
  */
 interface OverlayTickOptions {
 
-  // The clock the tick's settle sleeps run on - the same clock as the poll's cadence, so one virtual timeline drives a tick's click physics and the poll around it.
+  // The clock the tick's settle sleeps and its page calls' bounds run on - the same clock as the poll's cadence, so one virtual timeline drives a tick's click
+  // physics, its reads and the poll around it.
   readonly clock: Clock;
 
   // The acting phase's policy - which actions this tick may take.
@@ -299,6 +290,18 @@ interface OverlayTickOptions {
 
   // Mutable per-poll state so each overlay is acted on at most once.
   readonly state: OverlayPollState;
+}
+
+/**
+ * Options for locateEmbedGate(): whether the scan acts, and the clock its bound arms on.
+ */
+interface LocateEmbedGateOptions {
+
+  // True to tag the matched control for the pointer click; false to report presence and label only.
+  readonly act: boolean;
+
+  // The clock the scan's bound arms on: the tick's clock where a tick scans, so the bound comes due on the poll's timeline. Defaults to the system clock.
+  readonly clock?: Clock;
 }
 
 /**
@@ -357,170 +360,20 @@ export function logAutoDismiss(kind: AutoDismissKind, detail: AutoDismissDetail 
 }
 
 /**
- * In-page coordinate resolver for a selector-identified element. Returns the viewport-center coordinates of the element after scrolling it into view, or null when the
- * element is absent or has zero layout size (display:none, an unlaid-out node) and therefore cannot be coordinate-clicked. This is the read half of
- * clickSelectorByCoordinate: it resolves where to click, and the Node-side caller dispatches the real pointer-event chain at those coordinates.
- *
- * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document global,
- * with every input a parameter and zero outer-scope references - a captured variable would be undefined once the function is stringified into the page. Exported so
- * unit tests can run it against a synthetic DOM.
- * @param sel - The CSS selector for the element to locate.
- * @returns The element's post-scroll viewport-center coordinates, or null when it is absent or has zero layout size.
- */
-export function locateSelectorCoordinate(sel: string): { x: number; y: number } | null {
-
-  const el = document.querySelector(sel);
-
-  if(!el) {
-
-    return null;
-  }
-
-  const rect = el.getBoundingClientRect();
-
-  // A present-but-unlaid-out element (display:none, zero size) cannot be coordinate-clicked; skip it and let the caller poll again.
-  if((rect.width === 0) || (rect.height === 0)) {
-
-    return null;
-  }
-
-  el.scrollIntoView({ block: "center" });
-
-  const scrolled = el.getBoundingClientRect();
-
-  return { x: scrolled.x + (scrolled.width / 2), y: scrolled.y + (scrolled.height / 2) };
-}
-
-/**
- * Clicks an element identified by a CSS selector using a real coordinate mouse click, if the element is present and laid out. Coordinate clicking generates the
- * full pointer event chain, which consent buttons in SPA frameworks require to register (a synthetic element.click() is silently dropped by some, as observed on
- * the embed-gate accept button). A hit test after the settle decides which click dispatches: the pointer chain when the element is what paints at the resolved
- * coordinates, and the in-page synthetic click when another element covers it, so a control beneath a lifted page element is still reached. Returns false when the
- * element is absent, has zero layout size, or is covered and the in-page click finds nothing, so callers can keep polling.
- * @param page - The Puppeteer page.
- * @param selector - The CSS selector for the element to click.
- * @param clock - The clock the settle before the dispatch sleeps on - the poll's clock, so one timeline drives the click physics and the cadence around it.
- *   Defaults to the system clock, so a caller outside a poll, such as a provider route clicking its own guide, passes nothing.
- * @returns True if the element was found and clicked.
- */
-export async function clickSelectorByCoordinate(page: Page, selector: string, clock: Clock = systemClock): Promise<boolean> {
-
-  const target = await page.evaluate(locateSelectorCoordinate, selector);
-
-  if(!target) {
-
-    return false;
-  }
-
-  // Brief settle delay after scrolling, mirroring the shared scrollAndClick helper, before dispatching the real pointer-event chain. This paces real page physics
-  // inside an action and is exercised only when a click actually dispatches. It runs on the poll's clock, so a test drives it with the cadence.
-  await clock.delay(SCROLL_SETTLE_DELAY);
-
-  /* The hit test sits between the settle and the dispatch because it has to read the layout the click will land on: the resolver measured its coordinates before the
-   * scroll settled, and once capture is established the video and its ancestors are lifted above the rest of the page, so a banner that appears afterwards sits
-   * beneath them at those coordinates and the pointer click lands on the video. When the target is covered, the in-page synthetic click reaches the element whatever
-   * paints over it. That click is the fallback and not the first choice because some SPA consent buttons drop a synthetic click - the reason this path dispatches a
-   * real pointer chain at all - so the pointer chain stays first wherever it can land on the target.
-   */
-  const onTop = await page.evaluate(isSelectorAtPoint, { selector, x: target.x, y: target.y });
-
-  if(!onTop) {
-
-    const result = await page.evaluate(clickSelectorInPage, selector);
-
-    return result === "clicked";
-  }
-
-  await page.mouse.click(target.x, target.y);
-
-  return true;
-}
-
-/**
- * In-page synthetic click for a selector-identified element. Guards its querySelector so a malformed selector is reported as "invalid-selector" rather than throwing
- * and killing the poll tick. Reports "clicked" when the element is found and clicked, and "absent" when a valid selector matches nothing this tick.
- *
- * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document global,
- * with every input a parameter and zero outer-scope references - a captured variable would be undefined once the function is stringified into the page. Exported so
- * unit tests can run it against a synthetic DOM.
- * @param sel - The CSS selector for the element to dismiss.
- * @returns "clicked" when the element was found and clicked, "absent" when the valid selector matched nothing, "invalid-selector" when the selector is malformed.
- */
-export function clickSelectorInPage(sel: string): SyntheticClickResult {
-
-  let el: Element | null;
-
-  try {
-
-    el = document.querySelector(sel);
-  } catch {
-
-    // querySelector throws a SyntaxError on a malformed selector. Report it so the caller disables just this action rather than stopping the whole poll.
-    return "invalid-selector";
-  }
-
-  if(el) {
-
-    (el as HTMLElement).click();
-
-    return "clicked";
-  }
-
-  return "absent";
-}
-
-/**
- * In-page hit test for a selector-identified element at a viewport point: reports whether the element, or one of its own descendants, is what the document paints
- * there. It runs after the settle and immediately before the pointer chain is dispatched at that point, so a page element lifted above the target since the
- * coordinates were resolved - the capture's video after establishment - is seen. A null hit (a point outside the viewport) answers false, so the caller never
- * clicks blind.
- *
- * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document global,
- * with every input a parameter and zero outer-scope references. Exported so unit tests can run it against a synthetic DOM.
- * @param input - The selector and the viewport point to test.
- * @returns True when the element or one of its descendants paints at the point.
- */
-export function isSelectorAtPoint(input: { selector: string; x: number; y: number }): boolean {
-
-  const el = document.querySelector(input.selector);
-
-  if(!el) {
-
-    return false;
-  }
-
-  const top = document.elementFromPoint(input.x, input.y);
-
-  return (top !== null) && ((top === el) || el.contains(top));
-}
-
-/**
- * Attempts to dismiss the profile's per-site modal with a synthetic in-page click. The per-site dismissSelector modals (Paramount+ "Watch Live", c-span, cbs) are
- * reliably dismissed by synthetic clicks, so coordinate clicking is reserved for the consent paths that require it. The in-page function guards its querySelector so
- * a malformed selector is reported as "invalid-selector" rather than throwing and killing the tick.
- * @param page - The Puppeteer page.
- * @param selector - The CSS selector for the modal element to dismiss.
- * @returns "clicked" when the element was found and clicked, "absent" when the valid selector matched nothing, "invalid-selector" when the selector is malformed.
- */
-async function clickSelectorSynthetic(page: Page, selector: string): Promise<SyntheticClickResult> {
-
-  return page.evaluate(clickSelectorInPage, selector);
-}
-
-/**
  * In-page embed-gate scanner. Recognizes an embedded-player consent gate by shape: a button, a button-role element, or an anchor whose label matches the accept
  * affordance AND whose ancestor container (within a bounded depth) carries the 2-click-embed phrasing, excluding sign-in/paywall/age walls. Early-outs to null when a
  * video is already buffered for playback, so it never fires on a page that is succeeding without an overlay. The act flag splits detection from action: act false
- * reports presence and label only, touching nothing; act true scrolls the matched control into view and returns its viewport-center coordinates for a real click.
+ * reports presence and label only, touching nothing; act true also sets the tag attribute on the matched control, clearing it first from any element an earlier
+ * scan tagged, so the pointer click resolves exactly this control by the tag. Neither path scrolls: the pointer click's resolver scrolls the tagged control.
  *
  * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document global,
- * with every input a parameter - the accept, exclude, and gate regex SOURCES (a RegExp cannot cross the boundary, so they arrive as strings and are compiled here)
- * and the act flag - and zero outer-scope references, since a captured variable would be undefined once the function is stringified into the page. Exported so unit
- * tests can run it against a synthetic DOM.
- * @param args - The accept-affordance, exclude, and embed-gate phrasing regex sources, plus the act flag.
- * @returns The gate's label (and, on the acting path, its post-scroll center coordinates), or null when no gate is detected.
+ * with every input a parameter - the accept, exclude, and gate regex SOURCES (a RegExp cannot cross the boundary, so they arrive as strings and are compiled
+ * here), the act flag and the tag attribute's name - and zero outer-scope references, since a captured variable would be undefined once the function is
+ * stringified into the page. Exported so unit tests can run it against a synthetic DOM.
+ * @param args - The accept-affordance, exclude, and embed-gate phrasing regex sources, the act flag, and the name of the attribute the acting path tags with.
+ * @returns The gate's label, or null when no gate is detected.
  */
-export function scanForEmbedGate(args: { accept: string; act: boolean; exclude: string; gate: string }): { label: string; x?: number; y?: number } | null {
+export function scanForEmbedGate(args: { accept: string; act: boolean; exclude: string; gate: string; tag: string }): { label: string } | null {
 
   // If a video element is already buffered for playback, the page is not blocked by a consent gate; do not act.
   const existing = document.querySelector("video");
@@ -581,17 +434,22 @@ export function scanForEmbedGate(args: { accept: string; act: boolean; exclude: 
       continue;
     }
 
-    // Read-only probe: report presence and label without touching the page. The acting path scrolls the control into view and returns post-scroll coordinates.
+    // Read-only probe: report presence and label without touching the page. The acting path tags the control for the pointer click.
     if(!args.act) {
 
       return { label: label.slice(0, 80) };
     }
 
-    candidate.scrollIntoView({ block: "center" });
+    // The tag names this control alone. A tag an earlier tick left on another element is cleared first, because the pointer click resolves the first tagged
+    // element in document order.
+    for(const tagged of Array.from(document.querySelectorAll("[" + args.tag + "]"))) {
 
-    const scrolled = candidate.getBoundingClientRect();
+      tagged.removeAttribute(args.tag);
+    }
 
-    return { label: label.slice(0, 80), x: scrolled.x + (scrolled.width / 2), y: scrolled.y + (scrolled.height / 2) };
+    candidate.setAttribute(args.tag, "");
+
+    return { label: label.slice(0, 80) };
   }
 
   return null;
@@ -602,20 +460,20 @@ export function scanForEmbedGate(args: { accept: string; act: boolean; exclude: 
  * AND whose ancestor container carries the 2-click-embed phrasing, excluding sign-in/paywall/age walls. The scan early-outs when a video is already playable, so it
  * never fires on a page that is succeeding without an overlay.
  *
- * The `act` argument splits detection from action. The read-only probe (act = false, used by consentOverlayPresent and every non-videoWait phase) reports presence
- * and label only, touching nothing on the page. The acting path (act = true, the video wait's tick) scrolls the matched control into view and returns its
- * viewport-center coordinates for a real coordinate click. Scrolling is therefore structurally unreachable outside the acting path, which is what keeps the failure-
- * path detection probe side-effect-free rather than scrolling the very page it is classifying.
+ * The `act` option splits detection from action. The read-only probe (act = false, used by consentOverlayPresent and every non-videoWait phase) reports presence
+ * and label only, touching nothing on the page. The acting path (act = true, the video wait's tick) also tags the matched control with EMBED_GATE_TAG, and the
+ * pointer click resolves the control by that tag, scrolls it into view and hit-tests it. Tagging and the click's scroll are therefore structurally unreachable
+ * outside the acting path, which is what keeps the failure-path detection probe side-effect-free rather than marking or scrolling the very page it is classifying.
  * @param page - The Puppeteer page.
- * @param act - True to scroll the matched control into view and return click coordinates; false to report presence and label only.
- * @returns The gate's label (and, on the acting path, its center coordinates), or null when no gate is detected.
+ * @param options - Whether the scan acts, and the clock its bound arms on. See LocateEmbedGateOptions.
+ * @returns The gate's label, or null when no gate is detected.
  */
-async function locateEmbedGate(page: Page, act: true): Promise<{ label: string; x: number; y: number } | null>;
-async function locateEmbedGate(page: Page, act: false): Promise<{ label: string } | null>;
+async function locateEmbedGate(page: Page, options: LocateEmbedGateOptions): Promise<{ label: string } | null> {
 
-async function locateEmbedGate(page: Page, act: boolean): Promise<{ label: string; x?: number; y?: number } | null> {
+  const { act, clock = systemClock } = options;
 
-  return page.evaluate(scanForEmbedGate, { accept: ACCEPT_AFFORDANCE_SOURCE, act, exclude: EXCLUDE_SOURCE, gate: EMBED_GATE_SOURCE });
+  return evaluateWithAbort(page, scanForEmbedGate, [{ accept: ACCEPT_AFFORDANCE_SOURCE, act, exclude: EXCLUDE_SOURCE, gate: EMBED_GATE_SOURCE, tag: EMBED_GATE_TAG }],
+    { clock });
 }
 
 /**
@@ -629,20 +487,20 @@ export async function consentOverlayPresent(page: Page): Promise<boolean> {
 
   try {
 
-    const cmpPresent = await page.evaluate((selectors: readonly string[]): boolean => {
+    const cmpPresent = await evaluateWithAbort(page, (selectors: readonly string[]): boolean => {
 
       return selectors.some((sel) => document.querySelector(sel) !== null);
-    }, CMP_REGISTRY.map((vendor) => vendor.detect));
+    }, [CMP_REGISTRY.map((vendor) => vendor.detect)]);
 
     if(cmpPresent) {
 
       return true;
     }
 
-    return (await locateEmbedGate(page, false)) !== null;
+    return (await locateEmbedGate(page, { act: false })) !== null;
   } catch {
 
-    // The page navigated or closed while probing; treat as no detectable overlay.
+    // The page navigated, closed or stopped answering while probing, or its stream ended; treat as no detectable overlay.
     return false;
   }
 }
@@ -674,7 +532,7 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
         }
 
         // eslint-disable-next-line no-await-in-loop
-        const rejected = await clickSelectorByCoordinate(page, vendor.reject, clock);
+        const rejected = await clickSelectorByCoordinate(page, vendor.reject, { clock });
 
         if(rejected) {
 
@@ -695,14 +553,10 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
     // to resolve the video. Only the video wait reaches here - every other phase's policy forbids the accept, so the acting gate probe never runs for them.
     if(policy.embedGate) {
 
-      const gate = await locateEmbedGate(page, true);
+      const gate = await locateEmbedGate(page, { act: true, clock });
 
-      if(gate) {
-
-        // The settle after locateEmbedGate's scroll paces real page physics inside an action and is exercised only when an accept actually dispatches. It runs on
-        // the poll's clock, so one virtual timeline drives a tick's click physics and the cadence around it.
-        await clock.delay(SCROLL_SETTLE_DELAY);
-        await page.mouse.click(gate.x, gate.y);
+      // The accept goes out as the pointer chain alone, because the embed-gate accept drops a synthetic click: a covered accept waits for a later tick.
+      if(gate && await clickSelectorByCoordinate(page, EMBED_GATE_TARGET, { clock, inPageFallback: false })) {
 
         logAutoDismiss("embed-gate", { label: gate.label });
 
@@ -719,7 +573,7 @@ async function runOverlayTick(page: Page, profile: ResolvedSiteProfile, options:
     // action for the rest of the poll (and warns once per selector per process); an absent element keeps the action armed for a later tick.
     if(policy.dismissSelector && profile.dismissSelector && (state.dismissSelector === "armed")) {
 
-      const result = await clickSelectorSynthetic(page, profile.dismissSelector);
+      const result = await clickSelectorSynthetic(page, profile.dismissSelector, { clock });
 
       switch(result) {
 

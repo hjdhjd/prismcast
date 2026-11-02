@@ -7,6 +7,7 @@ import type { Nullable, PixelSize, VideoState } from "../types/index.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { StreamHealthStatus } from "./statusEmitter.ts";
+import { isProtocolTimeoutError } from "../utils/index.ts";
 
 /* Recovery metrics are tracked throughout each stream's lifetime. The playback health monitor accumulates these counters during recovery attempts, and the
  * termination handler includes them in the stream-end log for analytics and troubleshooting.
@@ -665,12 +666,15 @@ export function getIssueCategory(state: VideoState, isStalled: boolean, isBuffer
  * being tuned. They are the faults that warrant backing a client off (HTTP 503) and,
  * for the browser supervisor, treating a setup failure as evidence the browser itself may no longer be capture-ready.
  *
- * The "timed out" entry is deliberately a broad substring rather than one literal string per message: it covers every timeout raised within
+ * A protocol command that ran past the launch's protocol timeout, which isProtocolTimeoutError reads, is recognized by its class name and its message marker
+ * ahead of these patterns, so its reading rests on no pattern below. The patterns answer every other failure.
+ *
+ * The "timed out" entry is deliberately a broad substring rather than one literal string per message: it covers every other timeout raised within
  * createPageWithCapture's own pipeline - the capture lock's turn wait (whose message keeps the "Capture queue" wording, matched by that pattern too), stream
  * initialization, the playback-initialization safety net, and the capability probe - without hard-coding each message here. Every reader of this list sits on that
  * pipeline's failure paths, so the substring only ever sees errors surfaced from it. It stays safe there because navigateToPage and reloadPage swallow Puppeteer's
- * own navigation timeouts as warnings instead of throwing, and the evaluate-call timeout path (EvaluateTimeoutError) belongs to the health monitor's own call chain,
- * never this one.
+ * own navigation timeouts as warnings instead of throwing. An evaluate bound's lapse on the establishment's path (EvaluateTimeoutError, a page that stopped
+ * answering) does reach it, and reads as a capture-infrastructure failure, the reading the playback-initialization safety net it preempts already gets.
  *
  * The refusal Chrome answers a capture start with is read from the shared constant both this classifier and the capture module import, rather than re-typed here,
  * so a wording change in the extension's answer cannot leave the two spellings disagreeing.
@@ -683,9 +687,14 @@ const CAPTURE_INFRASTRUCTURE_PATTERNS = [ "Cannot capture", "Capture queue", CAP
  * chokepoint uses it to decide whether a failure is evidence the browser may no longer be capture-ready, and the stream-setup path uses it to decide the
  * client-facing 503 back-off. The judgment is shared; the side effect fires in exactly one of them.
  * @param error - The error or message to classify.
- * @returns True when the message carries a capture-infrastructure signature.
+ * @returns True when the error is a protocol timeout or its message carries a capture-infrastructure signature.
  */
 export function isCaptureInfrastructureError(error: unknown): boolean {
+
+  if(isProtocolTimeoutError(error)) {
+
+    return true;
+  }
 
   const message = (error instanceof Error) ? error.message : String(error);
 

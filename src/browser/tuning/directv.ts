@@ -5,7 +5,7 @@
 import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Page } from "puppeteer-core";
-import { LOG, boundedWait, delay, formatError, pollUntil, startTimer } from "../../utils/index.ts";
+import { LOG, boundedWait, delay, evaluateWithAbort, formatError, pollUntil, startTimer, withEvaluateBound } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
 import { createProviderChannelCache } from "./cache.ts";
@@ -256,8 +256,8 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
   // goes in first under its own once-per-page key, so its script precedes the interceptor's on every new document; the interceptor reads the finder's global
   // only inside its poll, after every new-document script has run.
   await installReduxStoreFinder(page);
-  await installOncePerPage(page, "webpack-interceptor", async () => await page.evaluateOnNewDocument((targetName: string, discoverOnlyFlag: boolean,
-    maxPollTime: number): void => {
+  await installOncePerPage(page, "webpack-interceptor", async () => await withEvaluateBound(() => page.evaluateOnNewDocument((targetName: string,
+    discoverOnlyFlag: boolean, maxPollTime: number): void => {
 
     // Phase 1: Main-frame guard. The evaluateOnNewDocument script runs in every frame, including ad iframes. We only want to intercept webpack chunks in the main
     // frame where the DirecTV SPA loads.
@@ -685,7 +685,7 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
         console.log("[DIRECTV-TUNE-FAIL] Dispatch error: " + String(err));
       }
     }, POLL_INTERVAL);
-  }, channelName, discoverOnly, INTERCEPTOR_POLL_BUDGET_MS));
+  }, channelName, discoverOnly, INTERCEPTOR_POLL_BUDGET_MS)));
 }
 
 /**
@@ -829,7 +829,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
   // Find and scroll to the target channel's logo. We use DOM element.click() rather than coordinate-based page.mouse.click because DirecTV has an invisible
   // overlay (React Native for Web Pressable) that intercepts coordinate-based clicks. DOM click dispatches directly to the element, bypassing coordinate
   // hit-testing. The find-and-scroll step tags the element with a data attribute so the subsequent click step can retrieve it without duplicating the search.
-  const found = await page.evaluate((name: string): boolean => {
+  const found = await evaluateWithAbort(page, (name: string): boolean => {
 
     // Try exact match first, then case-insensitive fallback, then prefix match for local affiliates.
     let logo = document.querySelector("[aria-label=\"view " + name + "\"]");
@@ -878,12 +878,12 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
     logo.scrollIntoView({ behavior: "instant", block: "center" });
 
     return true;
-  }, channelName);
+  }, [channelName]);
 
   if(!found) {
 
     // Log available channels from the logo column to help users identify the correct channelSelector value.
-    const availableChannels = await page.evaluate((): string[] => {
+    const availableChannels = await evaluateWithAbort(page, (): string[] => {
 
       const logos = document.querySelectorAll("[aria-label^=\"view \"]");
 
@@ -906,7 +906,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
   await delay(300);
 
   // Click the previously-tagged logo element via DOM click.
-  const logoClicked = await page.evaluate((): boolean => {
+  const logoClicked = await evaluateWithAbort(page, (): boolean => {
 
     const logo = document.querySelector<HTMLElement>("[data-prismcast-target=\"1\"]");
 
@@ -942,7 +942,7 @@ async function directvLogoClickFallback(page: Page, channelName: string): Promis
   await delay(200);
 
   // Click the inner Pressable element inside the on-now tile. The outer element has the aria-label but the clickable Pressable is the first focusable child.
-  const clicked = await page.evaluate((): boolean => {
+  const clicked = await evaluateWithAbort(page, (): boolean => {
 
     const onNow = document.querySelector<HTMLElement>("[aria-label^=\"on now,\"]");
 

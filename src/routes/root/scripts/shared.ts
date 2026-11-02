@@ -119,14 +119,15 @@ export function generateSharedUtilitiesScript(): string {
     /* Single source of truth for extracting a user-facing error message from a server error response. The envelope emits either a top-level message,
      * carried as { error: string } or { message: string } for failures (validation, not-found, conflict, server error), or { errors: Record<field,
      * message> } for form submissions that surface multiple field errors at once. The helper reads errors first, then error, then message, so it consults
-     * all three fields. Callers pass a fallback string for the rare case where none of them is present. Every client that handles a !success response flows
-     * through this helper so error-reading logic lives in one place instead of drifting per call site.
+     * every field the envelope carries. Callers pass a fallback string for the rare case where none of them is present. Each field error is a complete sentence
+     * naming its own field, so the messages are joined alone, a space between them...the map's keys are the form's input names, which the page never shows. Every
+     * client that handles a !success response flows through this helper so error-reading logic lives in one place instead of drifting per call site.
      */
     "  window.extractErrorMessage = (response, fallback) => {",
     "    if(response && response.errors) {",
-    "      const entries = Object.entries(response.errors);",
-    "      if(entries.length > 0) {",
-    "        return entries.map(([ field, message ]) => field + ': ' + message).join(', ');",
+    "      const messages = Object.values(response.errors);",
+    "      if(messages.length > 0) {",
+    "        return messages.join(' ');",
     "      }",
     "    }",
     "    return (response && (response.error || response.message)) || fallback;",

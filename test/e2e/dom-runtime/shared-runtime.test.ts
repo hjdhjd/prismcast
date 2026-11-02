@@ -109,19 +109,20 @@ describe("shared.ts: showToast", () => {
 
 describe("shared.ts: extractErrorMessage", () => {
 
-  test("formats field-error responses as field: message pairs joined by commas", async () => {
+  test("joins a field-error response's messages alone, a space between the sentences", async () => {
 
-    /* The form-error envelope shape is { errors: { fieldA: "message", fieldB: "..." } }. extractErrorMessage flattens this into a human-readable string. The
-     * exact join semantics matter because every save-failure UI flows through this helper - a regression that switched the join from comma+space to plain comma
-     * would change every error toast in the app.
+    /* The form-error envelope shape is { errors: { fieldA: "message", fieldB: "..." } }, each message a complete sentence naming its own field, so
+     * extractErrorMessage joins the messages alone. The exact join matters because a field-errors toast shows this string as it is - a key joined onto its
+     * message would name the field twice, and a separator other than one space would run the sentences together or punctuate them twice.
      */
     await using ctx = await setupSharedRuntime();
 
     const out = ctx.evaluate(
-      "window.extractErrorMessage({ errors: { name: 'Required', port: 'Out of range' } }, 'fallback')"
+      "window.extractErrorMessage({ errors: { channelNumber: 'Channel number must be between 1 and 99999.', url: 'URL must use http or https protocol.' } }, " +
+      "'fallback')"
     );
 
-    assert.equal(out, "name: Required, port: Out of range");
+    assert.equal(out, "Channel number must be between 1 and 99999. URL must use http or https protocol.");
   });
 
   test("falls back to response.error or response.message for top-level envelope shapes", async () => {

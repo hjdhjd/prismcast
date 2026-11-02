@@ -651,7 +651,7 @@ describe("the pending view of the gap", () => {
       [ settingAt("streaming.captureCodecs"), "Default: h264, hevc" ],
       [ { ...settingAt("streaming.captureCodecs"), path: "channels.enabledServices" }, "Default: none" ],
       [ settingAt("browser.executablePath"), "Default: autodetect" ],
-      [ settingAt("browser.initTimeout"), "Default: 3 seconds" ],
+      [ settingAt("browser.initTimeout"), "Default: 15 seconds" ],
       [ settingAt("recovery.backoffJitter"), "Default: 1 second" ],
       [ settingAt("server.port"), "Default: 5589" ],
       [ { ...settingAt("server.port"), type: "integer" }, "Default: " + (5589).toLocaleString() ],
@@ -793,7 +793,7 @@ describe("the pending view of the gap", () => {
     assert.equal(data.activeStreams, 3);
   });
 
-  test("an import refusing a value composes the refusal as a sentence under the setting's label", async () => {
+  test("an import refusing a value answers the refusal as composed, a sentence naming the setting's label once", async () => {
 
     const setting = settingAt("browser.initTimeout");
     const { app, invoke } = makeExpressStub();
@@ -803,8 +803,7 @@ describe("the pending view of the gap", () => {
     const result = await invoke("post", "/config/import", { body: { browser: { initTimeout: "x" } } });
 
     assert.equal(result.statusCode, 400);
-    assert.ok((result.body as { error: string }).error.split("\n").includes(setting.label + ": " + setting.label + " must be a number."),
-      "the refusal reads as a complete sentence");
+    assert.ok((result.body as { error: string }).error.split("\n").includes(setting.label + " must be a number."), "the refusal reads as a complete sentence");
   });
 });
 
@@ -867,6 +866,45 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
     assert.ok("browser.initTimeout" in errors, "the offending path is keyed in the errors map");
   });
 
+  test("POST /config - a numeric field that reads as no number is refused as no number", async () => {
+
+    // The form's text parses to the NaN no bound can be read against, so the validation refuses it as no number rather than as a number that is not whole.
+    const { app, invoke } = makeExpressStub();
+
+    setupSettingsRoutes(app as never);
+
+    const result = await invoke("post", "/config", { body: { streaming: { videoTimeout: "abc" } } });
+
+    assert.equal(result.statusCode, 400);
+    assert.equal((result.body as { errors: Record<string, string> }).errors["streaming.videoTimeout"], "Video Timeout must be a number.");
+  });
+
+  test("POST /config - a value out of range is refused in the units its field shows", async () => {
+
+    // The field shows seconds and stores milliseconds, so a refusal naming the stored milliseconds would name a number the field never displayed.
+    const { app, invoke } = makeExpressStub();
+
+    setupSettingsRoutes(app as never);
+
+    const result = await invoke("post", "/config", { body: { streaming: { videoTimeout: "60" } } });
+
+    assert.equal(result.statusCode, 400);
+    assert.equal((result.body as { errors: Record<string, string> }).errors["streaming.videoTimeout"], "Video Timeout must be at most 50 seconds.");
+  });
+
+  test("POST /config - a list holding a value it does not offer is refused naming the setting and the entry to fix", async () => {
+
+    // The form posts a list as the JSON array its hidden input holds, so the posted text parses to the entries the checkboxes stand for.
+    const { app, invoke } = makeExpressStub();
+
+    setupSettingsRoutes(app as never);
+
+    const result = await invoke("post", "/config", { body: { streaming: { captureCodecs: "[\"xyz\"]" } } });
+
+    assert.equal(result.statusCode, 400);
+    assert.equal((result.body as { errors: Record<string, string> }).errors["streaming.captureCodecs"], "Capture Codecs includes an unsupported value: xyz.");
+  });
+
   test("POST /config/import - returns 400 when body is not an object", async () => {
 
     const { app, invoke } = makeExpressStub();
@@ -927,6 +965,18 @@ describe("setupSettingsRoutes - validation handlers (invoked via Express stub)",
 
     assert.equal(result.statusCode, 400);
     assert.match((result.body as { error: string }).error, /Validation errors/);
+  });
+
+  test("POST /config/import - a list setting that holds no list is refused naming the setting once", async () => {
+
+    const { app, invoke } = makeExpressStub();
+
+    setupSettingsRoutes(app as never);
+
+    const result = await invoke("post", "/config/import", { body: { streaming: { captureCodecs: "h264" } } });
+
+    assert.equal(result.statusCode, 400);
+    assert.equal((result.body as { error: string }).error, "Validation errors:\nCapture Codecs must be a list.");
   });
 
   test("POST /config/restart-now - returns 400 with 'not running as a service' guard when not a managed service", async () => {

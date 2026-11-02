@@ -18,10 +18,10 @@
  * in real time.
  */
 import type { Element, Window } from "happy-dom";
-import { EvaluateAbortError, LOG, formatError } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, formatError, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { FullscreenDeps, FullscreenWait } from "./video.ts";
-import type { ResolvedSiteProfile, VideoSelectorType } from "../types/index.ts";
+import type { Nullable, ResolvedSiteProfile, VideoSelectorType } from "../types/index.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { assertTopLayerShowing, capturingLog, firstOf, installTopLayerShim, seedVideoSelector, withDocument } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
@@ -75,6 +75,24 @@ interface CapturedCallback {
 
 // The captured wait, typed as the page runs it.
 type CapturedWait = (before: boolean, boundMs: number) => Promise<FullscreenWait>;
+
+// The handle the fullscreen button's lookup answers, counting its disposals, so a row can read that the presence test releases what it looked up.
+interface ButtonHandle {
+
+  disposals: number;
+  readonly dispose: () => Promise<void>;
+}
+
+/**
+ * Builds a button handle whose dispose counts itself.
+ * @returns The handle.
+ */
+function makeButtonHandle(): ButtonHandle {
+
+  const handle: ButtonHandle = { disposals: 0, dispose: async (): Promise<void> => { handle.disposals++; } };
+
+  return handle;
+}
 
 /**
  * Builds the profile a row tunes with.
@@ -197,14 +215,17 @@ function makeContext(
  * @param timeline - The shared ordering record.
  * @param options - The scripted page.
  * @param options.button - Whether the page holds the profile's fullscreen button. Defaults to false.
+ * @param options.buttonHandle - The handle the button's lookup answers, which counts its own disposals. Defaults to a fresh one.
  * @param options.topFullscreen - What the read of the main frame answers, whether the top document has a fullscreen element. Defaults to false.
  * @returns The page double.
  */
-function makePage(timeline: string[], options: { button?: boolean; topFullscreen?: boolean } = {}): Page {
+function makePage(timeline: string[], options: { button?: boolean; buttonHandle?: ButtonHandle; topFullscreen?: boolean } = {}): Page {
+
+  const buttonHandle = options.buttonHandle ?? makeButtonHandle();
 
   return {
 
-    $: async (): Promise<object | null> => (options.button ? {} : null),
+    $: async (): Promise<Nullable<ButtonHandle>> => (options.button ? buttonHandle : null),
     addStyleTag: async (): Promise<void> => { timeline.push("styleTag"); },
     click: async (selector: string): Promise<void> => { timeline.push("button:" + selector); },
     evaluate: async (): Promise<boolean> => {
@@ -215,6 +236,29 @@ function makePage(timeline: string[], options: { button?: boolean; topFullscreen
     },
     keyboard: { type: async (key: string): Promise<void> => { timeline.push("type:" + key); } },
     mouse: { click: async (): Promise<void> => { timeline.push("click"); } }
+  } as unknown as Page;
+}
+
+/**
+ * Builds the page double for a video in the page itself whose stream ends as the read before the triggers answers. Its evaluate answers that read, finding
+ * nothing fullscreen, and aborts the stream's controller in the same turn: the answer has settled before the read's bound waits on it, so the read returns it,
+ * and the next bounded call is the first to meet the abort.
+ * @param timeline - The shared ordering record.
+ * @param controller - The controller registered for the stream the row runs in.
+ * @returns The page double, which stands for the video's context as well.
+ */
+function makeStreamEndingPage(timeline: string[], controller: AbortController): Page {
+
+  return {
+
+    evaluate: async (): Promise<boolean> => {
+
+      timeline.push("lowering");
+      controller.abort();
+
+      return false;
+    },
+    keyboard: { type: async (key: string): Promise<void> => { timeline.push("type:" + key); } }
   } as unknown as Page;
 }
 
@@ -902,6 +946,23 @@ describe("ensureFullscreen", () => {
     assert.equal(clock.pending, 0, "and leaves nothing armed");
   });
 
+  test("releases the handle the fullscreen button's lookup answers, because the lookup only tests that the button is there", async () => {
+
+    // The handle names an element of the page for as long as it is held, and the sequence reads no more from it than that the lookup found one.
+    const clock = new TestClock();
+    const timeline: string[] = [];
+    const buttonHandle = makeButtonHandle();
+
+    const run = ensureFullscreen(makePage(timeline, { button: true, buttonHandle }), makeContext(timeline),
+      makeProfile({ fullscreenSelector: ".fs", useRequestFullscreen: false }), SELECTOR_TYPE, false, makeDeps(timeline, [], clock));
+
+    await drainClock(clock);
+    await run;
+
+    assert.ok(timeline.includes("button:.fs"), "the lookup found the button, and the sequence clicked it");
+    assert.equal(buttonHandle.disposals, 1, "and the handle the lookup answered was disposed once");
+  });
+
   test("hands each wait the fullscreen state read before its trigger, and the landing bound", async () => {
 
     /* The wait answers at once when the state it finds differs from the read it is handed, so a wrong read there answers already after every trigger and the
@@ -961,6 +1022,36 @@ describe("ensureFullscreen", () => {
     await rejection;
 
     assert.deepEqual(timeline, [ "top", "lowering", "button:.fs", "wait" ], "and stops at the wait, with no key, no second wait, and no styling");
+  });
+
+  test("a stream that ends before the key press stops the press before it reaches the page", async () => {
+
+    /* The key press waits under the stream's bound like every other call the sequence makes into the page, so a stream that has ended stops it at once rather
+     * than handing a keystroke to a page that may have stopped answering. The read before the triggers answers before the stream ends, which leaves the press the
+     * first bounded call to meet the abort, on the CSS-only path whose sequence has no catch of its own.
+     */
+    const clock = new TestClock();
+    const timeline: string[] = [];
+    const controller = new AbortController();
+    const streamId = "fullscreen-key-stream";
+
+    registerAbortController(streamId, controller);
+
+    try {
+
+      const page = makeStreamEndingPage(timeline, controller);
+
+      await runWithStreamContext({ streamId }, async () => {
+
+        await assert.rejects(ensureFullscreen(page, page, makeProfile({ fullscreenKey: "f", useRequestFullscreen: false }), SELECTOR_TYPE, false,
+          makeDeps(timeline, [], clock)), EvaluateAbortError, "the sequence rejects with the stream's abort");
+      });
+
+      assert.deepEqual(timeline, ["lowering"], "the read before the triggers answered, and no key press followed it");
+    } finally {
+
+      unregisterAbortController(streamId);
+    }
   });
 
   /* A wait that cannot run, its context destroyed by a navigation or its frame detached, is logged and read as one that reached its bound with nothing changed,

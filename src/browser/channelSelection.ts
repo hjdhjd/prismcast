@@ -4,7 +4,7 @@
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile,
   SessionRenewalConfig, StrategyNavigator } from "../types/index.ts";
-import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isPageDeathError, pollUntil } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isPageDeathError, pollUntil, withEvaluateBound } from "../utils/index.ts";
 import { evictPersistedWatchUrl, getPersistedLineup, getPersistedWatchUrl } from "../config/providerLineups.ts";
 import { getEnabledServices, isServiceTagEnabled } from "../config/services.ts";
 import { CONFIG } from "../config/index.ts";
@@ -37,7 +37,7 @@ import { yttvProvider } from "./tuning/youtubeTv.ts";
  * discoverChannels implementation. The coordinator builds its strategy dispatch lookup from provider modules at evaluation time. Generic strategies
  * (thumbnailRow, tileClick) remain bare ChannelStrategyEntry objects - they are site-specific interaction patterns, not provider-level registrations.
  *
- * Shared utilities (scrollAndClick, normalizeChannelName, resolveMatchSelector, logAvailableChannels) live in tuning/shared.ts so that tuning strategy files can
+ * Shared utilities (normalizeChannelName, resolveMatchSelector, logAvailableChannels) live in tuning/shared.ts so that tuning strategy files can
  * import them without creating a circular dependency with this coordinator. This module re-exports them for backward compatibility.
  */
 
@@ -55,7 +55,7 @@ import { yttvProvider } from "./tuning/youtubeTv.ts";
  * 5. Add a DOMAIN_CONFIG entry in config/sites.ts mapping the provider's domain to the profileName.
  *
  * The coordinator handles all cross-cutting concerns (dispatch, cache clearing, direct URL resolution, matchSelector polling) through the ChannelStrategyEntry
- * interface. Strategy files may import scrollAndClick(), normalizeChannelName(), resolveMatchSelector(), and logAvailableChannels() from this module for shared
+ * interface. Strategy files may import normalizeChannelName(), resolveMatchSelector(), and logAvailableChannels() from this module for shared
  * utilities.
  */
 
@@ -376,7 +376,7 @@ export function getCachedProviderChannels(): { entries: { label: string; station
 
 // Re-export shared tuning utilities so external callers that import from channelSelection.ts continue to work. The implementations live in tuning/shared.ts to
 // break the circular import between the coordinator (which imports tuning modules) and tuning modules (which need these utilities).
-export { logAvailableChannels, normalizeChannelName, resolveMatchSelector, scrollAndClick } from "./tuning/shared.ts";
+export { logAvailableChannels, normalizeChannelName, resolveMatchSelector } from "./tuning/shared.ts";
 
 /**
  * Options that callers may supply to selectChannel(). All fields are optional; selectChannel() may be called with no options.
@@ -512,14 +512,14 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
     } catch {
 
       LOG.debug("tuning:tileClick", "Page did not become scrollable within %sms (scrollHeight: %s, innerHeight: %s). Proceeding anyway.",
-        CONFIG.streaming.videoTimeout, await page.evaluate(() => document.body.scrollHeight), await page.evaluate(() => window.innerHeight));
+        CONFIG.streaming.videoTimeout, await evaluateWithAbort(page, () => document.body.scrollHeight), await evaluateWithAbort(page, () => window.innerHeight));
     }
 
     // Press End to scroll to the bottom of the page, forcing lazy-loaded sections to render as they enter the viewport.
-    await page.keyboard.press("End");
+    await withEvaluateBound(() => page.keyboard.press("End"));
 
     LOG.debug("tuning:tileClick", "Pressed End to scroll to page bottom (scrollHeight: %s).",
-      await page.evaluate(() => document.body.scrollHeight));
+      await evaluateWithAbort(page, () => document.body.scrollHeight));
   } else if(channelSelection.scrollSelector && channelSelection.scrollTarget) {
 
     // Targeted scroll: find a specific element matching scrollSelector whose text content equals scrollTarget, then scroll it into view. This is used when only a
@@ -558,11 +558,11 @@ export async function selectChannel(page: Page, profile: ResolvedSiteProfile, op
         }
 
         return false;
-      }, [ scrollSelector, scrollTarget ]);
+      }, [ scrollSelector, scrollTarget ], { clock });
 
       if(!located) {
 
-        await page.evaluate(() => { window.scrollBy(0, window.innerHeight); });
+        await evaluateWithAbort(page, () => { window.scrollBy(0, window.innerHeight); }, undefined, { clock });
       }
 
       return located;

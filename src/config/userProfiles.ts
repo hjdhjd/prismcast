@@ -5,7 +5,9 @@
 import { DOMAIN_CONFIG, getBuiltinProfile, isProviderProfile } from "./sites.ts";
 import type { DomainConfig, ProfilesValidationResult, SiteProfile, UserProfilesFile, UserProfilesLoadResult } from "../types/index.ts";
 import { LOG, containsNonPrintable } from "../utils/index.ts";
+import { exceedsPageWaitLimit, formatDisplayQuantity, formatDisplayValue, getSettingByPath } from "./userConfig.ts";
 import type { Migration } from "./persistence.ts";
+import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
 import { createFileStore } from "./persistence.ts";
 import { getProfilesFilePath } from "./paths.ts";
 
@@ -104,6 +106,47 @@ let loadedUserProfiles: Record<string, SiteProfile> = {};
 let loadedUserDomains: Record<string, DomainConfig> = {};
 let userProfilesParseError = false;
 let userProfilesParseErrorMessage: string | undefined;
+
+// A domain's video timeout takes the place of the Video Timeout setting for that domain, so it reads in that setting's display units.
+const DOMAIN_WAIT_UNITS = getSettingByPath("streaming.videoTimeout") ?? {};
+
+/**
+ * A domain whose video timeout the cache holds lowered: the domain, and the value its mapping holds in the file.
+ */
+interface LoweredDomainWait {
+
+  readonly configured: number;
+  readonly domain: string;
+}
+
+/**
+ * Holds each domain's video timeout at or below PAGE_WAIT_LIMIT_MS, the longest wait the protocol limit lets run its course, answering the mappings the loaded
+ * cache takes and the domains it lowered. A mapping over the limit is copied with the limit in its place, so the objects the store read or wrote are never
+ * changed and the file keeps its value until that mapping is saved. Every assignment of the cache runs through here, the load's and each write's, so a write
+ * that leaves a mapping untouched still holds it lowered, and the wizard, which posts back the mapping the cache holds, saves the lowered value.
+ * @param domains - The domain mappings as the store holds them.
+ * @returns The mappings the cache takes, and each domain whose video timeout was lowered.
+ */
+function capDomainWaits(domains: Record<string, DomainConfig>): { readonly domains: Record<string, DomainConfig>; readonly lowered: LoweredDomainWait[] } {
+
+  const capped: Record<string, DomainConfig> = {};
+  const lowered: LoweredDomainWait[] = [];
+
+  for(const [ domain, config ] of Object.entries(domains)) {
+
+    if(exceedsPageWaitLimit(config.videoTimeout)) {
+
+      lowered.push({ configured: config.videoTimeout, domain });
+      capped[domain] = { ...config, videoTimeout: PAGE_WAIT_LIMIT_MS };
+
+      continue;
+    }
+
+    capped[domain] = config;
+  }
+
+  return { domains: capped, lowered };
+}
 
 /**
  * Returns whether the user profiles file had a parse error.
@@ -309,7 +352,10 @@ export async function mutateProfiles(fn: (data: ProfilesFileData) => void): Prom
   if(finalData) {
 
     loadedUserProfiles = { ...finalData.profiles };
-    loadedUserDomains = { ...finalData.domains };
+
+    // A write lowers in silence: a save and a pack import refuse a wait over the limit, so a mapping a write finds over it is one the file held at the load,
+    // which already warned about it.
+    loadedUserDomains = capDomainWaits(finalData.domains).domains;
     userProfilesParseError = false;
     userProfilesParseErrorMessage = undefined;
   }
@@ -357,20 +403,32 @@ export async function deleteUserDomain(domain: string): Promise<void> {
 }
 
 /**
- * Initializes user profiles by loading them from the file. Called once at server startup before profile validation and channel loading.
+ * Initializes user profiles by loading them from the file. Called once at server startup before profile validation and channel loading. A domain whose video
+ * timeout is over PAGE_WAIT_LIMIT_MS is held at that limit in the loaded mappings, with one warning for each such domain, while the file keeps its value until
+ * that mapping is saved, so the load writes nothing.
  */
 export async function initializeUserProfiles(): Promise<void> {
 
   // Read the file. Schema migrations (noVideo -> staticCapture rename) run automatically inside the file store framework via the declarative
   // profilesMigrations registry; ensureMigrated (called by the release boot coordinator at startup) persists any upgrades to disk before this function runs.
   const result = await readProfiles();
+  const capped = capDomainWaits(result.domains);
 
   loadedUserProfiles = result.profiles;
-  loadedUserDomains = result.domains;
+  loadedUserDomains = capped.domains;
   userProfilesParseError = result.parseError;
   userProfilesParseErrorMessage = result.parseErrorMessage;
 
-  // Check for non-printable characters in loaded profile and domain string values. These warnings are informational - loaded data is not modified.
+  for(const { configured, domain } of capped.lowered) {
+
+    const limit = formatDisplayValue(PAGE_WAIT_LIMIT_MS, DOMAIN_WAIT_UNITS);
+
+    LOG.warn("The video timeout of %s seconds set for %s is above its %s second limit. PrismCast uses %s seconds.",
+      formatDisplayValue(configured, DOMAIN_WAIT_UNITS, PAGE_WAIT_LIMIT_MS), domain, limit, limit);
+  }
+
+  // Check for non-printable characters in loaded profile and domain string values. These warnings are informational: they change no string, and a string
+  // stays as the file holds it until it is saved again.
   for(const [ profileKey, profile ] of Object.entries(loadedUserProfiles)) {
 
     for(const [ field, value ] of Object.entries(profile)) {
@@ -439,7 +497,7 @@ export function validateProfileKey(key: string, isNew: boolean): string | undefi
    */
   if(getBuiltinProfile(key) && !(key in loadedUserProfiles)) {
 
-    return "Profile key '" + key + "' conflicts with a builtin profile. Choose a different name.";
+    return "A builtin profile already uses this key. Choose a different name.";
   }
 
   // Check for duplicates when adding a new profile.
@@ -638,13 +696,16 @@ export function validateDomain(domain: string, config: DomainConfig, isKnownProf
     }
   }
 
-  // videoTimeout must be a positive integer if specified.
+  // videoTimeout must be a positive integer if specified, and at most PAGE_WAIT_LIMIT_MS, the longest wait the protocol limit lets run its course.
   if(config.videoTimeout !== undefined) {
 
     if((typeof config.videoTimeout !== "number") || !Number.isFinite(config.videoTimeout) || !Number.isInteger(config.videoTimeout) ||
       (config.videoTimeout <= 0)) {
 
       errors.push("Domain '" + domain + "': videoTimeout must be a positive integer.");
+    } else if(exceedsPageWaitLimit(config.videoTimeout)) {
+
+      errors.push("Domain '" + domain + "': videoTimeout must be at most " + formatDisplayQuantity(PAGE_WAIT_LIMIT_MS, DOMAIN_WAIT_UNITS) + ".");
     }
   }
 

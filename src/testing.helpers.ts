@@ -5,11 +5,13 @@
  *
  *   - browser.helpers.ts      PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeTargetWait (a Puppeteer target-wait double, shaped as Browser.waitForTarget),
  *                             CaptureBrowserDouble, makeCaptureBrowserDouble (a browser launched with the capture extension, as doubles a row drives)
- *   - cdp.helpers.ts          FakeCdpSession, FakeConnection, makeFakeCdpPage, CapturedCdpCommand, CdpSessionListenerOp (puppeteer CDP stubs)
+ *   - cdp.helpers.ts          FakeCdpSession, FakeConnection, makeFakeCdpPage, CapturedCdpCommand, CdpSessionListenerOp (puppeteer CDP stubs),
+ *                             driveProtocolTimeout (Puppeteer's own protocol timeout, driven with no Chrome)
  *   - configLeaves.helpers.ts listConfigLeafPaths (the configuration's leaf paths, for the reactivity drift tests)
  *   - document.helpers.ts     withDocument (a happy-dom document and window installed as the process globals for a body's duration, through the settling of
  *                             the promise an async body returns), seedVideoSelector, installTopLayerShim, TopLayerCall, TopLayerShim (a stand-in for the top
- *                             layer and fullscreen state happy-dom does not render), assertTopLayerShowing (what that top layer shows, read by identity)
+ *                             layer and fullscreen state happy-dom does not render), assertTopLayerShowing (what that top layer shows, read by identity),
+ *                             requireElement, stubRect, toDomRect (a fixture element and the layout rectangle happy-dom does not compute)
  *   - exec.helpers.ts         FakeExecFileResult, FakeExecFile, bufferOrStringToString, makeExecFileError, execFileFromMap, execFileAlwaysSucceeds
  *   - fetch.helpers.ts        pendingBodyFetch (a Response whose headers land at once and whose body ends only on the request signal's abort)
  *   - fn.helpers.ts           noop, flushMicrotasks
@@ -35,7 +37,7 @@ export { PUPPETEER_TARGET_WAIT_TIMEOUT_MS, makeCaptureBrowserDouble, makeTargetW
 export { TMPDIR_PREFIX, withTempDir } from "./testing/fs.helpers.ts";
 export { assertNoUnhandledRejections, expectAt } from "./testing/process.helpers.ts";
 export { assertSameShape, declareKeysOf } from "./testing/parity.helpers.ts";
-export { assertTopLayerShowing, installTopLayerShim, seedVideoSelector, withDocument } from "./testing/document.helpers.ts";
+export { assertTopLayerShowing, installTopLayerShim, requireElement, seedVideoSelector, stubRect, toDomRect, withDocument } from "./testing/document.helpers.ts";
 export { bufferOrStringToString, execFileAlwaysSucceeds, execFileFromMap, makeExecFileError } from "./testing/exec.helpers.ts";
 export { capturingLog, silentLog } from "./testing/loggers.helpers.ts";
 export { firstOf, nthOf } from "./testing/narrowing.helpers.ts";
@@ -43,5 +45,5 @@ export { flushMicrotasks, noop } from "./testing/fn.helpers.ts";
 export { makeDocumentResponse, makeFakePage } from "./testing/page.helpers.ts";
 export { listConfigLeafPaths } from "./testing/configLeaves.helpers.ts";
 export { makeBox } from "./testing/mp4.helpers.ts";
-export { makeFakeCdpPage } from "./testing/cdp.helpers.ts";
+export { driveProtocolTimeout, makeFakeCdpPage } from "./testing/cdp.helpers.ts";
 export { pendingBodyFetch } from "./testing/fetch.helpers.ts";

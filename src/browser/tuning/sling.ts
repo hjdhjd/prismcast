@@ -4,7 +4,7 @@
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import type { HTTPResponse, Page } from "puppeteer-core";
-import { LOG, chromeFetch, delay, formatError, pollUntil, startTimer } from "../../utils/index.ts";
+import { LOG, chromeFetch, delay, evaluateWithAbort, formatError, pollUntil, startTimer, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { logAvailableChannels, normalizeChannelName, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -121,7 +121,7 @@ interface SlingReadResult {
  */
 async function readSlingChannelsAndLocate(page: Page, targetName: Nullable<string>): Promise<SlingReadResult> {
 
-  const raw = await page.evaluate((target: Nullable<string>): Nullable<{
+  const raw = await evaluateWithAbort(page, (target: Nullable<string>): Nullable<{
     channels: { name: string; rowIndex: number }[];
     clickTarget: Nullable<{ x: number; y: number }>;
     matchedName: Nullable<string>;
@@ -187,7 +187,7 @@ async function readSlingChannelsAndLocate(page: Page, targetName: Nullable<strin
     }
 
     return { channels, clickTarget, matchedName };
-  }, targetName);
+  }, [targetName]);
 
   if(!raw) {
 
@@ -242,7 +242,7 @@ async function clickSlingOnNowAndWaitForNavigation(
     // Register the navigation wait before the click fires to avoid a race where the navigation completes before waitForNavigation starts listening.
     await Promise.all([
       page.waitForNavigation({ timeout, waitUntil: "domcontentloaded" }),
-      page.mouse.click(target.x, target.y)
+      withEvaluateBound(() => page.mouse.click(target.x, target.y))
     ]);
 
     return { success: true };
@@ -300,7 +300,8 @@ async function clickWithRetry(
         }
       } catch {
 
-        // Page navigated away during re-read. The next iteration's URL check will catch this.
+        // The page navigated away during the re-read, which the next iteration's URL check catches, or the read's bound ended it (its stream ended or the page
+        // stopped answering), which this iteration's bounded click meets in turn.
       }
     }
 
@@ -687,7 +688,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
   // Phase 2: Read grid metadata. The .guide-cell element is the scroll host for the virtualized channel list. We measure the row height dynamically from a rendered
   // row element and read the time header offset from the first row's top position within the scroll container.
-  const gridMeta = await page.evaluate((): Nullable<{ rowHeight: number; rowOffset: number; totalRows: number }> => {
+  const gridMeta = await evaluateWithAbort(page, (): Nullable<{ rowHeight: number; rowOffset: number; totalRows: number }> => {
 
     const guideCell = document.querySelector(".guide-cell");
 
@@ -734,7 +735,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   // Helper: scroll the .guide-cell container to a specific row index and wait for the virtualizer to render.
   const scrollToRow = async (rowIndex: number): Promise<void> => {
 
-    await page.evaluate((scrollTo: number): void => {
+    await evaluateWithAbort(page, (scrollTo: number): void => {
 
       const guideCell = document.querySelector(".guide-cell");
 
@@ -742,7 +743,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
 
         guideCell.scrollTop = scrollTo;
       }
-    }, rowOffset + (rowIndex * rowHeight));
+    }, [rowOffset + (rowIndex * rowHeight)]);
 
     // The .guide-cell virtualizer needs the full 200ms to recycle and render rows for the newly scrolled region. A shorter wait lets readSlingChannelsAndLocate
     // read stale rows from the prior scroll position.
@@ -899,7 +900,7 @@ async function walkSlingGuide(
   // Phase 1: Scroll through the entire guide to trigger all lazy-loaded API fetches. The Sling guide API only delivers data for the currently visible viewport -
   // without scrolling, only the first ~8-10 channels are fetched. We scroll the .guide-cell container in viewport-sized increments so the virtualizer requests
   // API pages for every region. The response interceptor captures everything, so we don't need to read the DOM at each scroll position.
-  const scrollMeta = await page.evaluate((): Nullable<{ clientHeight: number; scrollHeight: number }> => {
+  const scrollMeta = await evaluateWithAbort(page, (): Nullable<{ clientHeight: number; scrollHeight: number }> => {
 
     const guideCell = document.querySelector(".guide-cell");
 
@@ -920,7 +921,7 @@ async function walkSlingGuide(
     for(let scrollTop = 0; scrollTop < scrollHeight; scrollTop += clientHeight) {
 
       // eslint-disable-next-line no-await-in-loop
-      await page.evaluate((pos: number): void => {
+      await evaluateWithAbort(page, (pos: number): void => {
 
         const guideCell = document.querySelector(".guide-cell");
 
@@ -928,7 +929,7 @@ async function walkSlingGuide(
 
           guideCell.scrollTop = pos;
         }
-      }, scrollTop);
+      }, [scrollTop]);
 
       // eslint-disable-next-line no-await-in-loop
       await delay(300);

@@ -4,7 +4,7 @@
  */
 export type { BrowserConfig, ChannelsConfig, Config, HdhrConfig, HLSConfig, LoggingConfig, PathsConfig, PlaybackConfig, ProcessFieldReactivity,
   ReactivityClass, RecoveryConfig, ServerConfig, StreamingConfig } from "./config.ts";
-export { HTTP_LOG_LEVELS, VIDEO_BITRATE_MODES } from "./config.ts";
+export { HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, PROTOCOL_TIMEOUT_MS, VIDEO_BITRATE_MODES } from "./config.ts";
 export type { CanonicalChannel, Channel, ChannelDefinition, ChannelDelta, ChannelIdentity, ChannelListingEntry, ChannelMap, ChannelServiceBinding,
   CustomizableField, ResolvedChannel, ResolvedChannelMap, ServiceGroup, ServiceVariant, StoredChannel, StoredChannelMap, VariantChannel } from "./channels.ts";
 export { CHANNEL_BINDING_KEYS, CHANNEL_IDENTITY_KEYS, DELTA_ELIGIBLE_BINDING_KEYS, DELTA_ELIGIBLE_IDENTITY_KEYS } from "./channels.ts";

@@ -12,9 +12,7 @@
  * plain objects, so the mount search, the walk, its answers and its node ceiling are asserted with no browser behind them.
  *
  * normalizeChannelName, resolveMatchSelector, and logAvailableChannels are pure functions the tuning strategies and the channel-selection coordinator rely on for
- * name matching, selector resolution, and the "channels you must configure manually" diagnostic; they are asserted directly below. The remaining export,
- * scrollAndClick, drives Puppeteer through page.mouse and page.evaluate and is deferred to the e2e tier; the locate-style helpers that call it live in the
- * individual provider modules.
+ * name matching, selector resolution, and the "channels you must configure manually" diagnostic; they are asserted directly below.
  *
  * createEmptyDiscoveryGuard and attemptGuideRecovery are the shared guide-recovery chassis that the virtualized-guide providers (Spectrum, YouTube TV) drive: the
  * guard counts a provider's consecutive zero-channel guide loads and reports when that streak warrants recovery, and the recovery routine clears the provider's

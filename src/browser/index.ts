@@ -4,13 +4,14 @@
  */
 import type { Browser, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
+import { CAPTURE_BASELINE_CODEC, PROTOCOL_TIMEOUT_MS } from "../types/index.ts";
 import { CONFIG, getCaptureCodecAllowlist, getCustomCaptureCodecAllowlist, getVideoBitrateMode } from "../config/index.ts";
 import type { CaptureBrowser, CaptureExtension, HardwareSupport, HardwareSupportQuery, LaunchPort, VideoBitrateMode } from "../capture/index.ts";
 import type { CaptureCodec, Config, Nullable, PixelSize } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
+import type { EvaluateOptions, Platform, ProcessInfo } from "../utils/index.ts";
 import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, getPlatform, isProcessRunning, listProcesses, setChromeUserAgent, startTimer,
-  timeoutSignal } from "../utils/index.ts";
-import type { Platform, ProcessInfo } from "../utils/index.ts";
+  timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearChannelSelectionCaches, getStrategyPreparer } from "./channelSelection.ts";
 import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
@@ -21,7 +22,6 @@ import { getCaptureExtension, launchWithCaptureExtension, readHardwareSupport } 
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
 import { getGpuCapabilities, noteChromeVersion, setGpuCapabilities } from "./display.ts";
 import { minimizeWindow, unminimizeWindow, withCDPSession } from "./cdp.ts";
-import { CAPTURE_BASELINE_CODEC } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
@@ -72,6 +72,12 @@ const KILL_WAIT_MS = 2000;
  * mid-drain as their retry horizon, so it is derived from the waits above rather than restated: the bound cannot drift from what the teardown actually allows.
  */
 const BROWSER_TEARDOWN_DRAIN_BOUND_MS = TERM_WAIT_MS + KILL_WAIT_MS;
+
+/* How long Puppeteer waits for the first page of the Chrome it started to appear on the pipe before it fails the launch and stops that process, Puppeteer's own
+ * default stated outright. The connection's first commands run under PROTOCOL_TIMEOUT_MS rather than this, so Puppeteer bounds the whole of Chrome's start
+ * and stops what it spawned, and the launch's own bound covers only the extension's install once Chrome is up.
+ */
+const LAUNCH_TIMEOUT_MS = 30000;
 
 /**
  * Builds the browser relaunch governor's policy from live configuration. The supervisor's policy port is a getter, so this is read fresh at each governor decision -
@@ -494,15 +500,16 @@ const windowVisibilitySync = createWindowVisibilitySync({
       return { dispose: null, page: preferred };
     }
 
-    const borrowed = pickCarrierPage(await browser.pages());
+    const borrowed = pickCarrierPage(await withEvaluateBound(() => browser.pages()));
 
     if(borrowed) {
 
       return { dispose: null, page: borrowed };
     }
 
-    // A page that exists only to carry a CDP command never needs its tab selected.
-    const temporary = await browser.newPage({ background: true });
+    // A page that exists only to carry a CDP command never needs its tab selected, and one that lands after its bound gave up is closed as it arrives, because
+    // the pass has failed by then and no resolution carries its dispose.
+    const temporary = await withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close());
 
     // Registered so stale page cleanup recognizes the page as ours for the moment it exists.
     registerManagedPage(temporary);
@@ -515,7 +522,7 @@ const windowVisibilitySync = createWindowVisibilitySync({
 
         try {
 
-          await temporary.close();
+          await withEvaluateBound(() => temporary.close());
         } catch(error) {
 
           // The browser may already have taken the page with it. Nothing downstream depends on the close succeeding.
@@ -1290,6 +1297,13 @@ export function buildLaunchOptions(): LaunchOptions & { defaultViewport: null } 
     // over a dedicated pair of pipes (file descriptors 3 and 4) rather than a network socket.
     pipe: true,
 
+    // The limit on every DevTools Protocol command, armed by Puppeteer on each send of this connection and of every page session it opens, so a command Chrome
+    // never answers rejects at PROTOCOL_TIMEOUT_MS instead of holding its caller for as long as Chrome stays silent.
+    protocolTimeout: PROTOCOL_TIMEOUT_MS,
+
+    // How long Puppeteer waits for Chrome's first page on the pipe, stated outright beside the protocol timeout, the other limit Chrome's start runs under.
+    timeout: LAUNCH_TIMEOUT_MS,
+
     // Persistent user data directory for Chrome profile. This directory stores cookies, local storage, and other session data. By persisting this across
     // restarts, sites remember login state and don't require re-authentication.
     userDataDir: getChromeDataDir(CONFIG)
@@ -1777,7 +1791,8 @@ export function describeConstantModeWithoutHold({ codec, mode, platform = getPla
  * hardwareSupportQueries(), decideHardwareEncoding(), describeAllowlistWithoutHardware() and describeConstantModeWithoutHold(), which the unit suite drives
  * without Chrome.
  *
- * The probe runs against an existing page where one is open, and a temporary page otherwise.
+ * The probe runs against an existing page where one is open, and a temporary page otherwise. Every call it makes into Chrome is bounded, so a stalled call ends
+ * the detection rather than holding the launch, which goes on without this launch's answer.
  * @param browser - The browser instance to use for detection.
  */
 async function detectBrowserCapabilities(browser: Browser): Promise<void> {
@@ -1788,12 +1803,12 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
 
     // Try to use an existing page first to avoid window activation issues on macOS. The pick goes through the shared carrier rule, because the restore below
     // acts on the window of whichever page carries it and a page that has closed would carry it nowhere.
-    let targetPage: Nullable<Page> = pickCarrierPage(await browser.pages());
+    let targetPage: Nullable<Page> = pickCarrierPage(await withEvaluateBound(() => browser.pages()));
 
     if(!targetPage) {
 
-      // A probe page never needs its tab selected either.
-      tempPage = await browser.newPage({ background: true });
+      // A probe page never needs its tab selected either, and one that lands after its bound gave up is closed as it arrives, since nothing else holds it.
+      tempPage = await withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close());
       targetPage = tempPage;
     }
 
@@ -1806,11 +1821,12 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
     // browser level (no page context or secure context required) and returns the actual list of hardware-accelerated video encoding profiles.
     try {
 
-      const cdpSession = await browser.target().createCDPSession();
+      // A session that attaches after its bound gave up is detached as it arrives.
+      const cdpSession = await withDisposingBound(() => browser.target().createCDPSession(), async (late) => late?.detach());
 
       try {
 
-        const sysInfo = await cdpSession.send("SystemInfo.getInfo") as {
+        const sysInfo = await withEvaluateBound(() => cdpSession.send("SystemInfo.getInfo")) as {
           gpu: {
             devices: { deviceString: string; driverVendor: string; driverVersion: string; vendorString: string }[];
             featureStatus?: Record<string, string>;
@@ -1944,12 +1960,14 @@ async function detectBrowserCapabilities(browser: Browser): Promise<void> {
       "treats hardware encoding as unknown when none was saved.", formatError(error));
   } finally {
 
-    // Clean up temporary page if we created one.
+    // Clean up temporary page if we created one, held in a const because the compiler does not carry the check's narrowing into the bounded call's closure.
     if(tempPage) {
+
+      const page = tempPage;
 
       try {
 
-        await tempPage.close();
+        await withEvaluateBound(() => page.close());
       } catch(_closeError) {
 
         // Ignore close errors.
@@ -2220,7 +2238,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
    */
   async function launchReadyBrowser(): Promise<Browser> {
 
-    const browserElapsed = startTimer();
+    const browserElapsed = startTimer(ports.clock);
 
     // Seed the profile's extension developer-mode flag before Chrome reads the profile. Chrome loads the unpacked capture extension only when the flag is set, and
     // this is the one function every launch passes through, so it is also the only place that runs before the first-ever launch on a fresh install.
@@ -2232,22 +2250,45 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
      */
     const started: { browser: Nullable<Browser> } = { browser: null };
 
+    // The bound each step of the launch waits under: the extension's install as one step, and each single call after it. It runs on the adapter's clock, and a
+    // lapse fails the launch, whose teardown below closes the Chrome it started.
+    const bound: EvaluateOptions = { clock: ports.clock };
+
+    // Closes the Chrome this launch started, when it started one, for a launch that settles after its bound gave up on it.
+    const closeLateStart = async (): Promise<void> => {
+
+      if(started.browser) {
+
+        await closeInstance(started.browser);
+      }
+    };
+
     try {
 
       let capture: CaptureBrowser;
 
       /* The launch goes through the capture module's launcher with puppeteer-core's own launch as its port: the launcher starts the launch's server, starts Chrome
        * through the port with what the extension needs added to these options, and installs the extension. This happens on first stream request, after a browser
-       * crash, during server warmup, or during a governed relaunch.
+       * crash, during server warmup, or during a governed relaunch. Puppeteer bounds Chrome's start itself and stops the process of a start that fails, so the
+       * launch waits on that start under no bound of its own. The port marks the moment Chrome is up, and from there the rest of the launch, the extension's
+       * install, runs under the evaluate bound. A launch that settles after that bound gave up has the Chrome it started closed whenever it lands, on top of the
+       * teardown below, which a second close of the same Chrome leaves as it is.
        */
       try {
 
-        capture = await ports.launchCapture(async (options: LaunchOptions): Promise<Browser> => {
+        const chromeUp = Promise.withResolvers<undefined>();
+        const launching = ports.launchCapture(async (options: LaunchOptions): Promise<Browser> => {
 
           started.browser = await ports.launch(options);
+          chromeUp.resolve(undefined);
 
           return started.browser;
         }, buildLaunchOptions());
+
+        // A launch that fails before Chrome is up rejects this wait with its own failure, so it fails as Puppeteer's launch failure with no bound of ours in it.
+        await Promise.race([ chromeUp.promise, launching ]);
+
+        capture = await withDisposingBound(() => launching, closeLateStart, bound);
       } catch(error) {
 
         // A launch that never started Chrome fails as Chrome's own failure. One whose Chrome started and could not take the extension is a capture-infrastructure
@@ -2278,8 +2319,9 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
        * (the same answer the capability-tier probe failure gets), rather than a 500 the client would not back off from - an extension that never connected is a
        * capture-infrastructure fault, and a fresh relaunch usually clears it.
        */
-      const handshakeElapsed = startTimer();
-      const handshakeBound = timeoutSignal(initTimeout, { reason: new Error("The capture extension's handshake ran past " + String(initTimeout) + " ms.") });
+      const handshakeElapsed = startTimer(ports.clock);
+      const handshakeBound = timeoutSignal(initTimeout,
+        { clock: ports.clock, reason: new Error("The capture extension's handshake ran past " + String(initTimeout) + " ms.") });
 
       try {
 
@@ -2296,7 +2338,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
       // The version is read once the handshake has proven the connection and noted to the capability cache before anything reads that cache, so an answer
       // detected on another Chrome version is dropped ahead of this launch's own detection and one detected on this version is kept.
-      const chromeVersion = await browser.version();
+      const chromeVersion = await withEvaluateBound(() => browser.version(), bound);
 
       noteChromeVersion(chromeVersion);
 
@@ -2309,7 +2351,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
        * unmanaged, as stale page cleanup judges only the pages stream setup and discovery create; it carries no correctness duty beyond that read, so it needs no
        * re-validation, and a user closing it costs nothing.
        */
-      const restingTab = await browser.newPage();
+      const restingTab = await withEvaluateBound(() => browser.newPage(), bound);
 
       await ports.noteSharedWindow(browser, restingTab);
 
@@ -2329,7 +2371,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
       // Capture the User-Agent and record the version read after the handshake. The version is logged for diagnostics (correlating browser behavior changes with
       // specific Chrome releases) and surfaced by the health endpoint; the User-Agent lets server-side fetch() calls to service CDNs match Chrome's identity.
-      const userAgent = await browser.userAgent();
+      const userAgent = await withEvaluateBound(() => browser.userAgent(), bound);
 
       currentChromeVersion = chromeVersion;
       setChromeUserAgent(userAgent);

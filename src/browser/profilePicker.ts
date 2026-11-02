@@ -4,13 +4,14 @@
  */
 import { LOG, evaluateWithAbort, pollUntil } from "../utils/index.ts";
 import type { Nullable, ProfilePicker } from "../types/index.ts";
-import { clickSelectorByCoordinate, logAutoDismiss } from "./consent.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { DeclaredProfilePicker } from "../config/services.ts";
 import type { Page } from "puppeteer-core";
 import type { PollSettled } from "../utils/index.ts";
+import { clickSelectorByCoordinate } from "./pointerClick.ts";
 import { format } from "node:util";
 import { getProfilePicker } from "../config/services.ts";
+import { logAutoDismiss } from "./consent.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
 /* Several streaming sites ask which profile is watching before they show anything else, and a tune or a guide read that meets the screen waits out its own
@@ -299,7 +300,7 @@ function differsFrom(current: string, returnTo: string): boolean {
 /**
  * Passes a site's profile selection screen: chooses the first profile, pressing the site's own "Don't Ask Again" first where the site declares one, waits for the
  * screen to clear, and loads the page back where a routed screen left it elsewhere. The sequence is linear, every poll runs at one cadence on the pass's clock, and
- * every click goes through the consent module's coordinate click on that clock.
+ * every click goes through the pointer-click module's coordinate click on that clock.
  *
  * 1. No screen showing, or a page closed at any step, answers "absent" with nothing logged.
  * 2. The screen has drawn once its first profile renders, polled under the tile ceiling.
@@ -333,7 +334,7 @@ export async function passProfilePicker(page: Page, options: PassProfilePickerOp
 
     try {
 
-      return await clickSelectorByCoordinate(page, selector, clock);
+      return await clickSelectorByCoordinate(page, selector, { clock });
     } catch {
 
       return false;

@@ -5,7 +5,7 @@
 import type { CircuitBreakerState, DeliveredSizeEvent, DeliveredSizeObservation, MonitorHandle, RecoveryMetrics, ResolutionPeak,
   TabReplacementResult } from "./recovery.ts";
 import { EvaluateTimeoutError, LOG, capitalize, formatError, formatResolution, getAbortSignal, isPageDeathError, isSessionClosedError,
-  runWithStreamContext, startTimer } from "../utils/index.ts";
+  runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile, VideoState } from "../types/index.ts";
@@ -1641,18 +1641,23 @@ export function monitorPlaybackHealth(
 
     const navRecoveryElapsed = startTimer(deps.clock);
 
-    // Track page count before navigation to detect unexpected new tabs (popups, ads).
     const browser = currentPage.browser();
-    const pageCountBefore = (await browser.pages()).length;
 
     try {
+
+      /* Track page count before navigation to detect unexpected new tabs (popups, ads). Each page listing waits under the evaluate bound on the monitor's clock,
+       * which also carries this stream's abort, so a listing that stalls ends at its bound and one the stream's end overtakes ends with the stream. Each sits
+       * inside the try, so a listing ended by its bound or by the stream fails this recovery the way any of its steps failing does, and every caller lowers
+       * its recovery flag on the way out.
+       */
+      const pageCountBefore = (await withEvaluateBound(() => browser.pages(), { clock: deps.clock })).length;
 
       // Use tuneToChannel to reinitialize playback. It is the tune this recovery path owns, and it runs the phases stream setup ran - navigation, channel
       // selection, video detection, click-to-play, playback - so a recovered stream comes up the way a fresh one did.
       const { context: newContext } = await tuneToChannel(currentPage, url, profile, deps.clock);
 
       // Check for unexpected new tabs created during tuning.
-      const pageCountAfter = (await browser.pages()).length;
+      const pageCountAfter = (await withEvaluateBound(() => browser.pages(), { clock: deps.clock })).length;
 
       if(pageCountAfter > pageCountBefore) {
 

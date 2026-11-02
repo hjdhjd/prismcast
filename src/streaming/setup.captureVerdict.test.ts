@@ -15,6 +15,7 @@
 import type { CaptureProbeOutcome, CaptureVerdictDeps } from "./setup.ts";
 import { beforeEach, describe, test } from "node:test";
 import { noteCaptureInfrastructureFailure, recheckCaptureCapability } from "./setup.ts";
+import { registerAbortController, runWithStreamContext, unregisterAbortController, withEvaluateBound } from "../utils/index.ts";
 import type { Browser } from "puppeteer-core";
 import type { CaptureImpairment } from "../browser/index.ts";
 import type { Nullable } from "../types/index.ts";
@@ -108,6 +109,31 @@ describe("noteCaptureInfrastructureFailure", () => {
 
     assert.deepEqual(await first, { kind: "captured" }, "and they settle on it together");
     assert.equal(probeCalls, 1, "one probe answered the burst");
+  });
+
+  test("reaches its verdict for every caller joined to it when the stream whose failure started it ends mid-probe", async (t) => {
+
+    // The probe's calls into Chrome wait under the evaluate bound, which carries the abort of whichever stream's context the verdict runs in, so a verdict run
+    // in the context of the stream that started it would be decided by that stream's end for the caller joined to it as well.
+    const held = Promise.withResolvers<CaptureProbeOutcome>();
+    const controller = new AbortController();
+
+    registerAbortController("failing-stream", controller);
+    t.after(() => { unregisterAbortController("failing-stream"); });
+
+    probeAnswer = async (): Promise<CaptureProbeOutcome> => withEvaluateBound(async () => held.promise);
+
+    const started = runWithStreamContext({ streamId: "failing-stream" }, async () => noteCaptureInfrastructureFailure(deps));
+    const joined = noteCaptureInfrastructureFailure(deps);
+
+    await immediate();
+
+    controller.abort();
+    held.resolve({ kind: "failed", reason: PROBE_REASON });
+
+    assert.deepEqual(await started, { kind: "failed", reason: PROBE_REASON }, "the stream that started the verdict is handed the probe's own answer");
+    assert.deepEqual(await joined, { kind: "failed", reason: PROBE_REASON }, "and so is the caller joined to it");
+    assert.deepEqual(markCalls, [{ browser: BROWSER, reason: PROBE_REASON }], "and the verdict marked the browser once");
   });
 
   test("answers with no verdict at all when no browser is published", async () => {

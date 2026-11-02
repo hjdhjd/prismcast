@@ -105,10 +105,10 @@ export function isTerminationInitiated(streamId: number): boolean {
  * tracking, show-name cache, SSE - stays in terminateStream for the same reason: those cross-module registries reference the stream, and the orchestrator removes
  * them rather than the entry disposing itself from its own containers.) The genuinely self-contained resources are the nodes this composes; the stream composes them.
  *
- * The order matters: abort first so pending page.evaluate() calls reject immediately instead of hanging on Puppeteer's 180s protocolTimeout while teardown
- * proceeds; stop the monitor so it no longer reacts to the stream; cancel the preroll timer; dispose the active pipeline (capture and native modes are mutually
- * exclusive - the capture session destroys its capture stream first, sending the recording's stop while the browser is still connected, then stops the
- * segmenter); and close the page last, after that destroy.
+ * The order matters: abort first so pending page.evaluate() calls reject immediately instead of hanging until PROTOCOL_TIMEOUT_MS, the launch's limit on every
+ * command, while teardown proceeds; stop the monitor so it no longer reacts to the stream; cancel the preroll timer; dispose the active pipeline (capture and
+ * native modes are mutually exclusive - the capture session destroys its capture stream first, sending the recording's stop while the browser is still
+ * connected, then stops the segmenter); and close the page last, after that destroy.
  * @param entry - The registry entry whose owned resources to dispose.
  */
 function disposeStreamResources(entry: StreamRegistryEntry): void {

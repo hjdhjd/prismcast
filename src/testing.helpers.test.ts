@@ -31,6 +31,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "bufferOrStringToString",
   "capturingLog",
   "declareKeysOf",
+  "driveProtocolTimeout",
   "execFileAlwaysSucceeds",
   "execFileFromMap",
   "expectAt",
@@ -48,8 +49,11 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "noop",
   "nthOf",
   "pendingBodyFetch",
+  "requireElement",
   "seedVideoSelector",
   "silentLog",
+  "stubRect",
+  "toDomRect",
   "withDocument",
   "withTempDir"
 ] as const;

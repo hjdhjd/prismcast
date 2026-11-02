@@ -3,8 +3,8 @@
  * shared.ts: Shared utilities for channel selection tuning strategies.
  */
 import type { CDPSession, ConsoleMessage, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import type { ChannelSelectionProfile, ClickTarget, DiscoveredChannel } from "../../types/index.ts";
-import { LOG, delay, formatError } from "../../utils/index.ts";
+import type { ChannelSelectionProfile, DiscoveredChannel } from "../../types/index.ts";
+import { LOG, formatError } from "../../utils/index.ts";
 import type { ProviderChannelCache, ProviderChannelCacheDraft } from "./cache.ts";
 import { CHANNELS } from "../../channels/index.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -301,25 +301,6 @@ export async function walkIntoDraft<Entry>({ cache, listeners, page, walk }: Dra
   }
 
   return channels;
-}
-
-/**
- * Clicks pre-computed viewport coordinates using a coordinate-based mouse click, after a 200ms settle delay that lets lazy-loaded content and animations settle
- * before the click is dispatched. The caller is responsible for scrolling the target into view and computing its coordinates. Coordinate-based clicking generates
- * the full pointer event chain (pointerdown -> mousedown -> pointerup -> mouseup -> click), which is more reliable for React/SPA sites than synthetic DOM clicks.
- * @param page - The Puppeteer page object.
- * @param target - The x/y coordinates to click.
- * @returns Always true; the click is dispatched unconditionally and no failure is detectable from page.mouse.click.
- */
-export async function scrollAndClick(page: Page, target: ClickTarget): Promise<boolean> {
-
-  // Brief settle delay so any animations or lazy-loaded content from the caller's prior scroll settle before the click is dispatched.
-  await delay(200);
-
-  // Click the target coordinates to switch to the channel.
-  await page.mouse.click(target.x, target.y);
-
-  return true;
 }
 
 /**

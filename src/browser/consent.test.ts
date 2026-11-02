@@ -2,15 +2,17 @@
  *
  * consent.test.ts: Unit tests for the Node-side orchestration in consent.ts - the unified auto-dismiss logging (logAutoDismiss), the phase-scoped overlay-handling
  * poll (startOverlayHandling), and the detect-and-guide probe (consentOverlayPresent). The in-page heuristics themselves (the embed-gate selector/keyword matching
- * and the coordinate resolution inside page.evaluate) are asserted against a synthetic happy-dom document in the co-located consent.heuristics.test.ts; here a page
- * stub returns scripted page.evaluate results so the poll's decision flow - phase masking, reject-then-accept ordering, the embed-gate signal, the probe/act split,
- * malformed-selector fault isolation, the tick-error taxonomy, and abort handling - is locked without spinning up Chrome. Time is driven by an injected TestClock,
- * so a multi-tick row parks on the poll's cadence until it advances and its tick count is exact rather than merely eventual; the rows whose poll ends inside its
- * first tick supply no clock at all and run on the system clock. LOG is spied via the test-context mock so the logging contract is asserted directly on the
- * production LOG object.
+ * inside page.evaluate) are asserted against a synthetic happy-dom document in the co-located consent.heuristics.test.ts, and the coordinate resolution the poll's
+ * clicks take in pointerClick.test.ts; here a page stub returns scripted page.evaluate results so the poll's decision flow - phase masking, reject-then-accept
+ * ordering, the embed-gate signal, the probe/act split, malformed-selector fault isolation, the tick-error taxonomy, and abort handling - is locked without spinning
+ * up Chrome. Time is driven by an injected TestClock, so a multi-tick row parks on the poll's cadence until it advances and its tick count is exact rather than
+ * merely eventual; the rows whose poll ends inside its first tick supply no clock at all and run on the system clock. Every page call a tick makes waits under
+ * the evaluate bound, which arms its 15000 ms default on the poll's clock, so a ledger carries one 15000 per page call, in call order, beside the settles and the
+ * cadences. LOG is spied via the test-context mock so the logging contract is asserted directly on the production LOG object.
  */
+import { EMBED_GATE_TARGET, consentOverlayPresent, logAutoDismiss, startOverlayHandling } from "./consent.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
-import { clickSelectorInPage, consentOverlayPresent, isSelectorAtPoint, logAutoDismiss, startOverlayHandling } from "./consent.ts";
+import { clickSelectorInPage, isSelectorAtPoint } from "./pointerClick.ts";
 import { describe, test } from "node:test";
 import { LOG } from "../utils/index.ts";
 import type { Page } from "puppeteer-core";
@@ -25,9 +27,10 @@ const DIDOMI_REJECT = "#didomi-notice-disagree-button";
 const DISMISS_SELECTOR = ".watch-live";
 
 /* PageStub records the coordinate clicks dispatched and the page.evaluate arguments seen, so a test can assert what the poll did. The evaluate router maps each
- * call's argument to a scripted result: the embed-gate probe passes an object carrying a `gate` key (and an `act` flag), the CMP reject probe passes the reject
- * selector string, the CMP-detect probe passes an array of detect selectors, and the per-site modal passes the configured dismissSelector string (whose scripted
- * result is one of "absent" | "clicked" | "invalid-selector"). Routing on the argument shape lets one stub serve every page.evaluate the consent module performs.
+ * call's argument to a scripted result: the embed-gate probe passes an object carrying a `gate` key (and an `act` flag), the gate's pointer click passes
+ * EMBED_GATE_TARGET, the CMP reject probe passes the reject selector string, the CMP-detect probe passes an array of detect selectors, and the per-site modal passes
+ * the configured dismissSelector string (whose scripted result is one of "absent" | "clicked" | "invalid-selector"). Routing on the argument shape lets one stub
+ * serve every page.evaluate the consent module performs.
  */
 interface PageStub {
 
@@ -37,13 +40,13 @@ interface PageStub {
 
 /**
  * Options for makePageStub: the browser-connected state, the isClosed result the tick-error taxonomy reads when an evaluate rejects, and the answer the stub gives
- * to the coordinate click's hit test.
+ * to the coordinate click's hit test: a fixed answer, or a function the stub calls at each hit test.
  */
 interface PageStubOptions {
 
   connected?: boolean;
   isClosed?: () => boolean;
-  onTop?: boolean;
+  onTop?: boolean | (() => boolean);
 }
 
 function makePageStub(router: (arg: unknown, fn: unknown) => unknown, options: PageStubOptions = {}): { page: Page; stub: PageStub } {
@@ -62,7 +65,7 @@ function makePageStub(router: (arg: unknown, fn: unknown) => unknown, options: P
       // scripted result. The default reports the target as what paints at its own coordinates, which is what every row asserting a dispatched pointer click needs.
       if(fn === isSelectorAtPoint) {
 
-        return onTop;
+        return (typeof onTop === "function") ? onTop() : onTop;
       }
 
       return router(arg, fn);
@@ -86,8 +89,8 @@ function isGateProbe(arg: unknown): boolean {
   return (typeof arg === "object") && (arg !== null) && ("gate" in arg);
 }
 
-// Reads the `act` flag recorded on an embed-gate probe argument. The flag is the Node-observable proxy for the in-page scrollIntoView: the acting path passes act
-// true (scroll + coordinates), the read-only detection probe passes act false (presence only).
+// Reads the `act` flag recorded on an embed-gate probe argument. The flag is the Node-observable proxy for the in-page tag: the acting path passes act true (tag
+// the matched control for the pointer click), the read-only detection probe passes act false (presence only).
 function gateProbeAct(arg: unknown): boolean {
 
   return (arg as { act: boolean }).act;
@@ -195,15 +198,15 @@ describe("startOverlayHandling", () => {
     t.mock.method(LOG, "info", () => { /* Silenced. */ });
     t.mock.method(LOG, "debug", () => { /* Silenced. */ });
 
-    // No cookie banner present (CMP reject probe returns null); an embed gate is located at (10, 20).
+    // No cookie banner present (CMP reject probe returns null); an embed gate is located, and its tagged accept resolves to (10, 20).
     const { page, stub } = makePageStub((arg) => {
 
       if(isGateProbe(arg)) {
 
-        return { label: "Accept", x: 10, y: 20 };
+        return { label: "Accept" };
       }
 
-      return null;
+      return (arg === EMBED_GATE_TARGET) ? { x: 10, y: 20 } : null;
     });
 
     let gateSignals = 0;
@@ -225,7 +228,12 @@ describe("startOverlayHandling", () => {
 
       if(isGateProbe(arg)) {
 
-        return { label: "Accept", x: 10, y: 20 };
+        return { label: "Accept" };
+      }
+
+      if(arg === EMBED_GATE_TARGET) {
+
+        return { x: 10, y: 20 };
       }
 
       if(arg === DIDOMI_REJECT) {
@@ -299,7 +307,7 @@ describe("startOverlayHandling", () => {
     await running;
 
     // One 200 for the settle the located reject control pays, and no 500 at all: the abort landed inside the first tick, so no cadence ever followed it.
-    assert.deepEqual(clock.requested, [200], "the tick's own settle was the only wait registered; the abort ended the poll before any cadence");
+    assert.deepEqual(clock.requested, [ 15000, 200, 15000, 15000 ], "the tick's own settle among its page calls' bounds; the abort ended the poll before any cadence");
     assert.equal(clock.pending, 0, "nothing stayed registered on the clock after the poll ended");
     assert.deepEqual(stub.clicks, [{ x: 5, y: 6 }], "only the CMP reject dispatched before the abort halted the tick");
     assert.equal(stub.evaluateArgs.filter(isGateProbe).length, 0, "the post-reject abort check skipped the embed-gate probe");
@@ -321,7 +329,12 @@ describe("startOverlayHandling", () => {
 
         gateProbes++;
 
-        return (gateProbes >= 2) ? { label: "Accept", x: 9, y: 9 } : null;
+        return (gateProbes >= 2) ? { label: "Accept" } : null;
+      }
+
+      if(arg === EMBED_GATE_TARGET) {
+
+        return { x: 9, y: 9 };
       }
 
       return (arg === DISMISS_SELECTOR) ? "clicked" : null;
@@ -408,7 +421,12 @@ describe("startOverlayHandling", () => {
 
         gateProbes++;
 
-        return (gateProbes >= 2) ? { label: "Accept", x: 1, y: 1 } : null;
+        return (gateProbes >= 2) ? { label: "Accept" } : null;
+      }
+
+      if(arg === EMBED_GATE_TARGET) {
+
+        return { x: 1, y: 1 };
       }
 
       return (arg === DIDOMI_REJECT) ? { x: 2, y: 2 } : null;
@@ -423,7 +441,8 @@ describe("startOverlayHandling", () => {
 
     // One 200 per tick that located a coordinate target - the reject's settle on tick one, the gate accept's on tick two - and one 500 for the single cadence
     // between them.
-    assert.deepEqual(clock.requested, [ 200, 500, 200 ], "the reject's settle, one cadence, then the gate's settle");
+    assert.deepEqual(clock.requested, [ 15000, 200, 15000, 15000, 15000, 500, 15000, 15000, 200, 15000, 15000 ],
+      "the reject's settle, one cadence, then the gate's settle");
     assert.equal(clock.pending, 0, "nothing stayed registered on the clock after the poll ended");
 
     const rejectProbes = stub.evaluateArgs.filter((arg) => arg === DIDOMI_REJECT);
@@ -473,7 +492,8 @@ describe("startOverlayHandling", () => {
 
     // The settle runs whenever the reject control is located, before the on-top test decides between the pointer click and the in-page click, so the covered
     // control's one located tick registers a 200. The vendor is handled from there on, so the two later ticks locate nothing and only their cadences remain.
-    assert.deepEqual(clock.requested, [ 200, 500, 500 ], "the located tick's settle, then the two cadences the 1000 ms window afforded");
+    assert.deepEqual(clock.requested, [ 15000, 200, 15000, 15000, 15000, 500, 15000, 500, 15000 ],
+      "the located tick's settle, then the two cadences the 1000 ms window afforded");
     assert.equal(clock.pending, 0, "nothing stayed registered on the clock after the poll ended");
     assert.equal(stub.clicks.length, 0, "a covered control is never pointer-clicked");
     assert.equal(syntheticClicks, 1, "the in-page click ran once, on the same selector the coordinate click resolved");
@@ -520,11 +540,109 @@ describe("startOverlayHandling", () => {
 
     // The vendor is never marked handled, so all three ticks locate the control and each registers its own 200 settle; the 1000 ms window affords two cadences
     // between them.
-    assert.deepEqual(clock.requested, [ 200, 500, 200, 500, 200 ], "a settle on every tick that located the control, with two cadences between the three ticks");
+    assert.deepEqual(clock.requested, [ 15000, 200, 15000, 15000, 15000, 500, 15000, 200, 15000, 15000, 15000, 500, 15000, 200, 15000, 15000, 15000 ],
+      "a settle on every tick that located the control, with two cadences between the three ticks");
     assert.equal(clock.pending, 0, "nothing stayed registered on the clock after the poll ended");
     assert.equal(stub.clicks.length, 0, "a covered control is never pointer-clicked");
     assert.ok(locateProbes >= 2, "an unhandled vendor is resolved again on a later tick");
     assert.ok(!messages.some((m) => m.includes("cookie-consent prompt")), "nothing was dismissed, so no dismissal is logged");
+  });
+
+  test("leaves a covered embed-gate accept unclicked, with no in-page click, no log and no gate signal", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+    /* The gate is located and its tagged accept resolves to a point, but the hit test reports that another element paints there. The embed-gate accept drops a
+     * synthetic click, so the poll must not reach it with the in-page click a covered cookie reject gets: the accept stays unclicked, nothing is logged, no gate is
+     * signaled, and the poll keeps ticking until its window ends. The router answers an in-page click as landed, so a fallback would show here as a counted
+     * in-page click, a log line and a gate signal.
+     */
+    let syntheticClicks = 0;
+
+    const { page, stub } = makePageStub((arg, fn) => {
+
+      if(isGateProbe(arg)) {
+
+        return { label: "Accept" };
+      }
+
+      if(arg !== EMBED_GATE_TARGET) {
+
+        return null;
+      }
+
+      if(fn === clickSelectorInPage) {
+
+        syntheticClicks++;
+
+        return "clicked";
+      }
+
+      return { x: 10, y: 20 };
+    }, { onTop: false });
+
+    const clock = new TestClock();
+
+    let gateSignals = 0;
+
+    const running = startOverlayHandling(page, makeProfile({ videoTimeout: 1000 }),
+      { clock, onEmbedGateAccepted: () => { gateSignals++; }, phase: "videoWait" });
+
+    await drainClock(clock);
+    await running;
+
+    const messages = info.mock.calls.map((call) => String(call.arguments[0]));
+
+    assert.deepEqual(stub.clicks, [], "a covered accept is never pointer-clicked");
+    assert.equal(syntheticClicks, 0, "a covered accept is never clicked in the page");
+    assert.ok(!messages.some((m) => m.includes("embedded-player consent prompt")), "nothing was accepted, so no accept is logged");
+    assert.equal(gateSignals, 0, "a covered accept signals no gate");
+  });
+
+  test("clicks an embed-gate accept on the tick after one that found it covered", async (t) => {
+
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+    t.mock.method(LOG, "debug", () => { /* Silenced. */ });
+
+    // The accept is covered at the first tick's hit test and uncovered at the second's. The first tick leaves it unclicked and the poll carries on; the second
+    // tick finds the gate again, and its pointer click lands. Each tick that located the accept settles before its hit test, with one cadence between them.
+    let hitTests = 0;
+
+    const { page, stub } = makePageStub((arg) => {
+
+      if(isGateProbe(arg)) {
+
+        return { label: "Accept" };
+      }
+
+      return (arg === EMBED_GATE_TARGET) ? { x: 10, y: 20 } : null;
+    }, { onTop: (): boolean => {
+
+      hitTests++;
+
+      return hitTests >= 2;
+    } });
+
+    const clock = new TestClock();
+
+    let gateSignals = 0;
+
+    const running = startOverlayHandling(page, makeProfile(), { clock, onEmbedGateAccepted: () => { gateSignals++; }, phase: "videoWait" });
+
+    await drainClock(clock);
+    await running;
+
+    const messages = info.mock.calls.map((call) => String(call.arguments[0]));
+
+    assert.deepEqual(clock.requested, [ 15000, 15000, 15000, 200, 15000, 500, 15000, 15000, 15000, 200, 15000, 15000 ],
+      "the covered tick's settle, one cadence, then the uncovered tick's settle");
+    assert.equal(clock.pending, 0, "nothing stayed registered on the clock after the poll ended");
+    assert.deepEqual(stub.clicks, [{ x: 10, y: 20 }], "the accept is pointer-clicked once, on the tick that found it uncovered");
+    assert.equal(messages.filter((m) => m.includes("embedded-player consent prompt")).length, 1, "the accept is logged once");
+    assert.equal(gateSignals, 1, "the gate is signaled once");
   });
 
   // Every non-videoWait phase masks the embed-gate accept: its policy forbids the gate, so the acting gate probe never runs, while cookie rejection and per-site
@@ -569,7 +687,8 @@ describe("startOverlayHandling", () => {
       await running;
 
       // One 200 for the reject's settle on the single tick the abort allowed, and no 500 at all: the abort landed inside that tick, so no cadence ever followed it.
-      assert.deepEqual(clock.requested, [200], "the tick's own settle was the only wait registered; the abort ended the poll before any cadence");
+      assert.deepEqual(clock.requested, [ 15000, 200, 15000, 15000, 15000 ],
+        "the tick's own settle among its page calls' bounds; the abort ended the poll before any cadence");
       assert.equal(clock.pending, 0, "nothing stayed registered on the clock after the poll ended");
       assert.equal(stub.evaluateArgs.filter(isGateProbe).length, 0, "a masked phase never issues the embed-gate probe");
       assert.ok(stub.clicks.some((click) => (click.x === 5) && (click.y === 6)), "the CMP banner is still rejected");
@@ -601,14 +720,22 @@ describe("startOverlayHandling", () => {
     assert.equal(gateProbeAct(probeGateArg), false, "the detection probe runs in read-only mode - no scrollIntoView");
 
     // Acting path: the videoWait tick locates and coordinate-clicks the same gate. Its recorded gate-probe argument must carry act true.
-    const act = makePageStub((arg) => (isGateProbe(arg) ? { label: "Accept", x: 3, y: 4 } : null));
+    const act = makePageStub((arg) => {
+
+      if(isGateProbe(arg)) {
+
+        return { label: "Accept" };
+      }
+
+      return (arg === EMBED_GATE_TARGET) ? { x: 3, y: 4 } : null;
+    });
 
     await startOverlayHandling(act.page, makeProfile(), { onEmbedGateAccepted: () => { /* Terminates the poll. */ }, phase: "videoWait" });
 
     const actGateArg = act.stub.evaluateArgs.find(isGateProbe);
 
     assert.ok(actGateArg, "the videoWait tick issued an embed-gate probe");
-    assert.equal(gateProbeAct(actGateArg), true, "the acting path scrolls the matched control into view");
+    assert.equal(gateProbeAct(actGateArg), true, "the acting path tags the matched control for the pointer click");
     assert.deepEqual(act.stub.clicks, [{ x: 3, y: 4 }], "the acting path coordinate-clicks the gate");
   });
 
@@ -664,7 +791,7 @@ describe("startOverlayHandling", () => {
 
     // The ledger reads one 200 for the reject's settle on the first tick and one 500 for the cadence between the two ticks the abort allowed. The second tick
     // locates nothing - its vendor is already handled - and the malformed selector is dispatched in-page, so neither registers a settle of its own.
-    assert.deepEqual(firstClock.requested, [ 200, 500 ], "the reject's settle, then the one cadence between the two ticks");
+    assert.deepEqual(firstClock.requested, [ 15000, 200, 15000, 15000, 15000, 15000, 500, 15000 ], "the reject's settle, then the one cadence between the two ticks");
     assert.equal(firstClock.pending, 0, "nothing stayed registered on the first poll's clock");
 
     const firstDismissProbes = first.stub.evaluateArgs.filter((arg) => arg === badSelector);
@@ -687,7 +814,8 @@ describe("startOverlayHandling", () => {
     await drainClock(secondClock);
     await secondPoll;
 
-    assert.deepEqual(secondClock.requested, [ 200, 500 ], "the second poll ran the same two ticks on its own clock, with the same settle and cadence");
+    assert.deepEqual(secondClock.requested, [ 15000, 200, 15000, 15000, 15000, 15000, 500, 15000 ],
+      "the second poll ran the same two ticks on its own clock, with the same settle and cadence");
     assert.equal(secondClock.pending, 0, "nothing stayed registered on the second poll's clock");
 
     assert.equal(second.stub.evaluateArgs.filter((arg) => arg === badSelector).length, 1, "the second poll still probes and disables the selector");
@@ -741,7 +869,7 @@ describe("startOverlayHandling", () => {
 
     await startOverlayHandling(closed.page, makeProfile(), { clock: closedClock, onEmbedGateAccepted: () => { /* Unused. */ }, phase: "videoWait" });
 
-    assert.deepEqual(closedClock.requested, [], "a closed page stops the poll inside its first tick, so no cadence is registered");
+    assert.deepEqual(closedClock.requested, [15000], "a closed page stops the poll inside its first tick, so no cadence is registered");
     assert.equal(closed.stub.evaluateArgs.length, 1, "a closed page stops the poll after the throwing evaluate, with no further probe");
 
     // Disconnected browser: the first evaluate throws and the browser reports not connected, so the tick stops the poll with no further evaluate.
@@ -751,7 +879,7 @@ describe("startOverlayHandling", () => {
 
     await startOverlayHandling(disconnected.page, makeProfile(), { clock: disconnectedClock, onEmbedGateAccepted: () => { /* Unused. */ }, phase: "videoWait" });
 
-    assert.deepEqual(disconnectedClock.requested, [], "a disconnected browser stops the poll inside its first tick, so no cadence is registered");
+    assert.deepEqual(disconnectedClock.requested, [15000], "a disconnected browser stops the poll inside its first tick, so no cadence is registered");
     assert.equal(disconnected.stub.evaluateArgs.length, 1, "a disconnected browser stops the poll after the throwing evaluate, with no further probe");
   });
 
@@ -791,7 +919,7 @@ describe("startOverlayHandling", () => {
     await drainClock(clock);
     await running;
 
-    assert.deepEqual(clock.requested, [500], "exactly one cadence separated the two ticks");
+    assert.deepEqual(clock.requested, [ 15000, 15000, 500, 15000, 15000 ], "exactly one cadence separated the two ticks");
     assert.equal(stub.clicks.length, 0, "a no-overlay poll never clicks");
     assert.equal(gateSignals, 0, "a no-overlay poll never signals a gate");
     assert.equal(stub.evaluateArgs.length, 4, "exactly two no-op ticks (CMP + gate probe each) ran before the abort ended the poll");
@@ -826,7 +954,7 @@ describe("startOverlayHandling", () => {
     await settle();
     assert.equal(ticks, 1, "the first tick ran and found nothing");
     assert.equal(clock.pending, 1, "the poll is parked in its cadence");
-    assert.deepEqual(clock.requested, [500], "the one cadence the first tick registered");
+    assert.deepEqual(clock.requested, [ 15000, 15000, 500 ], "the one cadence the first tick registered");
 
     controller.abort();
     await settle();

@@ -25,67 +25,67 @@ describe("validateInteger", () => {
 
   test("returns null for a valid integer with no bounds", () => {
 
-    assert.equal(validateInteger("X", 5), null);
+    assert.equal(validateInteger("X", 5, {}), null);
   });
 
   test("with no declared minimum the floor is 1, so zero is refused by a message naming that floor", () => {
 
-    assert.equal(validateInteger("X", 0), "X must be at least 1, but it is 0.");
+    assert.equal(validateInteger("X", 0, {}), "X must be at least 1.");
   });
 
   test("returns an error for a negative integer", () => {
 
-    const err = validateInteger("X", -1);
+    const err = validateInteger("X", -1, {});
 
     assert.match(err ?? "", /must be at least 1/);
   });
 
   test("returns an error for a non-integer (float)", () => {
 
-    const err = validateInteger("X", 1.5);
+    const err = validateInteger("X", 1.5, {});
 
     assert.match(err ?? "", /must be an integer/);
   });
 
-  test("returns an error for NaN", () => {
+  test("refuses NaN as no number", () => {
 
-    const err = validateInteger("X", Number.NaN);
+    const err = validateInteger("X", Number.NaN, {});
 
-    assert.match(err ?? "", /must be an integer/);
+    assert.match(err ?? "", /must be a number/);
   });
 
   test("the declared minimum is the floor: zero is accepted under a minimum of zero and refused under a minimum of one", () => {
 
-    assert.equal(validateInteger("X", 0, 0), null, "zero is valid where the metadata declares a floor of zero");
-    assert.equal(validateInteger("X", 0, 0, 10000), null, "zero is valid under a floor of zero with a ceiling, the shape of recovery.backoffJitter");
-    assert.equal(validateInteger("X", 0, 1), "X must be at least 1, but it is 0.", "zero is refused under a floor of one, by a message naming that floor");
-    assert.equal(validateInteger("X", -1, 0), "X must be at least 0, but it is -1.", "a value below a floor of zero is refused by a message naming that floor");
+    assert.equal(validateInteger("X", 0, { min: 0 }), null, "zero is valid where the metadata declares a floor of zero");
+    assert.equal(validateInteger("X", 0, { max: 10000, min: 0 }), null, "zero is valid under a floor of zero with a ceiling, the shape of recovery.backoffJitter");
+    assert.equal(validateInteger("X", 0, { min: 1 }), "X must be at least 1.", "zero is refused under a floor of one, by a message naming that floor");
+    assert.equal(validateInteger("X", -1, { min: 0 }), "X must be at least 0.", "a value below a floor of zero is refused by a message naming that floor");
   });
 
   test("a non-integer is refused whatever the declared floor", () => {
 
-    assert.equal(validateInteger("X", 0.5, 0), "X must be an integer, but it is 0.5.");
+    assert.equal(validateInteger("X", 0.5, { min: 0 }), "X must be an integer.");
   });
 
   test("enforces the minimum bound (inclusive)", () => {
 
-    assert.equal(validateInteger("X", 5, 5), null, "value equal to min is valid");
-    assert.match(validateInteger("X", 4, 5) ?? "", /at least 5/);
+    assert.equal(validateInteger("X", 5, { min: 5 }), null, "value equal to min is valid");
+    assert.match(validateInteger("X", 4, { min: 5 }) ?? "", /at least 5/);
   });
 
   test("enforces the maximum bound (inclusive)", () => {
 
-    assert.equal(validateInteger("X", 100, 1, 100), null, "value equal to max is valid");
-    assert.match(validateInteger("X", 101, 1, 100) ?? "", /at most 100/);
+    assert.equal(validateInteger("X", 100, { max: 100, min: 1 }), null, "value equal to max is valid");
+    assert.match(validateInteger("X", 101, { max: 100, min: 1 }) ?? "", /at most 100/);
   });
 
   test("max-only bound (min undefined) accepts a value within range and rejects values above max", () => {
 
     /* Asserts that a declared ceiling still bounds a value when no minimum is declared: the floor falls back to 1 and the ceiling is the active gate. A call with
-     * an explicit undefined minimum and a numeric maximum reaches that path through the public surface, so checkBounds stays private without test-only hooks.
+     * no minimum and a numeric maximum reaches that path through the public surface, so checkBounds stays private without test-only hooks.
      */
-    assert.equal(validateInteger("X", 5, undefined, 10), null, "value below max-only bound is valid");
-    assert.match(validateInteger("X", 11, undefined, 10) ?? "", /at most 10/, "value above max-only bound is rejected");
+    assert.equal(validateInteger("X", 5, { max: 10 }), null, "value below max-only bound is valid");
+    assert.match(validateInteger("X", 11, { max: 10 }) ?? "", /at most 10/, "value above max-only bound is rejected");
   });
 
   test("with no declared bounds, any integer at or above the fallback floor is accepted", () => {
@@ -93,15 +93,20 @@ describe("validateInteger", () => {
     /* Asserts the unbounded case through the public surface: with neither bound supplied, the only floor is the fallback of 1 and no ceiling applies, so the
      * boundary value and a very large value pass.
      */
-    assert.equal(validateInteger("X", 1), null, "valid integer with no bounds returns null (boundary value 1)");
-    assert.equal(validateInteger("X", Number.MAX_SAFE_INTEGER), null, "valid integer with no bounds returns null (large value)");
+    assert.equal(validateInteger("X", 1, {}), null, "valid integer with no bounds returns null (boundary value 1)");
+    assert.equal(validateInteger("X", Number.MAX_SAFE_INTEGER, {}), null, "valid integer with no bounds returns null (large value)");
   });
 
-  test("error message includes the invalid value", () => {
+  test("a refusal states the rule the value breaks and names no value", () => {
 
-    const err = validateInteger("PORT", -7);
+    assert.equal(validateInteger("PORT", -7, {}), "PORT must be at least 1.");
+  });
 
-    assert.match(err ?? "", /-7/);
+  test("a value that is no number is refused as no number, a quoted number from a hand-edited file included", () => {
+
+    assert.equal(validateInteger("X", "120000", {}), "X must be a number.", "a quoted number is no number");
+    assert.equal(validateInteger("X", true, {}), "X must be a number.", "a boolean is no number");
+    assert.equal(validateInteger("X", null, {}), "X must be a number.", "null is no number");
   });
 });
 
@@ -109,49 +114,131 @@ describe("validateNumber", () => {
 
   test("accepts a positive float with no bounds", () => {
 
-    assert.equal(validateNumber("X", 0.5), null);
+    assert.equal(validateNumber("X", 0.5, {}), null);
   });
 
   test("rejects zero when no minimum is declared (must be > 0)", () => {
 
-    assert.match(validateNumber("X", 0) ?? "", /must be a positive number/);
+    assert.match(validateNumber("X", 0, {}) ?? "", /must be a positive number/);
   });
 
   test("rejects negative values when no minimum is declared", () => {
 
-    assert.match(validateNumber("X", -0.1) ?? "", /must be a positive number/);
+    assert.match(validateNumber("X", -0.1, {}) ?? "", /must be a positive number/);
   });
 
   test("rejects NaN whatever the declared floor", () => {
 
-    assert.match(validateNumber("X", Number.NaN) ?? "", /must be a number/);
-    assert.match(validateNumber("X", Number.NaN, 0, 5) ?? "", /must be a number/, "NaN is refused even though it compares false against every bound");
+    assert.match(validateNumber("X", Number.NaN, {}) ?? "", /must be a number/);
+    assert.match(validateNumber("X", Number.NaN, { max: 5, min: 0 }) ?? "", /must be a number/, "NaN is refused even though it compares false against every bound");
   });
 
   test("the declared minimum is the floor: zero is accepted under a minimum of zero and refused under a minimum of one", () => {
 
-    assert.equal(validateNumber("X", 0, 0), null, "zero is valid where the metadata declares a floor of zero");
-    assert.equal(validateNumber("X", 0, 1), "X must be at least 1, but it is 0.", "zero is refused under a floor of one, by a message naming that floor");
+    assert.equal(validateNumber("X", 0, { min: 0 }), null, "zero is valid where the metadata declares a floor of zero");
+    assert.equal(validateNumber("X", 0, { min: 1 }), "X must be at least 1.", "zero is refused under a floor of one, by a message naming that floor");
   });
 
   test("enforces minimum bound (inclusive)", () => {
 
-    assert.equal(validateNumber("X", 0.01, 0.01, 5), null);
-    assert.match(validateNumber("X", 0.005, 0.01) ?? "", /at least/);
+    assert.equal(validateNumber("X", 0.01, { max: 5, min: 0.01 }), null);
+    assert.match(validateNumber("X", 0.005, { min: 0.01 }) ?? "", /at least/);
   });
 
   test("enforces maximum bound (inclusive)", () => {
 
-    assert.equal(validateNumber("X", 5, 0.01, 5), null);
-    assert.match(validateNumber("X", 5.1, 0.01, 5) ?? "", /at most/);
+    assert.equal(validateNumber("X", 5, { max: 5, min: 0.01 }), null);
+    assert.match(validateNumber("X", 5.1, { max: 5, min: 0.01 }) ?? "", /at most/);
   });
 
   test("max-only bound rejects values above max even when min is undefined", () => {
 
     /* Mirror of the validateInteger max-only test - the same ceiling check, exercised through the float-tolerant validator instead of the integer one.
      */
-    assert.equal(validateNumber("X", 0.5, undefined, 1), null, "value below max-only bound is valid");
-    assert.match(validateNumber("X", 1.5, undefined, 1) ?? "", /at most 1/, "value above max-only bound is rejected");
+    assert.equal(validateNumber("X", 0.5, { max: 1 }), null, "value below max-only bound is valid");
+    assert.match(validateNumber("X", 1.5, { max: 1 }) ?? "", /at most 1/, "value above max-only bound is rejected");
+  });
+
+  test("a value that is no number is refused as no number", () => {
+
+    assert.equal(validateNumber("X", "abc", {}), "X must be a number.", "a string is no number");
+    assert.equal(validateNumber("X", true, {}), "X must be a number.", "a boolean is no number");
+    assert.equal(validateNumber("X", null, {}), "X must be a number.", "null is no number");
+  });
+});
+
+describe("the settings refusals read in the settings page's words", () => {
+
+  /* Each row holds one sentence the settings page, the import, or the startup check answers, read against the Video Timeout setting's own metadata, so a
+   * refusal states its rule and never names the value it refused. A bound here is the page's, named under the field's label in the seconds the field shows and
+   * in the plural except at exactly one; the startup check names its bounds in each environment variable's own units, in validateConfiguration's rows. The
+   * positive-number row passes the setting's units with no minimum, since Video Timeout's own minimum answers -5 with its minimum refusal before the sign is
+   * read.
+   */
+  const videoTimeout = getSettingByPath("streaming.videoTimeout") ?? {};
+
+  test("a value above the limit is refused naming the limit in seconds", () => {
+
+    assert.equal(validateInteger("Video Timeout", 60000, videoTimeout), "Video Timeout must be at most 50 seconds.");
+  });
+
+  test("a value below the minimum is refused naming the minimum in seconds, in the singular at one", () => {
+
+    assert.equal(validateInteger("Video Timeout", 0, videoTimeout), "Video Timeout must be at least 1 second.");
+  });
+
+  test("a fraction is refused as no integer", () => {
+
+    assert.equal(validateInteger("Video Timeout", 1.5, videoTimeout), "Video Timeout must be an integer.");
+  });
+
+  test("a value that is no number is refused as no number by each validator", () => {
+
+    assert.equal(validateNumber("Video Timeout", "abc", videoTimeout), "Video Timeout must be a number.");
+    assert.equal(validateInteger("Video Timeout", "abc", videoTimeout), "Video Timeout must be a number.", "the integer validator reads alike");
+  });
+
+  test("a value at or below zero with no minimum is refused as no positive number", () => {
+
+    assert.equal(validateNumber("Video Timeout", -5, { displayDivisor: 1000, displayUnit: "seconds", unit: "ms" }), "Video Timeout must be a positive number.");
+  });
+
+  test("a relative path is refused as no absolute path", () => {
+
+    const logFile = CONFIG.paths.logFile;
+
+    try {
+
+      CONFIG.paths.logFile = "logs/prismcast.log";
+
+      assert.throws(() => { validateConfiguration(); }, (error: unknown) => (error instanceof Error) &&
+        error.message.split("\n  ").includes("paths.logFile must be an absolute path."));
+    } finally {
+
+      CONFIG.paths.logFile = logFile;
+    }
+  });
+
+  test("a bound of exactly one reads in the singular, a unit that is an abbreviation reads alike at any count, and a unitless setting names a bare number", () => {
+
+    assert.equal(validateInteger("X", 0, { displayDivisor: 1000, displayUnit: "seconds", min: 1000, unit: "ms" }), "X must be at least 1 second.",
+      "one second reads in the singular");
+    assert.equal(validateInteger("X", 1000, { displayDivisor: 1000, displayUnit: "seconds", min: 2000, unit: "ms" }), "X must be at least 2 seconds.",
+      "two seconds read in the plural");
+    assert.equal(validateInteger("X", 0, { displayDivisor: 60000, displayUnit: "minutes", min: 60000, unit: "ms" }), "X must be at least 1 minute.",
+      "a minute reads as a second does");
+    assert.equal(validateInteger("X", 0, { displayDivisor: 1000, displayUnit: "kbps", min: 1000, unit: "bps" }), "X must be at least 1 kbps.",
+      "kbps reads alike at a count of one");
+    assert.equal(validateNumber("X", 0.5, { min: 1, unit: "fps" }), "X must be at least 1 fps.", "a setting with no divisor reads in its own unit");
+    assert.equal(validateInteger("X", 51, { max: 50 }), "X must be at most 50.", "a setting with no unit names a bare number");
+  });
+
+  test("a refusal names a megabyte limit in the megabytes the field shows", () => {
+
+    const maxSize = getSettingByPath("logging.maxSize");
+
+    assert.ok((maxSize !== undefined) && (typeof maxSize.max === "number"), "sanity: the metadata declares a ceiling for logging.maxSize");
+    assert.equal(validateInteger("Max Log Size", maxSize.max + 1, maxSize), "Max Log Size must be at most 100 MB.");
   });
 });
 
@@ -282,13 +369,15 @@ describe("validateConfiguration", () => {
     /* The boot must read logging.maxSize's floor from its metadata - a value one below that floor is refused with the floor named - so a startup path with its
      * own smaller number would boot a log too small to be useful while the form refused the same value.
      */
-    const floor = getSettingByPath("logging.maxSize")?.min;
+    const setting = getSettingByPath("logging.maxSize");
+    const floor = setting?.min;
 
-    assert.ok(typeof floor === "number", "sanity: the metadata declares a floor for logging.maxSize");
+    assert.ok(typeof floor === "number", "sanity: the metadata declares a floor");
 
     CONFIG.logging.maxSize = floor - 1;
 
-    assert.throws(() => { validateConfiguration(); }, new RegExp("LOG_MAX_SIZE must be at least " + String(floor)));
+    // The floor is named in the bytes LOG_MAX_SIZE is set in, the setting's storage units.
+    assert.throws(() => { validateConfiguration(); }, new RegExp("LOG_MAX_SIZE must be at least " + String(floor) + " bytes\\."));
   });
 
   test("an out-of-range hdhr.port is refused only when HDHomeRun emulation is enabled", () => {
@@ -304,7 +393,70 @@ describe("validateConfiguration", () => {
 
     CONFIG.hdhr.enabled = true;
 
-    assert.throws(() => { validateConfiguration(); }, /HDHR_PORT must be at most 65535/, "with emulation on, the same value is refused by name and bound");
+    assert.throws(() => { validateConfiguration(); }, /HDHR_PORT must be at most 65535\./, "with emulation on, the same value is refused by name and bound");
+  });
+
+  describe("the start-up refusals read in each environment variable's own units", () => {
+
+    /* The startup check names a setting by its environment variable, which is set in the setting's storage units. Each start-up row sets one bounded setting
+     * out of range and holds the one sentence the check answers, its bound in those units with the unit named as a word. The page row and the composer row set
+     * nothing and run no check: they read the same bounds through the validators directly, the page row under the field's label in the units the field shows,
+     * and the composer row in either unit form. The enclosing suite's hooks restore CONFIG after each row.
+     */
+    const startupRefusals = (): string[] => {
+
+      try {
+
+        validateConfiguration();
+      } catch(error) {
+
+        return (error instanceof Error) ? error.message.split("\n  ").slice(1) : [];
+      }
+
+      return [];
+    };
+
+    test("a video timeout below its floor is refused naming VIDEO_TIMEOUT's floor in milliseconds", () => {
+
+      CONFIG.streaming.videoTimeout = 999;
+
+      assert.deepEqual(startupRefusals(), ["VIDEO_TIMEOUT must be at least 1000 milliseconds."]);
+    });
+
+    test("a monitor interval below its floor is refused naming MONITOR_INTERVAL's floor in milliseconds", () => {
+
+      CONFIG.playback.monitorInterval = 499;
+
+      assert.deepEqual(startupRefusals(), ["MONITOR_INTERVAL must be at least 500 milliseconds."]);
+    });
+
+    test("a log size above its ceiling is refused naming LOG_MAX_SIZE's ceiling in bytes", () => {
+
+      CONFIG.logging.maxSize = 104857601;
+
+      assert.deepEqual(startupRefusals(), ["LOG_MAX_SIZE must be at most 104857600 bytes."]);
+    });
+
+    test("a video bitrate below its floor is refused naming VIDEO_BITRATE's floor in bits per second", () => {
+
+      CONFIG.streaming.videoBitsPerSecond = 99999;
+
+      assert.deepEqual(startupRefusals(), ["VIDEO_BITRATE must be at least 100000 bits per second."]);
+    });
+
+    test("the settings page refuses the same video timeout under the field's label in the seconds the field shows", () => {
+
+      assert.equal(validateInteger("Video Timeout", 999, getSettingByPath("streaming.videoTimeout") ?? {}), "Video Timeout must be at least 1 second.");
+    });
+
+    test("each validator names a bound in the setting's storage units when its caller asks, and the float validator in the page's units by default", () => {
+
+      const units = { displayDivisor: 1000, displayUnit: "seconds", unit: "ms" };
+
+      assert.equal(validateInteger("X", 999, { ...units, min: 1000 }, true), "X must be at least 1000 milliseconds.", "the integer validator's floor");
+      assert.equal(validateNumber("X", 1000.5, { ...units, max: 1000 }, true), "X must be at most 1000 milliseconds.", "the float validator's ceiling");
+      assert.equal(validateNumber("X", 1000.5, { ...units, max: 1000 }), "X must be at most 1 second.", "the float validator names the page's units by default");
+    });
   });
 });
 
@@ -319,7 +471,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
   const UNRECOGNIZED_WARNING = "The configured capture codecs include identifiers the server does not recognize (%s), so they are ignored and %s is in use.";
   const BASELINE_WARNING = "The configured capture codecs (%s) omit the H.264 baseline, so it is restored and %s is in use.";
   const CAPTURE_WARNINGS = new Set<unknown>([ BASELINE_WARNING, UNRECOGNIZED_WARNING ]);
-  const CORRECTION_LINE = "The configuration file is written with its capture values corrected (%s).";
+  const CORRECTION_LINE = "The configuration file is written with its stored values corrected (%s).";
   const DEVICE_ID_GENERATED = "An HDHomeRun DeviceID was generated: %s.";
   const DEVICE_ID_REPLACED = "The configured HDHomeRun DeviceID %s fails its checksum, so %s takes its place.";
   const DEVICE_ID_LINES = new Set<unknown>([ DEVICE_ID_GENERATED, DEVICE_ID_REPLACED ]);
@@ -696,7 +848,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     process.env["MONITOR_INTERVAL"] = "499";
     await initializeConfiguration(undefined, store);
 
-    assert.throws(() => { validateConfiguration(); }, /MONITOR_INTERVAL must be at least 500, but it is 499\./);
+    assert.throws(() => { validateConfiguration(); }, /MONITOR_INTERVAL must be at least 500 milliseconds\./);
   });
 
   test("a stale page cleanup interval below its floor refuses the boot with a hard error naming STALE_PAGE_CLEANUP_INTERVAL", async () => {
@@ -704,7 +856,7 @@ describe("initializeConfiguration - the boot's capture correction", () => {
     process.env["STALE_PAGE_CLEANUP_INTERVAL"] = "9999";
     await initializeConfiguration(undefined, store);
 
-    assert.throws(() => { validateConfiguration(); }, /STALE_PAGE_CLEANUP_INTERVAL must be at least 10000, but it is 9999\./);
+    assert.throws(() => { validateConfiguration(); }, /STALE_PAGE_CLEANUP_INTERVAL must be at least 10000 milliseconds\./);
   });
 });
 
@@ -810,15 +962,16 @@ describe("validator messages", () => {
 
   test("every refusal the validators produce is a complete sentence ending in a period, so a save can join them into one reason", () => {
 
-    const messages = [ validateInteger("PORT", 1.5), validateInteger("PORT", Number.NaN), validateInteger("PORT", 0), validateInteger("PORT", 4, 5),
-      validateInteger("PORT", -1, 0), validateInteger("PORT", 101, 1, 100), validateNumber("X", Number.NaN), validateNumber("X", 0), validateNumber("X", 0.005, 0.01),
-      validateNumber("X", 5.1, 0.01, 5) ];
+    const messages = [ validateInteger("PORT", 1.5, {}), validateInteger("PORT", Number.NaN, {}), validateInteger("PORT", 0, {}), validateInteger("PORT", 4, { min: 5 }),
+      validateInteger("PORT", -1, { min: 0 }), validateInteger("PORT", 101, { max: 100, min: 1 }), validateNumber("X", Number.NaN, {}), validateNumber("X", 0, {}),
+      validateNumber("X", 0.005, { min: 0.01 }), validateNumber("X", 5.1, { max: 5, min: 0.01 }) ];
+    const ruleSentence = /^[A-Z_]+ must be (at least -?[\d.]+|at most -?[\d.]+|an integer|a number|a positive number)\.$/u;
 
     assert.equal(messages.length, 10, "precondition: every validator branch is represented");
 
     for(const message of messages) {
 
-      assert.match(message ?? "", /^[A-Z_]+ must be .+, but it is (-?[\d.]+|NaN)\.$/, "each refusal names the value it refused and ends in a period");
+      assert.match(message ?? "", ruleSentence, "each refusal states its rule, names no value, and ends in a period");
     }
   });
 });

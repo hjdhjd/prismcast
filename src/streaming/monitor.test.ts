@@ -1764,6 +1764,38 @@ describe("monitorPlaybackHealth: the first-minute observation", () => {
   });
 });
 
+describe("monitorPlaybackHealth: a page navigation's page listings", () => {
+
+  test("gives up a page listing that never answers at its bound on the monitor's clock, failing the navigation so the ladder carries on", async (t) => {
+
+    /* Ticking every twelve seconds: open at twelve, no video at twenty-four, thirty-six and forty-eight, the third escalating to a page navigation whose first
+     * page listing never answers. The video-not-found ladder holds no catch of its own around the navigation, so a listing given up at its bound has to fail the
+     * navigation the way any of its steps failing does, after which the ladder counts the failure and lowers its recovery flag.
+     */
+    const BOUND_MS = 15000;
+    const clock = new TestClock();
+    const warnings: unknown[][] = [];
+
+    t.mock.method(LOG, "warn", (...args: unknown[]) => { warnings.push(args); });
+
+    const { fake } = makeObservedPage({ clock, reading: (index) => (((index >= 1) && (index <= 3)) ? null : playing({ size: SIZE_720, time: index + 1 })),
+      recoveryReads: "answered" });
+
+    (fake.page as unknown as { browser: () => unknown }).browser = (): unknown => ({ pages: async (): Promise<never> => new Promise(() => { /* Never answers. */ }) });
+
+    const handle = startMonitor(fake.page, "listing-stall-1", 9416, clock, { settings: makeStreamSettings({ monitorInterval: 12000 }) });
+
+    await advanceSettled({ clock, totalMs: 108000 });
+
+    assert.ok(warnings.some(([ message, detail ]) => (message === "Failed to reinitialize video after page navigation: %s.") &&
+      (detail === "Evaluate timed out after " + String(BOUND_MS) + "ms")), "the listing was given up at its bound, which failed the navigation");
+    assert.ok(warnings.some(([message]) => message === "Page navigation did not restore playback."), "and the ladder counted the failure and carried on");
+    assert.equal(fake.navigations.length, 0, "with no navigation issued behind the listing");
+
+    handle.dispose();
+  });
+});
+
 describe("monitorPlaybackHealth: a recovery begun inside the first minute disqualifies the observation", () => {
 
   /* Each row opens the window on a playing reading, runs one disruptive path inside it, and plays on past the minute without learning. Wherever the path allows,

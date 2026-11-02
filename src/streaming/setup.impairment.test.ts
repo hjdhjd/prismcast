@@ -4,7 +4,8 @@
  * declares the purpose it needs the browser for, so the refusal happens at acquisition rather than after a page has been opened and a capture attempted. And the
  * refusal reaches the client as its own 503: quiet, because the alarm already fired once when the mark was recorded, and carrying a message that says the wait ends
  * at a periodic re-check or with the browser's own streams rather than with a cooldown - which is what distinguishes it from the governor's back-off, asserted here
- * beside it. The refusal starts nothing on its way out: the re-check runs on the restart tick, so the tune hands no failure to the capture verdict.
+ * beside it. The refusal starts no probe on its way out: the re-check runs on the restart tick, and the establishment's one hand-off offers the refusal to a
+ * classifier that reads no capture-infrastructure failure in it.
  *
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup.directUrlFallback.test.ts uses: the injected browser accessor rejects, so
  * no Chrome, no CDP, and no page are involved at all.
@@ -24,6 +25,7 @@ import type { TestContext } from "node:test";
 import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
+import { isCaptureInfrastructureError } from "./recovery.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
@@ -56,8 +58,8 @@ const IMPAIRMENT = { reason: "Could not start video source", since: 0 };
 // a double that ignored its argument would leave this empty and prove nothing.
 let purposes: BrowserPurpose[] = [];
 
-// How many failures the establishment handed to the capture verdict. A refusal throws ahead of every hand-off, so it reads zero.
-let verdictCalls = 0;
+// Every failure the establishment handed to the capture verdict, in order. A failed establishment hands its failure off once, a refusal included.
+let handedOff: unknown[] = [];
 
 /**
  * Builds the injected collaborators for one case, with a browser accessor that records the purpose it was asked for and then rejects with the case's error. The
@@ -74,11 +76,11 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
       { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
         stopped: Promise.withResolvers<undefined>().promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
 
-    // The refusal lands at the browser accessor, before any capture is attempted, so no verdict is ever asked for; the stub counts any that is and answers with
-    // none.
-    awaitCaptureVerdict: async (): Promise<null> => {
+    // The refusal lands at the browser accessor, before any capture is attempted, and leaves through the establishment's one hand-off; the stub records what it
+    // is handed and answers with no verdict.
+    awaitCaptureVerdict: async (error: unknown): Promise<null> => {
 
-      verdictCalls++;
+      handedOff.push(error);
 
       return null;
     },
@@ -130,8 +132,8 @@ after(() => {
 
 beforeEach(() => {
 
+  handedOff = [];
   purposes = [];
-  verdictCalls = 0;
 });
 
 describe("setupStream - a browser that can no longer start captures", () => {
@@ -140,20 +142,23 @@ describe("setupStream - a browser that can no longer start captures", () => {
 
     /* The whole refusal path in one case: the establishment names the capture purpose, the supervisor's rejection travels out of createPageWithCapture untouched,
      * and setupStream's catch turns it into the 503 the client backs off on. The message is asserted as a literal rather than against a shared constant, because
-     * what is being asserted is exactly the text a client reads. The verdict count holds the refusal's order as a regression assertion: the refusal throws
-     * ahead of every hand-off to the capture verdict, so a refused tune starts no probe, and the re-check runs on the restart tick rather than from a tune.
+     * what is being asserted is exactly the text a client reads. The hand-off assertions hold that a refused tune starts no probe, the re-check running on the
+     * restart tick rather than from a tune: the establishment hands its one failure off, as it does at every step, and the classifier that decides whether the
+     * production hand-off probes reads no capture-infrastructure failure in the refusal.
      */
     const errors = captureErrors(t);
+    const refusal = new BrowserCaptureImpairedError(IMPAIRMENT);
 
     await assert.rejects(setupStream(makeSetupOptions(), (): void => { /* No circuit break here. */ },
-      makeDeps(new BrowserCaptureImpairedError(IMPAIRMENT))), (error: unknown) => (error instanceof StreamSetupError) && (error.statusCode === 503) &&
+      makeDeps(refusal)), (error: unknown) => (error instanceof StreamSetupError) && (error.statusCode === 503) &&
       (error.userMessage === "The browser could not start a capture. It is re-checked periodically and will relaunch as soon as nothing is using it. Please retry " +
         "shortly."),
     "the refusal reaches the caller as a 503 carrying the impairment message");
 
     assert.deepEqual(purposes, ["capture"], "the establishment declared the capture purpose, so the refusal landed before a page existed");
     assert.equal(errors.count, 0, "and the refusal logged no error, because the alarm already fired once at the mark");
-    assert.equal(verdictCalls, 0, "and handed no failure to the capture verdict");
+    assert.deepEqual(handedOff, [refusal], "and handed the refusal to the capture verdict once");
+    assert.equal(isCaptureInfrastructureError(refusal), false, "which reads no capture-infrastructure failure in it, so the production hand-off probes nothing");
   });
 
   test("keeps the recovering-capture-system message for a browser the relaunch governor is cooling", async (t) => {

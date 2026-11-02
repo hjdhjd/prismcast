@@ -13,7 +13,9 @@ import { TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE } from "../browser/tabS
 import { describe, test } from "node:test";
 import { CaptureTurnTimeoutError } from "./captureLock.ts";
 import type { DeliveredSizeObservation } from "./recovery.ts";
+import { EvaluateTimeoutError } from "../utils/index.ts";
 import assert from "node:assert/strict";
+import { driveProtocolTimeout } from "../testing.helpers.ts";
 
 /* makeVideoState builds a VideoState literal with sensible defaults. Tests override only the fields they care about, mirroring the factory pattern from the
  * test conventions. The factory stays local to this file because VideoState construction is needed only here; lift it into a shared helper when a second suite
@@ -233,6 +235,22 @@ describe("isCaptureInfrastructureError", () => {
     assert.equal(isCaptureInfrastructureError(new CaptureTurnTimeoutError().message), true);
     assert.equal(isCaptureInfrastructureError(STREAM_INIT_TIMEOUT_MESSAGE), true);
     assert.equal(isCaptureInfrastructureError(CAPTURE_PROBE_TIMEOUT_MESSAGE), true);
+  });
+
+  test("a protocol timeout, raised by Puppeteer itself, is a capture-infrastructure error", async () => {
+
+    // A command Chrome never answered is evidence about the browser rather than the site, so a setup that fails on one backs its client off and asks the verdict.
+    assert.equal(isCaptureInfrastructureError(await driveProtocolTimeout("Page.setBypassCSP")), true);
+  });
+
+  test("an evaluate bound's lapse is a capture-infrastructure error", () => {
+
+    // The lapse of an evaluate bound at DEFAULT_EVALUATE_TIMEOUT is the other face of a stalled page: the bound gives up before the protocol timeout would, and
+    // its EvaluateTimeoutError's message is what is read.
+    const lapse = new EvaluateTimeoutError(15000);
+
+    assert.equal(lapse.message, "Evaluate timed out after 15000ms.", "precondition: the bound's lapse names itself as the classifier reads it");
+    assert.equal(isCaptureInfrastructureError(lapse), true);
   });
 });
 

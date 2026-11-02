@@ -73,7 +73,7 @@ describe("POST /debug - the filter applies at once and persists through the vali
     assert.equal(response.headers.get("location"), "/debug");
     assert.equal(getCurrentPattern(), "tuning:hulu,recovery", "the filter is applied at once");
     assert.equal(notPersisted.length, 1, "one warning says the filter was not persisted");
-    assert.equal(notPersisted[0]?.arguments[1], "PORT must be at least 1, but it is 0", "the warning carries the reason the save was refused");
+    assert.equal(notPersisted[0]?.arguments[1], "PORT must be at least 1", "the warning carries the reason the save was refused");
     assert.deepEqual(await readPersistedJson(ctx, "config.json"), { server: { port: 0 } }, "the refused save wrote nothing");
     assert.equal(CONFIG.logging.debugFilter, "", "the refused save never reached CONFIG");
   });

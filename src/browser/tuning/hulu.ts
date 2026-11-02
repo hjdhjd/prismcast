@@ -2,17 +2,17 @@
  *
  * hulu.ts: Hulu Live TV channel selection. Fetch interception for direct tuning, with guide grid fallback (binary search, position-based inference, row caching).
  */
-import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, scrollAndClick, walkIntoDraft } from "./shared.ts";
+import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
-import type { ConsoleMessage, HTTPResponse, Page } from "puppeteer-core";
-import { LOG, delay, evaluateWithAbort, formatError, isNavigationTimeoutError } from "../../utils/index.ts";
+import type { ConsoleMessage, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
+import { LOG, delay, evaluateWithAbort, formatError, isNavigationTimeoutError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
+import { clickAtPoint, clickSelectorByCoordinate } from "../pointerClick.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
 import type { GuideReadListeners } from "./shared.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
-import { clickSelectorByCoordinate } from "../consent.ts";
 import { createProviderChannelCache } from "./cache.ts";
 import { loadDocument } from "../navigation.ts";
 import { searchVirtualizedGrid } from "./gridSearch.ts";
@@ -249,7 +249,7 @@ interface RenderedChannel {
  */
 async function readRenderedChannels(page: Page, target: Map<string, HuluChannelEntry>): Promise<Nullable<RenderedChannel[]>> {
 
-  const channels = await page.evaluate((): Nullable<{ displayName: string; name: string; rowNumber: number }[]> => {
+  const channels = await evaluateWithAbort(page, (): Nullable<{ displayName: string; name: string; rowNumber: number }[]> => {
 
     const containers = document.querySelectorAll("[data-testid^=\"live-guide-channel-kyber-\"]");
 
@@ -353,7 +353,7 @@ interface HuluGridMeta {
  */
 async function readGridMeta(page: Page): Promise<Nullable<HuluGridMeta>> {
 
-  return await page.evaluate((): Nullable<{ gridDocTop: number; rowHeight: number; totalRows: number }> => {
+  return await evaluateWithAbort(page, (): Nullable<{ gridDocTop: number; rowHeight: number; totalRows: number }> => {
 
     const row = document.querySelector("[data-testid=\"live-guide-row\"]");
 
@@ -409,10 +409,10 @@ async function readGridMeta(page: Page): Promise<Nullable<HuluGridMeta>> {
  */
 async function scrollToGuideRow(page: Page, gridDocTop: number, rowHeight: number, rowIndex: number): Promise<void> {
 
-  await page.evaluate((scrollTo: number): void => {
+  await evaluateWithAbort(page, (scrollTo: number): void => {
 
     document.documentElement.scrollTop = scrollTo;
-  }, gridDocTop + (rowIndex * rowHeight));
+  }, [gridDocTop + (rowIndex * rowHeight)]);
 
   await delay(200);
 }
@@ -568,7 +568,7 @@ async function waitForPlayButton(page: Page, playSelector?: string, timeout?: nu
     // Wait two animation frames for React to flush pending state updates. The play button may be visible in the DOM before React's concurrent mode has committed
     // the channel selection state to the component's event handlers. Without this, clicking immediately can trigger playback of the previously-selected channel
     // rather than the one we just chose. The double-rAF pattern synchronizes with the browser's rendering pipeline rather than using a fixed delay.
-    await page.evaluate(async () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { resolve(); }))));
+    await evaluateWithAbort(page, async () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => { resolve(); }))));
 
     // Get the play button's coordinates for a real mouse click. Like the on-now cell click, we use page.mouse.click() to generate the full pointer event chain
     // rather than a bare DOM .click().
@@ -598,7 +598,7 @@ async function waitForPlayButton(page: Page, playSelector?: string, timeout?: nu
       return { reason: "Play selector " + playSelector + " found but has no dimensions.", success: false };
     }
 
-    await scrollAndClick(page, playTarget);
+    await clickAtPoint(page, playTarget);
 
     return { success: true };
   } catch(error) {
@@ -646,7 +646,7 @@ async function clickOnNowCellAndPlay(page: Page, clickTarget: string, playSelect
     lastClickCoords = onNowTarget;
 
     // eslint-disable-next-line no-await-in-loop
-    await scrollAndClick(page, onNowTarget);
+    await clickAtPoint(page, onNowTarget);
 
     // Use a shorter timeout on non-final attempts to enable quick retries. The final attempt uses the full default timeout as a last chance.
     const playTimeout = (attempt < MAX_CLICK_ATTEMPTS - 1) ? RETRY_PLAY_TIMEOUT : undefined;
@@ -774,7 +774,7 @@ async function tryFastPathTune(page: Page, entry: Nullable<HuluChannelEntry>, ch
 
     if(currentEab) {
 
-      const injected = await page.evaluate((u: string, e: string): boolean => {
+      const injected = await evaluateWithAbort(page, (u: string, e: string): boolean => {
 
         // The __prismcast* bridge functions are installed on window by the evaluateOnNewDocument fetch interceptor earlier in this module. The double cast reads
         // them off window without committing to a global declaration, and the typeof === "function" guard below tolerates their absence when the interceptor was
@@ -787,7 +787,7 @@ async function tryFastPathTune(page: Page, entry: Nullable<HuluChannelEntry>, ch
         }
 
         return false;
-      }, entry.uuid, currentEab);
+      }, [ entry.uuid, currentEab ]);
 
       if(injected) {
 
@@ -802,7 +802,7 @@ async function tryFastPathTune(page: Page, entry: Nullable<HuluChannelEntry>, ch
   // responses triggered by the Channels tab click and resolves the held playlist autonomously, making the guide grid click redundant.
   if(!resolved) {
 
-    const selfResolved = await page.evaluate((): boolean => {
+    const selfResolved = await evaluateWithAbort(page, (): boolean => {
 
       const checker = (window as unknown as Record<string, unknown>)["__prismcastIsDirectTuneResolved"];
 
@@ -829,7 +829,7 @@ async function tryFastPathTune(page: Page, entry: Nullable<HuluChannelEntry>, ch
   // Dismiss the guide overlay so the video player is visible for capture. The guide was opened for binary search and is still covering the player.
   try {
 
-    await page.keyboard.press("Escape");
+    await withEvaluateBound(() => page.keyboard.press("Escape"));
     await delay(300);
   } catch(error) {
 
@@ -849,7 +849,7 @@ async function tryFastPathTune(page: Page, entry: Nullable<HuluChannelEntry>, ch
  */
 async function releaseHeldPlaylist(page: Page): Promise<void> {
 
-  await page.evaluate((): void => {
+  await evaluateWithAbort(page, (): void => {
 
     const release = (window as unknown as Record<string, unknown>)["__prismcastReleasePlaylist"];
 
@@ -1510,7 +1510,18 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
     // inject UUID+EAB via the fast path (resolving the held playlist) or release the hold before falling through to the click path.
     const attemptDirectTune = true;
 
-    await installOrReplaceOnNewDocument(page, "fetch-interceptor", async () => await page.evaluateOnNewDocument((
+    /* An install that lands after its bound gave up was never recorded for the next replace to remove, so its script is removed as it arrives, by the identifier
+     * it carries. Removing on landing rather than recording means a newer install's recorded script is never the one removed.
+     */
+    const removeLateInterceptor = async (late: NewDocumentScriptEvaluation | undefined): Promise<void> => {
+
+      if(late) {
+
+        await page.removeScriptToEvaluateOnNewDocument(late.identifier);
+      }
+    };
+
+    await installOrReplaceOnNewDocument(page, "fetch-interceptor", async () => await withDisposingBound(() => page.evaluateOnNewDocument((
       initialUuid: string, initialEab: string, cachedUuids: string[], cachedEabs: string[],
       targetName: string, holdPlaylist: boolean
     ): void => {
@@ -2009,7 +2020,7 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
 
         return originalFetch(input, init);
       };
-    }, cachedUuid ?? "", cachedEab ?? "", allCachedUuids, allCurrentEabs, normalizedName, attemptDirectTune));
+    }, cachedUuid ?? "", cachedEab ?? "", allCachedUuids, allCurrentEabs, normalizedName, attemptDirectTune), removeLateInterceptor));
   } catch(error) {
 
     LOG.debug("tuning:hulu", "Failed to install Hulu fetch interceptor: %s.", formatError(error));

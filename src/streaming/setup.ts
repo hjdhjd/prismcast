@@ -12,8 +12,8 @@ import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
-import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController, retryOperation, runWithStreamContext,
-  startTimer, timeoutSignal, waitWithTimeout } from "../utils/index.ts";
+import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, maxRetryDuration, registerAbortController, retryOperation, runOutsideStreamContext,
+  runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
@@ -438,8 +438,8 @@ export interface CreatePageWithCaptureOptions {
   // retries after detecting a dead page from a browser crash that occurred while it waited for its turn on the capture lock.
   _pageClosedRetries?: number;
 
-  // Internal marker for the refusal recovery. Callers should not set this - it is set automatically when createPageWithCapture() re-enters itself after Chrome
-  // refused the capture start and the probe returned a verdict, and it is what holds that recovery to exactly one attempt per logical establishment.
+  // Internal marker for the refusal recovery. Callers should not set this - it is set automatically when createPageWithCapture()'s establishment re-enters itself
+  // after Chrome refused the capture start and the probe returned a verdict, and it is what holds that recovery to exactly one attempt per logical establishment.
   _refusalRetried?: boolean;
 }
 
@@ -646,7 +646,9 @@ export function firstTuneReload(options: Pick<CreatePageWithCaptureOptions, "sig
  * - Registering/updating the stream in the registry
  * - Starting/updating the health monitor
  *
- * On failure the function disposes everything it acquired, so the caller owns only what a successful return hands over.
+ * On failure the function disposes everything it acquired, so the caller owns only what a successful return hands over. It is also the one place a failed
+ * establishment is handed to the capture verdict: whichever step failed, from the browser acquisition to the window's last settle, the failure is offered to
+ * the verdict once, as it leaves.
  *
  * @param options - Options for page and capture creation.
  * @param deps - The injected browser-boundary collaborators (see CreatePageWithCaptureDeps); defaults to defaultCreatePageWithCaptureDeps, so a test can drive this
@@ -659,6 +661,43 @@ export function firstTuneReload(options: Pick<CreatePageWithCaptureOptions, "sig
  */
 export async function createPageWithCapture(options: CreatePageWithCaptureOptions,
   deps: CreatePageWithCaptureDeps = defaultCreatePageWithCaptureDeps): Promise<CreatePageWithCaptureResult> {
+
+  // The failures the establishment answers itself, recorded by identity as it raises them: a refusal whose verdict it already waited on, a replacement's tune
+  // ended by its stream or its capture, and a direct watch URL's failure, which asks for one more attempt rather than for a verdict.
+  const answered = new Set<unknown>();
+
+  try {
+
+    return await establishPageWithCapture(options, deps, answered);
+  } catch(error) {
+
+    /* Every other failure is handed to the verdict here, once, whatever step raised it. The closed-page and refusal re-entries run inside the establishment rather
+     * than through this function, so a re-entry's failure reaches this catch as its own and no other, and nothing is offered twice. The stream's own termination
+     * reason is no evidence about the browser, so it is not offered either. The classifier behind the hand-off decides what the failure says about the browser:
+     * a protocol timeout reads as capture infrastructure by its class name and its message marker, and an evaluate bound's lapse (an EvaluateTimeoutError after
+     * DEFAULT_EVALUATE_TIMEOUT) by the "timed out" its message carries. Nothing waits on the verdict, because the caller answers its client at once.
+     */
+    if(!answered.has(error) && !(options.signal.aborted && (error === options.signal.reason))) {
+
+      void deps.awaitCaptureVerdict(error);
+    }
+
+    throw error;
+  }
+}
+
+/**
+ * The establishment createPageWithCapture runs: it opens the page, prepares it, acquires the capture and tunes, disposing everything it acquired on a failure.
+ * Each of its re-entries, the closed-page recursion and the refusal retry, calls it directly with the same record, so createPageWithCapture's one hand-off sees
+ * each logical establishment's failure once.
+ * @param options - Options for page and capture creation.
+ * @param deps - The injected browser-boundary collaborators.
+ * @param answered - The record of failures this establishment answers itself, which createPageWithCapture's hand-off passes over. The establishment adds each
+ *   such failure as it raises it.
+ * @returns The page, context, and capture session (which owns the capture stream).
+ */
+async function establishPageWithCapture(options: CreatePageWithCaptureOptions, deps: CreatePageWithCaptureDeps,
+  answered: Set<unknown>): Promise<CreatePageWithCaptureResult> {
 
   const captureElapsed = startTimer();
   const { bitrateMode, codecString, profile, settings, surface, url } = options;
@@ -820,7 +859,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
         throw new Error("Browser crashed too many times during capture initialization.");
       }
 
-      return await createPageWithCapture({ ...options, _pageClosedRetries: retryCount + 1 }, deps);
+      return await establishPageWithCapture({ ...options, _pageClosedRetries: retryCount + 1 }, deps, answered);
     }
 
     /* Chrome refuses a first capture start now and then, browser-wide, and a fresh Chrome accepts at once - so this refusal is a question about the browser, and
@@ -844,6 +883,9 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
 
       resources.dispose();
 
+      // The verdict this waits on is the refusal's hand-off, so the refusal is recorded as answered, and a rethrow of it below takes no second one.
+      answered.add(error);
+
       const verdict = await waitWithSignal(deps.awaitCaptureVerdict(error), options.signal);
 
       // No published browser, or a probe that never obtained its turn: neither is evidence about the browser, so there is nothing a second establishment would
@@ -856,14 +898,12 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
       LOG.info("Chrome refused to start the tab capture, and PrismCast's capture check %s, so the capture is retried once.",
         (verdict.kind === "captured") ? "passed" : "failed");
 
-      return await createPageWithCapture({ ...options, _refusalRetried: true }, deps);
+      return await establishPageWithCapture({ ...options, _refusalRetried: true }, deps, answered);
     }
 
     // Every other rejection - a caller-deadline CaptureDeadlineError, a refusal the one retry has already been spent on, or any other capture-init failure - just
-    // unwinds. The verdict still gets the failure, because a browser that cannot start captures is worth marking whoever asked; nothing waits on it here.
+    // unwinds, and createPageWithCapture hands it to the verdict as it leaves, because a browser that cannot start captures is worth marking whoever asked.
     // Resource teardown (the page, and the capture session once built) is handled by the DisposableStack as this throw unwinds the function scope.
-    void deps.awaitCaptureVerdict(error);
-
     throw error;
   }
 
@@ -976,8 +1016,11 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
   } catch(error) {
 
     // A tune the signal ended is evidence about neither the URL it navigated to nor the browser's capture start: its stream was terminated, or its fresh
-    // recording died under it. Its reason leaves as it arrived, ahead of the direct-URL blame and the verdict hand-off below.
+    // recording died under it. Its reason leaves as it arrived, ahead of the direct-URL blame below, and recorded as answered, because a capture's end often
+    // names the capture extension, a signature the verdict's classifier would otherwise read as a fault of the browser.
     if(tuneSignal?.aborted) {
+
+      answered.add(tuneSignal.reason);
 
       throw tuneSignal.reason;
     }
@@ -995,24 +1038,25 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
      * establishment timeout qualifies: the retry is a whole fresh invocation, so there is no abandoned first attempt still driving a page, no one-shot manifest
      * interception handle to reuse, and no direct-tune marker to reset - the retry gets its own page, handle, and markers, which is exactly what a fresh tune
      * would get. The failures the retention policy keeps the URL for rethrow raw: nothing about them says the URL is wrong.
+     *
+     * A failure that leaves this function typed is not a verdict on the establishment at all - it is a request for one more attempt - so it is recorded as
+     * answered, and the attempt that follows raises its own failure through createPageWithCapture's hand-off. Offering both would hand the readiness detector two
+     * failures for a single logical setup, which is one setup speaking twice about one browser's fate. The establishment timeout is exactly the shape where that
+     * matters, because it is both a failure the URL can be blamed for and one that carries a capture-infrastructure signature.
      */
     if(urlEvidence) {
 
-      throw new DirectUrlEstablishmentError(error);
+      const urlFailure = new DirectUrlEstablishmentError(error);
+
+      answered.add(urlFailure);
+
+      throw urlFailure;
     }
 
-    /* Classification sits below that branch, on the standing attempt, and not above it. A failure that leaves this function typed is not a verdict on the
-     * establishment at all - it is a request for one more attempt - and the attempt that follows raises its own failure through this same catch. Classifying
-     * above the branch would hand the readiness detector both of them for a single logical setup, which is one setup speaking twice about one browser's fate.
-     * The establishment timeout is exactly the shape where that matters, because it is both a failure the URL can be blamed for and one that carries a
-     * capture-infrastructure signature.
-     *
-     * The verdict is started here and not waited on. A failure this far in has already spent a navigation, a channel selection and any reload a first tune ran
-     * inside its bound, so a second whole tune would double the client's wait for something no verdict can change: the capture start, the one step a fresh
-     * browser would do differently, already succeeded.
+    /* The standing attempt's failure unwinds to createPageWithCapture's hand-off, which starts the verdict without waiting on it. A failure this far in has already
+     * spent a navigation, a channel selection and any reload a first tune ran inside its bound, so a second whole tune would double the client's wait for
+     * something no verdict can change: the capture start, the one step a fresh browser would do differently, already succeeded.
      */
-    void deps.awaitCaptureVerdict(error);
-
     throw error;
   }
 
@@ -1509,10 +1553,12 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
        * messages are free to state what happened. isCaptureInfrastructureError (recovery.ts) is the single source of truth for every other failure, shared with the
        * browser supervisor's readiness detection.
        *
-       * The read here is purely for the client-facing status. The side effect that judgment also drives - handing the failure to the passive mid-life capture
-       * detector - fires inside createPageWithCapture's own catches, where every caller of the acquisition reaches it rather than only this one.
+       * The read here is purely for the client-facing status, and it reads the error itself: here as at the verdict, a protocol timeout is recognized by its class
+       * name and its message marker ahead of the message patterns isCaptureInfrastructureError reads in recovery.ts, so its reading rests on none of them. The
+       * side effect that judgment also drives - handing the failure to the passive mid-life capture detector - fires in createPageWithCapture's one hand-off as
+       * the failure leaves it, where every caller of the establishment reaches it rather than only this one.
        */
-      const isCaptureError = (error instanceof CaptureLaunchError) || isCaptureInfrastructureError(errorMessage);
+      const isCaptureError = (error instanceof CaptureLaunchError) || isCaptureInfrastructureError(error);
 
       // A failed tune on a service currently marked needs-sign-in most likely failed AT the auth wall, so the user-facing message leads with the remedy.
       throw new StreamSetupError("Stream error.", isCaptureError ? 503 : 500, withSignInGuidance("Failed to start stream.", channelName, serviceName), { cause: error });
@@ -1883,16 +1929,18 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
     /* The mid-life probe runs against a browser that is serving streams, so its page is opened as a tab of the shared window for the reason a stream's page is: a
      * probe tab Chrome placed in any other window would hold that window open for as long as the probe took. The launch gate keeps the plain create: it runs
      * pre-publish, when the shared window is the browser's only window, so its tab has no wrong window to land in - and a gate that has to stay bounded gains
-     * nothing from queuing behind the selection executor to prove it.
+     * nothing from queuing behind the selection executor to prove it. Its create runs under the evaluate bound, and a page that lands after the bound gave up is
+     * closed as it arrives, because the gate's attempt has failed by then and nothing else would ever close it.
      */
-    const page = (mode.kind === "midlife") ? await openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY }) : await browser.newPage({ background: true });
+    const page = (mode.kind === "midlife") ? await openSharedWindowTab(browser, { deps: SHARED_WINDOW_TOPOLOGY }) :
+      await withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close(), { clock });
 
     openedPage = page;
     registerManagedPage(page);
 
     // The probe page carries the preset-sized layout at the display's density, the layout every layout page declares, while a capture page declares its own
     // capture surface. The probe's acquisition keeps the shape the field validated.
-    const surface = await emulateLayoutSurface(page);
+    const surface = await withEvaluateBound(() => emulateLayoutSurface(page), { clock });
 
     // Tears the probe page down cleanly: retire the raw capture stream (destroy plus the stop confirmation) while the browser is still connected, unregister the
     // managed page, then close it. The launch gate, whose acquisition is bounded by a signal of its own, calls it on success; the mid-life probe, the only one
@@ -1904,7 +1952,7 @@ async function attemptCaptureProbe(browser: Browser, mode: CaptureProbeMode, clo
 
       if(!page.isClosed()) {
 
-        await page.close();
+        await withEvaluateBound(() => page.close(), { clock });
       }
     };
 
@@ -2078,8 +2126,9 @@ async function probeCaptureSerialized(browser: Browser, timeout: number): Promis
  * Classifies an establishment failure and, when it carries a capture-infrastructure signature, hands it to the passive mid-life detector.
  *
  * This sits at the acquisition chokepoint rather than in one caller's catch, so every path that establishes a capture gets the detection: a fresh stream's setup,
- * a tab replacement, and anything added later. Each of createPageWithCapture's own catch blocks calls it, which is what extends the coverage across phases - the
- * acquisition catch sees a refused capture start, the establishment catch sees the playback-initialization timeout the pattern list also names.
+ * a tab replacement, and anything added later. createPageWithCapture hands it every failure its establishment raises, at any step, which is what extends the
+ * coverage across phases - a page-setup call that ran past its bound, a refused capture start, and the playback-initialization timeout, whose message the
+ * "timed out" entry of recovery.ts's CAPTURE_INFRASTRUCTURE_PATTERNS also matches.
  *
  * Classification is skipped for the typed direct-URL failure: a failure blamed on a direct watch URL leaves createPageWithCapture wrapped for a retry and
  * classifies nothing, and the standing attempt that follows it classifies for both. The refusal retry is the deliberate exception - the acquisition catch classifies the
@@ -2088,8 +2137,7 @@ async function probeCaptureSerialized(browser: Browser, timeout: number): Promis
  * pending or marked the browser, and otherwise it is a fresh question about a browser that has failed again since its last verdict.
  *
  * DirectUrlEstablishmentError is excluded here as well, as the backstop that keeps the skip true of a call site added later rather than as a filter the existing
- * call sites depend on: none of them can reach this with one, because the type exists only to leave createPageWithCapture, and the path that wraps into it throws
- * before the classification line is reached.
+ * call site depends on: createPageWithCapture's hand-off never offers one, because the establishment records the one it throws as a failure it answered itself.
  * @param error - The failure the establishment is about to rethrow.
  * @returns The verdict the detector reached, or null when this failure called for none.
  */
@@ -2203,6 +2251,10 @@ export async function recheckCaptureCapability(deps: CaptureVerdictDeps = defaul
  * Reaches one verdict on the browser in the single-flight slot, the body every entry shares: it fills the slot, probes, acts on the outcome and empties the slot
  * as the verdict settles. The mark standing as the probe starts is read before the probe, so a captured answer clears that mark alone - a mark that lands
  * mid-probe, after a verdict started with none, is never erased by it. Deliberately not async, for the identity reason noteCaptureInfrastructureFailure states.
+ *
+ * The body runs as no stream's work, from every entry. Every failure in a burst and every re-check that arrives while it is unsettled joins it, so the stream
+ * whose failure started it is only the first of them: in that stream's context, its end would abort the probe's bounded calls and decide the verdict for every
+ * caller joined to it. runOutsideStreamContext returns the body's promise as it starts it, so the slot holds that one promise.
  * @param browser - The published instance the verdict is about.
  * @param deps - The injected collaborators.
  * @returns The slot's promise, which settles with the outcome once everything it set in motion has settled.
@@ -2211,7 +2263,7 @@ function startCaptureVerdict(browser: Browser, deps: CaptureVerdictDeps): Promis
 
   const standing = deps.getCaptureImpairment();
 
-  captureVerdictInFlight = (async (): Promise<Nullable<CaptureProbeOutcome>> => {
+  captureVerdictInFlight = runOutsideStreamContext(async (): Promise<Nullable<CaptureProbeOutcome>> => {
 
     try {
 
@@ -2261,7 +2313,7 @@ function startCaptureVerdict(browser: Browser, deps: CaptureVerdictDeps): Promis
       // moment that has passed.
       captureVerdictInFlight = null;
     }
-  })();
+  });
 
   return captureVerdictInFlight;
 }

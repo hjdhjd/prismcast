@@ -3,7 +3,7 @@
  * video.ts: Video context and playback handling for PrismCast.
  */
 import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, isNavigationTimeoutError, pollUntil, startTimer, timeoutSignal, waitWithTimeout,
-  withEvaluateBound } from "../utils/index.ts";
+  withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { EvaluateOptions, PollOutcome } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import { LoginOnScreenError, withTabSelected } from "./tabSelection.ts";
@@ -84,7 +84,7 @@ export function buildVideoSelectorType(profile: ResolvedSiteProfile): VideoSelec
  */
 export async function injectVideoSelector(page: Page): Promise<void> {
 
-  await page.evaluateOnNewDocument((): void => {
+  await withEvaluateBound(() => page.evaluateOnNewDocument((): void => {
 
     window.__prismcastSelectVideo = (type: string): HTMLVideoElement | null => {
 
@@ -95,7 +95,7 @@ export async function injectVideoSelector(page: Page): Promise<void> {
 
       return document.querySelector("video");
     };
-  });
+  }));
 }
 
 /* Fullscreen activation queue. Chrome grants the Fullscreen API only to the tab its window has selected, whether or not that window holds the focus (measured
@@ -125,6 +125,13 @@ const FULLSCREEN_LANDING_BOUND_MS = 300;
  * long for its turn to begin.
  */
 const FULLSCREEN_SELECTION_CEILING_MS = 6000;
+
+/* The bound on every evaluate and lookup a fullscreen correction makes, before the tab hold and inside it: its chain reads, an ancestor's exit, the request
+ * and the raise. A read before the hold gives up as quickly as one inside it, and one inside the hold, under FULLSCREEN_SELECTION_CEILING_MS, gives up well
+ * inside that ceiling: the correction then answers failed, raises the video and gives the selection back before the ceiling passes, where the default evaluate
+ * bound would hold the tab past it.
+ */
+const FULLSCREEN_EVALUATE_TIMEOUT_MS = 2000;
 
 // The wait between one read of the fullscreen chain and the next while a correction's step settles.
 const FULLSCREEN_CHAIN_POLL_MS = 100;
@@ -260,7 +267,7 @@ export async function muteExistingVideos(page: Page): Promise<void> {
 
   try {
 
-    await page.evaluate((): void => {
+    await evaluateWithAbort(page, (): void => {
 
       for(const video of Array.from(document.querySelectorAll("video"))) {
 
@@ -291,7 +298,7 @@ export async function suppressPageAudio(page: Page): Promise<void> {
   // inherit it.
   try {
 
-    await page.evaluateOnNewDocument((): void => {
+    await withEvaluateBound(() => page.evaluateOnNewDocument((): void => {
 
       // eslint-disable-next-line @typescript-eslint/unbound-method -- Prototype interception: originalPlay is captured here and invoked with .call(this) below.
       const originalPlay = HTMLMediaElement.prototype.play;
@@ -302,7 +309,7 @@ export async function suppressPageAudio(page: Page): Promise<void> {
 
         return originalPlay.call(this);
       };
-    });
+    }));
   } catch {
 
     // Best-effort, exactly like the immediate mute below. The page may be mid-navigation or tearing down as the stream switches to native delivery, and a failed
@@ -313,7 +320,7 @@ export async function suppressPageAudio(page: Page): Promise<void> {
   // Mute any videos that are already playing. The prototype override only affects future play() calls, so existing playback needs a direct mute.
   try {
 
-    await page.evaluate((): void => {
+    await evaluateWithAbort(page, (): void => {
 
       for(const video of Array.from(document.querySelectorAll("video"))) {
 
@@ -684,10 +691,11 @@ function warnVideoNotReady(lapse: VideoReadyLapse): void {
  * or playback issues.
  *
  * One deadline bounds the whole wait: the element wait and the playable wait share the one timeout, the playable wait taking whatever the element wait left of
- * it, so a wait lapses within the timeout it names whichever phase lapses. The warning fires once, naming the phase that lapsed, and only for a timeout, or,
- * when the caller passes onLapse, the lapse is handed to it in the warning's place: a closed page or a destroyed context rejects a wait with its own error,
- * which is the normal end of a tune its owner abandoned, and rethrows with nothing logged, and a wait its signal superseded, before its state read or during
- * it, rethrows with nothing logged or handed over.
+ * it, so a wait lapses within the timeout it names whichever phase lapses. The warning fires once, naming the phase that lapsed, and only for the deadline's
+ * timeout, or, when the caller passes onLapse, the lapse is handed to it in the warning's place. A closed page or a destroyed context rejects a wait with its own
+ * error, which is the normal end of a tune its owner abandoned, and the evaluate bound's abort and timeout reject the read between the waits, for a stream that
+ * ended or a page that stopped answering; each rethrows with nothing logged, and a wait its signal superseded, before its state read or during it, rethrows with
+ * nothing logged or handed over.
  * @param context - The frame or page containing the video element.
  * @param profile - The site profile with video selection preferences.
  * @param options - The clock the deadline is measured on, an optional taker of the lapse and an optional abort signal (see WaitForVideoReadyOptions).
@@ -717,7 +725,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
 
     // Scroll the video into view to satisfy Chrome's Intersection Observer autoplay policy. Chrome suppresses autoplay for offscreen videos, preventing them from
     // buffering and reaching readyState >= 3. Scrolling the video into the viewport unblocks autoplay. This is a no-op when the video is already visible.
-    const postScrollState = await context.evaluate((): string => {
+    const postScrollState = await evaluateWithAbort(context, (): string => {
 
       const video = document.querySelector("video");
 
@@ -732,7 +740,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
 
       return "readyState=" + String(video.readyState) + ", paused=" + String(video.paused) + ", muted=" + String(video.muted) +
         ", " + String(video.videoWidth) + "x" + String(video.videoHeight) + ", src=" + src;
-    });
+    }, undefined, { clock });
 
     LOG.debug("browser:video", "Video state after scroll: %s.", postScrollState);
 
@@ -775,14 +783,15 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
     }
 
     // Only a lapsed deadline is a readiness failure. A closed page or a destroyed context rejects the waits with its own error, the normal end of a tune whose
-    // page its owner closed, so it rethrows raw with no warning beside it.
+    // page its owner closed, and the evaluate bound's abort or timeout rejects the read between them for a stream that ended or a page that stopped answering, so
+    // each rethrows raw with no warning beside it.
     if(!isNavigationTimeoutError(error)) {
 
       throw error;
     }
 
     // Capture the video element's state at the moment of timeout to aid diagnosis.
-    const timeoutState = await context.evaluate((): string => {
+    const timeoutState = await evaluateWithAbort(context, (): string => {
 
       const videos = document.querySelectorAll("video");
 
@@ -798,7 +807,7 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
         return "[" + String(i) + "] readyState=" + String(v.readyState) + ", paused=" + String(v.paused) + ", muted=" + String(v.muted) +
           ", " + String(v.videoWidth) + "x" + String(v.videoHeight) + ", src=" + src;
       }).join("; ");
-    }).catch((): string => "unable to query video state");
+    }, undefined, { clock }).catch((): string => "unable to query video state");
 
     // A wait its caller superseded while the state read ran is abandoned as one superseded before it is, so it records nothing and warns nothing.
     if(signal?.aborted) {
@@ -853,8 +862,9 @@ export async function waitForVideoReady(context: Frame | Page, profile: Resolved
  * @param context - The frame or page containing the video element.
  * @param selectorType - The video selector type for finding the element.
  * @param important - When true, applies styles with !important priority to override site JavaScript that actively fights style changes.
+ * @param options - The clock the styling's evaluate is bounded on, and how long that bound is, for a caller whose own steps run under a bound of their own.
  */
-export async function applyVideoStyles(context: Frame | Page, selectorType: VideoSelectorType, important = false): Promise<void> {
+export async function applyVideoStyles(context: Frame | Page, selectorType: VideoSelectorType, important = false, options: EvaluateOptions = {}): Promise<void> {
 
   await evaluateWithAbort(context, (type: string, useImportant: boolean): void => {
 
@@ -921,7 +931,7 @@ export async function applyVideoStyles(context: Frame | Page, selectorType: Vide
       // nothing. The verification that follows judges whether the styling alone fills the viewport.
       video.removeAttribute("popover");
     }
-  }, [ selectorType, important ]);
+  }, [ selectorType, important ], options);
 }
 
 /**
@@ -1148,21 +1158,27 @@ export async function triggerFullscreen(
   // (e.g., after the player is already maximized). Keyboard and API methods serve as fallbacks below.
   if(profile.fullscreenSelector) {
 
+    // The branch's configured selector is held in a const because the compiler does not carry a branch's narrowing into the bounded calls' closures.
+    const fullscreenSelector = profile.fullscreenSelector;
+
     let clicked = false;
 
     try {
 
-      const buttonExists = await page.$(profile.fullscreenSelector);
+      // The lookup is only a presence test, so the handle it answers is released at once, and one that lands after the bound gave up is released as it arrives.
+      const button = await withDisposingBound(() => page.$(fullscreenSelector), async (late) => late?.dispose());
 
-      if(buttonExists) {
+      if(button) {
 
-        await page.click(profile.fullscreenSelector);
+        void button.dispose();
+
+        await withEvaluateBound(() => page.click(fullscreenSelector));
 
         clicked = true;
       }
     } catch(error) {
 
-      LOG.warn("Could not click fullscreen button %s: %s.", profile.fullscreenSelector, formatError(error));
+      LOG.warn("Could not click fullscreen button %s: %s.", fullscreenSelector, formatError(error));
     }
 
     // The fullscreen a click starts lands after the click returns, so the page waits for that change before anything that follows reads or raises the video.
@@ -1176,7 +1192,10 @@ export async function triggerFullscreen(
   // as last read, nor the page's main frame shows a fullscreen element, and the page then waits for the change the keypress started.
   if(profile.fullscreenKey && !fullscreen && !topFullscreen) {
 
-    await page.keyboard.type(profile.fullscreenKey);
+    // The branch's configured key is held in a const because the compiler does not carry a branch's narrowing into the bounded call's closure.
+    const fullscreenKey = profile.fullscreenKey;
+
+    await withEvaluateBound(() => page.keyboard.type(fullscreenKey));
     await waitForFullscreenChange(context, fullscreen, "key");
   }
 
@@ -1322,7 +1341,7 @@ async function clickVideoForActivation(page: Page, context: Frame | Page, select
 
     if(coords) {
 
-      await page.mouse.click(coords.x, coords.y);
+      await withEvaluateBound(() => page.mouse.click(coords.x, coords.y));
       await clock.delay(100);
     }
   } catch {
@@ -1364,7 +1383,16 @@ export async function ensureFullscreen(
 
     const css = profile.hideSelector + " { display: none !important; }";
 
-    await page.addStyleTag({ content: css }).catch(() => { /* Intentional no-op. */ });
+    try {
+
+      // The tag stays in the page, so the handle naming it is released at once, and one that lands after the bound gave up is released as it arrives.
+      const tag = await withDisposingBound(() => page.addStyleTag({ content: css }), async (late) => late?.dispose());
+
+      void tag.dispose();
+    } catch {
+
+      // A page that refuses the stylesheet still runs the fullscreen sequence below, with the overlays it would have hidden left in place.
+    }
   }
 
   // CSS-only path (monitor recovery or profiles without native fullscreen). No serialization needed - CSS styling works fine from background tabs.
@@ -1617,7 +1645,7 @@ interface FullscreenChain {
 
 /**
  * Runs one function in an ancestor's document against the element of the frame below it on the way to the video, so every such call, an ancestor's read and
- * its exit among them, takes the one lookup. The frame's element is looked up under the evaluate bound, so a hung lookup holds the call no longer than any
+ * its exit among them, takes the one lookup. The frame's element is looked up through withDisposingBound, so a hung lookup holds the call no longer than any
  * evaluate, and a lookup the bound interrupts has its handle disposed if one arrives later. The handle a lookup hands back is released once the function has
  * run, whatever it answers.
  * @param frame - The frame whose element the function is handed.
@@ -1630,28 +1658,8 @@ interface FullscreenChain {
 async function evaluateAgainstFrame<T>(frame: Frame, parent: Frame, pageFunction: (frameElement: unknown) => T,
   options: EvaluateOptions): Promise<Nullable<Awaited<T>>> {
 
-  // The lookup's own promise once the bound has started it, held so a handle that arrives after the bound gave up on the lookup can still be released.
-  const started: { lookup?: ReturnType<Frame["frameElement"]> } = {};
-
-  const startLookup = (): ReturnType<Frame["frameElement"]> => {
-
-    started.lookup = frame.frameElement();
-
-    return started.lookup;
-  };
-
-  let element: Awaited<ReturnType<Frame["frameElement"]>>;
-
-  try {
-
-    element = await withEvaluateBound(startLookup, options);
-  } catch(error) {
-
-    // A lookup the bound gave up on can still hand back a handle, which nothing else holds to release.
-    void started.lookup?.then(async (late) => late?.dispose(), () => undefined);
-
-    throw error;
-  }
+  // A lookup the bound gave up on can still hand back a handle, which nothing else holds to release.
+  const element = await withDisposingBound(() => frame.frameElement(), async (late) => late?.dispose(), options);
 
   if(!element) {
 
@@ -1885,7 +1893,7 @@ export async function restoreVideoFullscreen(page: Page, context: Frame | Page, 
   deps: FullscreenDeps = defaultFullscreenDeps): Promise<FullscreenRestore> {
 
   const { promise, resolve } = Promise.withResolvers<FullscreenRestore>();
-  const options: EvaluateOptions = { clock: deps.clock };
+  const options: EvaluateOptions = { clock: deps.clock, timeoutMs: FULLSCREEN_EVALUATE_TIMEOUT_MS };
   const lapse = new Error("The fullscreen correction did not finish within " + String(FULLSCREEN_QUEUE_TIMEOUT) + "ms.");
 
   // Whether the video sits in a frame, whose chain runs through documents above it, rather than in the page, whose one document is the whole chain.
@@ -2090,7 +2098,7 @@ export async function restoreVideoFullscreen(page: Page, context: Frame | Page, 
 
         try {
 
-          await applyVideoStyles(context, selectorType, true);
+          await applyVideoStyles(context, selectorType, true, options);
         } catch {
 
           // The entry has already answered, so a raise the page refuses has nothing left to report to, and the next correction or styling pass meets the same page.
@@ -2139,18 +2147,18 @@ const fullscreenWatches = new WeakMap<Page, () => void>();
  */
 export async function installFullscreenWatch(page: Page): Promise<void> {
 
-  await page.exposeFunction("__prismcastFullscreenChange", (): void => {
+  await withEvaluateBound(() => page.exposeFunction("__prismcastFullscreenChange", (): void => {
 
     fullscreenWatches.get(page)?.();
-  });
+  }));
 
-  await page.evaluateOnNewDocument((): void => {
+  await withEvaluateBound(() => page.evaluateOnNewDocument((): void => {
 
     document.addEventListener("fullscreenchange", (): void => {
 
       void window.__prismcastFullscreenChange?.();
     }, { capture: true });
-  });
+  }));
 }
 
 /**
@@ -2687,7 +2695,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
         // Wait for the click target to appear in the DOM. Play button overlays may be rendered after initial page load.
         await context.waitForSelector(clickTarget, { timeout: CONFIG.streaming.videoTimeout });
-        await context.click(clickTarget);
+        await withEvaluateBound(() => context.click(clickTarget));
 
         LOG.debug("timing:tune", "Click-to-play complete. (+%sms)", elapsed());
       } catch(clickError) {

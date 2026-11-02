@@ -2,38 +2,49 @@
  *
  * setup.classification.test.ts: Setup-tier tests for how a capture-infrastructure failure from each of the establishment's failure phases reaches the client.
  *
- * A failure from any phase leaves createPageWithCapture through its catch blocks, and each rethrow point can quietly lose a phase: a rethrow that converts the
- * error takes its signature with it. So every phase is driven here, each with a failure the pattern list recognises, and each is read through setupStream's
- * status mapping - the 503 that tells Channels DVR to back off rather than the 500 it would retry straight into. What is asserted here is that the failure
- * survives the rethrows with its signature intact and reaches that mapping as a 503. The catches' hand-off to the capture verdict answers with none, so no row
- * waits on a probe, and it records each call, so the establishment-phase and site-failure rows assert that the failure was handed off exactly once. The stub
- * page counts its navigations, so the site-failure row asserts that its failure came from the one navigation the establishment made.
+ * A failure from any phase leaves createPageWithCapture through its one hand-off to the capture verdict, and each rethrow point can quietly lose a phase: a rethrow
+ * that converts the error takes its signature with it. So every phase is driven here, each with a failure the pattern list recognises, and each is read through
+ * setupStream's status mapping - the 503 that tells Channels DVR to back off rather than the 500 it would retry straight into. What is asserted here is that the
+ * failure survives the rethrows with its signature intact and reaches that mapping as a 503. The hand-off answers with no verdict unless a row scripts one, so
+ * no row waits on a probe, and it records each failure it is handed, so the rows assert which failures were handed off and that each was handed off once. The
+ * stub page counts its navigations, so the site-failure row asserts that its failure came from the one navigation the establishment made.
+ *
+ * The hand-off's own contract has rows of its own: a failure at a page-setup step ahead of the capture lock is handed off like any other, a re-entry's failure is
+ * handed off once, by the re-entry's own failure, and the failures the establishment answers itself - a refusal whose verdict it waited on, the stream's own
+ * termination, a replacement's capture end and a direct watch URL's failure - are handed off by no one.
  *
  * A browser whose capture system failed a launch gate reaches the same mapping by its type rather than by its wording, so its row's message carries no signature
  * the pattern list recognises and the 503 can come only from the type.
  *
  * Everything runs through the CreatePageWithCaptureDeps collaborators the sibling setup-tier suites use, so no Chrome and no CDP are involved: the launch gate
- * fails by rejecting the browser acquisition, the acquisition phase by rejecting the capture acquisition, and the establishment phase by rejecting the
- * navigation that follows a successful acquisition.
+ * fails by rejecting the browser acquisition, the page-setup steps by rejecting the tab open or the CSP bypass, the acquisition phase by rejecting the capture
+ * acquisition, and the establishment phase by rejecting the navigation that follows a successful acquisition. The one Puppeteer value in play is its own protocol
+ * timeout, driven with no Chrome.
  */
 import type { Browser, Page } from "puppeteer-core";
-import { StreamSetupError, setupStream } from "./setup.ts";
+import type { CaptureProbeOutcome, CreatePageWithCaptureDeps } from "./setup.ts";
+import { DirectUrlEstablishmentError, StreamSetupError, createPageWithCapture, setupStream } from "./setup.ts";
+import { EvaluateTimeoutError, LOG, getAbortController } from "../utils/index.ts";
+import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
+import { assertNoUnhandledRejections, driveProtocolTimeout } from "../testing.helpers.ts";
+import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
 import { CaptureLaunchError } from "../browser/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
-import type { CreatePageWithCaptureDeps } from "./setup.ts";
-import { LOG } from "../utils/index.ts";
-import type { PixelSize } from "../types/index.ts";
+import type { OpenSharedWindowTabContext } from "../browser/tabSelection.ts";
 import type { ProbeCacheIdentity } from "../native/probe.ts";
 import { Readable } from "node:stream";
 import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
+import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
+import { makeProfile } from "../config/profiles.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { persistProviderLineup } from "../config/providerLineups.ts";
 
 // A URL whose domain the profile layer already maps, so profile resolution settles locally instead of following redirects to discover a destination domain.
 const STREAM_URL = "https://play.hbomax.com/channels";
@@ -45,31 +56,73 @@ const PROBE_IDENTITY: ProbeCacheIdentity = { key: "classification-case", stamp: 
 // The stream's start instant, which setup takes from the pending entry. A fixed instant, because no row here completes a tune whose monitor would report it.
 const STREAM_START_TIME = 1700000000000;
 
+// The stream id every setupStream row registers its termination controller under.
+const STREAM_ID = "classification-test";
+
+// The capture surface every establishment is handed and the surface stub answers with.
+const SURFACE: PixelSize = { height: 1080, width: 1920 };
+
+// The persisted watch URL the direct-URL row's establishment resolves and navigates to, for the channel HBO's lineup names.
+const PERSISTED_WATCH_URL = "https://play.hbomax.com/channel/watch/persisted-hint";
+
+// The error a held navigation rejects with once its page is closed, in the words Puppeteer's closed target uses.
+const TARGET_CLOSED = "Protocol error (Page.navigate): Target closed.";
+
 // What the browser acquisition, the capture acquisition and the navigation do for the current case. A case sets exactly one of them to fail, which is what makes
 // the phase the row names the phase the failure actually came from.
 let browserFailure: Error | null = null;
 let acquisitionFailure: Error | null = null;
 let navigationFailure: Error | null = null;
 
-// How many times the case's failure was handed to the capture verdict.
+// The failures the capture acquisition raises in turn ahead of the standing one, for the rows whose establishment acquires twice: a refusal and its retry.
+let acquisitionQueue: Error[] = [];
+
+// What the stub page's CSP bypass raises, and what the tab open raises given the stream's signal, for the rows whose failure lands ahead of the capture lock.
+let bypassFailure: Nullable<Error> = null;
+let openFailure: Nullable<(signal: AbortSignal | undefined) => Error> = null;
+
+// How many of the case's pages report themselves closed when their capture turn is granted, the shape a browser crash during the turn wait leaves.
+let closedPages = 0;
+
+// When set, a navigation holds until its page is closed, and this runs once it has begun, which is where the capture-end row ends the recording.
+let onHeldNavigation: Nullable<() => void> = null;
+
+// The capture's recording, which completes when a row settles it, ending the capture session the establishment built over it.
+let recording = Promise.withResolvers<undefined>();
+
+// How many times, and with what, the case's establishments handed a failure to the capture verdict, and the verdict the hand-off answers with.
+let handedOff: unknown[] = [];
+let verdictAnswer: Nullable<CaptureProbeOutcome> = null;
 let verdictCalls = 0;
 
 // How many navigations the case's stub pages were asked for.
 let navigations = 0;
 
 /**
- * Builds a stub page whose navigation is counted and raises the case's establishment failure, and which answers the handful of other members the failing path
- * touches.
+ * Builds a stub page whose navigation is counted and raises the case's establishment failure, or holds until the page is closed when the case asks it to, and
+ * which answers the handful of other members the failing path touches. The first pages a case marks closed report themselves closed from the start.
  * @returns A stub page.
  */
 function makeStubPage(): Page {
 
+  let closed = closedPages > 0;
+  let navigation: Nullable<PromiseWithResolvers<undefined>> = null;
+
+  if(closed) {
+
+    closedPages--;
+  }
+
   return {
 
-    close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
+    close: async (): Promise<void> => {
+
+      closed = true;
+      navigation?.reject(new Error(TARGET_CLOSED));
+    },
     evaluate: async (): Promise<unknown> => undefined,
     evaluateOnNewDocument: async (): Promise<void> => { /* The injected video-selector helper needs no real document on a stub. */ },
-    goto: async (): Promise<void> => {
+    goto: async (): Promise<undefined> => {
 
       navigations++;
 
@@ -77,9 +130,25 @@ function makeStubPage(): Page {
 
         throw navigationFailure;
       }
+
+      if(onHeldNavigation) {
+
+        navigation = Promise.withResolvers<undefined>();
+        onHeldNavigation();
+
+        return navigation.promise;
+      }
+
+      return undefined;
     },
-    isClosed: (): boolean => false,
-    setBypassCSP: async (): Promise<void> => { /* Nothing to bypass on a stub. */ },
+    isClosed: (): boolean => closed,
+    setBypassCSP: async (): Promise<void> => {
+
+      if(bypassFailure) {
+
+        throw bypassFailure;
+      }
+    },
     url: (): string => STREAM_URL
   } as unknown as Page;
 }
@@ -88,6 +157,13 @@ const deps: CreatePageWithCaptureDeps = {
 
   acquireCaptureStream: async (): Promise<CaptureStream> => {
 
+    const queued = acquisitionQueue.shift();
+
+    if(queued) {
+
+      throw queued;
+    }
+
     if(acquisitionFailure) {
 
       throw acquisitionFailure;
@@ -95,16 +171,17 @@ const deps: CreatePageWithCaptureDeps = {
 
     return Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
       { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
-        stopped: Promise.withResolvers<undefined>().promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
+        stopped: recording.promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
   },
 
-  // What these rows read is the status code each phase's failure produces and whether it was handed off, so the verdict counts the call and answers with none,
-  // and no case waits on a probe.
-  awaitCaptureVerdict: async (): Promise<null> => {
+  // What these rows read is the status code each phase's failure produces and what was handed off, so the verdict records each failure and answers with the
+  // case's scripted verdict, none unless a refusal row asks for one, and no case waits on a probe.
+  awaitCaptureVerdict: async (error: unknown): Promise<Nullable<CaptureProbeOutcome>> => {
 
     verdictCalls++;
+    handedOff.push(error);
 
-    return null;
+    return verdictAnswer;
   },
   emulateCaptureSurface: async (): Promise<PixelSize> => ({ height: 1080, width: 1920 }),
   getCurrentBrowser: async (): Promise<Browser> => {
@@ -118,7 +195,15 @@ const deps: CreatePageWithCaptureDeps = {
   },
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
   installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what this path measures. */ },
-  openSharedWindowTab: async (): Promise<Page> => makeStubPage(),
+  openSharedWindowTab: async (_browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
+
+    if(openFailure) {
+
+      throw openFailure(context.signal);
+    }
+
+    return makeStubPage();
+  },
   reaffirmCaptureSurface: async (): Promise<void> => { /* A failing establishment never reaches the re-affirmation. */ },
   startOverlayHandling: async (): Promise<void> => { /* No overlay poll matters on a failing establishment. */ },
   syncWindowVisibility: async (): Promise<void> => { /* Window presentation is not what this path measures. */ }
@@ -133,7 +218,7 @@ async function runFailingTune(): Promise<StreamSetupError> {
   try {
 
     await setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9401, probeIdentity: PROBE_IDENTITY, settings: makeStreamSettings(),
-      startTime: STREAM_START_TIME, staticCapture: true, streamId: "classification-test", surface: { height: 1080, width: 1920 }, url: STREAM_URL },
+      startTime: STREAM_START_TIME, staticCapture: true, streamId: STREAM_ID, surface: SURFACE, url: STREAM_URL },
     (): void => { /* No circuit break on these paths. */ }, deps);
   } catch(error) {
 
@@ -170,13 +255,24 @@ after(() => {
   restoreError();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
 
   browserFailure = null;
   acquisitionFailure = null;
+  acquisitionQueue = [];
+  bypassFailure = null;
+  closedPages = 0;
+  handedOff = [];
   navigationFailure = null;
   navigations = 0;
+  onHeldNavigation = null;
+  openFailure = null;
+  recording = Promise.withResolvers<undefined>();
+  verdictAnswer = null;
   verdictCalls = 0;
+
+  // Reseed the direct-URL row's hint each case, because a case that reaches the coordinator's eviction removes it.
+  await persistProviderLineup("hbomax", [{ channelSelector: "HBO", name: "HBO", watchUrl: PERSISTED_WATCH_URL }]);
 });
 
 describe("setupStream - capture-infrastructure classification across each establishment phase", () => {
@@ -233,5 +329,132 @@ describe("setupStream - capture-infrastructure classification across each establ
 
     assert.equal(error.statusCode, 503, "a launch-gate failure backs the client off");
     assert.equal(error.cause, launchError, "and the setup error keeps the gate's error as its cause");
+  });
+});
+
+describe("createPageWithCapture - the one hand-off to the capture verdict", () => {
+
+  /**
+   * Builds the options for an establishment driven directly rather than through setupStream.
+   * @param overrides - The profile, the stream's signal and whether the establishment is a replacement.
+   * @returns The options for createPageWithCapture.
+   */
+  function makeOptions(overrides: { profile: ResolvedSiteProfile; tabReplacement?: boolean }): Parameters<typeof createPageWithCapture>[0] {
+
+    return { bitrateMode: "variable", codecString: "avc1.64002A", settings: makeStreamSettings(), signal: new AbortController().signal,
+      skipManifestInterception: true, surface: SURFACE, url: STREAM_URL, ...overrides };
+  }
+
+  test("a tab open that runs past its evaluate bound is handed to the verdict once and backs the client off", async () => {
+
+    // The open runs ahead of the capture lock, where no catch of the establishment's own sits, so the one hand-off as the failure leaves is what reaches it.
+    const lapse = new EvaluateTimeoutError(15000);
+
+    openFailure = (): Error => lapse;
+
+    const error = await runFailingTune();
+
+    assert.equal(error.statusCode, 503, "the bound's lapse reads as capture infrastructure");
+    assert.deepEqual(handedOff, [lapse], "and was handed to the capture verdict once");
+  });
+
+  test("a protocol timeout at the CSP bypass, raised by Puppeteer itself, is handed to the verdict once and backs the client off", async () => {
+
+    const lapse = await driveProtocolTimeout("Page.setBypassCSP");
+
+    bypassFailure = lapse;
+
+    const error = await runFailingTune();
+
+    assert.equal(error.statusCode, 503, "the protocol timeout reads as capture infrastructure");
+    assert.deepEqual(handedOff, [lapse], "and was handed to the capture verdict once");
+  });
+
+  test("a closed-page re-entry's own failure is handed off once", async () => {
+
+    // The first page reads closed at its capture turn, so the establishment re-enters on a fresh page, whose capture start then fails. The re-entry runs inside
+    // the establishment, so its failure leaves through the one hand-off once rather than through a hand-off of its own as well.
+    closedPages = 1;
+    acquisitionFailure = new Error("Cannot capture a tab with an active stream.");
+
+    await runFailingTune();
+
+    assert.deepEqual(handedOff, [acquisitionFailure], "the re-entry's failure was handed off once");
+  });
+
+  test("a refusal retry's own failure is handed off once, after the refusal whose verdict it waited on", async (t) => {
+
+    // The refusal's verdict answers captured, so the establishment retries once, and the retry's capture start fails another way. The refusal reached the verdict
+    // as the wait the retry turns on, and the retry's failure reaches it once more, as its own.
+    t.mock.method(LOG, "info", () => undefined);
+
+    const refusal = new Error(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE);
+    const retryFailure = new Error("Cannot capture a tab with an active stream.");
+
+    acquisitionQueue = [ refusal, retryFailure ];
+    verdictAnswer = { kind: "captured" };
+
+    await runFailingTune();
+
+    assert.deepEqual(handedOff, [ refusal, retryFailure ], "the refusal once, as the verdict it waited on, then the retry's failure once");
+  });
+
+  test("a refusal rethrown after its verdict decided nothing takes no second hand-off", async () => {
+
+    // A verdict that decides nothing leaves no second establishment to start from, so the refusal leaves as the tune's failure, already answered by its verdict.
+    const refusal = new Error(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE);
+
+    acquisitionQueue = [refusal];
+
+    const error = await runFailingTune();
+
+    assert.equal(error.cause, refusal, "precondition: the refusal is the tune's failure");
+    assert.deepEqual(handedOff, [refusal], "handed off once, as the verdict the establishment waited on");
+  });
+
+  test("a failure that is the stream's own termination is handed off by no one", async () => {
+
+    // The stream is terminated while its open waits, and the open rejects with the termination's reason, which is no evidence about the browser.
+    let reason: unknown;
+
+    openFailure = (signal: AbortSignal | undefined): Error => {
+
+      getAbortController(STREAM_ID)?.abort();
+      reason = signal?.reason;
+
+      return reason as Error;
+    };
+
+    const error = await runFailingTune();
+
+    assert.ok((reason !== undefined) && (error.cause === reason), "precondition: the tune failed with the termination's reason");
+    assert.deepEqual(handedOff, [], "and nothing was handed to the capture verdict");
+  });
+
+  test("a replacement's tune ended by its capture's end is handed off by no one", async () => {
+
+    // The capture's end names its recording, a signature the classifier would read as a fault of the browser, so the establishment answers it itself.
+    const restore = assertNoUnhandledRejections();
+
+    onHeldNavigation = (): void => { recording.resolve(undefined); };
+
+    await assert.rejects(createPageWithCapture(makeOptions({ profile: makeProfile({ staticCapture: true }), tabReplacement: true }), deps),
+      (error: unknown) => (error instanceof Error) && (error.message === "The capture's recording ended on its own."), "precondition: the capture's end ended the tune");
+
+    assert.deepEqual(handedOff, [], "and nothing was handed to the capture verdict");
+
+    await immediate();
+    restore();
+  });
+
+  test("a direct watch URL's failure is handed off by no one, since it asks for another attempt", async () => {
+
+    // The navigation to the persisted hint fails on evidence against it, so the establishment leaves typed for setupStream's guide attempt, which hands off its own.
+    navigationFailure = new Error("navigation refused");
+
+    await assert.rejects(createPageWithCapture(makeOptions({ profile: makeProfile({ channelSelection: { strategy: "hboGrid" }, channelSelector: "HBO" }) }), deps),
+      (error: unknown) => error instanceof DirectUrlEstablishmentError, "precondition: the failure left typed");
+
+    assert.deepEqual(handedOff, [], "and nothing was handed to the capture verdict");
   });
 });

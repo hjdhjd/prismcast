@@ -4,9 +4,10 @@
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, ClickTarget, Nullable } from "../../types/index.ts";
 import { LOG, evaluateWithAbort } from "../../utils/index.ts";
-import { resolveMatchSelector, scrollAndClick } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
+import { clickAtPoint } from "../pointerClick.ts";
+import { resolveMatchSelector } from "./shared.ts";
 
 // Maximum number of play button click attempts before giving up. The first click sometimes misses due to coordinate shifts from SPA animations or overlay
 // interference - retrying with fresh coordinates resolves most transient failures.
@@ -111,7 +112,7 @@ async function tileClickStrategyFn(page: Page, profile: ChannelSelectionProfile)
   }
 
   // Click the channel tile. For sites with a play button (playSelector configured), this opens a modal. For auto-play sites, this is the final action.
-  await scrollAndClick(page, tileTarget);
+  await clickAtPoint(page, tileTarget);
 
   // Step 2 (conditional): If the profile specifies a play button selector, wait for it and click it. Sites like Disney+ show a modal with a "WATCH LIVE" button
   // after clicking the tile. Sites without playSelector auto-play on tile click and skip this phase entirely.
@@ -172,7 +173,7 @@ async function tileClickStrategyFn(page: Page, profile: ChannelSelectionProfile)
 
       // Click the play button to start live playback.
       // eslint-disable-next-line no-await-in-loop
-      await scrollAndClick(page, playTarget);
+      await clickAtPoint(page, playTarget);
 
       // Verify the click worked by waiting for the play button to disappear. When the SPA transitions to the player view, the modal (and its play button) is removed
       // from the DOM. If the button is still present after the timeout, the click missed and we retry with fresh coordinates.

@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * index.test.ts: Unit tests for the testable, non-Chrome-driving pieces of browser/index.ts. The pieces that drive Chrome itself (detectBrowserCapabilities,
- * terminateChromeInstance, cleanupStalePages) require Puppeteer integration, and no automated suite exercises them: the integration tier under test/ never
- * launches Chrome. The lifecycle core around them takes each of those steps as a port, so it is driven here over doubles.
+ * index.test.ts: Unit tests for the testable, non-Chrome-driving pieces of browser/index.ts. The pieces that drive Chrome itself (detectBrowserCapabilities'
+ * probing, terminateChromeInstance, cleanupStalePages) require Puppeteer integration, and no automated suite exercises them: the integration tier under test/
+ * never launches Chrome. The lifecycle core around them takes each of those steps as a port, so it is driven here over doubles.
  *
  * The unit tests here cover the surface that does not touch Chrome:
  *
@@ -34,11 +34,14 @@
  *   - decideRestartQuietPeriod (the pure maintenance quiet-period decision the restart check's tick carries out)
  *   - applyStalePageCleanupChanges (a saved cleanup interval re-arming the running sweep on the clock its start received, and arming nothing while it is stopped)
  *   - defaultBrowserAdapterPorts (the production Chrome-facing ports, read member by member against the functions the module wires in)
+ *   - capability detection's late results (a probe page and a GPU session that land after their bound gave up, closed and detached as they land, driven
+ *     through the production detection port over browser doubles under mock timers)
  *   - createBrowserAdapter (the lifecycle core over recording ports and capture-browser doubles: the launch sequence's order, the mark that settles only once its
  *     relaunch has, the closed reader's install site, the late-disconnect race, the instance metadata on each readiness-loss path, the refusal to launch once
  *     shutdown has begun, the stream termination a readiness loss runs, the teardown of the Chrome a failed launch started, the capture-restored observer a
  *     clear in place tells, and the containment of a throw from that observer or from the ready observer)
- *   - the facades with no adapter installed, and installBrowserAdapter's refusal of a second adapter
+ *   - the facades with no adapter installed, installBrowserAdapter's refusal of a second adapter, and the window sync's late temporary page on the adapter it
+ *     installs
  *   - hardwareSupportQueries / decideHardwareEncoding / describeAllowlistWithoutHardware / describeConstantModeWithoutHold (the pure capability decisions
  *     detectBrowserCapabilities calls: which codecs the capture extension is asked about at the reference capture, the hardware answer from the CDP facts and its
  *     replies, the allowlist warning, and the warning for a saved constant bitrate mode this machine cannot hold)
@@ -61,7 +64,7 @@ import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChange
   noteSharedWindow,
   observeCaptureExtensionClosed, pickCarrierPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier,
   restartBrowserIfImpairedAndIdle, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
-  stopStalePageCleanup, unregisterManagedPage } from "./index.ts";
+  stopStalePageCleanup, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import type { Config, Nullable, StreamingMode } from "../types/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
@@ -79,6 +82,7 @@ import type { GpuCapabilities } from "./display.ts";
 import { LOG } from "../utils/index.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
 import type { OpenSharedWindowTabContext } from "./tabSelection.ts";
+import { PROTOCOL_TIMEOUT_MS } from "../types/index.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import { applyConfigChanges } from "../config/reactivity.ts";
 import assert from "node:assert/strict";
@@ -661,6 +665,20 @@ describe("buildLaunchOptions", () => {
 
     // Pipe mode is faster and more reliable than WebSocket under load. Locks the documented choice.
     assert.equal(buildLaunchOptions().pipe, true, "pipe: true");
+  });
+
+  test("sets the protocol timeout that every DevTools Protocol command carries", () => {
+
+    // Puppeteer arms the launch's protocolTimeout on every send of the browser connection and of each page session, so this one option bounds every command
+    // PrismCast sends. Left out, Puppeteer applies its own longer default, and a stalled command holds its caller long past the page wait limit.
+    assert.equal(buildLaunchOptions().protocolTimeout, PROTOCOL_TIMEOUT_MS, "protocolTimeout: PROTOCOL_TIMEOUT_MS");
+  });
+
+  test("states Puppeteer's own launch timeout, its wait for Chrome's first page on the pipe", () => {
+
+    // Puppeteer bounds Chrome's start with this timeout and the protocol timeout its first commands run under, so the launch's own bound starts only once
+    // Chrome is up. It holds Puppeteer's default value, so a Chrome that never shows its first page fails at that default, as Puppeteer's own launch failure.
+    assert.equal(buildLaunchOptions().timeout, 30000, "timeout: LAUNCH_TIMEOUT_MS, Puppeteer's default");
   });
 
   test("turns off the launcher's own SIGHUP, SIGINT, and SIGTERM listeners so PrismCast owns process signals", () => {
@@ -2351,6 +2369,89 @@ describe("defaultBrowserAdapterPorts", () => {
   });
 });
 
+describe("capability detection's late results", () => {
+
+  /* Detection makes every call into Chrome under the evaluate bound on the system clock, so each row stands one call past that bound under mock timers, over a
+   * browser double that answers only what the row's path reads, and holds that what the call hands back after the bound gave up is closed or detached as it
+   * lands. A lapse ends the detection without failing it, so each row's detection settles before its late result lands.
+   */
+  const BOUND_MS = 15000;
+
+  test("closes a probe page that opens after its bound gave up", async (t) => {
+
+    const opening = Promise.withResolvers<Page>();
+
+    let closes = 0;
+    let opened = false;
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(LOG, "warn", () => undefined);
+
+    // The browser has no page open, so the probe opens one of its own.
+    const browser = {
+
+      newPage: async (): Promise<Page> => {
+
+        opened = true;
+
+        return opening.promise;
+      },
+      pages: async (): Promise<Page[]> => []
+    } as unknown as Browser;
+    const detecting = defaultBrowserAdapterPorts.detectCapabilities(browser);
+
+    await until(() => opened, "the probe page to stand opening");
+
+    t.mock.timers.tick(BOUND_MS);
+    await detecting;
+
+    assert.equal(closes, 0, "precondition: nothing has landed to close");
+
+    opening.resolve({ close: async (): Promise<void> => { closes++; } } as unknown as Page);
+
+    await until(() => closes === 1, "the probe page that opened late to be closed");
+  });
+
+  test("detaches a GPU session that attaches after its bound gave up", async (t) => {
+
+    const attaching = Promise.withResolvers<unknown>();
+
+    let attached = false;
+    let detaches = 0;
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    // The open page carries the window restore, whose session reports no window, so the restore has nothing to do and the detection reaches its GPU session.
+    const page = { createCDPSession: async (): Promise<unknown> => ({ detach: async (): Promise<void> => undefined, send: async (): Promise<unknown> => ({}) }),
+      isClosed: (): boolean => false } as unknown as Page;
+    const browser = {
+
+      pages: async (): Promise<Page[]> => [page],
+      target: (): unknown => ({
+
+        createCDPSession: async (): Promise<unknown> => {
+
+          attached = true;
+
+          return attaching.promise;
+        }
+      })
+    } as unknown as Browser;
+    const detecting = defaultBrowserAdapterPorts.detectCapabilities(browser);
+
+    await until(() => attached, "the GPU session to stand attaching");
+
+    t.mock.timers.tick(BOUND_MS);
+    await detecting;
+
+    assert.equal(detaches, 0, "precondition: nothing has landed to detach");
+
+    attaching.resolve({ detach: async (): Promise<void> => { detaches++; } });
+
+    await until(() => detaches === 1, "the GPU session that attached late to be detached");
+  });
+});
+
 /**
  * One browser adapter over recording ports, the capture-browser doubles its launches hand out in order, and the holds a row can put on the capture probe and the
  * teardown. Every member is a recording port, never a production default, so no launch, restart or close here starts, signals or sweeps a real Chrome, and each
@@ -2361,11 +2462,20 @@ interface AdapterWorld {
   // The adapter under test, never installed: each row drives its own instance.
   readonly adapter: BrowserAdapter;
 
+  // The adapter's clock, which every bound of a launch arms on.
+  readonly clock: TestClock;
+
   // The doubles, one per launch, in the order the launches hand them out.
   readonly doubles: readonly CaptureBrowserDouble[];
 
+  // A hold the launcher awaits while it is set, once Chrome is up and before the extension's install answers, so a row can stand an install past its bound.
+  installHold: Nullable<Promise<void>>;
+
   // How many launches have started.
   launched: number;
+
+  // A hold the launch port awaits while it is set, before it starts Chrome, so a row can stand a launch whose Chrome is still starting.
+  launchHold: Nullable<Promise<void>>;
 
   // A hold the capture probe awaits while it is set, so a row can stand a launch past the closed reader's install and short of publication.
   probeHold: Nullable<Promise<void>>;
@@ -2381,23 +2491,28 @@ interface AdapterWorld {
 }
 
 /**
- * Builds an adapter world over the given doubles, each handshake already answered.
+ * Builds an adapter world over the given doubles, each handshake already answered unless the row asks otherwise.
  * @param doubles - The doubles the launches hand out, in order.
  * @param options - The row's own capability detection, stream terminator and observers, in place of the recording ones, for a row that reads what each
- *   detection finds cached, which streams a readiness loss terminates, or what a throw from an observer leaves.
+ *   detection finds cached, which streams a readiness loss terminates, or what a throw from an observer leaves, and the handshakes left unanswered, for a
+ *   row that stands a launch at its handshake.
  * @param options.captureRestoredObserver - The capture-restored observer port.
  * @param options.detect - The detection port.
+ * @param options.handshakesUnanswered - Leaves each double's handshake unanswered, so a launch stands at its handshake until its bound gives up on it.
  * @param options.readyObserver - The ready observer port.
  * @param options.streamTerminator - The stream terminator port.
  * @returns The world.
  */
 function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { readonly captureRestoredObserver?: BrowserAdapterPorts["captureRestoredObserver"];
-  readonly detect?: BrowserAdapterPorts["detectCapabilities"]; readonly readyObserver?: BrowserAdapterPorts["readyObserver"];
+  readonly detect?: BrowserAdapterPorts["detectCapabilities"]; readonly handshakesUnanswered?: boolean; readonly readyObserver?: BrowserAdapterPorts["readyObserver"];
   readonly streamTerminator?: BrowserAdapterPorts["streamTerminator"]; } = {}): AdapterWorld {
 
-  for(const double of doubles) {
+  if(!options.handshakesUnanswered) {
 
-    double.extensionConnected.resolve();
+    for(const double of doubles) {
+
+      double.extensionConnected.resolve();
+    }
   }
 
   // The double a browser belongs to, so each port appends to the timeline of the double it touched.
@@ -2413,6 +2528,7 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
   // The double the next launch hands out, which the profile seed runs ahead of, and the one the latest launch handed out.
   const upcoming = (): CaptureBrowserDouble => nthOf(doubles, world.launched, "double for the next launch");
   const latest = (): CaptureBrowserDouble => nthOf(doubles, world.launched - 1, "double of the latest launch");
+  const clock = new TestClock(systemClock.now());
 
   const ports: BrowserAdapterPorts = {
 
@@ -2429,12 +2545,17 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
 
       world.restoredObserverCalls++;
     }),
-    clock: new TestClock(systemClock.now()),
+    clock,
     detectCapabilities: options.detect ?? (async (browser: Browser): Promise<void> => {
 
       doubleOf(browser).timeline.push("detectCapabilities");
     }),
     launch: async (): Promise<Browser> => {
+
+      if(world.launchHold) {
+
+        await world.launchHold;
+      }
 
       latest().timeline.push("launch");
 
@@ -2447,8 +2568,14 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
       world.launched++;
       launching.timeline.push("launchCapture");
 
-      // The launcher starts Chrome through the port it is handed, which is what records the started browser for the launch's own failure path.
+      // The launcher starts Chrome through the port it is handed, which is what records the started browser for the launch's own failure path, and then installs
+      // the extension.
       await launch(launchOptions);
+
+      if(world.installHold) {
+
+        await world.installHold;
+      }
 
       return launching;
     },
@@ -2484,8 +2611,8 @@ function makeAdapterWorld(doubles: readonly CaptureBrowserDouble[], options: { r
     }
   };
 
-  const world: AdapterWorld = { adapter: createBrowserAdapter(ports), doubles, launched: 0, probeHold: null, recheckCalls: 0, restoredObserverCalls: 0,
-    teardownHold: null };
+  const world: AdapterWorld = { adapter: createBrowserAdapter(ports), clock, doubles, installHold: null, launchHold: null, launched: 0, probeHold: null,
+    recheckCalls: 0, restoredObserverCalls: 0, teardownHold: null };
 
   return world;
 }
@@ -2543,6 +2670,7 @@ describe("createBrowserAdapter", () => {
       "noteSharedWindow", "captureProbe", "detectCapabilities", "browser.userAgent", "readyObserver", "browser.on:targetcreated", "browser.on:targetchanged",
       "browser.on:disconnected" ], "the version is read right after the handshake, the closed reader is installed before the resting tab, and the disconnect " +
       "listener goes last");
+    assert.equal(world.clock.pending, 0, "and the launch leaves no timer pending on the world's clock");
   });
 
   test("the mark's promise stays pending while the teardown is held, and settles once the relaunch has", async () => {
@@ -2801,6 +2929,162 @@ describe("createBrowserAdapter", () => {
     assert.equal(world.launched, 1, "after its one launch");
   });
 
+  test("a launch's handshake timing line reads the time the world's clock moved while the extension connected", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()], { handshakesUnanswered: true });
+    const double = firstOf(world.doubles);
+    const acquiring = world.adapter.acquire("page");
+
+    await until(() => double.timeline.includes("extension.connected") && (world.clock.pending > 0), "the launch to stand at its handshake");
+
+    world.clock.advance(1234);
+    double.extensionConnected.resolve();
+
+    await acquiring;
+
+    const line = debug.mock.calls.find((call) => String(call.arguments[1]).startsWith("Capture extension connected"));
+
+    assert.ok(line, "the launch logged its handshake timing");
+    assert.deepEqual(line.arguments.slice(2), [ 1234, 1234 ], "the handshake and the launch so far both read the world's clock");
+  });
+
+  test("a launch whose capture extension never connects gives up at the handshake bound on the adapter's clock and tears down the Chrome it started", async () => {
+
+    const BOUND_MS = 15000;
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()], { handshakesUnanswered: true });
+    const double = firstOf(world.doubles);
+
+    let failure: unknown = undefined;
+
+    // The answer is read off a variable rather than awaited, so a handshake left unbounded fails this row by name instead of hanging it.
+    void world.adapter.acquire("page").catch((error: unknown) => { failure = error; });
+
+    await until(() => double.timeline.includes("extension.connected") && (world.clock.pending > 0), "the launch to stand at its handshake");
+
+    world.clock.advance(BOUND_MS - 1);
+    await immediate();
+
+    // Read through a copy, so the assertion narrows the copy and leaves the failure the launch records later unnarrowed.
+    const shortOfBound = failure;
+
+    assert.equal(shortOfBound, undefined, "a handshake still waiting short of its bound is not given up");
+
+    world.clock.advance(1);
+
+    await until(() => failure !== undefined, "the launch to give up its handshake");
+
+    assert.ok(failure instanceof CaptureLaunchError, "the launch fails as a capture launch failure");
+    assert.equal(failure.message, "The capture extension did not connect within " + String(BOUND_MS) + " ms: The capture extension's handshake ran past " +
+      String(BOUND_MS) + " ms.", "naming the bound it waited under");
+    assert.ok((failure.cause instanceof Error) && (failure.cause.message === "The capture extension's handshake ran past " + String(BOUND_MS) + " ms."),
+      "caused by the bound's lapse");
+    assert.ok(double.timeline.includes("terminateChrome"), "and tears down the Chrome it started");
+    assert.equal(world.adapter.current(), null, "publishing nothing");
+  });
+
+  test("a launch whose version read never answers gives up at the evaluate bound on the adapter's clock and tears down the Chrome it started", async () => {
+
+    const BOUND_MS = 15000;
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()]);
+    const double = firstOf(world.doubles);
+
+    let failure: unknown = undefined;
+
+    (double.browser as unknown as { version: () => Promise<string> }).version = async (): Promise<string> => new Promise(() => { /* Never answers. */ });
+
+    // The answer is read off a variable rather than awaited, so a read left unbounded fails this row by name instead of hanging it.
+    void world.adapter.acquire("page").catch((error: unknown) => { failure = error; });
+
+    await until(() => double.timeline.includes("extension.connected") && (world.clock.pending > 0), "the launch to stand at its version read");
+
+    world.clock.advance(BOUND_MS);
+
+    await until(() => failure !== undefined, "the launch to give up its version read");
+
+    assert.ok(failure instanceof Error, "the launch fails");
+    assert.equal(failure.message, "Evaluate timed out after " + String(BOUND_MS) + "ms.", "with the bound's own lapse");
+    assert.ok(double.timeline.includes("terminateChrome"), "and tears down the Chrome it started");
+    assert.equal(world.adapter.current(), null, "publishing nothing");
+  });
+
+  test("a launch waits out Chrome's start unbounded, gives up an install that never answers at its bound, and closes the late Chrome", async () => {
+
+    const BOUND_MS = 15000;
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()]);
+    const double = firstOf(world.doubles);
+    const chromeStart = Promise.withResolvers<undefined>();
+    const install = Promise.withResolvers<undefined>();
+    const closes = (): number => double.timeline.filter((entry) => entry === "terminateChrome").length;
+
+    let failure: unknown = undefined;
+
+    world.launchHold = chromeStart.promise;
+    world.installHold = install.promise;
+
+    void world.adapter.acquire("page").catch((error: unknown) => { failure = error; });
+
+    await until(() => double.timeline.includes("launchCapture"), "the launch to stand while its Chrome starts");
+
+    // A macrotask turn lets the launch settle into its wait for Chrome, so a bound armed over Chrome's start, or an install bound armed before Chrome is up,
+    // stands as a pending timer here.
+    await immediate();
+
+    assert.equal(world.clock.pending, 0, "no bound of the launch is armed while Chrome starts");
+
+    // Puppeteer bounds Chrome's start and stops what it spawned, so a start that runs past the evaluate bound is no failure of the launch's own.
+    world.clock.advance(BOUND_MS);
+    await immediate();
+
+    // Read through a copy, so the assertion narrows the copy and leaves the failure the launch records later unnarrowed.
+    const pastBound = failure;
+
+    assert.equal(pastBound, undefined, "a Chrome still starting past the evaluate bound is not given up");
+
+    chromeStart.resolve(undefined);
+
+    await until(() => double.timeline.includes("launch") && (world.clock.pending > 0), "Chrome to be up and the install to stand under its bound");
+
+    world.clock.advance(BOUND_MS);
+
+    await until(() => failure !== undefined, "the launch to give up the install at its bound");
+
+    assert.ok(failure instanceof CaptureLaunchError, "the launch fails as a capture launch failure");
+    assert.ok((failure.cause instanceof Error) && (failure.cause.message === "Evaluate timed out after " + String(BOUND_MS) + "ms."), "caused by the bound's lapse");
+    assert.equal(closes(), 1, "the failed launch tore down the Chrome it started");
+
+    // The install answers after the launch has failed, and the launcher hands the Chrome back late.
+    install.resolve(undefined);
+
+    await until(() => closes() === 2, "the Chrome handed back late to be closed when it lands");
+
+    assert.equal(world.adapter.current(), null, "and nothing is published");
+  });
+
+  test("a launch whose Chrome fails to start rejects with that failure as it is and tears down no Chrome", async () => {
+
+    const world = makeAdapterWorld([makeCaptureBrowserDouble()]);
+    const double = firstOf(world.doubles);
+    const chromeStart = Promise.withResolvers<undefined>();
+    const startFailure = new Error("Chrome could not be started.");
+
+    let failure: unknown = undefined;
+
+    world.launchHold = chromeStart.promise;
+
+    // The answer is read off a variable rather than awaited, so a launch that never settles fails this row by name instead of hanging it.
+    void world.adapter.acquire("page").catch((error: unknown) => { failure = error; });
+
+    await until(() => double.timeline.includes("launchCapture"), "the launch to stand while its Chrome starts");
+
+    chromeStart.reject(startFailure);
+
+    await until(() => failure !== undefined, "the launch to fail with its Chrome's start");
+
+    assert.equal(failure, startFailure, "the acquire rejects with the launch's own error, unwrapped");
+    assert.ok(!double.timeline.includes("terminateChrome"), "a launch that started no Chrome tears none down");
+  });
+
   /* The marked browser on the restart tick. A registered entry defaults to no page, and the idleness test reads only what a teardown would destroy, so the rows
    * below hold the relaunch off with a page held in flight. The world exposes no registry, so each tick runs on a registry over a clock the row holds, and the
    * tick's tending is voided, so a macrotask lets it settle before the row reads it.
@@ -3049,20 +3333,63 @@ describe("the facades with no adapter installed", () => {
   });
 });
 
-/* The slot has no uninstall, so this describe stays last in the file: the adapter its row installs stays installed for the rest of the process, and every row
- * that reads the facades uninstalled runs above it.
+/* The slot has no uninstall, so this describe stays below every describe whose rows read the facades uninstalled: the adapter it installs before its rows stays
+ * installed for the rest of the process. Each row here reads the facades through that one adapter.
  */
 describe("installBrowserAdapter", () => {
 
+  const installed = makeAdapterWorld([makeCaptureBrowserDouble()]);
+
+  before(() => {
+
+    installBrowserAdapter(installed.adapter);
+  });
+
   test("refuses a second adapter, naming the one installation", () => {
 
-    const first = makeAdapterWorld([]);
     const second = makeAdapterWorld([]);
-
-    installBrowserAdapter(first.adapter);
 
     assert.throws(() => { installBrowserAdapter(second.adapter); }, /A browser adapter is already installed/, "the second install is refused by name");
     assert.equal(getBrowserInstance(), null, "and the installed adapter, which has launched nothing, answers for the facades");
+  });
+
+  test("the window sync closes a temporary page that opens after its bound gave up", async (t) => {
+
+    /* The window sync's page resolver reads the installed adapter's published browser, so the row publishes that adapter's one browser, has it report no page a
+     * pass could borrow, and stands the resolver's temporary page past the evaluate bound on the system clock under mock timers. The pass fails at the bound,
+     * and the page that opens after it is closed as it lands, since no resolution carries its dispose.
+     */
+    const BOUND_MS = 15000;
+    const browser = firstOf(installed.doubles).browser as unknown as { newPage: () => Promise<Page>; pages: () => Promise<Page[]> };
+    const opening = Promise.withResolvers<Page>();
+
+    let closes = 0;
+    let opened = false;
+
+    await installed.adapter.acquire("page");
+
+    browser.pages = async (): Promise<Page[]> => [];
+    browser.newPage = async (): Promise<Page> => {
+
+      opened = true;
+
+      return opening.promise;
+    };
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    const syncing = syncWindowVisibility();
+
+    await until(() => opened, "the resolver's temporary page to stand opening");
+
+    t.mock.timers.tick(BOUND_MS);
+    await syncing;
+
+    assert.equal(closes, 0, "precondition: nothing has landed to close");
+
+    opening.resolve({ close: async (): Promise<void> => { closes++; } } as unknown as Page);
+
+    await until(() => closes === 1, "the temporary page that opened late to be closed");
   });
 });
 
@@ -3195,8 +3522,8 @@ describe("describeConstantModeWithoutHold", () => {
 
 /* Not exercised by any automated suite, because each path below requires Puppeteer/Chrome integration and the integration tier under test/ never launches Chrome:
  *
- * - detectBrowserCapabilities (every step here drives Puppeteer or executes JS in a real browser context). The launch sequence that calls it is covered through
- *   createBrowserAdapter over a recording capability port.
+ * - detectBrowserCapabilities' probing (every step here drives Puppeteer or executes JS in a real browser context). The launch sequence that calls it is covered
+ *   through createBrowserAdapter over a recording capability port, and its disposal of a page or session that lands after its bound through browser doubles.
  *
  * - terminateChromeInstance (sends SIGTERM/SIGKILL to a real Chrome ChildProcess and waits for the exit event). The close and restart paths that reach it are
  *   covered through createBrowserAdapter over a recording teardown port.
@@ -3204,7 +3531,8 @@ describe("describeConstantModeWithoutHold", () => {
  * - cleanupStalePages (browser.pages() + page.close()).
  *
  * - getBrowserPages (browser.pages() against a real session). The window-visibility executor is exercised: its factory takes injected primitives and an
- *   injected page resolver, so windowSync.test.ts drives the whole loop with fakes and only the resolver wired in here needs a real browser.
+ *   injected page resolver, so windowSync.test.ts drives the whole loop with fakes and only the resolver wired in here needs a real browser, past the disposal
+ *   of its late temporary page, which the installed adapter's row drives over a browser double.
  *
  * - killStaleChrome (process.kill, fs.unlinkSync, Atomics.wait against the real process tree).
  *

@@ -5,10 +5,10 @@
  * AbortController registration, timeout fallback, and the stream-context abort path each get explicit coverage.
  */
 import { EvaluateAbortError, EvaluateTimeoutError, evaluateWithAbort, getAbortController, getAbortSignal, registerAbortController,
-  unregisterAbortController, withEvaluateBound } from "./evaluate.ts";
+  unregisterAbortController, withDisposingBound, withEvaluateBound } from "./evaluate.ts";
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, test } from "node:test";
 import type { Page } from "puppeteer-core";
-import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { runWithStreamContext } from "./streamContext.ts";
@@ -399,6 +399,147 @@ describe("withEvaluateBound", () => {
     await assert.rejects(withEvaluateBound(async (): Promise<never> => { throw failure; }, { clock, timeoutMs: 1000 }), (err: unknown) => err === failure);
 
     assert.equal(clock.pending, 0, "the bound is cancelled on the rejection path too");
+  });
+});
+
+describe("withDisposingBound", () => {
+
+  afterEach(() => {
+
+    unregisterAbortController("disposing-stream");
+  });
+
+  test("hands what a call resolves to after its bound gave up to the late cleanup, once it lands", async () => {
+
+    const clock = new TestClock();
+    const call = Promise.withResolvers<string>();
+    const disposed: (string | undefined)[] = [];
+    const pending = withDisposingBound(async () => call.promise, (late) => { disposed.push(late); }, { clock, timeoutMs: 1000 });
+
+    clock.advance(1000);
+
+    await assert.rejects(pending, (err: Error) => err instanceof EvaluateTimeoutError, "the bound gives up on the call");
+
+    assert.deepEqual(disposed, [], "precondition: nothing has landed yet");
+
+    call.resolve("late page");
+    await settle();
+
+    assert.deepEqual(disposed, ["late page"], "the value the call lands with goes to the late cleanup");
+  });
+
+  test("hands the late cleanup undefined for a call that rejects after its bound gave up", async () => {
+
+    const clock = new TestClock();
+    const call = Promise.withResolvers<string>();
+    const disposed: (string | undefined)[] = [];
+    const pending = withDisposingBound(async () => call.promise, (late) => { disposed.push(late); }, { clock, timeoutMs: 1000 });
+
+    clock.advance(1000);
+
+    await assert.rejects(pending, (err: Error) => err instanceof EvaluateTimeoutError);
+
+    call.reject(new Error("The target closed."));
+    await settle();
+
+    assert.deepEqual(disposed, [undefined], "a late rejection still runs the cleanup, with nothing to dispose of");
+  });
+
+  test("disposes nothing for a call that settles before its bound gives up, whether it resolves or rejects with its own error", async () => {
+
+    // A call that rejects with a bound's own error class is still the call's own failure, which is why the late reading is taken from the call's settlement.
+    const clock = new TestClock();
+    const failure = new EvaluateTimeoutError(15000);
+    const disposed: unknown[] = [];
+
+    assert.equal(await withDisposingBound(async () => "page", (late) => { disposed.push(late); }, { clock, timeoutMs: 1000 }), "page");
+
+    await assert.rejects(withDisposingBound(async (): Promise<string> => { throw failure; }, (late) => { disposed.push(late); }, { clock, timeoutMs: 1000 }),
+      (err: unknown) => err === failure, "the call's own rejection passes through");
+
+    await settle();
+
+    assert.deepEqual(disposed, [], "and neither settlement disposes anything");
+    assert.equal(clock.pending, 0, "and each bound was cancelled");
+  });
+
+  test("disposes what a call hands back after its stream's end aborted the wait", async () => {
+
+    const controller = new AbortController();
+    const call = Promise.withResolvers<string>();
+    const disposed: (string | undefined)[] = [];
+
+    registerAbortController("disposing-stream", controller);
+
+    await runWithStreamContext({ streamId: "disposing-stream" }, async () => {
+
+      const pending = withDisposingBound(async () => call.promise, (late) => { disposed.push(late); }, { timeoutMs: 5000 });
+
+      controller.abort();
+
+      await assert.rejects(pending, (err: Error) => err instanceof EvaluateAbortError, "the stream's end ends the wait");
+    });
+
+    call.resolve("late session");
+    await settle();
+
+    assert.deepEqual(disposed, ["late session"], "and what the call lands with afterward is disposed of");
+  });
+
+  test("starts no call and disposes nothing for a stream that has already ended", async () => {
+
+    const controller = new AbortController();
+    const disposed: unknown[] = [];
+
+    let starts = 0;
+
+    controller.abort();
+    registerAbortController("disposing-stream", controller);
+
+    await runWithStreamContext({ streamId: "disposing-stream" }, async () => {
+
+      await assert.rejects(withDisposingBound(async (): Promise<string> => {
+
+        starts++;
+
+        return "page";
+      }, (late) => { disposed.push(late); }), (err: Error) => err instanceof EvaluateAbortError);
+    });
+
+    await settle();
+
+    assert.equal(starts, 0, "the call is never started");
+    assert.deepEqual(disposed, [], "and nothing is disposed");
+  });
+
+  test("swallows what the late cleanup throws or rejects with", async (t) => {
+
+    // The caller has its answer by the time the cleanup runs, so a cleanup that fails has nobody to report to and must not surface as an unhandled rejection.
+    const clock = new TestClock();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    const throwingCall = Promise.withResolvers<string>();
+    const rejectingCall = Promise.withResolvers<string>();
+
+    process.on("unhandledRejection", onUnhandled);
+    t.after(() => { process.off("unhandledRejection", onUnhandled); });
+
+    const throwing = withDisposingBound(async () => throwingCall.promise, (): never => { throw new Error("The close threw."); }, { clock, timeoutMs: 1000 });
+    const rejecting = withDisposingBound(async () => rejectingCall.promise, async (): Promise<never> => { throw new Error("The close rejected."); },
+      { clock, timeoutMs: 1000 });
+
+    clock.advance(1000);
+
+    await assert.rejects(throwing, (err: Error) => err instanceof EvaluateTimeoutError);
+    await assert.rejects(rejecting, (err: Error) => err instanceof EvaluateTimeoutError);
+
+    throwingCall.resolve("late page");
+    rejectingCall.resolve("late page");
+
+    await settle();
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+
+    assert.deepEqual(unhandled, [], "neither failed cleanup surfaces as an unhandled rejection");
   });
 });
 

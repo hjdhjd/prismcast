@@ -7,6 +7,7 @@
  */
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, createBrowserSupervisor } from "./browserSupervisor.ts";
 import { describe, test } from "node:test";
+import { registerAbortController, runWithStreamContext, unregisterAbortController, withEvaluateBound } from "../utils/index.ts";
 import type { Browser } from "puppeteer-core";
 import type { BrowserSupervisorPorts } from "./browserSupervisor.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
@@ -118,6 +119,31 @@ describe("browserSupervisor: single-flight", () => {
 
     assert.equal(await a, stubBrowser);
     assert.equal(await b, stubBrowser);
+    assert.equal(h.sup.inspect().kind, "ready");
+  });
+
+  test("a launch a stream's request started completes for every caller joined to it when that stream ends mid-launch", async (t) => {
+
+    // The launch's own calls wait under the evaluate bound, which carries the abort of whichever stream's context it runs in, so a launch run in the context of
+    // the stream that started it would fail at that stream's end for the caller joined to it as well.
+    const h = makeHarness();
+    const step = Promise.withResolvers<Browser>();
+    const controller = new AbortController();
+
+    registerAbortController("launching-stream", controller);
+    t.after(() => { unregisterAbortController("launching-stream"); });
+
+    h.env.launchImpl = async (): Promise<Browser> => withEvaluateBound(async () => step.promise);
+
+    const started = runWithStreamContext({ streamId: "launching-stream" }, async () => h.sup.acquire("page"));
+    const joined = h.sup.acquire("page");
+
+    controller.abort();
+    step.resolve(stubBrowser);
+
+    assert.equal(await started, stubBrowser, "the stream that started the launch is handed the browser");
+    assert.equal(await joined, stubBrowser, "and so is the caller joined to it");
+    assert.equal(h.env.launchCalls, 1, "precondition: the callers shared one launch");
     assert.equal(h.sup.inspect().kind, "ready");
   });
 });

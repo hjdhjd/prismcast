@@ -33,7 +33,7 @@
  * for, and a marked tab no pass is waiting for belongs to nobody, which is the whole of what installStrayOpenTabReaper closes.
  */
 import type { Browser, Page, Target } from "puppeteer-core";
-import { LOG, evaluateWithAbort, formatError, timeoutSignal, waitWithTimeout } from "../utils/index.ts";
+import { LOG, evaluateWithAbort, formatError, runOutsideStreamContext, timeoutSignal, waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureExtension } from "../capture/index.ts";
@@ -618,7 +618,7 @@ export async function openSharedWindowTab(browser: Browser, context: OpenSharedW
 
     begun.resolve();
 
-    return openTurn(browser, context, released);
+    return runOutsideStreamContext(async () => openTurn(browser, context, released));
   });
 
   selectionQueue = released.promise;
@@ -649,6 +649,13 @@ export async function openSharedWindowTab(browser: Browser, context: OpenSharedW
 /**
  * Opens the tab, through the carrier's anchor or, while a login is on screen, unselected through the extension, gives back any selection the open took, and
  * settles - degrading to a plain background page whenever the tab cannot be placed in the shared window.
+ *
+ * The turn runs as no stream's work, openSharedWindowTab starting it through runOutsideStreamContext. Its start check reads the caller's own signal, which is
+ * handed in rather than read from the stream context, and once past that check the turn runs to its end and hands its page over: the opener's stream can end
+ * while the turn is in flight, and in that stream's context its end would abort the turn's bounded calls, leaving a tab the open produced unclosed and the
+ * fallback's page uncreated, so the caller would never receive a page to close. The cleanup's and the fallback's calls each wait under the evaluate bound on
+ * the turn's clock, and a fallback page that lands after its bound gave up is closed as it arrives, because it carries no open marker for the reaper to find
+ * and no registration for stale page cleanup to judge.
  * @param browser - The browser to open the tab in.
  * @param context - The turn's ceiling, clock, collaborators, and signal.
  * @param released - The signal the executor chains the next turn on, settled once this turn has genuinely finished.
@@ -691,7 +698,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
       return;
     }
 
-    const tab = opened ?? (await browser.pages()).find((page) => page.url() === nonceUrl) ?? null;
+    const tab = opened ?? (await withEvaluateBound(() => browser.pages(), { clock })).find((page) => page.url() === nonceUrl) ?? null;
 
     opened = null;
 
@@ -702,7 +709,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
 
     try {
 
-      await tab.close();
+      await withEvaluateBound(() => tab.close(), { clock });
     } catch(error) {
 
       LOG.debug("browser:lifecycle", "The tab an abandoned open produced could not be closed: %s.", formatError(error));
@@ -734,7 +741,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
       LOG.debug("browser:lifecycle", "A tab was created without the shared window's opener anchor: %s.", formatError(reason));
     }
 
-    return browser.newPage({ background: true });
+    return withDisposingBound(() => browser.newPage({ background: true }), async (late) => late?.close(), { clock });
   };
 
   try {

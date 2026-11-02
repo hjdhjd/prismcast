@@ -102,7 +102,7 @@ export interface EvaluateOptions {
  * Waits for one CDP call into a page under the bound every such call takes, the stream's abort signal composed with a timeout:
  *
  * 1. Abort signal: when a stream is terminated, its AbortController is triggered, at once rejecting every pending call made for that stream. This keeps a zombie
- *    CDP call from hanging for 180 seconds (Puppeteer's default protocolTimeout) when the browser becomes unresponsive.
+ *    CDP call from hanging until PROTOCOL_TIMEOUT_MS, the limit Chrome's launch sets on every command, when the browser becomes unresponsive.
  *
  * 2. Timeout: the options' timeoutMs, DEFAULT_EVALUATE_TIMEOUT when they name none, is the safety net for a call that hangs while the browser is unresponsive
  *    and the stream has not been terminated yet.
@@ -117,8 +117,8 @@ export interface EvaluateOptions {
  * translated to EvaluateAbortError. The call's own rejection is never the signal's reason, so it passes through verbatim.
  *
  * When the bound interrupts the wait, the underlying CDP call is still pending in Puppeteer - we just stop waiting for it locally, and a caller that has to clean
- * up what such a call hands back late keeps the call's promise itself. Waiting through waitWithSignal observes the call's promise on every path, which marks it
- * handled so a call that rejects after we have moved on raises no unhandled rejection.
+ * up what such a call hands back late waits through withDisposingBound, which keeps the call's promise for it. Waiting through waitWithSignal observes the call's
+ * promise on every path, which marks it handled so a call that rejects after we have moved on raises no unhandled rejection.
  * @param start - Starts the call. It runs only after the stream is known not to have ended, and inside the bound, so a call that throws as it starts still
  *                disarms the timeout.
  * @param options - The clock the bound arms on and how long the bound is.
@@ -162,6 +162,47 @@ export async function withEvaluateBound<T>(start: () => Promise<T>, options: Eva
   } finally {
 
     timeoutHandle.cancel();
+  }
+}
+
+/**
+ * Waits for one CDP call under withEvaluateBound's bound, and disposes of what the call hands back after the bound gave up on it: a page, a session, a handle
+ * or a script identifier that nothing else holds once its caller has moved on, and that would otherwise outlive the work that asked for it.
+ *
+ * Whether a result is late is read from the call's own settlement, never from the class of the error the wait rejected with, because a started call can itself
+ * reject with a bound's error. A wait that rejected while the call later resolves never handed that value to anyone, since a call that resolves first always
+ * wins the wait, so the value goes to disposeLate. A call that rejects with the very error the wait rejected with failed on its own and leaves nothing behind,
+ * while one that rejects with anything else rejected after the bound gave up, and disposeLate is handed undefined for it, so a caller whose cleanup does not
+ * depend on the value still runs it. A call that settles before its bound gives up disposes nothing, and a stream that has already ended starts no call and
+ * disposes nothing. Whatever disposeLate throws or rejects with is swallowed, because the caller has already been answered and nothing waits on the cleanup.
+ * @param start - Starts the call, as withEvaluateBound's start does.
+ * @param disposeLate - Disposes of what the call settles to once the bound has given up on it, handed undefined when the call rejects.
+ * @param options - The clock the bound arms on and how long the bound is.
+ * @returns What the call resolved with.
+ * @throws EvaluateAbortError if the stream was terminated.
+ * @throws EvaluateTimeoutError if the timeout was reached.
+ * @throws Any error from the call itself.
+ */
+export async function withDisposingBound<T>(start: () => Promise<T>, disposeLate: (late: T | undefined) => unknown, options: EvaluateOptions = {}): Promise<T> {
+
+  // The call's own promise once the bound has started it, held so what it settles to after the bound gave up can still be disposed of.
+  let call: Promise<T> | undefined;
+
+  try {
+
+    // The start hands the bound the call's own promise, so the wait settles in the turn the call does, as evaluateWithAbort's start does.
+    return await withEvaluateBound((): Promise<T> => {
+
+      call = start();
+
+      return call;
+    }, options);
+  } catch(error) {
+
+    void call?.then(async (late) => disposeLate(late), async (callError: unknown) => (callError === error) ? undefined : disposeLate(undefined))
+      .catch(() => undefined);
+
+    throw error;
   }
 }
 

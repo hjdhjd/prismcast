@@ -2,7 +2,7 @@
  *
  * userConfig.ts: User configuration file management for PrismCast.
  */
-import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, RECOGNIZED_CODECS, VIDEO_BITRATE_MODES } from "../types/index.ts";
+import { CAPTURE_BASELINE_CODEC, HTTP_LOG_LEVELS, PAGE_WAIT_LIMIT_MS, RECOGNIZED_CODECS, VIDEO_BITRATE_MODES } from "../types/index.ts";
 import type { Config, Nullable, ProcessFieldReactivity, ReactivityClass } from "../types/index.ts";
 import { DEFAULT_PRESET, getValidPresetIds } from "./presets.ts";
 import { LOG, assertNever, generateDeviceId, isPlainObject, sanitizeString, validateDeviceId } from "../utils/index.ts";
@@ -120,7 +120,8 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     {
 
       description: "Maximum wait after browser launch for PrismCast's capture extension to connect: its worker starting, its recording document opening, " +
-        "and that document's hello reaching PrismCast. The launch proceeds as soon as the extension connects. Increase if streams start with blank frames.",
+        "and that document's hello reaching PrismCast. The launch proceeds as soon as the extension connects. Increase it if PrismCast cannot start " +
+        "Chrome on a heavily loaded machine.",
       displayDivisor: 1000,
       displayUnit: "seconds",
       envVar: "BROWSER_INIT_TIMEOUT",
@@ -675,7 +676,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
       displayUnit: "seconds",
       envVar: "NAV_TIMEOUT",
       label: "Navigation Timeout",
-      max: TEN_MINUTES_MS,
+      max: PAGE_WAIT_LIMIT_MS,
       min: 1000,
       path: "streaming.navigationTimeout",
       reactivity: "live",
@@ -716,7 +717,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
       displayUnit: "seconds",
       envVar: "VIDEO_TIMEOUT",
       label: "Video Timeout",
-      max: TEN_MINUTES_MS,
+      max: PAGE_WAIT_LIMIT_MS,
       min: 1000,
       path: "streaming.videoTimeout",
       reactivity: "live",
@@ -1221,37 +1222,134 @@ function readStoredCaptureValues(data: UserConfig): CaptureValues {
   return values;
 }
 
-/**
- * Collects the capture corrections a configuration file needs, from the values the file itself defines. It reads nothing but its argument, so a value the
- * environment supplies is never counted, and the boot asks it whether the file it read needs a correcting write.
- * @param data - The configuration file.
- * @returns The corrections the stored capture values need, empty when they need none.
- */
-export function collectStoredCaptureCorrections(data: UserConfig): CaptureCorrection[] {
+// Page wait corrections.
 
-  return correctCaptureValues(readStoredCaptureValues(data)).corrections;
+/**
+ * The page waits one configuration layer holds, the running configuration's or the configuration file's own, each as that layer holds it, so a value of the
+ * wrong type reaches the correction as it is and leaves it untouched.
+ */
+export interface PageWaitValues {
+
+  readonly navigationTimeout?: unknown;
+  readonly videoTimeout?: unknown;
 }
 
 /**
- * Normalizes a configuration file into the shape every write stores: the stored capture values corrected to ones the running configuration can hold, with one
- * debug line under persistence:write naming the corrections when there are any, and then only the values that differ from their defaults. It reads nothing but
- * its argument, so a value the environment supplies is never written, and it changes nothing in place.
+ * One page wait lowered to PAGE_WAIT_LIMIT_MS: the setting's path, the value as configured, and the value in effect.
+ */
+export interface PageWaitCorrection {
+
+  readonly applied: number;
+  readonly configured: number;
+  readonly kind: "pageWait";
+  readonly path: string;
+}
+
+/**
+ * The answer correctPageWaits() gives: the lowered values and the corrections made to reach them.
+ */
+export interface CorrectedPageWaits {
+
+  // The corrections made, the navigation wait's before the video wait's. Empty when no wait was over the limit.
+  readonly corrections: PageWaitCorrection[];
+
+  // The lowered values, holding only the waits a correction lowered, so a caller spreads them over the layer they came from and leaves every other value as it is.
+  readonly values: { readonly navigationTimeout?: number; readonly videoTimeout?: number };
+}
+
+// The page waits a configuration holds, each the key of a streaming setting.
+const PAGE_WAIT_KEYS = [ "navigationTimeout", "videoTimeout" ] as const;
+
+/**
+ * Answers whether a page wait is over PAGE_WAIT_LIMIT_MS, the one test every lowering of a wait applies. Only a whole number qualifies, so a quoted value or a
+ * fraction is left as it is and the validation that refuses a wait of the wrong type still refuses it, where a numeric comparison would coerce it into a lowered
+ * number the server then accepts.
+ * @param value - The wait as its configuration layer holds it.
+ * @returns True when the wait is a whole number above the limit.
+ */
+export function exceedsPageWaitLimit(value: unknown): value is number {
+
+  return (typeof value === "number") && Number.isInteger(value) && (value > PAGE_WAIT_LIMIT_MS);
+}
+
+/**
+ * Lowers each page wait over PAGE_WAIT_LIMIT_MS to that limit, the longest wait the protocol limit lets run its course. It reads nothing but its argument and
+ * changes nothing, so the candidate every boot and every save builds and the configuration file the store writes ask it the same question and get the same
+ * answer.
+ * @param values - The page waits a configuration layer holds.
+ * @returns The lowered values and the corrections made.
+ */
+export function correctPageWaits(values: PageWaitValues): CorrectedPageWaits {
+
+  const corrections: PageWaitCorrection[] = [];
+  const corrected: { navigationTimeout?: number; videoTimeout?: number } = {};
+
+  for(const key of PAGE_WAIT_KEYS) {
+
+    const configured = values[key];
+
+    if(exceedsPageWaitLimit(configured)) {
+
+      corrections.push({ applied: PAGE_WAIT_LIMIT_MS, configured, kind: "pageWait", path: "streaming." + key });
+      corrected[key] = PAGE_WAIT_LIMIT_MS;
+    }
+  }
+
+  return { corrections, values: corrected };
+}
+
+// Stored corrections.
+
+/**
+ * One correction a configuration file's own values need before the store writes them: a capture correction or a page wait correction.
+ */
+export type StoredCorrection = CaptureCorrection | PageWaitCorrection;
+
+/**
+ * Corrects the values a configuration file defines itself, the stored capture values and the stored page waits, answering the corrections and the streaming
+ * values that make them. The collector the boot asks and the store's write hook each read this one answer.
+ * @param data - The configuration file.
+ * @returns The corrections the stored values need, in a fixed order, the capture corrections before the page waits', and the streaming values they set.
+ */
+function correctStoredValues(data: UserConfig): { readonly corrections: StoredCorrection[]; readonly streaming: UserStreamingConfig } {
+
+  const capture = correctCaptureValues(readStoredCaptureValues(data));
+  const waits = correctPageWaits(data.streaming ?? {});
+
+  return { corrections: [ ...capture.corrections, ...waits.corrections ], streaming: { ...capture.values, ...waits.values } };
+}
+
+/**
+ * Collects the corrections a configuration file needs, from the values the file itself defines. It reads nothing but its argument, so a value the environment
+ * supplies is never counted, and the boot asks it whether the file it read needs a correcting write.
+ * @param data - The configuration file.
+ * @returns The corrections the stored values need, empty when they need none.
+ */
+export function collectStoredCorrections(data: UserConfig): StoredCorrection[] {
+
+  return correctStoredValues(data).corrections;
+}
+
+/**
+ * Normalizes a configuration file into the shape every write stores: the stored capture values corrected to ones the running configuration can hold and the
+ * stored page waits held to PAGE_WAIT_LIMIT_MS, with one debug line under persistence:write naming the corrections when there are any, and then only the values
+ * that differ from their defaults. It reads nothing but its argument, so a value the environment supplies is never written, and it changes nothing in place.
  * @param data - The configuration file a write is about to store.
  * @returns The normalized file.
  */
 export function normalizeStoredConfig(data: UserConfig): UserConfig {
 
-  const { corrections, values } = correctCaptureValues(readStoredCaptureValues(data));
+  const { corrections, streaming } = correctStoredValues(data);
 
   if(corrections.length === 0) {
 
     return filterDefaults(data);
   }
 
-  LOG.debug("persistence:write", "The configuration file is written with its capture values corrected (%s).",
-    corrections.map((correction) => correction.kind).join(", "));
+  LOG.debug("persistence:write", "The configuration file is written with its stored values corrected (%s).",
+    corrections.map((correction) => (correction.kind === "pageWait") ? correction.path : correction.kind).join(", "));
 
-  return filterDefaults({ ...data, streaming: { ...data.streaming, ...values } });
+  return filterDefaults({ ...data, streaming: { ...data.streaming, ...streaming } });
 }
 
 // The DeviceID correction.
@@ -1313,10 +1411,11 @@ export function correctStoredDeviceId(options: { readonly candidate: Config; rea
   return { configured, generated, kind: "deviceId", using };
 }
 
-/* Transactional store instance for config.json. The beforeWrite hook corrects the stored codec list and drops every value equal to its default on every write
- * - a save, the boot's correcting write, a startup migration's or a backup recovery's, and every other write the process makes - and logs the codec list's
- * correction it makes, whichever call site started it. The correction belongs here rather than in any one caller because the settings form cannot clear the
- * H.264 box or show an identifier outside the recognized codecs, so a stored list the server cannot capture with would otherwise outlive every save. The DeviceID is
+/* Transactional store instance for config.json. The beforeWrite hook corrects the stored codec list, holds the stored page waits to PAGE_WAIT_LIMIT_MS, and drops
+ * every value equal to its default on every write - a save, the boot's correcting write, a startup migration's or a backup recovery's, and every other write the
+ * process makes - and logs the corrections it makes, whichever call site started it. The correction belongs here rather than in any one caller because the
+ * settings form cannot clear the H.264 box or show an identifier outside the recognized codecs, so a stored list the server cannot capture with would otherwise
+ * outlive every save, and a hand-edited wait over the limit would outlive every save the same way. The DeviceID is
  * corrected by the configuration layer instead, where the boot loads the file and where a settings save writes it, and never by a process write, because a
  * generated id is random and cannot be corrected twice independently: a hook that generated its own would store one id while the process ran another. Schema
  * migrations run automatically via the file store framework's migration runner before the data reaches mergeConfiguration.
@@ -1458,7 +1557,7 @@ export const DEFAULTS: Config = {
   browser: {
 
     executablePath: null,
-    initTimeout: 3000
+    initTimeout: 15000
   },
 
   channels: {
@@ -2012,6 +2111,93 @@ export function getSettingByPath(settingPath: string): SettingMetadata | undefin
   }
 
   return undefined;
+}
+
+// Display formatting.
+
+/**
+ * The fields of a setting's metadata that say how its value reads to an operator: the divisor from the stored value to the displayed one, and the unit each is
+ * shown in. A SettingMetadata satisfies it, as does a description of any value that reads in a setting's units.
+ */
+export type SettingUnits = Pick<SettingMetadata, "displayDivisor" | "displayUnit" | "unit">;
+
+// The units a sentence names in the singular, at a count of exactly one. Every other unit a sentence names is an abbreviation, such as kbps or MB, that reads
+// the same at any count.
+const SINGULAR_UNITS = new Map([ [ "bits per second", "bit per second" ], [ "bytes", "byte" ], [ "milliseconds", "millisecond" ], [ "minutes", "minute" ],
+  [ "seconds", "second" ] ]);
+
+// The words a sentence names a storage unit by, for each unit the metadata declares as an abbreviation an operator does not read as a word. Every other storage
+// unit is named as declared.
+const STORAGE_UNIT_NAMES = new Map([ [ "bps", "bits per second" ], [ "ms", "milliseconds" ] ]);
+
+// The most decimals a value widens to while it still prints equal to its limit, so the widening always ends. A whole stored unit above or below a limit prints
+// apart from it well inside this many decimals under every display divisor a setting declares.
+const MAX_DISPLAY_DECIMALS = 10;
+
+/**
+ * Formats a stored value as the number an operator reads: the value over the setting's display divisor, with at most two decimals and no trailing zeros. A
+ * value measured against a limit widens one decimal at a time past two while it would print equal to that limit, so a message never calls a value above or
+ * below a limit it reads the same as.
+ * @param value - The stored value.
+ * @param units - How the setting's value reads.
+ * @param limit - The limit the value is measured against, when there is one.
+ * @returns The number as the operator reads it, without its unit.
+ */
+export function formatDisplayValue(value: number, units: SettingUnits, limit?: number): string {
+
+  const display = value / (units.displayDivisor ?? 1);
+  const limitText = ((limit === undefined) || (limit === value)) ? undefined : formatDisplayValue(limit, units);
+  let decimals = 2;
+  let text = String(Number(display.toFixed(decimals)));
+
+  while((text === limitText) && (decimals < MAX_DISPLAY_DECIMALS)) {
+
+    decimals++;
+    text = String(Number(display.toFixed(decimals)));
+  }
+
+  return text;
+}
+
+/**
+ * Formats a stored value with its unit, as a sentence names it. The unit is the setting's display unit, or its own unit where it has no display divisor. The
+ * unit reads in the plural except at exactly one, and a setting with no unit reads as the bare number.
+ * @param value - The stored value.
+ * @param units - How the setting's value reads.
+ * @returns The number and its unit as the sentence names them.
+ */
+export function formatDisplayQuantity(value: number, units: SettingUnits): string {
+
+  return nameQuantity(formatDisplayValue(value, units), (units.displayDivisor === undefined) ? units.unit : units.displayUnit);
+}
+
+/**
+ * Formats a stored value with its unit in the units it is stored in, as a sentence naming an environment variable states it, because the variable is set in
+ * those units: the exact stored number, and the setting's unit named as a word. The unit reads in the plural except at exactly one, and a setting with no unit
+ * reads as the bare number.
+ * @param value - The stored value.
+ * @param units - How the setting's value reads.
+ * @returns The number and its unit as the sentence names them.
+ */
+export function formatStorageQuantity(value: number, units: SettingUnits): string {
+
+  return nameQuantity(String(value), (units.unit === undefined) ? undefined : (STORAGE_UNIT_NAMES.get(units.unit) ?? units.unit));
+}
+
+/**
+ * Names a number in a unit as a sentence does: the unit in the plural except at exactly one, and the bare number where there is no unit.
+ * @param text - The number as the sentence prints it.
+ * @param unit - The unit's name in the plural, or undefined for a setting with no unit.
+ * @returns The number and its unit.
+ */
+function nameQuantity(text: string, unit: string | undefined): string {
+
+  if(unit === undefined) {
+
+    return text;
+  }
+
+  return text + " " + ((text === "1") ? (SINGULAR_UNITS.get(unit) ?? unit) : unit);
 }
 
 /**

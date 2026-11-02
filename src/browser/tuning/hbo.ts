@@ -156,10 +156,10 @@ async function readHboChannelRail(page: Page): Promise<HboRailResult> {
   // The rail uses lazy loading via IntersectionObserver - tile content only populates when the rail is visible in the viewport. The rail section element appears
   // immediately with skeleton PhantomTile placeholders, but the actual channel tiles (with names and watch URLs) are fetched asynchronously after the rail scrolls
   // into view. We scroll the rail into view and then wait for anchor elements to appear, indicating the tiles have loaded.
-  await page.evaluate((selector: string): void => {
+  await evaluateWithAbort(page, (selector: string): void => {
 
     document.querySelector(selector)?.scrollIntoView({ behavior: "instant", block: "center" });
-  }, HBO_RAIL_SELECTOR);
+  }, [HBO_RAIL_SELECTOR]);
 
   try {
 

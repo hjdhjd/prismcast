@@ -784,6 +784,6 @@ describe("getCachedProviderChannels persisted fallback", () => {
  *
  * - clearChannelSelectionCaches positive observation (asserting that caches were actually populated and then cleared - populating requires a real tune).
  *
- * The shared utilities re-exported through this module (logAvailableChannels, normalizeChannelName, resolveMatchSelector, scrollAndClick) live in
+ * The shared utilities re-exported through this module (logAvailableChannels, normalizeChannelName, resolveMatchSelector) live in
  * tuning/shared.ts and are part of the e2e-only tuning surface.
  */

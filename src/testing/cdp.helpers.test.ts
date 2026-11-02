@@ -5,7 +5,8 @@
  * roundtrip behaves like puppeteer's flatten-mode session lookup, (3) makeFakeCdpPage returns a Page whose createCDPSession and isClosed methods reflect the
  * constructor arguments. Locking these contracts here prevents drift surfacing as inscrutable failures inside the observer test files that consume the stubs.
  */
-import { FakeCdpSession, FakeConnection, makeFakeCdpPage } from "./cdp.helpers.ts";
+import { FakeCdpSession, FakeConnection, driveProtocolTimeout, makeFakeCdpPage } from "./cdp.helpers.ts";
+import { ProtocolError, TimeoutError } from "puppeteer-core";
 import { describe, test } from "node:test";
 import type { CDPSession } from "puppeteer-core";
 import type { CapturedCdpCommand } from "./cdp.helpers.ts";
@@ -305,6 +306,20 @@ describe("makeFakeCdpPage", () => {
     const page = makeFakeCdpPage(root, true);
 
     assert.equal(page.isClosed(), true, "closed flag honored");
+  });
+});
+
+describe("driveProtocolTimeout", () => {
+
+  test("answers the ProtocolError Puppeteer rejects an unanswered command with, naming the command and the protocol timeout", async () => {
+
+    // The value is Puppeteer's own, so a row reading it holds the class and the wording a real lapse carries rather than a copy of either.
+    const lapse = await driveProtocolTimeout("Page.setBypassCSP");
+
+    assert.ok(lapse instanceof ProtocolError, "the lapse is a ProtocolError");
+    assert.ok(!(lapse instanceof TimeoutError), "and not the TimeoutError a wait's timeout raises");
+    assert.equal(lapse.message, "Page.setBypassCSP timed out. Increase the 'protocolTimeout' setting in launch/connect calls for a higher timeout if needed.",
+      "its message names the command and the setting that bounds it");
   });
 });
 

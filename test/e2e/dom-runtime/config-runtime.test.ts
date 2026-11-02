@@ -1071,6 +1071,22 @@ describe("config.ts: window.submitChannelForm", () => {
     assert.equal(calls[0]!.url, "/config/channels/my%2Fchan", "key must be URL-encoded so route matching is deterministic");
     assert.equal(calls[0]!.method, "PUT");
   });
+
+  test("a save the server refuses toasts the refusal as one sentence naming its field once", async () => {
+
+    /* The save goes to the booted server, which refuses the over-long name in its field-errors map, so the toast is the channel validator's own sentence as
+     * extractErrorMessage reads it. The toast's first text node is its message, ahead of its close button.
+     */
+    await using ctx = await setupConfigRuntime();
+
+    ctx.evaluate("window.showEditForm('abc');");
+    ctx.evaluate("document.getElementById('edit-name-abc').value = 'N'.repeat(101);");
+    ctx.evaluate("window.submitChannelForm({ preventDefault: () => {}, target: document.getElementById('edit-channel-form-abc') }, 'edit');");
+    await ctx.flushAsync();
+
+    assert.equal(ctx.evaluate("document.querySelector('#toast-container .toast.error').firstChild.nodeValue"), "Channel name must be 100 characters or less.",
+      "the toast should read the refusal alone");
+  });
 });
 
 describe("config.ts: window.deleteChannel", () => {

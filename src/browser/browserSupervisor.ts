@@ -3,10 +3,10 @@
  * browserSupervisor.ts: The browser capture-readiness supervisor - the testable lifecycle state machine that owns "a published browser is capture-ready."
  */
 import type { LaunchGovernorPolicy, LaunchGovernorState } from "./launchGovernor.ts";
+import { assertNever, runOutsideStreamContext } from "../utils/index.ts";
 import { canAttemptLaunch, createLaunchGovernorState, noteCaptureReady, noteLaunchFailure, noteReadinessLost, noteSustainedHealth } from "./launchGovernor.ts";
 import type { Browser } from "puppeteer-core";
 import type { Nullable } from "../types/index.ts";
-import { assertNever } from "../utils/index.ts";
 
 /* The supervisor models the browser as a fallible external dependency whose single guarantee is: a published browser is capture-ready, or carries the record that
  * says it can no longer start one. It is deliberately pure of Chrome I/O - the actual launch (spawn Chrome, verify the capture extension, capture display/version)
@@ -266,10 +266,14 @@ export function createBrowserSupervisor(ports: BrowserSupervisorPorts): BrowserS
    * launch port) and publishes the launching/trialing state synchronously, before returning, so single-flight holds. It is async only to satisfy the
    * promise-returning-function convention; the synchronous publish is what matters for correctness. The phase this begins in is also what tells the attempt
    * whether it is the trial, so the governor can judge its failure accordingly.
+   *
+   * The launch runs as no stream's work. Every caller that arrives while it is in flight joins it, so it belongs to none of them, and the stream whose request
+   * happened to start it can end while it runs: in that stream's context, its end would abort each bounded call of the launch for every caller joined to it.
+   * runOutsideStreamContext returns runLaunch's promise as it starts it, so the publish below stays synchronous.
    */
   async function beginLaunch(kind: "launching" | "trialing"): Promise<Browser> {
 
-    const promise = runLaunch(generation, kind === "trialing");
+    const promise = runOutsideStreamContext(() => runLaunch(generation, kind === "trialing"));
 
     transition({ kind, promise });
 

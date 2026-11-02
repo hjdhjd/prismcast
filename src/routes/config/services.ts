@@ -5,7 +5,7 @@
 import type { DomainConfig, SiteProfile } from "../../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { ICON_ADD, ICON_DELETE, ICON_EDIT, ICON_EXPORT, ICON_IMPORT } from "../icons.ts";
-import { LOG, escapeHtml, sanitizeString, sanitizeStringFields, stringifySorted } from "../../utils/index.ts";
+import { LOG, escapeHtml, evaluateWithAbort, sanitizeString, sanitizeStringFields, stringifySorted } from "../../utils/index.ts";
 import { categorizeProfiles, getProfiles } from "../../config/profiles.ts";
 import { deleteUserProfile, getUserDomains, getUserProfiles, mutateProfiles, validateDomain, validateProfile,
   validateProfileKey } from "../../config/userProfiles.ts";
@@ -776,8 +776,8 @@ export function setupProfileRoutes(app: Express): void {
         return;
       }
 
-      // Evaluate all selectors in a single page.evaluate call to avoid await-in-loop.
-      const counts = await page.evaluate((selectorMap: Record<string, string>) => {
+      // Evaluate all selectors in a single evaluate call to avoid await-in-loop.
+      const counts = await evaluateWithAbort(page, (selectorMap: Record<string, string>) => {
 
         const output: Record<string, number> = {};
 
@@ -794,7 +794,7 @@ export function setupProfileRoutes(app: Express): void {
         }
 
         return output;
-      }, selectors);
+      }, [selectors]);
 
       const results: Record<string, { count: number; valid: boolean }> = {};
 

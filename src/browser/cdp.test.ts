@@ -11,9 +11,11 @@ import type { CDPSession, Page } from "puppeteer-core";
 import { TestClock, advanceThroughSchedule, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { WINDOW_RESTORE_CEILING_MS, WINDOW_STATE_POLL_MS, minimizeWindow, readWindowState, unminimizeWindow, withCDPSession } from "./cdp.ts";
 import { describe, test } from "node:test";
+import { registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import assert from "node:assert/strict";
 import { assertNoUnhandledRejections } from "../testing.helpers.ts";
+import { setImmediate as immediate } from "node:timers/promises";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
 
 /* CdpStub captures every send() call so tests can assert on the command sequence. A test that supplies overrideSend replaces the router outright; otherwise
@@ -362,6 +364,82 @@ describe("withCDPSession", () => {
 
     assert.equal(warnings.length, 1, "exactly one warning");
     assert.match(warnings[0]?.message ?? "", /synthetic attach failure/, "the warning carries the creation's own error");
+  });
+
+  test("answers undefined and warns about nothing when the stream whose work made the call ends under it", async (t) => {
+
+    // A stream's own work, such as the capture's window-state read, calls this in that stream's context, so the stream's normal end aborts the call's bound,
+    // the same ordinary ending a page that closed under the call is.
+    const controller = new AbortController();
+    const operation = Promise.withResolvers<string>();
+
+    registerAbortController("cdp-stream", controller);
+    t.after(() => { unregisterAbortController("cdp-stream"); });
+
+    const warnings = await captureWarnings(async () => {
+
+      await runWithStreamContext({ streamId: "cdp-stream" }, async () => {
+
+        const result = withCDPSession(makePageStub(), async () => operation.promise);
+
+        await settle();
+        controller.abort();
+
+        assert.equal(await result, undefined, "the call answers undefined");
+      });
+    });
+
+    assert.deepEqual(warnings, [], "and the stream's end draws no warning");
+  });
+
+  test("gives up a window lookup that never answers at the evaluate bound, warning once and releasing its session", async (t) => {
+
+    // The bound arms on the system clock, so the row drives it through the test runner's timer mock.
+    const BOUND_MS = 15000;
+    const cdpStub = makeCdpStub({ overrideSend: async (): Promise<unknown> => new Promise(() => { /* Never answers. */ }) });
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    const warnings = await captureWarnings(async () => {
+
+      const result = withCDPSession(makePageStub({ cdpStub }), async () => "should-not-reach");
+
+      await immediate();
+      t.mock.timers.tick(BOUND_MS);
+
+      assert.equal(await result, undefined, "the stalled lookup answers undefined at its bound");
+    });
+
+    assert.equal(warnings.length, 1, "exactly one warning");
+    assert.match(warnings[0]?.message ?? "", /Evaluate timed out after 15000ms/, "naming the bound's lapse");
+    assert.deepEqual(cdpStub.detaches, [1], "and the session is released after the one send");
+  });
+
+  test("detaches a session that attaches after its bound gave up, once it lands", async (t) => {
+
+    const BOUND_MS = 15000;
+    const cdpStub = makeCdpStub();
+    const attach = Promise.withResolvers<CDPSession>();
+    const page = { createCDPSession: async (): Promise<CDPSession> => attach.promise, isClosed: (): boolean => false } as unknown as Page;
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    await captureWarnings(async () => {
+
+      const result = withCDPSession(page, async () => "should-not-reach");
+
+      await immediate();
+      t.mock.timers.tick(BOUND_MS);
+
+      assert.equal(await result, undefined, "the stalled attach answers undefined at its bound");
+    });
+
+    assert.deepEqual(cdpStub.detaches, [], "precondition: nothing has attached yet");
+
+    attach.resolve(cdpStub as unknown as CDPSession);
+    await immediate();
+
+    assert.deepEqual(cdpStub.detaches, [0], "the session that lands afterward is detached, having sent nothing");
   });
 });
 

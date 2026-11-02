@@ -3,10 +3,11 @@
  * thumbnailRow.ts: Thumbnail row channel selection strategy.
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, ClickTarget, Nullable } from "../../types/index.ts";
-import { resolveMatchSelector, scrollAndClick } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
+import { clickAtPoint } from "../pointerClick.ts";
 import { evaluateWithAbort } from "../../utils/index.ts";
+import { resolveMatchSelector } from "./shared.ts";
 
 /**
  * Thumbnail row strategy: finds a channel element using the profile's matchSelector (defaults to image URL matching), then clicks an adjacent clickable element on
@@ -135,7 +136,7 @@ async function thumbnailRowStrategyFn(page: Page, profile: ChannelSelectionProfi
 
   if(clickTarget) {
 
-    await scrollAndClick(page, clickTarget);
+    await clickAtPoint(page, clickTarget);
 
     // Poll for the video readyState to drop below 3, indicating the channel switch has started loading new content. This replaces a fixed post-click delay with
     // early exit. If no video exists yet or readyState never drops (channel already selected), the timeout expires harmlessly and waitForVideoReady() handles the

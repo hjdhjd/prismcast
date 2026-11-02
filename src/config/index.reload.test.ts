@@ -288,7 +288,7 @@ describe("saveConfiguration - a refused save writes nothing and moves nothing", 
     await assert.rejects(save((current) => { current.server = { port: 0 }; }), (error: unknown) => {
 
       assert.ok(error instanceof indexModule.ConfigurationRejectedError);
-      assert.match(error.message, /^PORT must be at least 1, but it is 0\.$/);
+      assert.match(error.message, /^PORT must be at least 1\.$/);
 
       return true;
     });
@@ -306,7 +306,7 @@ describe("saveConfiguration - a refused save writes nothing and moves nothing", 
 
       current.logging = { debugFilter: "tuning:hulu" };
       current.server = { port: 0 };
-    }), { message: "PORT must be at least 1, but it is 0.", name: "ConfigurationRejectedError" });
+    }), { message: "PORT must be at least 1.", name: "ConfigurationRejectedError" });
 
     assert.equal(getCurrentPattern(), "", "the runtime debug filter is untouched");
     assert.equal(indexModule.CONFIG.server.port, 5589);
@@ -344,7 +344,7 @@ describe("saveConfiguration - a refused save writes nothing and moves nothing", 
     const writesBefore = store.writes;
 
     await assert.rejects(save((current) => { current.playback = { monitorInterval: 499 }; }),
-      { message: "MONITOR_INTERVAL must be at least 500, but it is 499.", name: "ConfigurationRejectedError" });
+      { message: "MONITOR_INTERVAL must be at least 500 milliseconds.", name: "ConfigurationRejectedError" });
 
     assert.equal(store.writes, writesBefore, "nothing was written");
     assert.equal(indexModule.CONFIG.playback.monitorInterval, 2000);
@@ -355,7 +355,7 @@ describe("saveConfiguration - a refused save writes nothing and moves nothing", 
     const writesBefore = store.writes;
 
     await assert.rejects(save((current) => { current.playback = { monitorInterval: 30001 }; }),
-      { message: "MONITOR_INTERVAL must be at most 30000, but it is 30001.", name: "ConfigurationRejectedError" });
+      { message: "MONITOR_INTERVAL must be at most 30000 milliseconds.", name: "ConfigurationRejectedError" });
 
     assert.equal(store.writes, writesBefore, "nothing was written");
     assert.equal(indexModule.CONFIG.playback.monitorInterval, 2000);
@@ -366,7 +366,7 @@ describe("saveConfiguration - a refused save writes nothing and moves nothing", 
     const writesBefore = store.writes;
 
     await assert.rejects(save((current) => { current.recovery = { stalePageCleanupInterval: 9999 }; }),
-      { message: "STALE_PAGE_CLEANUP_INTERVAL must be at least 10000, but it is 9999.", name: "ConfigurationRejectedError" });
+      { message: "STALE_PAGE_CLEANUP_INTERVAL must be at least 10000 milliseconds.", name: "ConfigurationRejectedError" });
 
     assert.equal(store.writes, writesBefore, "nothing was written");
     assert.equal(indexModule.CONFIG.recovery.stalePageCleanupInterval, 60000);
@@ -377,7 +377,7 @@ describe("saveConfiguration - a refused save writes nothing and moves nothing", 
     const writesBefore = store.writes;
 
     await assert.rejects(save((current) => { current.recovery = { stalePageCleanupInterval: 600001 }; }),
-      { message: "STALE_PAGE_CLEANUP_INTERVAL must be at most 600000, but it is 600001.", name: "ConfigurationRejectedError" });
+      { message: "STALE_PAGE_CLEANUP_INTERVAL must be at most 600000 milliseconds.", name: "ConfigurationRejectedError" });
 
     assert.equal(store.writes, writesBefore, "nothing was written");
     assert.equal(indexModule.CONFIG.recovery.stalePageCleanupInterval, 60000);

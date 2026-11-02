@@ -437,6 +437,50 @@ describe("cold tune fast path", () => {
   });
 });
 
+describe("fetch interceptor install", () => {
+
+  test("removes an interceptor whose install lands after its bound gave up, by the identifier it lands with", async (t) => {
+
+    /* An install the bound gave up on was never recorded for the next replace to remove, so a script that lands afterward would run beside the one a later tune
+     * installs, a second patch of window.fetch carrying other tokens. The bound arms on the system clock, so the row drives it through the timer mock.
+     */
+    const BOUND_MS = 15000;
+    const installs: { resolve: (evaluation: { identifier: string }) => void }[] = [];
+    const removed: string[] = [];
+    const fake = makeFakePage({ onEvaluateOnNewDocument: (call): void => { installs.push(call); } });
+
+    (fake.page as unknown as { removeScriptToEvaluateOnNewDocument: (id: string) => Promise<void> }).removeScriptToEvaluateOnNewDocument =
+      async (id: string): Promise<void> => { removed.push(id); };
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    const resolving = huluProvider.strategy.resolveDirectUrl?.("Late Network", fake.page);
+
+    for(let turn = 0; (turn < 20) && (installs.length === 0); turn++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each turn has to settle before the install count is read again.
+      await Promise.resolve();
+    }
+
+    assert.equal(installs.length, 1, "precondition: the install is in flight");
+
+    t.mock.timers.tick(BOUND_MS);
+
+    assert.equal(await resolving, null, "the install given up at its bound resolves no direct URL");
+    assert.deepEqual(removed, [], "precondition: nothing has landed to remove");
+
+    installs[0]?.resolve({ identifier: "late-interceptor" });
+
+    for(let turn = 0; (turn < 20) && (removed.length === 0); turn++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each turn has to settle before the removals are read again.
+      await Promise.resolve();
+    }
+
+    assert.deepEqual(removed, ["late-interceptor"], "the script that landed late is removed by its own identifier");
+  });
+});
+
 /* The channel-list describe drives how a tune opens the guide's channel list: the tab's visible wait and its click, then the rows' wait under a short first
  * window and the full one. The tune's policy is that nothing in the list's opening is fatal on its own - a tab that will not open is warned about, and the row
  * wait decides - so each row withholds one step and reads, off the wait log, that the row wait still ran.

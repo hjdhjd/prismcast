@@ -3,9 +3,11 @@
  * cdp.helpers.ts: Shared structural stubs for puppeteer's CDP surface, used by the tests that drive CDP commands and events through a shared session double: those of
  * browser/tabNetworkObserver.ts and of the modules layered on top of it (browser/hlsPlaylistObserver.ts; manifestInterceptor.ts's own tests inject a fake observe
  * factory instead of driving raw CDP events through these stubs), the shared tuning tests of the guide recovery's site-data clear, and the Comcast Polymer tests
- * of the channelmap replay, which hand their session to the general page double in page.helpers.ts through its cdpSession option.
+ * of the channelmap replay, which hand their session to the general page double in page.helpers.ts through its cdpSession option. It also drives Puppeteer's
+ * own protocol timeout for the tests that classify one.
  */
 import type { CDPSession, Page } from "puppeteer-core";
+import { CallbackRegistry } from "puppeteer-core/internal/common/CallbackRegistry.js";
 import { EventEmitter } from "node:events";
 
 /* Why this module exists. The puppeteer surface our observers depend on - CDPSession.send/detach/on/off/emit/removeAllListeners/connection() and the
@@ -23,6 +25,8 @@ import { EventEmitter } from "node:events";
  *     mode does.
  *   - makeFakeCdpPage returns a Page-shaped object whose createCDPSession resolves with the supplied root session and whose isClosed() reflects the closed
  *     constructor flag - the minimum surface our observers touch on a Page.
+ *   - driveProtocolTimeout is no stub: it runs Puppeteer's own callback registry to the protocol timeout, so a row holds the real error a command Chrome never
+ *     answers rejects with rather than a copy of its message.
  *
  * The classes carry the full feature set (listener-op spying, null-connection support, every emit helper); consumers that don't need a given field simply
  * never read it. This keeps the stub as one shape, avoiding a second near-identical fixture that would drift from it.
@@ -216,4 +220,35 @@ export function makeFakeCdpPage(rootSession: FakeCdpSession, closed = false): Pa
     },
     isClosed: (): boolean => closed
   } as unknown as Page;
+}
+
+// The timeout a driven protocol timeout is armed with, in milliseconds: short, so a row waits a moment of real time on Puppeteer's own timer rather than the
+// launch's limit.
+const DRIVEN_PROTOCOL_TIMEOUT_MS = 10;
+
+/**
+ * Drives Puppeteer's own protocol timeout with no Chrome: one command is created on a real callback registry, the registry every connection and session sends
+ * through, with a short timeout and no reply ever sent. The value it rejects with is exactly what a command Chrome never answers rejects with at the launch's
+ * limit: a ProtocolError whose message names the command and asks for a higher protocolTimeout.
+ * @param method - The DevTools Protocol method the command names, which the error's message leads with.
+ * @returns The value the command rejected with.
+ */
+export async function driveProtocolTimeout(method: string): Promise<Error> {
+
+  const registry = new CallbackRegistry(() => 1, () => undefined);
+
+  try {
+
+    await registry.create(method, DRIVEN_PROTOCOL_TIMEOUT_MS, () => { /* No reply is ever sent, so the command runs out of time. */ });
+  } catch(error) {
+
+    if(error instanceof Error) {
+
+      return error;
+    }
+
+    throw error;
+  }
+
+  throw new Error("The command was expected to time out and did not.");
 }

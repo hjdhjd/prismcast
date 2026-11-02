@@ -1,11 +1,15 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * document.helpers.ts: A synthetic DOM installed as the process globals for the duration of a test body, the page-side bindings an in-page function reads off
- * it, and an opt-in stand-in for the browser's top layer that the synthetic DOM does not render, with the assertion that reads what that top layer shows.
+ * it, an opt-in stand-in for the browser's top layer that the synthetic DOM does not render, with the assertion that reads what that top layer shows, and the
+ * layout a fixture element reports, which it does not compute.
  *
  * Both the document and the window are seeded, because that is what the code under test expects to find. An in-page function crosses the page.evaluate boundary by
  * source serialization rather than by reference, so it closes over nothing and reaches its DOM through the bare `document` and `window` globals a real page supplies.
  * A test that runs such a function directly has to supply both the same way, or the half it did not seed reads as undefined.
+ *
+ * The element and layout helpers name the DOM's own Element, through globalThis, because a row hands their elements to the in-page function under test, which
+ * reads the page's DOM types; the happy-dom Element imported here is the type the top-layer shim's state names.
  */
 import type { Element } from "happy-dom";
 import type { Nullable } from "../types/index.ts";
@@ -235,6 +239,74 @@ export function installTopLayerShim(window: Window, elements: Element[]): TopLay
 export function assertTopLayerShowing(topLayer: TopLayerShim, expected: readonly Element[], message: string): void {
 
   assert.ok((topLayer.showing.length === expected.length) && expected.every((element, index) => topLayer.showing[index] === element), message);
+}
+
+/**
+ * A minimal viewport rectangle, expanded to a full DOMRect by toDomRect. Only x, y, width, and height are meaningful inputs; the derived edges follow from them.
+ */
+interface Rect {
+
+  height: number;
+  width: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * Expands a Rect into the full DOMRect shape getBoundingClientRect returns, deriving the four edges from the origin and size. The in-page functions read only x, y,
+ * width, and height, but the stub returns a complete rect so it is a faithful stand-in for the real geometry the browser would supply.
+ * @param r - The origin and size to expand.
+ * @returns A DOMRect with derived edges.
+ */
+export function toDomRect(r: Rect): DOMRect {
+
+  return {
+
+    bottom: r.y + r.height,
+    height: r.height,
+    left: r.x,
+    right: r.x + r.width,
+    toJSON: (): object => ({}),
+    top: r.y,
+    width: r.width,
+    x: r.x,
+    y: r.y
+  };
+}
+
+/**
+ * Installs a stubbed getBoundingClientRect on an element. happy-dom implements no layout, so a live rect is always zero-size and a zero-size guard in the function
+ * under test would skip the element; the stub supplies the geometry a laid-out element would have. Returns a setter so a test can reposition the element mid-run - a
+ * scrollIntoView spy that moves the rect is how a row proves coordinates are read AFTER the scroll, not before.
+ * @param el - The element whose rect to stub.
+ * @param initial - The rect the element reports until the setter changes it.
+ * @returns A setter that replaces the reported rect.
+ */
+export function stubRect(el: globalThis.Element, initial: Rect): (next: Rect) => void {
+
+  let current = initial;
+
+  Object.defineProperty(el, "getBoundingClientRect", { configurable: true, value: (): DOMRect => toDomRect(current) });
+
+  return (next: Rect): void => {
+
+    current = next;
+  };
+}
+
+/**
+ * Resolves a selector against the fixture document, asserting the element exists so the returned value is non-null for the function under test. The in-page
+ * functions read the ambient document global, so this reads the same global the fixture installs.
+ * @param selector - The CSS selector to resolve.
+ * @returns The matched element.
+ */
+export function requireElement(selector: string): globalThis.Element {
+
+  const el = document.querySelector(selector);
+
+  assert.ok(el, "expected the fixture to contain " + selector);
+
+  return el;
 }
 
 /**

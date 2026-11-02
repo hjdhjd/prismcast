@@ -6,6 +6,7 @@
  */
 import { describe, test } from "node:test";
 import { normalizeLegacyProfileFlags, validateDomain, validateImportedProfiles, validateProfile, validateProfileKey } from "./userProfiles.ts";
+import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
 import type { SiteProfile } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { registerProviderModuleProfile } from "./sites.ts";
@@ -114,16 +115,16 @@ describe("validateProfileKey", () => {
      * also the assertion against gating the builtin check on the isNew flag: an implementation that only reserved builtin names while creating would let an import
      * introduce a shadowed key here.
      */
-    assert.match(validateProfileKey("keyboardFullscreen", false) ?? "", /conflicts with a builtin/);
-    assert.match(validateProfileKey("fullscreenApi", false) ?? "", /conflicts with a builtin/);
+    assert.match(validateProfileKey("keyboardFullscreen", false) ?? "", /^A builtin profile already uses this key\. Choose a different name\.$/);
+    assert.match(validateProfileKey("fullscreenApi", false) ?? "", /^A builtin profile already uses this key\. Choose a different name\.$/);
   });
 
   test("rejects a key that collides with a provider profile", () => {
 
     // disneyNow lives in the PROVIDER_PROFILES table rather than the general one. A profile saved under this name would be permanently shadowed at resolution,
     // because resolution consults every builtin source before the user store.
-    assert.match(validateProfileKey("disneyNow", true) ?? "", /conflicts with a builtin/);
-    assert.match(validateProfileKey("disneyPlus", false) ?? "", /conflicts with a builtin/);
+    assert.match(validateProfileKey("disneyNow", true) ?? "", /^A builtin profile already uses this key\. Choose a different name\.$/);
+    assert.match(validateProfileKey("disneyPlus", false) ?? "", /^A builtin profile already uses this key\. Choose a different name\.$/);
   });
 
   test("rejects a key that collides with a profile a provider module registered", () => {
@@ -134,7 +135,7 @@ describe("validateProfileKey", () => {
      */
     registerProviderModuleProfile("syntheticProviderProfileForKeyValidation", { description: "Registered by this test only.", extends: "fullscreenApi" });
 
-    assert.match(validateProfileKey("syntheticProviderProfileForKeyValidation", true) ?? "", /conflicts with a builtin/);
+    assert.match(validateProfileKey("syntheticProviderProfileForKeyValidation", true) ?? "", /^A builtin profile already uses this key\. Choose a different name\.$/);
   });
 
   test("isNew=true returns undefined for a non-colliding key (no duplicate among loaded user profiles in unit-test state)", () => {
@@ -456,6 +457,15 @@ describe("validateDomain", () => {
 
     assert.ok(errors.some((e) => e.includes("videoTimeout must be a positive integer")));
   });
+
+  test("refuses a videoTimeout above the page wait limit in seconds, and accepts one at the limit", () => {
+
+    /* A domain's video timeout is one page wait, so it is held to the limit the protocol timeout leaves room for, and the refusal states that limit in the
+     * seconds the Video Timeout setting reads in, naming no value. A wait exactly at the limit runs its course, so it passes.
+     */
+    assert.deepEqual(validateDomain("example.com", { videoTimeout: 90000 }, noKnownProfiles), ["Domain 'example.com': videoTimeout must be at most 50 seconds."]);
+    assert.deepEqual(validateDomain("example.com", { videoTimeout: PAGE_WAIT_LIMIT_MS }, noKnownProfiles), [], "a wait at the limit passes");
+  });
 });
 
 describe("validateImportedProfiles", () => {
@@ -514,6 +524,14 @@ describe("validateImportedProfiles", () => {
     assert.ok(result.profiles["good"], "valid entries are still included so partial imports are possible");
     assert.equal(result.profiles["bad"], undefined, "invalid entry is excluded");
     assert.match(result.errors.join(" "), /non-existent builtin profile/);
+  });
+
+  test("an imported profile whose key a builtin profile already uses is refused naming the profile once", () => {
+
+    const result = validateImportedProfiles({ profiles: { fullscreenApi: { extends: "keyboardFullscreen" } } });
+
+    assert.equal(result.valid, false);
+    assert.deepEqual(result.errors, ["Profile 'fullscreenApi': A builtin profile already uses this key. Choose a different name."]);
   });
 
   test("rejects domain with hostname that collides with builtin", () => {

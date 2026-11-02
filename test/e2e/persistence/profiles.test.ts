@@ -14,8 +14,11 @@ import { deleteUserProfile, getProfilesParseErrorMessage, getUserDomains, getUse
 import { describe, test } from "node:test";
 import { getAllServiceTags, getChannelServiceLabel, getResolvedChannel, getServiceTagForChannel } from "../../../src/config/services.ts";
 import { getProfiles, resolveProfile } from "../../../src/config/profiles.ts";
+import { LOG } from "../../../src/utils/index.ts";
+import { PAGE_WAIT_LIMIT_MS } from "../../../src/types/index.ts";
 import assert from "node:assert/strict";
 import { firstOf } from "../../../src/testing.helpers.ts";
+import { format } from "node:util";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { writeFile } from "node:fs/promises";
 
@@ -508,7 +511,70 @@ describe("validateProfileKey grandfathering of keys already in the store", () =>
 
     await initializeUserProfiles();
 
-    assert.match(validateProfileKey("disneyNow", true) ?? "", /conflicts with a builtin/, "the create framing is rejected");
-    assert.match(validateProfileKey("disneyNow", false) ?? "", /conflicts with a builtin/, "the import framing is rejected");
+    assert.match(validateProfileKey("disneyNow", true) ?? "", /^A builtin profile already uses this key\. Choose a different name\.$/, "the create framing is rejected");
+    assert.match(validateProfileKey("disneyNow", false) ?? "", /^A builtin profile already uses this key\. Choose a different name\.$/, "the import framing is rejected");
+  });
+});
+
+/* A domain's video timeout over PAGE_WAIT_LIMIT_MS is held at the limit in the loaded mappings, while the file keeps its value until that mapping is saved. The
+ * hold lives on the in-memory cache every write reassigns from the file, so whether it survives a write is a question only real file I/O answers.
+ */
+describe("a domain's video timeout over the page wait limit", () => {
+
+  const LOAD_WARNING = "The video timeout of %s seconds set for %s is above its %s second limit. PrismCast uses %s seconds.";
+
+  /**
+   * Stores a domain mapping whose video timeout is over the limit, the way a hand-edited file or an older release leaves one, since a save refuses it.
+   */
+  async function storeOverLimitDomain(): Promise<void> {
+
+    await mutateProfiles((data) => {
+
+      data.domains["example.com"] = { videoTimeout: 90000 };
+    });
+  }
+
+  test("the load holds it at the limit with one warning and leaves the file as it was", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await storeOverLimitDomain();
+
+    const warn = t.mock.method(LOG, "warn", () => undefined);
+
+    // Simulated restart: the load reads the stored mapping.
+    await initializeUserProfiles();
+
+    const warnings = warn.mock.calls.map((call) => call.arguments).filter(([message]) => message === LOAD_WARNING).map((args) => format(...args));
+    const file = await readPersistedJson(ctx, "profiles.json") as { domains: Record<string, { videoTimeout?: number }> };
+
+    assert.equal(getUserDomains()["example.com"]?.videoTimeout, PAGE_WAIT_LIMIT_MS, "the loaded mapping holds the limit");
+    assert.deepEqual(warnings, ["The video timeout of 90 seconds set for example.com is above its 50 second limit. PrismCast uses 50 seconds."],
+      "exactly one warning fired for the lowered domain");
+    assert.equal(file.domains["example.com"]?.videoTimeout, 90000, "the load writes nothing, so the file keeps its value");
+  });
+
+  test("a save of another profile keeps the untouched domain held at the limit, and the file keeps its value", async (t) => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await storeOverLimitDomain();
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    await initializeUserProfiles();
+
+    // Every write reassigns the cache from the file it wrote, so this save of an unrelated profile is the write that would put the stored value back.
+    await mutateProfiles((data) => {
+
+      data.profiles["other-profile"] = { description: "An unrelated profile." };
+    });
+
+    const file = await readPersistedJson(ctx, "profiles.json") as { domains: Record<string, { videoTimeout?: number }> };
+
+    assert.equal(getUserDomains()["example.com"]?.videoTimeout, PAGE_WAIT_LIMIT_MS, "the untouched mapping still holds the limit after the write");
+    assert.equal(file.domains["example.com"]?.videoTimeout, 90000, "the file keeps its value until that mapping is saved");
   });
 });

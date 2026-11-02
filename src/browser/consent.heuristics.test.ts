@@ -1,10 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * consent.heuristics.test.ts: DOM-fixture unit tests for the in-page heuristics consent.ts serializes across the page.evaluate boundary - the embed-gate scanner
- * (scanForEmbedGate), the coordinate resolver (locateSelectorCoordinate), the hit test (isSelectorAtPoint), and the synthetic dismisser (clickSelectorInPage). The
- * Node-side orchestration (the poll, the phase masking, the unified auto-dismiss logging) is covered by consent.test.ts; this file asserts the pure in-page decision
- * logic those serialized functions embody, running them directly in the test process against a synthetic happy-dom document exactly as the collector tests in
- * blockedPage.test.ts do.
+ * consent.heuristics.test.ts: DOM-fixture unit tests for the in-page heuristic consent.ts serializes across the page.evaluate boundary - the embed-gate scanner
+ * (scanForEmbedGate) - and for the CMP registry's Didomi markers, which the pointer-click module's coordinate resolver (locateSelectorCoordinate) resolves. The
+ * Node-side orchestration (the poll, the phase masking, the unified auto-dismiss logging) is covered by consent.test.ts and the pointer-click module's in-page
+ * functions by pointerClick.test.ts; this file asserts the pure in-page decision logic the scanner embodies, running it directly in the test process against a
+ * synthetic happy-dom document exactly as the collector tests in blockedPage.test.ts do.
  *
  * Home: co-located unit tier, mirroring blockedPage.test.ts's treatment of collectSignInContainers - the established precedent for exercising consent.ts's sibling
  * in-page functions against a synthetic DOM. This is deliberately NOT the test/e2e/dom-runtime/ tier, whose harness (createDomTestContext) boots the app and executes
@@ -15,89 +15,21 @@
  * candidate. The fixtures stub rects on the candidate controls (per element) so the heuristics' DECISION logic - the accept/exclude/gate phrasing, the readyState
  * short-circuit, the probe/act split, the ancestor depth bound - is what the assertions check; real viewport geometry remains live-smoke territory for a browser tier.
  */
-import { ACCEPT_AFFORDANCE_SOURCE, CMP_REGISTRY, EMBED_GATE_SOURCE, EXCLUDE_SOURCE, clickSelectorInPage, isSelectorAtPoint, locateSelectorCoordinate,
-  scanForEmbedGate } from "./consent.ts";
+import { ACCEPT_AFFORDANCE_SOURCE, CMP_REGISTRY, EMBED_GATE_SOURCE, EMBED_GATE_TAG, EMBED_GATE_TARGET, EXCLUDE_SOURCE, scanForEmbedGate } from "./consent.ts";
 import { describe, test } from "node:test";
+import { requireElement, stubRect, withDocument } from "../testing.helpers.ts";
 import assert from "node:assert/strict";
-import { withDocument } from "../testing.helpers.ts";
+import { locateSelectorCoordinate } from "./pointerClick.ts";
 
 /**
- * A minimal viewport rectangle, expanded to a full DOMRect by toDomRect. Only x, y, width, and height are meaningful inputs; the derived edges follow from them.
+ * Builds the argument object scanForEmbedGate expects, sourced from the real exported regex constants and tag attribute so every test exercises the exact
+ * production heuristic rather than a duplicated copy of the patterns.
+ * @param act - True for the acting path (tag the matched control), false for the read-only presence probe.
+ * @returns The scanner arguments carrying the production regex sources and tag attribute.
  */
-interface Rect {
+function gateArgs(act: boolean): { accept: string; act: boolean; exclude: string; gate: string; tag: string } {
 
-  height: number;
-  width: number;
-  x: number;
-  y: number;
-}
-
-/**
- * Expands a Rect into the full DOMRect shape getBoundingClientRect returns, deriving the four edges from the origin and size. The heuristics read only x, y, width,
- * and height, but the stub returns a complete rect so it is a faithful stand-in for the real geometry the browser would supply.
- * @param r - The origin and size to expand.
- * @returns A DOMRect with derived edges.
- */
-function toDomRect(r: Rect): DOMRect {
-
-  return {
-
-    bottom: r.y + r.height,
-    height: r.height,
-    left: r.x,
-    right: r.x + r.width,
-    toJSON: (): object => ({}),
-    top: r.y,
-    width: r.width,
-    x: r.x,
-    y: r.y
-  };
-}
-
-/**
- * Installs a stubbed getBoundingClientRect on an element. happy-dom implements no layout, so a live rect is always zero-size and the scanner's zero-size guard would
- * skip the control; the stub supplies the geometry a laid-out control would have. Returns a setter so a test can reposition the element mid-run - a scrollIntoView spy
- * that moves the rect is how the acting-path test proves coordinates are read AFTER the scroll, not before.
- * @param el - The element whose rect to stub.
- * @param initial - The rect the element reports until the setter changes it.
- * @returns A setter that replaces the reported rect.
- */
-function stubRect(el: Element, initial: Rect): (next: Rect) => void {
-
-  let current = initial;
-
-  Object.defineProperty(el, "getBoundingClientRect", { configurable: true, value: (): DOMRect => toDomRect(current) });
-
-  return (next: Rect): void => {
-
-    current = next;
-  };
-}
-
-/**
- * Resolves a selector against the fixture document, asserting the element exists so the returned value is non-null for the heuristic under test. The heuristics read
- * the ambient document global, so this reads the same global the fixture installs.
- * @param selector - The CSS selector to resolve.
- * @returns The matched element.
- */
-function requireElement(selector: string): Element {
-
-  const el = document.querySelector(selector);
-
-  assert.ok(el, "expected the fixture to contain " + selector);
-
-  return el;
-}
-
-/**
- * Builds the argument object scanForEmbedGate expects, sourced from the real exported regex constants so every test exercises the exact production heuristic rather
- * than a duplicated copy of the patterns.
- * @param act - True for the acting path (scroll and return coordinates), false for the read-only presence probe.
- * @returns The scanner arguments carrying the production regex sources.
- */
-function gateArgs(act: boolean): { accept: string; act: boolean; exclude: string; gate: string } {
-
-  return { accept: ACCEPT_AFFORDANCE_SOURCE, act, exclude: EXCLUDE_SOURCE, gate: EMBED_GATE_SOURCE };
+  return { accept: ACCEPT_AFFORDANCE_SOURCE, act, exclude: EXCLUDE_SOURCE, gate: EMBED_GATE_SOURCE, tag: EMBED_GATE_TAG };
 }
 
 describe("scanForEmbedGate - embed-gate heuristic", () => {
@@ -208,39 +140,41 @@ describe("scanForEmbedGate - embed-gate heuristic", () => {
     });
   });
 
-  test("the probe reports presence without scrolling, and the acting path scrolls and returns post-scroll coordinates", () => {
+  test("the probe leaves the page untouched, and the acting path tags the matched control alone without scrolling", () => {
 
-    // The act flag splits detection from action. The read-only probe (act false) reports the label without touching the page - scrollIntoView must not fire. The
-    // acting path (act true) scrolls the control into view and returns coordinates read AFTER the scroll. To prove the post-scroll read, the scrollIntoView spy
-    // repositions the control's rect; the returned coordinates must reflect the post-scroll rect, not the pre-scroll one.
-    const fixture = "<div><p>Please enable third-party content.</p><button>Accept</button></div>";
+    // The act flag splits detection from action. The read-only probe (act false) reports the label and leaves the page as it found it: no scroll, no tag, and a
+    // tag an earlier scan left on another element still standing. The acting path (act true) tags the matched control for the pointer click, which resolves the
+    // first tagged element in document order, so it clears the earlier tag first; it scrolls nothing, because the pointer click's own resolver scrolls.
+    const fixture = "<span id=\"stale\" " + EMBED_GATE_TAG + "></span><div><p>Please enable third-party content.</p><button>Accept</button></div>";
 
     withDocument(fixture, () => {
 
       const button = requireElement("button");
-      const setRect = stubRect(button, { height: 20, width: 100, x: 500, y: 600 });
+      const stale = requireElement("#stale");
+      const scrolls: unknown[] = [];
 
-      let scrolls = 0;
+      stubRect(button, { height: 20, width: 100, x: 500, y: 600 });
 
-      // The scroll repositions the control to the origin, so a post-scroll rect read yields different coordinates than the pre-scroll rect.
-      button.scrollIntoView = (): void => {
+      button.scrollIntoView = (options?: boolean | ScrollIntoViewOptions): void => {
 
-        scrolls++;
-
-        setRect({ height: 20, width: 100, x: 0, y: 0 });
+        scrolls.push(options);
       };
 
-      // Read-only probe: label only, no scroll, no coordinates.
+      // Read-only probe: label only, and the page as it was.
       const probe = scanForEmbedGate(gateArgs(false));
 
       assert.deepEqual(probe, { label: "Accept" }, "the probe returns label only");
-      assert.equal(scrolls, 0, "the probe never scrolls");
+      assert.equal(button.hasAttribute(EMBED_GATE_TAG), false, "the probe never tags the control");
+      assert.equal(stale.hasAttribute(EMBED_GATE_TAG), true, "the probe leaves an earlier tag where it stands");
 
-      // Acting path: scroll once and return the post-scroll viewport-center coordinates (0 + 100 / 2, 0 + 20 / 2).
+      // Acting path: the matched control is the one tagged element, so the pointer click's selector resolves it, and neither the probe nor the acting path scrolled.
       const acted = scanForEmbedGate(gateArgs(true));
 
-      assert.equal(scrolls, 1, "the acting path scrolls the control into view exactly once");
-      assert.deepEqual(acted, { label: "Accept", x: 50, y: 10 }, "coordinates are read after the scroll repositions the control");
+      assert.deepEqual(acted, { label: "Accept" }, "the acting path returns the label alone");
+      assert.equal(button.hasAttribute(EMBED_GATE_TAG), true, "the acting path tags the matched control");
+      assert.equal(stale.hasAttribute(EMBED_GATE_TAG), false, "the earlier tag is cleared");
+      assert.equal(document.querySelector(EMBED_GATE_TARGET), button, "the pointer click's selector resolves the matched control");
+      assert.deepEqual(scrolls, [], "neither path scrolls the control");
     });
   });
 
@@ -307,125 +241,6 @@ describe("locateSelectorCoordinate - coordinate resolver", () => {
       stubRect(requireElement(didomi.reject), { height: 30, width: 120, x: 200, y: 400 });
 
       assert.deepEqual(locateSelectorCoordinate(didomi.reject), { x: 260, y: 415 }, "the reject control resolves to its viewport-center coordinates");
-    });
-  });
-
-  test("returns null when the selector matches nothing", () => {
-
-    withDocument("<div class=\"guide\"><button>NBC</button></div>", () => {
-
-      assert.equal(locateSelectorCoordinate("#missing"), null, "an absent element cannot be coordinate-clicked");
-    });
-  });
-
-  test("returns null for a present-but-unlaid-out element with zero layout size", () => {
-
-    // A display:none or otherwise unlaid-out control is present in the DOM but has no geometry to click. happy-dom's default zero-size rect exercises the guard.
-    withDocument("<button id=\"hidden\">Reject</button>", () => {
-
-      assert.equal(locateSelectorCoordinate("#hidden"), null, "a zero-size element is skipped so the caller keeps polling");
-    });
-  });
-});
-
-describe("isSelectorAtPoint - hit test", () => {
-
-  /* One fixture serves every row: a cookie banner holding a reject button that holds an icon span, beside a stand-in for the capture video that establishment
-   * lifts above the rest of the page. happy-dom implements elementFromPoint as a stub answering null for every point, so a row that needs a hit assigns the answer
-   * on the fixture's document exactly as stubRect assigns a rect on an element.
-   */
-  const fixture = "<div id=\"banner\"><button id=\"reject\"><span id=\"icon\">Reject</span></button></div><div id=\"video\"></div>";
-
-  test("answers true when the control itself paints at the point", () => {
-
-    withDocument(fixture, () => {
-
-      const button = requireElement("#reject");
-
-      document.elementFromPoint = (): Element => button;
-
-      assert.equal(isSelectorAtPoint({ selector: "#reject", x: 60, y: 25 }), true, "the control paints at its own coordinates, so the pointer chain can land");
-    });
-  });
-
-  test("answers true when one of the control's own descendants paints there", () => {
-
-    withDocument(fixture, () => {
-
-      const icon = requireElement("#icon");
-
-      document.elementFromPoint = (): Element => icon;
-
-      assert.equal(isSelectorAtPoint({ selector: "#reject", x: 60, y: 25 }), true, "a descendant takes the click the control would have taken, so the hit counts");
-    });
-  });
-
-  test("answers false when another element paints there", () => {
-
-    withDocument(fixture, () => {
-
-      const video = requireElement("#video");
-
-      document.elementFromPoint = (): Element => video;
-
-      assert.equal(isSelectorAtPoint({ selector: "#reject", x: 60, y: 25 }), false, "an element lifted over the control makes a coordinate click miss it");
-    });
-  });
-
-  test("answers false when nothing paints there", () => {
-
-    withDocument(fixture, () => {
-
-      document.elementFromPoint = (): Element | null => null;
-
-      assert.equal(isSelectorAtPoint({ selector: "#reject", x: 60, y: 25 }), false, "a point that hits nothing answers false, so the caller never clicks blind");
-    });
-  });
-
-  test("answers false when the selector matches nothing", () => {
-
-    withDocument(fixture, () => {
-
-      assert.equal(isSelectorAtPoint({ selector: "#missing", x: 60, y: 25 }), false, "an absent element cannot be what the document paints at the point");
-    });
-  });
-});
-
-describe("clickSelectorInPage - synthetic dismisser", () => {
-
-  test("clicks a matched element and reports \"clicked\"", () => {
-
-    withDocument("<button id=\"modal-close\">Close</button>", () => {
-
-      const button = requireElement("#modal-close");
-
-      let clicks = 0;
-
-      button.addEventListener("click", () => {
-
-        clicks++;
-      });
-
-      assert.equal(clickSelectorInPage("#modal-close"), "clicked", "a matched element is clicked");
-      assert.equal(clicks, 1, "the synthetic click dispatches a real click event");
-    });
-  });
-
-  test("reports \"absent\" when a valid selector matches nothing", () => {
-
-    withDocument("<div class=\"guide\"></div>", () => {
-
-      assert.equal(clickSelectorInPage("#nope"), "absent", "a valid selector matching nothing keeps the action armed");
-    });
-  });
-
-  test("reports \"invalid-selector\" when the selector is malformed", () => {
-
-    // A malformed selector makes querySelector throw a SyntaxError; the in-page guard converts it to "invalid-selector" so the caller disables just this action rather
-    // than the whole poll stopping.
-    withDocument("<div></div>", () => {
-
-      assert.equal(clickSelectorInPage(":::malformed"), "invalid-selector", "a malformed selector is reported, not thrown");
     });
   });
 });

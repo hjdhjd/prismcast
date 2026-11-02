@@ -987,14 +987,17 @@ describe("restoreVideoFullscreen", () => {
           return call.fn(...call.args);
         });
       } });
-      const { deps } = makeDeps(clock);
 
       topLayer.fullscreenElement = null;
 
-      const restore = restoreVideoFullscreen({} as Page, context, SELECTOR_TYPE, (): boolean => true, deps);
+      // The hold grants at LATE_GRANT_MS, so the held read starts close enough to the entry's bound that the bound lapses while the read's own evaluate bound
+      // still has most of its time to run.
+      const restore = restoreVideoFullscreen({} as Page, context, SELECTOR_TYPE, (): boolean => true, makeLateDeps(clock));
 
       await settleQueue();
-      clock.advance(QUEUE_BOUND_MS);
+      clock.advance(LATE_GRANT_MS);
+      await settleQueue();
+      clock.advance(QUEUE_BOUND_MS - LATE_GRANT_MS);
 
       assert.deepEqual(await restore, { cause: "none", result: "failed" }, "the lapse inside the tab hold answers failed");
       assert.equal(topLayer.calls.some(({ method }) => method === "showPopover"), false, "precondition: nothing is raised while the read is pending");
@@ -1010,6 +1013,49 @@ describe("restoreVideoFullscreen", () => {
     assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args),
       [["The fullscreen correction did not finish within " + String(QUEUE_BOUND_MS) + "ms"]], "line L names the lapse, once");
     assert.deepEqual(correctionLines(lines()), [LINE_L], "and the late read logs no line M");
+  });
+
+  test("gives up a request that never answers at the correction's own evaluate bound, and bounds the raise after it on the same clock", async (t) => {
+
+    // The correction's evaluates carry a bound well inside the tab hold's ceiling, so a request that hangs answers failed and the raise, which hangs as well,
+    // still ends inside the hold, which then gives the selection back.
+    const EVALUATE_BOUND_MS = 2000;
+    const lines = captureDebug(t);
+
+    await withDocument(FIXTURE, async (window: Window): Promise<void> => {
+
+      const clock = new TestClock();
+      const { container, topLayer } = openVideoDocument(window);
+      const never = new Promise<undefined>(() => { /* Never answers. */ });
+      const { context } = makeVideoContext({ hook: (_call: EvaluateCall, index: number): Promise<unknown> | undefined => ((index >= 1) ? never : undefined) });
+      const { deps, timeline } = makeDeps(clock);
+
+      let answer: FullscreenRestore | undefined = undefined;
+
+      topLayer.fullscreenElement = container;
+
+      const restore = restoreVideoFullscreen({} as Page, context, SELECTOR_TYPE, (): boolean => true, deps).then((restored) => { answer = restored; });
+
+      await settleQueue();
+
+      assert.deepEqual(timeline, ["select"], "precondition: the request is in flight inside the tab hold");
+
+      clock.advance(EVALUATE_BOUND_MS);
+      await settleQueue();
+
+      assert.deepEqual(answer, { cause: "other", result: "failed" }, "the request gives up at the evaluate bound, and the correction answers failed");
+      assert.deepEqual(timeline, ["select"], "precondition: the raise is in flight, the hold still held");
+
+      clock.advance(EVALUATE_BOUND_MS);
+      await settleQueue();
+
+      assert.deepEqual(timeline, [ "select", "release" ], "and the raise gives up at the same bound on the same clock, so the hold gives the selection back");
+
+      await restore;
+    });
+
+    assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args), [["Evaluate timed out after " + String(EVALUATE_BOUND_MS) + "ms"]],
+      "line L names the request's lapse");
   });
 
   test("answers failed with line M when the player removes its video in answer to the request, leaving nothing fullscreen", async (t) => {
@@ -1868,30 +1914,56 @@ describe("restoreVideoFullscreen", () => {
 
     const lines = captureDebug(t);
 
+    /* Every read the walk makes carries the correction's evaluate bound, so no one read outlives the entry's bound. A walk up a chain of ancestors does: each
+     * ancestor's read here takes WALK_STEP_MS, inside the evaluate bound, and the walk answers a takeover at the top only after the entry's bound has lapsed.
+     */
+    const WALK_STEP_MS = 1900;
+    const ANCESTOR_COUNT = Math.ceil(QUEUE_BOUND_MS / WALK_STEP_MS);
+
     await withDocument(FIXTURE, async (window: Window): Promise<void> => {
 
       const clock = new TestClock();
-      const { container, topLayer } = openVideoDocument(window);
-      const read = Promise.withResolvers<undefined>();
-      const { context } = makeVideoContext({ hook: (call: EvaluateCall, index: number): Promise<unknown> | undefined => ((index === 0) ?
-        read.promise.then(() => call.fn(...call.args)) : undefined) });
+      const { topLayer, video } = openVideoDocument(window);
+      const readsEndAt: number[] = [];
+
+      let parent: Frame | undefined;
+
+      for(let level = 0; level < ANCESTOR_COUNT; level++) {
+
+        const ancestor = makeAncestor((level === 0) ? "other" : "frame", { parent });
+        const frame = ancestor.frame as unknown as { evaluate: (...args: unknown[]) => Promise<unknown> };
+        const evaluate = frame.evaluate;
+
+        frame.evaluate = async (...args: unknown[]): Promise<unknown> => {
+
+          await clock.delay(WALK_STEP_MS);
+
+          const answered = await evaluate(...args);
+
+          readsEndAt.push(clock.now());
+
+          return answered;
+        };
+
+        parent = ancestor.frame;
+      }
+
+      const { context } = makeVideoContext({ parent });
       const { ceilings, deps } = makeDeps(clock);
 
-      topLayer.fullscreenElement = container;
+      topLayer.fullscreenElement = video;
 
       const restore = restoreVideoFullscreen({} as Page, context, SELECTOR_TYPE, (): boolean => true, deps);
 
-      await settleQueue();
-      clock.advance(QUEUE_BOUND_MS);
+      await drainClock(clock);
 
       assert.deepEqual(await restore, { result: "not-needed" }, "the lapse before the hold answers not-needed");
-
-      // The read answers other only now, after the queue has moved on.
-      read.resolve(undefined);
+      assert.equal(readsEndAt.length, ANCESTOR_COUNT, "precondition: the walk read every ancestor up to the takeover at the top");
+      assert.ok((readsEndAt.at(-1) ?? 0) > QUEUE_BOUND_MS, "precondition: the walk answered after the entry's bound had lapsed");
 
       await settleQueue();
 
-      assert.equal(ceilings.length, 0, "and the read that answers afterward takes no tab hold");
+      assert.equal(ceilings.length, 0, "and the walk that answers afterward takes no tab hold");
     });
 
     assert.deepEqual(correctionLines(lines()), [], "nothing is logged");

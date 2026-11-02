@@ -9,6 +9,7 @@
  */
 import { createWindowVisibilitySync, decideWindowVisibility } from "./windowSync.ts";
 import { describe, test } from "node:test";
+import { registerAbortController, runWithStreamContext, unregisterAbortController, withEvaluateBound } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import type { WindowSyncDeps } from "./windowSync.ts";
@@ -357,6 +358,43 @@ describe("createWindowVisibilitySync - drain and coalescing", () => {
 
     // Both callers waited past the flip, so the command each of them ended up with is the one the inputs called for at the moment they resolved.
     assertResolvedHonored(harness, "the caller that spanned the input flip");
+  });
+});
+
+describe("createWindowVisibilitySync - stream context", () => {
+
+  test("a pass a stream's trigger started finishes its command for every waiter sharing it when that stream ends mid-pass", async (t) => {
+
+    // The pass's calls into Chrome wait under the evaluate bound, which carries the abort of whichever stream's context the drain runs in. Run in the context of
+    // the stream whose trigger started it, that stream's end would fail the pass for the waiter sharing it as well.
+    const entered = makeGate();
+    const command = makeGate();
+    const controller = new AbortController();
+    const { deps, harness } = makeHarness({ minimize: async (_page: Page, state: Harness): Promise<void> => {
+
+      entered.release();
+
+      await withEvaluateBound(async () => command.promise);
+
+      state.ops.push("minimized");
+    } });
+
+    registerAbortController("syncing-stream", controller);
+    t.after(() => { unregisterAbortController("syncing-stream"); });
+
+    const sync = createWindowVisibilitySync(deps);
+    const started = runWithStreamContext({ streamId: "syncing-stream" }, async () => sync());
+    const shared = sync();
+
+    await entered.promise;
+
+    controller.abort();
+    command.release();
+
+    await Promise.all([ started, shared ]);
+
+    // The second trigger lands while the first pass is in flight, so the shared run takes one more pass for it, and each pass runs past the stream's end.
+    assert.deepEqual(harness.ops, [ "minimize:default", "minimized", "minimize:default", "minimized" ], "every pass of the shared run finished its command");
   });
 });
 

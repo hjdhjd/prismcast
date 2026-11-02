@@ -335,10 +335,10 @@ describe("sendErrorResponse", () => {
 
     const { json, res, status } = makeReqRes();
 
-    sendErrorResponse(res, new ConfigurationRejectedError("PORT must be at least 1, but it is 0."), "save configuration");
+    sendErrorResponse(res, new ConfigurationRejectedError("PORT must be at least 1."), "save configuration");
 
     assert.equal(status.mock.calls[0]?.arguments[0], 400);
-    assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "PORT must be at least 1, but it is 0.", success: false });
+    assert.deepEqual(json.mock.calls[0]?.arguments[0], { error: "PORT must be at least 1.", success: false });
   });
 
   test("returns a 500 with a formatted error message for a non-parse Error", () => {

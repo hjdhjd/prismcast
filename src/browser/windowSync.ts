@@ -19,7 +19,7 @@
  * The module is dependency-free by design, in the shape captureLock.ts established: it imports no browser state and constructs nothing, taking its whole world
  * through WindowSyncDeps. browser/index.ts owns the supervisor and therefore builds the one production instance.
  */
-import { LOG, formatError } from "../utils/index.ts";
+import { LOG, formatError, runOutsideStreamContext } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 
@@ -179,12 +179,14 @@ export function createWindowVisibilitySync(deps: WindowSyncDeps): (page?: Page) 
   };
 
   /**
-   * Hands back the run in flight, starting one when none is. Kept separate from the trigger below so the slot is read and filled in one place.
+   * Hands back the run in flight, starting one when none is. Kept separate from the trigger below so the slot is read and filled in one place. The drain runs as
+   * no stream's work, because every waiter shares the run that is live, so the stream whose trigger started it is only the first of them: in that stream's
+   * context, its end would abort the pass's bounded calls for every waiter sharing it.
    * @returns The live run.
    */
   const currentRun = (): Promise<void> => {
 
-    run ??= drain().finally(() => {
+    run ??= runOutsideStreamContext(drain).finally(() => {
 
       run = null;
     });

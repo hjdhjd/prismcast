@@ -4,7 +4,7 @@
  */
 import type { CDPSession, HTTPResponse, Page } from "puppeteer-core";
 import type { ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
-import { LOG, delay, formatError, pollUntil } from "../../utils/index.ts";
+import { LOG, delay, evaluateWithAbort, formatError, pollUntil, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { installOncePerPage, logAvailableChannels, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
@@ -642,7 +642,8 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   /**
    * Answers one channelmap request the replay's session paused. A request for the exact URL the replay cells hold is fulfilled from them, and every other paused
    * request continues to the network, as does one whose fulfil the browser refuses, so the cold-cache path takes over. Every send swallows its own rejection,
-   * because a page that closes while a request is paused takes its session with it, and a closed page has no request left to answer.
+   * because a page that closes while a request is paused takes its session with it, and a closed page has no request left to answer. Each send waits under the
+   * evaluate bound, and a send that lapses is swallowed as a closed page's is, so a lapsed fulfil continues the request to the network.
    * @param session - The page-scoped CDP session the request paused on.
    * @param paused - The paused request.
    */
@@ -660,13 +661,13 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
       // Fetch.fulfillRequest takes the body as base64, so it goes out as its bytes in UTF-8, and the content-length is read from those bytes rather than from the
       // string, whose length counts characters. The served line waits for the fulfil to land, so it reports a replay the browser took.
       const bytes = Buffer.from(body, "utf8");
-      const served = await session.send("Fetch.fulfillRequest", {
+      const served = await withEvaluateBound(() => session.send("Fetch.fulfillRequest", {
 
         body: bytes.toString("base64"),
         requestId: paused.requestId,
         responseCode: 200,
         responseHeaders: [ ...Object.entries(cachedHeaders).map(([ name, value ]) => ({ name, value })), { name: "content-length", value: String(bytes.byteLength) } ]
-      }).then(() => true, () => false);
+      })).then(() => true, () => false);
 
       if(served) {
 
@@ -676,9 +677,9 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
       }
     }
 
-    await session.send("Fetch.continueRequest", { requestId: paused.requestId }).catch(() => {
+    await withEvaluateBound(() => session.send("Fetch.continueRequest", { requestId: paused.requestId })).catch(() => {
 
-      // Page closed - ignore.
+      // Page closed or the send lapsed - ignore.
     });
   }
 
@@ -706,11 +707,12 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
      */
     await installOncePerPage(page, "channelmap-request-intercept", async () => {
 
-      const session = await page.createCDPSession();
+      // A session that attaches after its bound gave up pauses nothing, since Fetch.enable never reaches it, and is detached as it arrives.
+      const session = await withDisposingBound(() => page.createCDPSession(), async (late) => late?.detach());
 
       session.on("Fetch.requestPaused", (paused: PausedRequest): void => { void answerPausedRequest(session, paused); });
 
-      await session.send("Fetch.enable", { patterns: [{ requestStage: "Request", urlPattern: "*" + CHANNELMAP_API_PATTERN + "*" }] });
+      await withEvaluateBound(() => session.send("Fetch.enable", { patterns: [{ requestStage: "Request", urlPattern: "*" + CHANNELMAP_API_PATTERN + "*" }] }));
     });
 
     return null;
@@ -741,7 +743,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
       try {
 
         // eslint-disable-next-line no-await-in-loop
-        const clicked = await page.evaluate((): boolean => {
+        const clicked = await evaluateWithAbort(page, (): boolean => {
 
           const buttons = Array.from(document.querySelectorAll("button.style-scope.tv-button"));
 
@@ -769,7 +771,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
         }
       } catch {
 
-        // Page closed or navigated away - exit silently.
+        // Page closed, navigated away, stopped answering or its stream ended - exit silently.
         return;
       }
     }
@@ -859,7 +861,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
     try {
 
-      const found = await page.evaluate((callSign: string): boolean => {
+      const found = await evaluateWithAbort(page, (callSign: string): boolean => {
 
         const tvApp = document.querySelector("tv-app") as unknown as TvApp | null;
 
@@ -887,7 +889,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
         }
 
         return false;
-      }, targetCallSign);
+      }, [targetCallSign]);
 
       if(!found) {
 

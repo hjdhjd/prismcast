@@ -4,12 +4,15 @@
  * input-shape branches in formatError (Error instance, duck-typed message, fallback to String()), the cause chain formatErrorChain joins (its named links, its
  * skipped empty links and a cause that is no Error), the pass-through and the cause toError keeps, the documented unrecoverable patterns in
  * isSessionClosedError, the exact-phrase matching in isPageDeathError - including the errors carrying a page-death word in an unrelated sense, which are
- * what prove the phrase matching is not a word search - and the error name isNavigationTimeoutError reads.
+ * what prove the phrase matching is not a word search - the error name isNavigationTimeoutError reads, and the class and message isProtocolTimeoutError reads
+ * together, against Puppeteer's own protocol timeout and the look-alikes that carry only one of the two.
  */
 import { describe, test } from "node:test";
-import { formatError, formatErrorChain, isNavigationTimeoutError, isPageDeathError, isSessionClosedError, toError } from "./errors.ts";
+import { formatError, formatErrorChain, isNavigationTimeoutError, isPageDeathError, isProtocolTimeoutError, isSessionClosedError, toError } from "./errors.ts";
 import { EvaluateTimeoutError } from "./evaluate.ts";
+import { ProtocolError } from "puppeteer-core";
 import assert from "node:assert/strict";
+import { driveProtocolTimeout } from "../testing.helpers.ts";
 
 describe("formatError", () => {
 
@@ -292,6 +295,36 @@ describe("isNavigationTimeoutError", () => {
     assert.equal(isNavigationTimeoutError("TimeoutError"), false, "a string that spells the name is not");
     assert.equal(isNavigationTimeoutError(null), false, "null is not");
     assert.equal(isNavigationTimeoutError(undefined), false, "undefined is not");
+  });
+});
+
+describe("isProtocolTimeoutError", () => {
+
+  // The words Puppeteer's protocol timeout writes after the command's method name, copied here only to build the look-alikes the predicate must refuse.
+  const LAPSE_TEXT = "timed out. Increase the 'protocolTimeout' setting in launch/connect calls for a higher timeout if needed.";
+
+  test("reads true for Puppeteer's own lapse, driven through its callback registry with no Chrome, and for the library's class carrying its words", async () => {
+
+    // The predicate reads the class by its name, so each error here comes from Puppeteer itself: the lapse its registry rejects with, and its own class.
+    const lapse = await driveProtocolTimeout("Runtime.evaluate");
+
+    assert.equal(isProtocolTimeoutError(lapse), true, "a command that ran past the protocol timeout is one");
+    assert.equal(isProtocolTimeoutError(new ProtocolError("Runtime.evaluate " + LAPSE_TEXT)), true, "the library's class with the lapse's words is one");
+  });
+
+  test("reads false for a ProtocolError with any other message, the class alone deciding nothing", () => {
+
+    // A target that closed, a connection that closed, and every error reply Chrome sends share the class, so the class alone would read each as a lapse.
+    assert.equal(isProtocolTimeoutError(new ProtocolError("Protocol error (Page.navigate): Target closed")), false, "a closed target is not");
+    assert.equal(isProtocolTimeoutError(new ProtocolError("Protocol error (Page.navigate): Cannot navigate to invalid URL")), false, "an error reply is not");
+  });
+
+  test("reads false for a plain error carrying a lapse's text inside its own message, the message alone deciding nothing", () => {
+
+    // A launch failure that names its cause carries the lapse's words without being one.
+    assert.equal(isProtocolTimeoutError(new Error("Failed to launch browser: Runtime.evaluate " + LAPSE_TEXT)), false, "a wrapper naming a lapse is not one");
+    assert.equal(isProtocolTimeoutError("Runtime.evaluate " + LAPSE_TEXT), false, "nor is the text on its own");
+    assert.equal(isProtocolTimeoutError({ message: "Runtime.evaluate " + LAPSE_TEXT, name: "ProtocolError" }), false, "nor an object that is no Error, named alike");
   });
 });
 

@@ -4,7 +4,7 @@
  * wait-and-watch race run against a page double that plays a site's screen from a script each row writes, on a virtual clock, so every poll's cadence and
  * ceiling is crossed by an advance rather than waited out.
  *
- * The double answers the module's reads and the consent module's click functions by name. A row's script is the site: what the overlay read answers,
+ * The double answers the module's reads and the pointer-click module's click functions by name. A row's script is the site: what the overlay read answers,
  * what each selector's tile read answers, and what a pointer click on a selector does to the page - route it, close the screen, open a confirmation. The sites
  * the rows name are the builtin declarations themselves, read through getProfilePicker, so a row tests the selectors and routes the table carries.
  */

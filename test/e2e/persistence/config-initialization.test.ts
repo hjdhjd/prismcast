@@ -11,17 +11,22 @@
  *   3. Frame rate range clamp. A frame rate outside the floor and ceiling its metadata declares (a hand-edited config.json or a FRAME_RATE value) is clamped to
  *      the nearer bound with an operator-visible warning, so the capture constraint, which holds the track to the configured rate on both bounds, never receives
  *      a rate outside that range, and the server still starts.
+ *   4. Page wait cap. A navigation or video wait over PAGE_WAIT_LIMIT_MS is lowered to it with a warning in the file's words or the environment's, the file
+ *      taking the limit only when the value is its own, while a quoted or fractional wait still reaches the startup validation and is refused there.
  *
  * Each branch is isolated to its own describe block. Each test runs against its own integration context (an isolated data dir disposed via "await using"),
  * and the debugFilter suite's afterEach restores the PRISMCAST_DEBUG env var and clears the runtime filter so env/CLI debug state does not leak between tests.
  */
-import { CONFIG, initializeConfiguration } from "../../../src/config/index.ts";
+import { CONFIG, initializeConfiguration, validateConfiguration } from "../../../src/config/index.ts";
 import { DEFAULTS, getSettingByPath, readConfig } from "../../../src/config/userConfig.ts";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { createIntegrationContext, writePersistedJson } from "../../helpers/integration.helpers.ts";
+import { createIntegrationContext, readPersistedJson, writePersistedJson } from "../../helpers/integration.helpers.ts";
 import { initDebugFilter, isAnyDebugEnabled } from "../../../src/utils/debugFilter.ts";
+import type { IntegrationContext } from "../../helpers/integration.helpers.ts";
 import { LOG } from "../../../src/utils/index.ts";
+import { PAGE_WAIT_LIMIT_MS } from "../../../src/types/index.ts";
 import assert from "node:assert/strict";
+import { format } from "node:util";
 
 describe("initializeConfiguration: persisted debugFilter branch", () => {
 
@@ -228,5 +233,138 @@ describe("initializeConfiguration: out-of-range frame rate clamp", () => {
 
     assert.equal(CONFIG.streaming.frameRate, 45, "a rate inside the range reaches CONFIG unchanged");
     assert.deepEqual(warnings, [], "no frame-rate warning fired for an in-range rate");
+  });
+});
+
+describe("initializeConfiguration: page wait cap", () => {
+
+  /* The branch fires when a navigation or video wait is a whole number above PAGE_WAIT_LIMIT_MS, the longest wait the protocol timeout lets run its course. The
+   * load lowers it to the limit with one warning, in the file's words when config.json holds the value and in the environment's when NAV_TIMEOUT or
+   * VIDEO_TIMEOUT supplies it, and the file is written with the limit only when the value is its own. Each row holds the warning's sentence as an operator reads
+   * it. A quoted or fractional wait is no whole number to lower, so it reaches the startup validation as it is and is refused there.
+   */
+  const FILE_WARNING = "%s was set to %s seconds, above its %s second limit. PrismCast changed it to %s seconds.";
+  const ENV_WARNING = "%s is set to %s seconds, above %s's %s second limit. PrismCast uses %s seconds. Set %s to %s or less to stop this warning.";
+  const ENV_VARS = [ "NAV_TIMEOUT", "VIDEO_TIMEOUT" ] as const;
+  const originalEnv = new Map(ENV_VARS.map((name) => [ name, process.env[name] ]));
+  let warnSpy: ReturnType<typeof mock.method>;
+
+  beforeEach(() => {
+
+    warnSpy = mock.method(LOG, "warn", () => undefined);
+
+    for(const name of ENV_VARS) {
+
+      Reflect.deleteProperty(process.env, name);
+    }
+  });
+
+  afterEach(() => {
+
+    warnSpy.mock.restore();
+
+    for(const [ name, value ] of originalEnv) {
+
+      if(value === undefined) {
+
+        Reflect.deleteProperty(process.env, name);
+      } else {
+
+        process.env[name] = value;
+      }
+    }
+  });
+
+  /**
+   * Collects the page wait warnings the load emitted, each formatted into the sentence an operator reads.
+   * @returns Each page wait warning's sentence, in call order.
+   */
+  function waitWarnings(): string[] {
+
+    return warnSpy.mock.calls.map((call) => call.arguments).filter(([message]) => (message === FILE_WARNING) || (message === ENV_WARNING))
+      .map((args) => format(...args));
+  }
+
+  /**
+   * Reads the video timeout config.json holds. The boot may also write a generated HDHomeRun DeviceID, so a row reads the one value it is about.
+   * @param ctx - The integration context whose data directory holds the file.
+   * @returns The stored video timeout, or undefined when the file holds none.
+   */
+  async function readStoredVideoTimeout(ctx: IntegrationContext): Promise<unknown> {
+
+    const file = await readPersistedJson(ctx, "config.json") as { streaming?: { videoTimeout?: unknown } };
+
+    return file.streaming?.videoTimeout;
+  }
+
+  test("lowers a video timeout the file holds over the limit, warns in the file's words, and writes the limit to the file", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "config.json", { streaming: { videoTimeout: 120000 } });
+
+    await initializeConfiguration();
+
+    assert.equal(CONFIG.streaming.videoTimeout, PAGE_WAIT_LIMIT_MS, "the running wait is the limit");
+    assert.deepEqual(waitWarnings(), ["Video Timeout was set to 120 seconds, above its 50 second limit. PrismCast changed it to 50 seconds."],
+      "exactly one warning fired, in the file's words");
+    assert.equal(await readStoredVideoTimeout(ctx), PAGE_WAIT_LIMIT_MS, "the file holds the limit");
+  });
+
+  test("lowers a VIDEO_TIMEOUT over the limit, warns in the environment's words, and leaves the file untouched", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "config.json", { server: { port: 9999 } });
+
+    process.env["VIDEO_TIMEOUT"] = "120000";
+
+    await initializeConfiguration();
+
+    assert.equal(CONFIG.streaming.videoTimeout, PAGE_WAIT_LIMIT_MS, "the running wait is the limit");
+    assert.deepEqual(waitWarnings(), ["VIDEO_TIMEOUT is set to 120 seconds, above Video Timeout's 50 second limit. PrismCast uses 50 seconds. " +
+      "Set VIDEO_TIMEOUT to 50000 or less to stop this warning."], "exactly one warning fired, in the environment's words");
+    assert.equal(await readStoredVideoTimeout(ctx), undefined, "an environment value is never written to the file");
+  });
+
+  test("names a NAV_TIMEOUT just over the limit with the decimals that keep it from reading as the limit", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "config.json", {});
+
+    process.env["NAV_TIMEOUT"] = "50001";
+
+    await initializeConfiguration();
+
+    assert.equal(CONFIG.streaming.navigationTimeout, PAGE_WAIT_LIMIT_MS, "the running wait is the limit");
+    assert.deepEqual(waitWarnings(), ["NAV_TIMEOUT is set to 50.001 seconds, above Navigation Timeout's 50 second limit. PrismCast uses 50 seconds. " +
+      "Set NAV_TIMEOUT to 50000 or less to stop this warning."], "the value takes the decimals that tell it from the limit");
+  });
+
+  test("leaves a quoted video timeout unlowered, which the startup validation refuses", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "config.json", { streaming: { videoTimeout: "120000" } });
+
+    await initializeConfiguration();
+
+    assert.equal(CONFIG.streaming.videoTimeout, "120000", "a quoted wait reaches the running configuration as it is");
+    assert.deepEqual(waitWarnings(), [], "a quoted wait is not lowered");
+    assert.throws(() => validateConfiguration(), /VIDEO_TIMEOUT must be a number\./u, "the startup validation refuses it");
+  });
+
+  test("leaves a fractional video timeout unlowered, which the startup validation refuses", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await writePersistedJson(ctx, "config.json", { streaming: { videoTimeout: 120000.5 } });
+
+    await initializeConfiguration();
+
+    assert.equal(CONFIG.streaming.videoTimeout, 120000.5, "a fractional wait reaches the running configuration as it is");
+    assert.deepEqual(waitWarnings(), [], "a fractional wait is not lowered");
+    assert.throws(() => validateConfiguration(), /VIDEO_TIMEOUT must be an integer\./u, "the startup validation refuses it");
   });
 });

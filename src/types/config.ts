@@ -25,7 +25,7 @@ export interface BrowserConfig {
 
   // Maximum time in milliseconds to wait after browser launch for PrismCast's capture extension to connect: its worker found, its offscreen document created,
   // and that document's hello received on the launch's server. A capture attempted before the extension connects has nowhere to record to. The launch proceeds
-  // as soon as the extension connects, so this is a ceiling rather than a fixed delay. Increase this value if streams start with blank frames.
+  // as soon as the extension connects, so this is a ceiling rather than a fixed delay. Increase this value if PrismCast cannot start Chrome on a heavily loaded machine.
   initTimeout: number;
 }
 
@@ -253,6 +253,20 @@ export const HTTP_LOG_LEVELS = [ "none", "errors", "filtered", "all" ] as const;
  * valid values derive.
  */
 export const VIDEO_BITRATE_MODES = [ "variable", "constant" ] as const;
+
+/**
+ * The limit Chrome's launch sets on every DevTools Protocol command PrismCast sends, in milliseconds. Puppeteer arms it on each send of the browser connection
+ * and of every page session, so a command Chrome never answers rejects at this limit rather than holding its caller indefinitely. It sits well above the
+ * slowest single command a healthy browser answers, so it cuts only a call that has stalled.
+ */
+export const PROTOCOL_TIMEOUT_MS = 60000;
+
+/**
+ * The longest page wait a configuration may set, in milliseconds: the navigation and video waits, and a domain's own video wait. A Puppeteer wait is one
+ * pending protocol command, so a wait longer than PROTOCOL_TIMEOUT_MS would be cut by that limit instead of running its course. The margin below the limit keeps
+ * the limit from ever cutting a configured wait, and the settings' range, the load's lowering and a domain's wait all read this one value.
+ */
+export const PAGE_WAIT_LIMIT_MS = PROTOCOL_TIMEOUT_MS - 10000;
 
 /**
  * Logging configuration controlling file-based logging behavior.
