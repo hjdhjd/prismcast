@@ -140,8 +140,8 @@ export function generateCustomProfilesPanel(): string {
     closeAction: ACTIONS.closeImportModal,
     contentId: "import-modal-body",
     id: "import-modal",
-    maxWidth: "480px",
-    title: "Import Service Pack"
+    title: "Import Service Pack",
+    width: "480px"
   }));
 
   // Empty state when no user services are installed.
@@ -176,7 +176,8 @@ export function generateCustomProfilesPanel(): string {
   // Compute channel counts per profile key.
   const channelCounts = countChannelsByProfile(new Set(profileKeys));
 
-  // Service table.
+  // Service table, in the shared scroll box, which scrolls it sideways at phone width rather than widening the page.
+  lines.push("<div class=\"table-scroll\">");
   lines.push("<table class=\"channel-table\">");
   lines.push("<thead><tr>");
   lines.push("<th>Profile</th>");
@@ -231,6 +232,7 @@ export function generateCustomProfilesPanel(): string {
 
   lines.push("</tbody>");
   lines.push("</table>");
+  lines.push("</div>");
 
   // Export modal: profile checklist with select-all and include-channels toggle. The select-all row is hidden by client-side JavaScript when only one profile
   // exists since it would be redundant with the single profile checkbox. Body content is pre-rendered server-side.
@@ -255,8 +257,8 @@ export function generateCustomProfilesPanel(): string {
     ],
     closeAction: ACTIONS.closeExportModal,
     id: "export-modal",
-    maxWidth: "480px",
-    title: "Export Service Profiles"
+    title: "Export Service Profiles",
+    width: "480px"
   }));
 
   return lines.join("\n");

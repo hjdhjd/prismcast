@@ -89,6 +89,55 @@ describe("generateLandingPageStyles", () => {
     assert.equal(rule(".channel-form .form-buttons {"), ".channel-form .form-buttons { flex-wrap: wrap; }", "a channel form's button row wraps at every width");
   });
 
+  test("fits the landing page to a phone's screen, each rule in its own phone block", () => {
+
+    /* At phone width the header and its left group wrap, and the status group wraps, keeps the end of its line and sets each line it wraps onto against its end;
+     * each header menu is as wide as its content and no wider than the body, the stream popover's show name giving way first and truncating, and the login
+     * alert's menu anchoring to the status group's end, its service name wrapping; a channel toolbar's group wraps, as the Browse Channels legend does; the scroll box
+     * the reference and profiles tables sit in scrolls sideways, as the streams container does; and the column hiding reaches the channel table inside its
+     * wrapper alone. Each phone block sits on one line of the sheet, so each assertion reads the line its block opens.
+     */
+    const lines = generateLandingPageStyles().split("\n");
+    const rule = (opening: string): string => lines.find((line) => line.startsWith("@media (max-width: 768px) { " + opening)) ?? "";
+    const columns = rule(".channel-table-wrapper .channel-table .col-key");
+
+    assert.ok(rule(".header,").includes(".header, .header-left { flex-wrap: wrap; }"), "the header and its left group wrap");
+    assert.ok(rule(".header-status").includes(".header-status { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }"),
+      "the status group wraps, sets each line against its end and keeps the end of its line");
+    assert.ok(rule(".stream-popover").includes(".stream-popover .dropdown-menu { max-width: calc(100vw - 40px); width: max-content; }"),
+      "the stream popover is as wide as its content, up to the body's width");
+    assert.ok(rule(".stream-popover").includes(".stream-popover-show { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }"),
+      "the stream popover's show name takes only the room its row leaves and truncates");
+    assert.ok(rule(".login-alert").includes(".login-alert .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; width: max-content; }"),
+      "the login alert's menu is as wide as its content, with no floor, up to the body's width");
+    assert.ok(rule(".login-alert").includes(".header-status { position: relative; } .header-status .login-alert { position: static; }"),
+      "the status group positions the login alert's menu, the alert's own position static under a selector that outranks the dropdown rule");
+    assert.ok(rule(".login-alert").includes(".login-alert-row .login-alert-service span { white-space: normal; overflow-wrap: anywhere; }"),
+      "the login alert's service name wraps, breaking within a word only when that word alone is too wide");
+    assert.ok(rule(".channel-toolbar").includes(".channel-toolbar .toolbar-group { flex-wrap: wrap; }"), "a channel toolbar's group wraps");
+    assert.ok(rule(".browse-legend").includes(".browse-legend { flex-wrap: wrap; }"), "the Browse Channels legend wraps");
+    assert.ok(rule(".table-scroll").includes(".table-scroll { overflow-x: auto; }"), "the tables' scroll box scrolls sideways");
+    assert.ok(rule("#streams-container").includes("#streams-container { overflow-x: auto; }"), "the streams container scrolls sideways");
+
+    // Every selector of the column rule names the channel table inside its wrapper, so the profiles table, which shares the class outside it, keeps its columns.
+    const selectors = Array.from(columns.matchAll(/(?<=[{}] )([^{}]+?) \{ display: none; \}/g), (match) => (match[1] ?? "").split(", ")).flat();
+
+    assert.ok(selectors.includes(".channel-table-wrapper .channel-table th:nth-child(1)"), "the column hiding reaches the channel table's first header");
+    assert.deepEqual(selectors.filter((selector) => !selector.startsWith(".channel-table-wrapper .channel-table ")), [],
+      "every column selector is scoped to the wrapper");
+  });
+
+  test("at phone width the stream popover's channel text wraps inside the menu under a selector that outranks the rules keeping its row on one line", () => {
+
+    /* The row and the status group's span rule each set the channel text to one line, and overflow-wrap acts only where white-space lets a line wrap, so the
+     * phone block sets both on the channel text under the row's class and its own, which outranks the status group's span rule.
+     */
+    const block = generateLandingPageStyles().split("\n").find((line) => line.startsWith("@media (max-width: 768px) { .stream-popover")) ?? "";
+
+    assert.ok(block.includes(".stream-popover-row .stream-popover-channel { white-space: normal; overflow-wrap: anywhere; }"),
+      "the channel text wraps, breaking within a word only when that word alone is too wide");
+  });
+
   test("includes streams table styling for the overview tab", () => {
 
     const css = generateLandingPageStyles();

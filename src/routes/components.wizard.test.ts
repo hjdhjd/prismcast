@@ -250,17 +250,18 @@ describe("generateWizardModal", () => {
     assert.notEqual(modalEnd, -1, "should have a closing pair for content box and modal root");
   });
 
-  test("respects the maxWidth override on the content box", () => {
+  test("respects the width override on the content box", () => {
 
+    // The option sets the box's width, so the sheet's max-width on the box still caps it against the viewport.
     const html = generateWizardModal({
 
       buttons: [],
       id: "w",
-      maxWidth: "500px",
-      title: "T"
+      title: "T",
+      width: "500px"
     });
 
-    assert.match(html, /class="wizard-modal-content" style="max-width: 500px;"/);
+    assert.match(html, /class="wizard-modal-content" style="width: 500px;"/);
   });
 
   test("uses the default contentId of \"<id>-content\" when no contentId is provided", () => {

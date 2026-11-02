@@ -76,6 +76,27 @@ describe("generateBaseStyles", () => {
     assert.match(css, /\.form-checkbox \{/);
   });
 
+  test("puts a row's label on a line above its field at phone width and breaks long code in running text there, each in its own phone block", () => {
+
+    /* A row that is not a checkbox row wraps with no row gap, its own label taking the first line whole, and a field with no narrow or medium width class fills
+     * its line and may shrink; the settings label's minimum width is lifted in every row. Code in running text breaks to fit, while code in a table cell stays
+     * whole. Each phone block sits on one line of the sheet, so each assertion reads the line its block opens rather than a match anywhere in the sheet.
+     */
+    const lines = generateBaseStyles().split("\n");
+    const rule = (opening: string): string => lines.find((line) => line.startsWith(opening)) ?? "";
+    const rows = rule("@media (max-width: 768px) { .form-row");
+    const code = rule("@media (max-width: 768px) { code ");
+    const field = ".form-row > .form-input:not(.field-narrow):not(.field-medium), .form-row > .form-select:not(.field-narrow):not(.field-medium) " +
+      "{ flex: 1 1 0; min-width: 0; }";
+
+    assert.ok(rows.includes(".form-row:not(.form-row-checkbox) { flex-wrap: wrap; row-gap: 0; }"), "a row that is not a checkbox row wraps with no row gap");
+    assert.ok(rows.includes(".form-row:not(.form-row-checkbox) > label { flex-basis: 100%; }"), "that row's own label takes the first line whole");
+    assert.ok(rows.includes(field), "a field with no narrow or medium width class fills its line and may shrink");
+    assert.ok(rows.includes(".form-row > .form-label { min-width: 0; }"), "the settings label's minimum width is lifted in every row");
+    assert.ok(code.includes("code { overflow-wrap: anywhere; }"), "code in running text breaks to fit");
+    assert.ok(code.includes("td code { overflow-wrap: normal; }"), "code in a table cell stays whole");
+  });
+
   test("uses var(--*) references throughout (theme-aware)", () => {
 
     // Negative test: hard-coded colors would defeat dark-mode support. We sample a few known variables to ensure the convention is followed.

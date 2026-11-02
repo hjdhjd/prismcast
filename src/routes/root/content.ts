@@ -365,9 +365,10 @@ export function generateHelpContent(): string {
     "to log in &mdash; Docker containers expose noVNC at port 6080.</p>",
     "</div>",
 
-    // Troubleshooting.
+    // Troubleshooting. The table sits in the shared scroll box, which scrolls it sideways at phone width rather than widening the page.
     "<div class=\"section\">",
     "<h3>Troubleshooting</h3>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th>Problem</th><th>Cause</th><th>Solution</th></tr>",
     "<tr>",
@@ -418,6 +419,7 @@ export function generateHelpContent(): string {
     "<td>This is a limitation of the web player, not PrismCast. Each tune requires a full page load of the player.</td>",
     "</tr>",
     "</table>",
+    "</div>",
     "</div>",
 
     // Known Limitations.
@@ -528,9 +530,10 @@ export function generateApiReferenceContent(): string {
     "</div>",
     "</div>",
 
-    // Streaming endpoints.
+    // Streaming endpoints. Each endpoint table sits in the shared scroll box, which scrolls it sideways at phone width rather than widening the page.
     "<div class=\"section\">",
     "<h3 id=\"api-streaming\">Streaming</h3>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
@@ -558,10 +561,12 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "</table>",
     "</div>",
+    "</div>",
 
     // Playlist endpoints.
     "<div class=\"section\">",
     "<h3 id=\"api-playlist\">Playlist</h3>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
@@ -578,11 +583,13 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "</table>",
     "</div>",
+    "</div>",
 
     // Channel endpoints.
     "<div class=\"section\">",
     "<h3 id=\"api-channels\">Channels</h3>",
     "<p>Channel definitions, import/export, and predefined channel management.</p>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
@@ -639,11 +646,13 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "</table>",
     "</div>",
+    "</div>",
 
     // Service endpoints.
     "<div class=\"section\">",
     "<h3 id=\"api-services\">Services</h3>",
     "<p>Channel discovery, service selection, and filtering for multi-service channels.</p>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
@@ -684,12 +693,14 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "</table>",
     "</div>",
+    "</div>",
 
     // Profile endpoints.
     "<div class=\"section\">",
     "<h3 id=\"api-profiles\">Profiles</h3>",
     "<p>Custom site profiles and service pack distribution. Profiles define how PrismCast interacts with a streaming site. " +
     "Service packs bundle profiles, domain mappings, and optional channels for sharing across instances.</p>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
@@ -717,10 +728,12 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "</table>",
     "</div>",
+    "</div>",
 
     // Authentication endpoints.
     "<div class=\"section\">",
     "<h3 id=\"api-auth\">Login</h3>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
@@ -742,10 +755,12 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "</table>",
     "</div>",
+    "</div>",
 
     // Management endpoints.
     "<div class=\"section\">",
     "<h3 id=\"api-management\">Management</h3>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
@@ -766,11 +781,13 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "</table>",
     "</div>",
+    "</div>",
 
     // Settings endpoints.
     "<div class=\"section\">",
     "<h3 id=\"api-settings\">Settings</h3>",
     "<p>Server configuration and backup.</p>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
@@ -794,10 +811,12 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "</table>",
     "</div>",
+    "</div>",
 
     // Diagnostics endpoints.
     "<div class=\"section\">",
     "<h3 id=\"api-diagnostics\">Diagnostics</h3>",
+    "<div class=\"table-scroll\">",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
@@ -813,6 +832,7 @@ export function generateApiReferenceContent(): string {
     "<td>Server-Sent Events stream for real-time log entries. Query param: <code>?level=error|warn|info</code></td>",
     "</tr>",
     "</table>",
+    "</div>",
     "</div>",
 
     // Example responses.

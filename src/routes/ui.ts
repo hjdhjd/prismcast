@@ -56,6 +56,10 @@ export function generateBaseStyles(): string {
     "pre { background: var(--surface-pre); padding: 15px; border-radius: var(--radius-lg); overflow-x: auto; border: 1px solid var(--border-default); ",
     "font-size: 13px; margin: 15px 0; }",
 
+    // At phone width a long code span in running text breaks wherever it must to fit the screen, while code in a table cell stays whole, its table scrolling
+    // inside its own box, because a path broken mid-segment reads worse than a table that scrolls.
+    "@media (max-width: 768px) { code { overflow-wrap: anywhere; } td code { overflow-wrap: normal; } }",
+
     // Table styles.
     "table { border-collapse: collapse; width: 100%; margin: 15px 0; }",
     "th, td { text-align: left; padding: 10px 12px; border: 1px solid var(--border-default); }",
@@ -128,6 +132,16 @@ export function generateBaseStyles(): string {
     ".form-row { display: flex; align-items: center; gap: 15px; margin-bottom: 8px; }",
     ".form-row label { display: block; font-weight: 600; margin-bottom: 5px; font-size: 13px; }",
     ".form-label { font-weight: 600; min-width: 200px; }",
+
+    // At phone width a label-and-field row puts its label on a line of its own, with the field, its unit and its reset button on the line below, in the
+    // channel forms and the settings form alike, while a checkbox row keeps its label beside the box on one line. The row gap is zero, so the label's own bottom
+    // margin alone separates it from its field and each label sits nearer its field than the hint of the row above. A field with no narrow or medium width class
+    // fills the room its unit and reset button leave and may shrink to it, a narrow or medium field keeps its width, and any other child, such as the tags grid
+    // or the service pills, keeps its own sizing. The label's minimum width is lifted in every row, so a checkbox row fits as well. Each selector outranks the
+    // rule it adjusts on specificity, because this block sits ahead of the field-width classes and the landing sheet.
+    "@media (max-width: 768px) { .form-row:not(.form-row-checkbox) { flex-wrap: wrap; row-gap: 0; } .form-row:not(.form-row-checkbox) > label { flex-basis: 100%; } " +
+      ".form-row > .form-input:not(.field-narrow):not(.field-medium), .form-row > .form-select:not(.field-narrow):not(.field-medium) { flex: 1 1 0; min-width: 0; } " +
+      ".form-row > .form-label { min-width: 0; } }",
 
     // Base input and select styles. Uses class selectors only for predictable specificity. All form inputs should use the .form-input class, and all form selects
     // should use the .form-select class.

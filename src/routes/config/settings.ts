@@ -520,6 +520,10 @@ function generateSettingField(options: SettingFieldOptions): string {
   // Determine if this should be a select dropdown.
   const hasValidValues = setting.validValues && (setting.validValues.length > 0);
 
+  // A boolean with no valid values renders as a checkbox. The row class and the branch that renders the checkbox each read this, so a row's class and its
+  // control cannot disagree.
+  const isCheckbox = !hasValidValues && (setting.type === "boolean");
+
   // Check if this setting depends on a boolean toggle the saved configuration turns off. The depends-disabled class applies a visual grey-out without actually
   // disabling the inputs, so values are still submitted during save. The toggle is read from the saved configuration every field renders from, so the grey-out
   // agrees with the toggle the form shows.
@@ -547,9 +551,12 @@ function generateSettingField(options: SettingFieldOptions): string {
   // Build the opening div with optional data-depends-on attribute for client-side toggle behavior.
   const dependsAttr = dependsOnId ? " data-depends-on=\"" + dependsOnId + "\"" : "";
 
+  // A row whose control is a checkbox is a checkbox row, as the channel forms' checkbox rows are, so at phone width it keeps its label beside the box.
+  const rowClass = isCheckbox ? "form-row form-row-checkbox" : "form-row";
+
   const lines = [
     "<div class=\"" + groupClasses.join(" ") + "\"" + dependsAttr + ">",
-    "<div class=\"form-row\">",
+    "<div class=\"" + rowClass + "\">",
     "<label class=\"form-label\" for=\"" + inputId + "\">"
   ];
 
@@ -630,7 +637,7 @@ function generateSettingField(options: SettingFieldOptions): string {
     }
 
     lines.push("</select>");
-  } else if(setting.type === "boolean") {
+  } else if(isCheckbox) {
 
     // Render boolean as a checkbox. A hidden input with value "false" precedes the checkbox so that unchecking submits "false". Without it an unchecked box
     // submits nothing, the save handler skips the path, and the merge keeps the saved true, so the uncheck would be lost.

@@ -530,9 +530,6 @@ export interface WizardModalOptions {
   // ID for the modal root element. Also used as a prefix for derived IDs (content, steps) when explicit IDs are not provided.
   id: string;
 
-  // Override the default max-width of the modal content box. Useful for narrower dialogs like Import/Export.
-  maxWidth?: string;
-
   // The click action dispatched when the X close button is clicked. Required for non-controller modals (Import/Export) where the X needs an action to close
   // the dialog. Optional for controller-managed modals: when omitted, the controller discovers the .wizard-close button and attaches its own handler from
   // inside the IIFE closure.
@@ -549,6 +546,9 @@ export interface WizardModalOptions {
 
   // ID for the title element. When provided, the client can update the title dynamically (e.g., "New" vs. "Edit" mode).
   titleId?: string;
+
+  // The width of the modal content box in place of the default, for narrower dialogs like Import/Export. The sheet's max-width on the box still caps it.
+  width?: string;
 }
 
 /**
@@ -561,7 +561,7 @@ export interface WizardModalOptions {
  */
 export function generateWizardModal(options: WizardModalOptions): string {
 
-  const { body, buttons, closeAction, contentId, dataAttributes, dataBlocks, description, errorId, id, maxWidth, steps, stepsId, title, titleId } = options;
+  const { body, buttons, closeAction, contentId, dataAttributes, dataBlocks, description, errorId, id, steps, stepsId, title, titleId, width } = options;
 
   const resolvedContentId = contentId ?? (id + "-content");
   const resolvedStepsId = stepsId ?? (id + "-steps");
@@ -585,8 +585,9 @@ export function generateWizardModal(options: WizardModalOptions): string {
 
   lines.push("<div " + rootAttrs.join(" ") + ">");
 
-  // Content box. The optional maxWidth override narrows the dialog for simpler modals like Import/Export.
-  const contentBoxStyle = maxWidth ? " style=\"max-width: " + escapeHtml(maxWidth) + ";\"" : "";
+  // Content box. The optional width narrows the dialog for simpler modals like Import/Export. It sets the box's width under the sheet's max-width, which caps
+  // the box against the viewport, so a narrow dialog keeps its gutters on a phone.
+  const contentBoxStyle = width ? " style=\"width: " + escapeHtml(width) + ";\"" : "";
 
   lines.push("<div class=\"wizard-modal-content\"" + contentBoxStyle + ">");
 

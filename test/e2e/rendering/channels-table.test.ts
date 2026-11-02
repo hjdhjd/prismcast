@@ -8,13 +8,18 @@
  * The generator is a pure string-producing function. We don't need a DOM here: assert via substring/regex on the generated string. The integration value over
  * unit-tier coverage is exercising the generator against the REAL resolved listing produced by getChannelListing() against a populated channel store -
  * regressions that only manifest when the listing pipeline disagrees with the renderer's expectations show up here.
+ *
+ * A describe below reads the landing page's other wide tables, the reference tables and the profiles table, each in the shared scroll box the channel table's
+ * wrapper is the precedent for.
  */
 import { bootApp, createIntegrationContext, initializePersistence, pathInDataDir } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
+import { generateApiReferenceContent, generateHelpContent } from "../../../src/routes/root/content.ts";
 import { generateChannelEditRow, generateChannelRowHtml, generateChannelsPanel } from "../../../src/routes/config/channels/table.ts";
 import { getChannelsParseErrorMessage, getUserChannelsFilePath, mutateChannels } from "../../../src/config/userChannels.ts";
 import assert from "node:assert/strict";
 import { escapeHtml } from "../../../src/utils/index.ts";
+import { generateCustomProfilesPanel } from "../../../src/routes/config/services.ts";
 import { getProfiles } from "../../../src/config/profiles.ts";
 import { mutateProfiles } from "../../../src/config/userProfiles.ts";
 import { writeFile } from "node:fs/promises";
@@ -449,5 +454,39 @@ describe("generateChannelsPanel - the frame around the table's wrapper", () => {
     assert.ok(panel.startsWith("<div class=\"channel-table-frame\">\n<div class=\"channel-table-wrapper\">\n<table ", frameOpen),
       "the wrapper, and the table inside it, open directly inside the frame");
     assert.ok(panel.startsWith("</table>\n</div>\n</div>", panel.indexOf("</table>", frameOpen)), "the frame closes right after the wrapper's close behind the table");
+  });
+});
+
+describe("the landing page's other wide tables - each in the shared scroll box", () => {
+
+  test("every API Reference table, the Help table and the Custom Profiles table open directly inside the shared scroll box and close right before it", async () => {
+
+    /* The box scrolls its table sideways at phone width, as the channel table's wrapper scrolls the channel table, so no wide table widens the page. Each
+     * generator joins its lines with "\n", so each box's tags sit on lines of their own around its table. The profiles table renders once a user profile exists,
+     * so the row seeds one.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+    await mutateProfiles((data) => {
+
+      data.profiles["boxedProfile"] = { description: "A profile the scroll box row reads." };
+    });
+
+    const surfaces = [ [ "the API Reference", generateApiReferenceContent() ], [ "the Help tab", generateHelpContent() ],
+      [ "the Custom Profiles panel", generateCustomProfilesPanel() ] ] as const;
+
+    for(const [ surface, html ] of surfaces) {
+
+      const tables = Array.from(html.matchAll(/<table\b/g), (match) => match.index);
+
+      assert.ok(tables.length > 0, "precondition: " + surface + " renders a table");
+
+      for(const at of tables) {
+
+        assert.ok(html.slice(0, at).endsWith("<div class=\"table-scroll\">\n"), surface + "'s table opens directly inside the scroll box");
+        assert.ok(html.startsWith("</table>\n</div>", html.indexOf("</table>", at)), surface + "'s table closes right before its scroll box closes");
+      }
+    }
   });
 });

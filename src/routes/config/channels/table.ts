@@ -669,8 +669,8 @@ function generateTagManagementModal(): string {
     ],
     closeAction: ACTIONS.closeTagManager,
     id: "tag-manager-modal",
-    maxWidth: "420px",
-    title: "Manage Tags"
+    title: "Manage Tags",
+    width: "420px"
   });
 }
 

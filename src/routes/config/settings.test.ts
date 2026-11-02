@@ -307,6 +307,30 @@ describe("the class badge on a settings field", () => {
   });
 });
 
+describe("the row a settings field renders in", () => {
+
+  test("a checkbox setting's row is a checkbox row, and a text or select setting's row is a plain form row", () => {
+
+    /* A row whose control is a checkbox carries form-row-checkbox, as the channel forms' checkbox rows do, so the phone layout keeps its label beside the box,
+     * while every other row puts its label on a line above its field there. Each row is read from the opening tag right before its field's label, the row's
+     * first child.
+     */
+    const html = generateSettingsTabContent(NO_CONTEXT) + generateAdvancedTabContent(NO_CONTEXT);
+    const rowOf = (inputId: string): string => {
+
+      const label = html.indexOf("<label class=\"form-label\" for=\"" + inputId + "\">");
+
+      assert.notEqual(label, -1, "the " + inputId + " label renders");
+
+      return html.slice(html.lastIndexOf("<div class=\"form-row", label), label).trim();
+    };
+
+    assert.equal(rowOf("hdhr-enabled"), "<div class=\"form-row form-row-checkbox\">", "a checkbox setting's row is a checkbox row");
+    assert.equal(rowOf("server-host"), "<div class=\"form-row\">", "a text setting's row is a plain form row");
+    assert.equal(rowOf("streaming-qualityPreset"), "<div class=\"form-row\">", "a select setting's row is a plain form row");
+  });
+});
+
 describe("the environment-override map the render passes down", () => {
 
   /* The generators take the override map as a parameter rather than reading process.env themselves, so one page render resolves it once and every section

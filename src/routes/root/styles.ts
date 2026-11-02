@@ -16,6 +16,9 @@ export function generateLandingPageStyles(): string {
     ".header { justify-content: space-between; }",
     ".header-left { display: flex; align-items: center; gap: 20px; }",
 
+    // At phone width the header and its left group wrap, so the version and links line and the status line take lines of their own within the body's width.
+    "@media (max-width: 768px) { .header, .header-left { flex-wrap: wrap; } }",
+
     // Header links (GitHub, More by HJD).
     ".header-links { display: flex; align-items: center; gap: 8px; font-size: 13px; }",
     ".header-links a { color: var(--text-muted); text-decoration: none; transition: color 0.2s; }",
@@ -25,6 +28,11 @@ export function generateLandingPageStyles(): string {
     // Header status bar styles.
     ".header-status { display: flex; gap: 20px; align-items: center; font-size: 13px; color: var(--text-secondary); }",
     ".header-status span { white-space: nowrap; }",
+
+    // At phone width the status group wraps its items within the body's width, keeps the end of its line, and sets the items of each line it wraps onto
+    // against that line's end, so every wrapped line ends at the screen's right edge, and a menu, which opens leftward from its button, opens at or near that
+    // edge and stays on the screen.
+    "@media (max-width: 768px) { .header-status { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; } }",
 
     // Stream count popover. Clickable when streams are active; popover drops from the right edge of the header.
     "#stream-count { background: none; border: none; color: inherit; font: inherit; padding: 0; }",
@@ -37,6 +45,16 @@ export function generateLandingPageStyles(): string {
     ".stream-popover-show { color: var(--text-muted); }",
     ".stream-popover-duration { color: var(--text-muted); font-variant-numeric: tabular-nums; margin-left: auto; min-width: 4.5em; text-align: right; }",
 
+    // At phone width the popover is as wide as its content and no wider than the body, the screen less the body's inline padding, so opened from a button at
+    // the header's end it stays on the screen. Its width follows its content because the channel text may wrap, which would let the menu shrink to its floor
+    // under a narrow button with room left on the screen. Its show name gives way first: it takes only the room the rest of its row leaves, from no width at
+    // all, and ends in an ellipsis. The channel text keeps one line while it fits beside the dot and the duration, and past that it wraps inside the menu,
+    // breaking within a word only when that word alone is too wide. Its selector outranks the status group's span rule and the row's own rule, which keep the
+    // row's spans on one line.
+    "@media (max-width: 768px) { .stream-popover .dropdown-menu { max-width: calc(100vw - 40px); width: max-content; } " +
+      ".stream-popover-row .stream-popover-channel { white-space: normal; overflow-wrap: anywhere; } " +
+      ".stream-popover-show { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; } }",
+
     // Login alert badge and menu. The badge's text is the server's with nothing around it, so the alert hides here while the badge is empty and the script that
     // writes the text never toggles visibility. The menu drops from the right edge as the stream popover does. The Overview's lines use the shared warning alert.
     "#login-alert:has(> #login-alert-badge:empty) { display: none; }",
@@ -46,6 +64,16 @@ export function generateLandingPageStyles(): string {
     ".login-alert-row { display: flex; align-items: center; gap: 12px; padding: 6px 12px; font-size: 13px; white-space: nowrap; }",
     ".login-alert-service { color: var(--status-warning-text); font-weight: 600; }",
     ".login-alert-actions { display: inline-flex; gap: 6px; margin-left: auto; }",
+
+    // At phone width the menu anchors to the status group's end rather than to its badge, so it opens at the screen's right edge wherever the badge sits on the
+    // group's wrapped lines, and below the group's last line. The group positions the menu, and the alert's own position is static under a selector that
+    // outranks the shared dropdown rule the sheet sets later. The menu is as wide as its content, with no floor, up to the body's width, and a row's service
+    // name wraps to fit, breaking within a word only when that word alone is too wide. The menu sits inside the status group, whose span rule keeps every span
+    // in it on one line, so the wrap names the service name's spans and outranks that rule. The Log in and Dismiss buttons stay whole, because a small button
+    // never wraps its label.
+    "@media (max-width: 768px) { .login-alert .dropdown-menu { max-width: calc(100vw - 40px); min-width: 0; width: max-content; } " +
+      ".header-status { position: relative; } .header-status .login-alert { position: static; } " +
+      ".login-alert-row .login-alert-service span { white-space: normal; overflow-wrap: anywhere; } }",
 
     // Subtab styles for Configuration tab.
     ".subtab-bar { display: flex; border-bottom: 1px solid var(--border-default); margin-bottom: 20px; gap: 2px; flex-wrap: wrap; }",
@@ -206,6 +234,9 @@ export function generateLandingPageStyles(): string {
     // Streams table container - outer border with rounded corners.
     "#streams-container { border: 1px solid var(--border-default); border-radius: var(--radius-md); overflow: hidden; margin-bottom: 20px; }",
 
+    // At phone width the streams table scrolls sideways inside its container rather than clipping its rows, and the container keeps its rounded clip.
+    "@media (max-width: 768px) { #streams-container { overflow-x: auto; } }",
+
     // Streams table - minimal design with no borders between columns.
     ".streams-table { width: 100%; border-collapse: collapse; margin: 0; }",
     ".streams-table td { padding: 6px 10px; border: none; color: var(--text-primary); vertical-align: middle; }",
@@ -261,6 +292,11 @@ export function generateLandingPageStyles(): string {
     ".channel-table-wrapper { width: fit-content; max-width: 100%; margin: 0 auto; border: 1px solid var(--border-default); " +
       "border-radius: var(--radius-lg); overflow: auto; }",
 
+    // The reference tables and the profiles table each sit in a scroll box of this class, which at phone width scrolls its table sideways rather than widening
+    // the page. The box scrolls only there, because a scrolling box stops its table's margins from collapsing through it and would move the spacing on wider
+    // screens.
+    "@media (max-width: 768px) { .table-scroll { overflow-x: auto; } }",
+
     // The cells' inline padding is one custom property, so the edit form's sticky inset and its width bound read the length the cells are padded by. It is set on
     // the table class, which the profiles table carries as well, so the padding there is the same.
     ".channel-table { --channel-table-cell-padding-inline: 12px; width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; " +
@@ -307,9 +343,11 @@ export function generateLandingPageStyles(): string {
     ".ch-key { color: var(--text-secondary); font-family: var(--font-mono); font-size: 13px; }",
 
     // Responsive: hide Key and all optional columns on phones. The first-cell hide passes over a colspan cell, the one cell of an open edit form's row, so Edit
-    // shows its form at phone width.
-    "@media (max-width: 768px) { .channel-table .col-key, .channel-table td:nth-child(1):not([colspan]), .channel-table th:nth-child(1) { display: none; } " +
-      OPTIONAL_COLUMNS.map((col) => ".channel-table ." + col.cssClass).join(", ") + " { display: none; } }",
+    // shows its form at phone width. The rule is scoped to the channel table inside its wrapper, so the profiles table, which shares the channel-table class
+    // outside it, keeps its first column.
+    "@media (max-width: 768px) { .channel-table-wrapper .channel-table .col-key, .channel-table-wrapper .channel-table td:nth-child(1):not([colspan]), " +
+      ".channel-table-wrapper .channel-table th:nth-child(1) { display: none; } " +
+      OPTIONAL_COLUMNS.map((col) => ".channel-table-wrapper .channel-table ." + col.cssClass).join(", ") + " { display: none; } }",
 
     // User-created channel row tinting. Applies only to pure user-created channels (no predefined baseline). Overrides of predefined channels use the
     // .channel-override treatment below instead, matching the settings form's "modified from defaults" visual language.
@@ -468,6 +506,9 @@ export function generateLandingPageStyles(): string {
     ".toolbar-icon-btn { display: inline-flex; align-items: center; gap: 5px; }",
     ".toolbar-icon-btn svg { flex-shrink: 0; vertical-align: middle; }",
     ".channel-summary { text-align: center; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px; }",
+
+    // At phone width a toolbar group's buttons wrap within the screen, in the Custom Profiles toolbar as in the channel table's.
+    "@media (max-width: 768px) { .channel-toolbar .toolbar-group { flex-wrap: wrap; } }",
 
     // The shared dropdown primitive used by every toolbar and popover menu on the page.
     ".dropdown { position: relative; display: inline-block; }",
@@ -681,6 +722,9 @@ export function generateLandingPageStyles(): string {
     ".browse-legend { display: flex; align-items: center; gap: 16px; padding: 4px 0 8px; font-size: 11px; color: var(--text-muted); }",
     ".browse-legend-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }",
     ".browse-legend-item input[type=\"checkbox\"] { margin: 0; pointer-events: none; }",
+
+    // At phone width the legend wraps its items, each kept whole, so the legend fits the Browse Channels dialog's content box instead of scrolling it sideways.
+    "@media (max-width: 768px) { .browse-legend { flex-wrap: wrap; } }",
 
     // Toolbar above the channel list with select-all and search filter.
     ".browse-toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }",

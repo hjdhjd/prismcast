@@ -1157,7 +1157,7 @@ describe("the channel table's look against the base sheet", () => {
 
   /* The base sheet stripes the even rows of every table, and the channel table opts its rows out, because an edit form placed among them would shift the parity
    * of every row below it. These rows read the computed backgrounds the served sheets give the page's rows. happy-dom keeps an element's computed style once
-   * read, so the phone-width row sets its viewport before it reads one.
+   * read, so each phone-width row sets its viewport before it reads one.
    */
 
   test("an even display row computes no stripe, and a user channel's row keeps its tint", async () => {
@@ -1216,6 +1216,123 @@ describe("the channel table's look against the base sheet", () => {
     assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('#edit-row-abc td')).display"), "", "the edit form's cell should show");
     assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('#display-row-ae td')).display"), "none", "a display row's key cell should hide");
     assert.equal(ctx.evaluate("getComputedStyle(document.querySelector('.channel-table thead th')).display"), "none", "the key header should hide");
+  });
+
+  test("at phone width each phone rule reaches the markup it is written for, and the shared row rule reaches every row kind of each form family", async () => {
+
+    /* The sheet rows hold each phone rule's text, and this row holds that each selector reaches its markup and wins there, which neither a text row nor the
+     * cascade audit shows. A label-and-field row wraps with no row gap, its label taking the first line whole and a field with no narrow or medium width class
+     * growing from nothing, while a narrow field keeps its width; a checkbox row of each form stays on one line, the settings label's minimum width lifted;
+     * the tags row's grid keeps its own sizing. The profiles table, seeded and placed as the stripe row places it, keeps its first column, because the column
+     * rule reaches the channel table inside its wrapper alone. The Browse Channels legend, which the page's script builds once a service's channels load, is
+     * placed in the Browse window's content box with the markup that script writes there, and each header menu holds a row with the markup its writer gives it.
+     */
+    const { mutateProfiles } = await import("../../../../src/config/userProfiles.ts");
+    const { generateCustomProfilesPanel } = await import("../../../../src/routes/config/services.ts");
+    const { renderLoginAlert } = await import("../../../../src/routes/root/loginAlert.ts");
+
+    await using ctx = await setupConfigRuntime();
+
+    ctx.window.happyDOM.setViewport({ height: 800, width: 600 });
+
+    assert.equal(ctx.evaluate("matchMedia('(max-width: 768px)').matches"), true, "precondition: the viewport is phone width");
+
+    await mutateProfiles((data) => {
+
+      data.profiles["reachProfile"] = { description: "A profile the reach row reads." };
+    });
+    ctx.evaluate("document.querySelector('#channels-subtab-custom-profiles .section').innerHTML = " + JSON.stringify(generateCustomProfilesPanel()) + ";");
+
+    const legend = "<div class=\"browse-legend\"><span class=\"browse-legend-item\"><input type=\"checkbox\" disabled> New channel</span>" +
+      "<span class=\"browse-legend-item\"><input type=\"checkbox\" class=\"browse-legend-indeterminate\" disabled> Available via another service</span>" +
+      "<span class=\"browse-legend-item\"><input type=\"checkbox\" checked disabled> Active on this service</span></div>";
+
+    ctx.evaluate("document.getElementById('browse-content').innerHTML = " + JSON.stringify(legend) + ";");
+
+    // A stream popover row as the status script writes it for a stream whose show name passes a phone's width, and the login alert's menu as the server
+    // renders it, each placed in its header menu. The page's service-display pass then draws the menu's service name as it does on load, its icon beside the
+    // chip text the wrap reaches.
+    const popoverRow = "<div class=\"stream-popover-row\"><span class=\"status-dot\" style=\"color: var(--stream-healthy);\">&#9679;</span>" +
+      "<span class=\"stream-popover-channel\">Reach Channel</span> <span class=\"stream-popover-show\">A Show Whose Name Runs Past The Width Of A Phone</span>" +
+      "<span class=\"stream-popover-duration\">1h 5m</span></div>";
+
+    ctx.evaluate("document.getElementById('stream-popover-menu').innerHTML = " + JSON.stringify(popoverRow) + ";");
+    ctx.evaluate("document.getElementById('login-alert-menu').innerHTML = " + JSON.stringify(renderLoginAlert([{ name: "Reach Service", tag: "reach" }]).menu) + ";");
+    ctx.evaluate("window.processServiceDisplays();");
+    await openEditForm(ctx, "abc");
+
+    // These helpers read one computed property of the element a page expression finds, and build the expressions that find a field by its id, its row and
+    // that row's own label.
+    const read = (element: string, property: string): unknown => ctx.evaluate("getComputedStyle(" + element + ")." + property);
+    const byId = (id: string): string => "document.getElementById('" + id + "')";
+    const rowOf = (id: string): string => byId(id) + ".closest('.form-row')";
+    const labelOf = (id: string): string => rowOf(id) + ".querySelector(':scope > label')";
+    const profilesPanel = "#channels-subtab-custom-profiles";
+    const channelText = "document.querySelector('#stream-popover-menu .stream-popover-channel')";
+    const showName = "document.querySelector('#stream-popover-menu .stream-popover-show')";
+    const serviceName = "document.querySelector('#login-alert-menu .login-alert-service .provider-chip-text')";
+
+    assert.equal(ctx.evaluate("Boolean(" + byId("paths-chromeDataDir") + ".closest('.advanced-section'))"), true, "precondition: the Advanced row sits in its section");
+    assert.equal(ctx.evaluate("Boolean(document.querySelector('#browse-modal .wizard-content > .browse-legend'))"), true,
+      "precondition: the legend sits in the Browse window's content box");
+    assert.equal(ctx.evaluate("Boolean(document.querySelector('.stream-popover > #stream-popover-menu > .stream-popover-row > .stream-popover-show'))"), true,
+      "precondition: the stream popover's row sits in its menu");
+    assert.equal(ctx.evaluate("Boolean(document.querySelector('.login-alert > #login-alert-menu > .login-alert-row > .login-alert-service .provider-chip-text'))"),
+      true, "precondition: the login alert's row sits in its menu, its service name drawn as chip text");
+
+    for(const { id, kind } of [ { id: "server-host", kind: "a settings text row" }, { id: "paths-chromeDataDir", kind: "an Advanced row" },
+      { id: "edit-name-abc", kind: "a channel text row" }, { id: "edit-profile-abc", kind: "a channel profile row" } ]) {
+
+      assert.equal(read(rowOf(id), "flexWrap"), "wrap", kind + " should wrap");
+      assert.equal(read(rowOf(id), "rowGap"), "0", kind + " should carry no row gap");
+      assert.equal(read(labelOf(id), "flexBasis"), "100%", kind + "'s label should take the first line whole");
+      assert.equal(read(byId(id), "flexGrow"), "1", kind + "'s field should fill its line");
+      assert.equal(read(byId(id), "minWidth"), "0", kind + "'s field should shrink to the room its line leaves");
+    }
+
+    assert.equal(read(byId("server-port"), "flexGrow"), "0", "a narrow settings field should keep its width");
+    assert.equal(read(rowOf("edit-abc-tags-hidden"), "flexWrap"), "wrap", "the tags row should wrap");
+    assert.equal(read(labelOf("edit-abc-tags-hidden"), "flexBasis"), "100%", "the tags row's label should take the first line whole");
+    assert.notEqual(read(rowOf("edit-abc-tags-hidden") + ".querySelector('.tag-checkbox-grid')", "flexGrow"), "1", "the tags grid should keep its own sizing");
+
+    for(const { id, kind } of [ { id: "hdhr-enabled", kind: "a settings checkbox row" }, { id: "edit-abc-hdhrEnabled", kind: "a channel checkbox row" } ]) {
+
+      assert.notEqual(read(rowOf(id), "flexWrap"), "wrap", kind + " should stay on one line");
+      assert.notEqual(read(labelOf(id), "flexBasis"), "100%", kind + "'s label should sit beside its box");
+    }
+
+    assert.equal(read(labelOf("hdhr-enabled"), "minWidth"), "0", "a settings label's minimum width should be lifted");
+
+    // The header, toolbar, legend, code, scroll-box, streams and menu rules each reach their own markup.
+    assert.equal(read("document.querySelector('.header')", "flexWrap"), "wrap", "the header should wrap");
+    assert.equal(read("document.querySelector('.header-left')", "flexWrap"), "wrap", "the header's left group should wrap");
+    assert.equal(read(byId("system-status"), "flexWrap"), "wrap", "the status group should wrap");
+    assert.equal(read(byId("system-status"), "marginLeft"), "auto", "the status group should keep the end of its line");
+    assert.equal(read(byId("system-status"), "justifyContent"), "flex-end", "the status group should set each line it wraps onto against its end");
+    assert.equal(read("document.querySelector('" + profilesPanel + " .channel-toolbar .toolbar-group')", "flexWrap"), "wrap",
+      "the Custom Profiles toolbar group should wrap");
+    assert.equal(read("document.querySelector('#browse-content .browse-legend')", "flexWrap"), "wrap", "the Browse Channels legend should wrap its items");
+    assert.equal(read(byId("overview-playlist-url"), "overflowWrap"), "anywhere", "code in running text should break to fit");
+    assert.equal(read("document.querySelector('td.endpoint code')", "overflowWrap"), "normal", "code in a table cell should stay whole");
+    assert.equal(read("document.querySelector('.table-scroll')", "overflowX"), "auto", "a reference table's scroll box should scroll sideways");
+    assert.equal(read("document.querySelector('" + profilesPanel + " .table-scroll')", "overflowX"), "auto", "the profiles table's box should scroll sideways");
+    assert.equal(read(byId("streams-container"), "overflowX"), "auto", "the streams container should scroll sideways");
+    assert.equal(read(byId("stream-popover-menu"), "maxWidth"), "calc(600px - 40px)", "the stream popover should be no wider than the body");
+    assert.equal(read(byId("stream-popover-menu"), "width"), "max-content", "the stream popover should be as wide as its content");
+    assert.equal(read(channelText, "whiteSpace"), "normal", "the stream popover's channel text should wrap");
+    assert.equal(read(channelText, "overflowWrap"), "anywhere", "the channel text should break within a word only when that word alone is too wide");
+    assert.equal(read(showName, "flexGrow"), "1", "the show name should take the room its row leaves");
+    assert.equal(read(showName, "flexBasis"), "0px", "the show name should start from no width, so it gives way first");
+    assert.equal(read(showName, "overflow"), "hidden", "the show name should clip the text that passes its room");
+    assert.equal(read(showName, "textOverflow"), "ellipsis", "the show name should end in an ellipsis");
+    assert.equal(read(byId("system-status"), "position"), "relative", "the status group should position the login alert's menu");
+    assert.equal(read(byId("login-alert"), "position"), "static", "the login alert should leave its menu to the status group");
+    assert.equal(read(byId("login-alert-menu"), "maxWidth"), "calc(600px - 40px)", "the login alert's menu should be no wider than the body");
+    assert.equal(read(byId("login-alert-menu"), "width"), "max-content", "the login alert's menu should be as wide as its content");
+    assert.equal(read(byId("login-alert-menu"), "minWidth"), "0", "the login alert's menu should carry no floor");
+    assert.equal(read(serviceName, "whiteSpace"), "normal", "the login alert's service name should wrap");
+    assert.equal(read(serviceName, "overflowWrap"), "anywhere", "the service name should break within a word only when that word alone is too wide");
+    assert.notEqual(read("document.querySelector('" + profilesPanel + " .channel-table tbody td')", "display"), "none", "the profiles table's first cell should show");
   });
 });
 
