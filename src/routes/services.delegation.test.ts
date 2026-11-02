@@ -68,6 +68,22 @@ const pageEvents: string[] = [];
 // the port keeps any write in memory rather than in the data directory.
 const persistedLineups: { channels: PersistedLineupChannel[]; slug: string }[] = [];
 
+// The re-attempts the route's own failed walks armed, each with its slug and cause, recorded by the injected arm below in place of the precache module's real one.
+const reattempts: (readonly [ string, string ])[] = [];
+
+/**
+ * Records a re-attempt the route arms, in place of the precache module's real arm, so no row arms a pass on the platform's clock.
+ * @param provider - The provider the route's walk failed for.
+ * @param cause - Why the provider is owed a read.
+ * @returns True, as an arm that took.
+ */
+function recordReattempt(provider: ProviderModule, cause: string): boolean {
+
+  reattempts.push([ provider.slug, cause ]);
+
+  return true;
+}
+
 let barePort = 0;
 let bareServer: Server;
 let delegatingPort = 0;
@@ -126,12 +142,16 @@ const stubPrecachingDeps: PrecachingDeps = {
   clock: systemClock,
   createDiscoveryPage: async (browser: Browser): Promise<Page> => browser.newPage(),
   emulateLayoutSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+  getCaptureImpairment: (): null => null,
   getCurrentBrowser: async (): Promise<Browser> => stubBrowser,
   getPersistedLineup: (): null => null,
   getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === DRIVEN_SLUG) ? stubProvider : undefined),
+  getProviderSlugs: (): string[] => [DRIVEN_SLUG],
   getProvidersForDomain: (): ProviderModule[] => [],
+  getStreamCount: (): number => 0,
   isBrowserConnected: (): boolean => true,
   isGracefulShutdown: (): boolean => false,
+  onStreamRegistered: (): (() => void) => (): void => { /* No stream registers in a route test. */ },
   persistProviderLineup: async (slug: string, channels: PersistedLineupChannel[]): Promise<void> => {
 
     persistedLineups.push({ channels, slug });
@@ -152,6 +172,7 @@ const stubPrecachingDeps: PrecachingDeps = {
  */
 const delegatingDeps: ServiceDiscoveryDeps = {
 
+  armDeferredRetry: recordReattempt,
   getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === DRIVEN_SLUG) ? stubProvider : undefined),
   precachingDeps: stubPrecachingDeps,
   recordDiscoveryOutcome,
@@ -164,6 +185,7 @@ const delegatingDeps: ServiceDiscoveryDeps = {
  */
 const bareDeps: ServiceDiscoveryDeps = {
 
+  armDeferredRetry: recordReattempt,
   getProviderBySlug: (slug: string): ProviderModule | undefined => ((slug === DRIVEN_SLUG) ? stubProvider : undefined),
   precachingDeps: stubPrecachingDeps,
   recordDiscoveryOutcome,
@@ -297,6 +319,7 @@ function registerSequencedService(slug: string): SequencedService {
  */
 const sequencedDeps: ServiceDiscoveryDeps = {
 
+  armDeferredRetry: recordReattempt,
   getProviderBySlug: (slug: string): ProviderModule | undefined => sequencedServices.get(slug)?.provider,
   precachingDeps: stubPrecachingDeps,
   recordDiscoveryOutcome,
@@ -392,6 +415,7 @@ beforeEach(() => {
   gotoUrls.length = 0;
   overlayHandlingCalls.length = 0;
   pageEvents.length = 0;
+  reattempts.length = 0;
 });
 
 describe("setupServicesEndpoint - discovery delegates to the real guarded guide-page session", () => {
@@ -532,6 +556,33 @@ describe("setupServicesEndpoint - a refresh replaces the walk in flight, and onl
     // would never reach a listener the walk registers afterward.
     assert.ok(replacement.signal, "the replacement walk received an abort signal");
     assert.equal(replacement.signal.aborted, false, "the replacement walk was never cancelled by the request that piggybacked on it");
+    assert.deepEqual(reattempts, [], "the aborted walk's rejection armed no re-attempt, and neither did the replacement's read");
+  });
+
+  test("a walk a refresh aborted earns no re-attempt when it comes back empty, and the replacement's own empty walk earns one", async () => {
+
+    const slug = "stub-sequencing-reattempt";
+    const service = registerSequencedService(slug);
+    const doomed = service.walk(0);
+    const replacement = service.walk(1);
+    const doomedResponse = fetch(sequencedUrl(slug));
+
+    await doomed.started.promise;
+
+    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    await doomed.aborted.promise;
+    await replacement.started.promise;
+
+    // The aborted walk finds nothing after its abort, which says nothing about the provider; the replacement's walk then finds nothing too, which is a failed read.
+    doomed.result.resolve([]);
+    replacement.result.resolve([]);
+
+    const [ doomedRes, refreshRes ] = await Promise.all([ doomedResponse, refreshResponse ]);
+
+    await Promise.all([ doomedRes.json(), refreshRes.json() ]);
+
+    assert.deepEqual(reattempts, [[ slug, "empty" ]], "only the replacement's own empty walk armed the re-attempt");
   });
 
   test("a refresh never clears the held lineup, which answers a request that arrives while the refresh walks", async () => {

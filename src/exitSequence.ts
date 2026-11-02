@@ -197,7 +197,7 @@ export interface ExitSequenceDeps {
   // Stops HDHomeRun emulation and releases its sockets.
   readonly stopHdhrServer: () => Promise<void>;
 
-  // Cancels the precache scheduler's pending cycles.
+  // Cancels the precache scheduler's pending work, its periodic tick among it, and stops a walk in flight.
   readonly stopPrecaching: () => void;
 
   // Cancels the session renewal scheduler's armed cycles and aborts a running one.
@@ -350,8 +350,8 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
 
   // Tear down the background services. HDHR is torn down first and awaited so its HTTP and UDP sockets fully release before the rest of the exit proceeds. The
   // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache and session renewal schedulers, whose
-  // cycles browser launches, saves and sign-ins request rather than the boot starting them, are cancelled separately - their graceful-shutdown guards have
-  // already neutralized them through the flag set above, and these clear their pending timers, the renewal's stop also aborting a renewal page it holds open.
+  // cycles browser launches and logins arm rather than the boot starting them, are cancelled separately - their graceful-shutdown guards have already
+  // neutralized them through the flag set above, and these clear their pending timers, each stop also aborting a page its scheduler holds open.
   await runStep({ bounded: true, name: "HDHomeRun stop", step: deps.stopHdhrServer });
   await runStep({ bounded: true, name: "background services disposal", step: deps.disposeBackgroundServices });
   guardStep({ name: "precache stop", step: deps.stopPrecaching });

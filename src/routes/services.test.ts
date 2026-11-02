@@ -6,12 +6,13 @@
  * run before any browser interaction: unknown slug returns 404 with a descriptive error, and the documented response shape for the unknown-slug branch is
  * locked. We also cover the lineup annotation a provider's warm cache answers, which runs before any browser work too, against the real channel store in a temp
  * data directory: the alternatives each channel reports and the lineups a user override's :predefined entry and selection annotate a discovered channel in.
- * And we cover what a refresh answers, and what it logs, when its walk, stubbed at the route's injection point, finds nothing or fails.
+ * And we cover what a refresh answers, and what it logs, when its walk, stubbed at the route's injection point, finds nothing or fails, and the deferred re-attempt
+ * each such walk arms on the route's own precaching collaborators.
  */
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import { PREDEFINED_SUFFIX, getServiceGroup, setEnabledServices } from "../config/services.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { defaultPrecachingDeps, recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
+import { armDeferredRetry, defaultPrecachingDeps, recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
 import { initializeUserChannels, mutateChannels } from "../config/userChannels.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -158,6 +159,14 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
   const HELD = [{ channelSelector: "Held", name: "Held" }] as unknown as DiscoveredChannel[];
   const WALKED = [{ channelSelector: "Walked", name: "Walked" }] as unknown as DiscoveredChannel[];
 
+  // The re-attempts the route's own failed walks armed, each with its slug, its cause, and whether it was handed the route's own precaching collaborators.
+  let reattempts: (readonly [ string, string, boolean ])[] = [];
+
+  beforeEach(() => {
+
+    reattempts = [];
+  });
+
   /**
    * Serves one refresh request against a stub provider and answers the response's status, refresh header and body.
    * @param walk - What the stub guide-page session does with the walk.
@@ -169,8 +178,19 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
     const provider = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => held, label: "Stub Refresh", slug: "stub-refresh", strategy: {} } as unknown as
       ProviderModule;
-    const created = await makeServer({ getProviderBySlug: (): ProviderModule => provider, precachingDeps: defaultPrecachingDeps, recordDiscoveryOutcome,
-      withProviderGuidePage: walk });
+    const created = await makeServer({
+
+      armDeferredRetry: (armedProvider, cause, armedDeps): boolean => {
+
+        reattempts.push([ armedProvider.slug, cause, armedDeps === defaultPrecachingDeps ]);
+
+        return true;
+      },
+      getProviderBySlug: (): ProviderModule => provider,
+      precachingDeps: defaultPrecachingDeps,
+      recordDiscoveryOutcome,
+      withProviderGuidePage: walk
+    });
 
     try {
 
@@ -189,6 +209,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
 
     assert.deepEqual(await refreshWith(async () => [], HELD), { body: HELD, header: "incomplete", status: 200 });
     assert.equal(warn.mock.callCount(), 0, "a walk that found nothing logs no failure");
+    assert.deepEqual(reattempts, [[ "stub-refresh", "empty", true ]], "and arms the re-attempt for a read that found nothing, on the route's collaborators");
   });
 
   test("a refresh whose walk throws answers the held lineup, marked incomplete", async (t) => {
@@ -198,6 +219,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
     assert.deepEqual(await refreshWith(async () => { throw new Error("The guide failed to render."); }, HELD), { body: HELD, header: "incomplete", status: 200 });
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "Channel discovery failed for %s: %s.", "Stub Refresh", "The guide failed to render" ]],
       "the failure logs the discovery-failure warning once, as an error answer would");
+    assert.deepEqual(reattempts, [[ "stub-refresh", "rejected", true ]], "and arms the re-attempt for a read that rejected, on the route's collaborators");
   });
 
   test("a refresh whose walk comes back empty with nothing held answers the empty list, unmarked", async () => {
@@ -220,6 +242,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
   test("a refresh whose walk reads the guide answers that read, unmarked, whatever is held", async () => {
 
     assert.deepEqual(await refreshWith(async () => WALKED, HELD), { body: WALKED, header: null, status: 200 });
+    assert.deepEqual(reattempts, [], "a walk that read the guide arms no re-attempt");
   });
 });
 
@@ -255,6 +278,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
 
     const created = await makeServer({
 
+      armDeferredRetry,
       getProviderBySlug: (slug: string): ProviderModule | undefined => ([ "hulu", "sling", "yttv" ].includes(slug) ? lineupProvider : undefined),
       precachingDeps: defaultPrecachingDeps,
       recordDiscoveryOutcome,

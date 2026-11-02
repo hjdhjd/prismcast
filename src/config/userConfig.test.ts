@@ -5,7 +5,7 @@
  * the UI-tab/section accessors - and for one write through the configuration store itself, which shows the store's write hook storing corrected capture
  * values. The merge priority order, env var handling, and filterDefaults are covered in userConfig.merge.test.ts.
  */
-import { CONFIG_METADATA, CURRENT_CONFIG_SCHEMA_VERSION, DEFAULTS, PROCESS_FIELDS, applyCaptureModeRetirementMigration, collectStoredCaptureCorrections,
+import { CONFIG_METADATA, DEFAULTS, PROCESS_FIELDS, applyCaptureModeRetirementMigration, collectStoredCaptureCorrections,
   correctCaptureValues, correctStoredDeviceId, getAdvancedSections,
   getNestedValue, getReactivityClass, getSettingByPath, getSettingsTabSections, getUITabs, isEqualToDefault, mergeConfiguration, mutateConfig,
   normalizeStoredConfig, readConfig, setNestedValue } from "./userConfig.ts";
@@ -72,7 +72,6 @@ describe("DEFAULTS", () => {
 
     assert.ok(Array.isArray(DEFAULTS.channels.disabledPredefined));
     assert.ok(Array.isArray(DEFAULTS.channels.enabledServices));
-    assert.ok(Array.isArray(DEFAULTS.channels.precacheServices));
     assert.ok(Array.isArray(DEFAULTS.channels.visibleColumns));
     assert.ok(Array.isArray(DEFAULTS.streaming.captureCodecs));
   });
@@ -273,14 +272,13 @@ describe("applyCaptureModeRetirementMigration", () => {
     assert.deepEqual(data, { streaming: { captureCodecs: ["h264"], frameRate: 30 } });
   });
 
-  test("leaves a file with no streaming block untouched, and the schema version this build writes is the migration's", () => {
+  test("leaves a file with no streaming block untouched", () => {
 
     const data: UserConfig = { server: { port: 6000 } };
 
     applyCaptureModeRetirementMigration(data);
 
     assert.deepEqual(data, { server: { port: 6000 } });
-    assert.equal(CURRENT_CONFIG_SCHEMA_VERSION, 4, "every file this build writes carries the version migration 4 brings it to");
   });
 
   test("the retired setting has no metadata, so nothing on the settings page or in the environment can set it again", () => {
@@ -523,16 +521,7 @@ describe("getSettingsTabSections", () => {
 
     const sections = getSettingsTabSections();
 
-    assert.deepEqual(sections.map((s) => s.id), [ "server", "browser", "startup", "capture", "hdhr" ]);
-  });
-
-  test("the section holding the precache list carries the label the page renders, Precaching", () => {
-
-    // generateSettingsTabContent writes a section's display name into its header unchanged, so the label read here is the one the page shows.
-    const sections = getSettingsTabSections();
-
-    assert.equal(sections.find((s) => s.id === "startup")?.displayName, "Precaching", "the section whose id is startup is labelled Precaching");
-    assert.ok(!sections.some((s) => s.displayName === "Startup"), "no section is labelled Startup");
+    assert.deepEqual(sections.map((s) => s.id), [ "server", "browser", "capture", "hdhr" ]);
   });
 
   test("the capture section lists the capture-at-preset setting directly after the quality preset", () => {
@@ -641,9 +630,6 @@ describe("reactivity classification", () => {
 
     // Read at each launch's extension handshake, which a running browser has finished.
     [ "live", ["browser.initTimeout"] ],
-
-    // The precache module's handler walks the services a save adds.
-    [ "live", ["channels.precacheServices"] ],
 
     // Read per DVR request.
     [ "live", ["channelsDvr.port"] ],

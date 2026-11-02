@@ -7,11 +7,12 @@
  * browser's relaunch waits on, and the shape of a freshly-minted HLSState.
  */
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getCaptureVideoRate, getNextStreamId, getStream, getStreamCount,
-  getStreamMemoryUsage, getTotalSegmentMemory, hasEstablishedStreams, makePendingCaptureIdentity, registerStream, unregisterStream,
+  getStreamMemoryUsage, getTotalSegmentMemory, hasEstablishedStreams, makePendingCaptureIdentity, onStreamRegistered, registerStream, unregisterStream,
   updateLastAccess } from "./registry.ts";
 import { beforeEach, describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import type { CaptureSession } from "./captureSession.ts";
+import { LOG } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import { TestClock } from "homebridge-plugin-utils/testing";
@@ -95,6 +96,71 @@ describe("registerStream / getStream", () => {
 
     assert.equal(getStream(id)?.streamIdStr, "second", "second register replaces first");
     assert.equal(getStreamCount(), 1, "still only one entry in the registry");
+  });
+});
+
+/* The registration report is how background work that must not run beside a stream hears one start, so each row reads what a subscriber sees from inside its
+ * own listener: the entry already in the registry, nothing after the subscription ends, and a subscriber that throws kept away from the registration and from
+ * the subscriber beside it.
+ */
+describe("onStreamRegistered", () => {
+
+  beforeEach(() => {
+
+    clearRegistry();
+  });
+
+  test("tells a subscriber of each registration once the entry is in the registry, and nothing after its subscription ends", () => {
+
+    const entry = makeRegistryEntry();
+    const seen: (number | undefined)[] = [];
+    const unsubscribe = onStreamRegistered((): void => {
+
+      seen.push(getStream(entry.id)?.id);
+    });
+
+    try {
+
+      registerStream(entry);
+    } finally {
+
+      unsubscribe();
+    }
+
+    assert.deepEqual(seen, [entry.id], "the subscriber was told once, and found the entry in the registry from inside its listener");
+
+    registerStream(makeRegistryEntry());
+
+    assert.deepEqual(seen, [entry.id], "the registration after the subscription ended told it nothing");
+  });
+
+  test("keeps a subscriber that throws away from the registration and from the subscriber beside it", (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+    const entry = makeRegistryEntry();
+    const told: number[] = [];
+    const unsubscribeFailing = onStreamRegistered((): void => {
+
+      throw new Error("The subscriber could not handle the registration.");
+    });
+    const unsubscribe = onStreamRegistered((): void => {
+
+      told.push(getStreamCount());
+    });
+
+    try {
+
+      assert.doesNotThrow(() => { registerStream(entry); }, "the registration completes whatever a subscriber does");
+    } finally {
+
+      unsubscribeFailing();
+      unsubscribe();
+    }
+
+    assert.equal(getStream(entry.id), entry, "the entry is registered");
+    assert.deepEqual(told, [1], "the subscriber behind the failing one was still told");
+    assert.deepEqual(debug.mock.calls.map((call) => call.arguments), [[ "streaming:setup", "A stream-registration subscriber failed to handle the report: %s.",
+      "The subscriber could not handle the registration" ]], "the failure is reported once at debug in the stream setup category");
   });
 });
 

@@ -134,22 +134,6 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     }
   ],
 
-  channels: [
-    {
-
-      description: "Speed up your first channel tune by loading service lineups ahead of time. Normally, each service's lineup is loaded on your first " +
-        "tune, which may add a few extra seconds. Precaching loads the selected services' lineups when the browser launches, and loads a newly selected " +
-        "service's lineup when you save it, so even your very first tune is fast. Services not enabled in the Channels tab service filter are skipped. " +
-        "Ensure you've logged into each service before enabling.",
-      envVar: null,
-      label: "Channel Lineup Precaching",
-      listItemsKey: "providerModules",
-      path: "channels.precacheServices",
-      reactivity: "live",
-      type: "checkboxList"
-    }
-  ],
-
   channelsDvr: [
     {
 
@@ -851,9 +835,6 @@ export interface UserChannelsConfig {
   // Service tags that are enabled for filtering. Empty means no filter.
   enabledServices?: string[];
 
-  // Service slugs selected for precaching. Empty means no precaching.
-  precacheServices?: string[];
-
   // Whether the Service Setup flow has been completed or skipped.
   setupCompleted?: boolean;
 
@@ -955,8 +936,9 @@ export interface UserConfigLoadResult {
  *   3 - DVR connection namespace. Moves the top-level `dvrHost` field into `channelsDvr.host`, splitting any legacy `host:port` value so the host portion
  *       lands at `channelsDvr.host` (host-only) and the port portion lands at `channelsDvr.port` only when the user has not already customized the port.
  *   4 - Capture mode retirement. Drops the retired capture mode setting from the streaming block.
+ *   5 - Precaching list retirement. Drops the retired channel lineup precaching list from the channels block.
  */
-export const CURRENT_CONFIG_SCHEMA_VERSION = 4;
+export const CURRENT_CONFIG_SCHEMA_VERSION = 5;
 
 /* Declarative schema migrations. The file store framework runs these in order from the file's stored schemaVersion up to CURRENT_CONFIG_SCHEMA_VERSION,
  * stamping the new version and recording the description in migrationsApplied after each application. Apply functions mutate the data in place.
@@ -979,6 +961,12 @@ const configMigrations: Record<number, Migration<UserConfig>> = {
 
     apply: applyCaptureModeRetirementMigration,
     description: "Drop the retired capture mode setting"
+  },
+
+  5: {
+
+    apply: applyPrecacheListRetirementMigration,
+    description: "Drop the retired channel lineup precaching list"
   }
 };
 
@@ -997,6 +985,24 @@ export function applyCaptureModeRetirementMigration(data: UserConfig): void {
   if(streaming) {
 
     delete streaming["captureMode"];
+  }
+}
+
+/**
+ * Drops a saved channel lineup precaching list from the channels block. No setting reads it, so a saved value names nothing and is removed silently.
+ *
+ * Exported for unit-test coverage of the removal. Production callers reach this only through the schema migration runner, never directly.
+ *
+ * @param data - The pre-migration UserConfig data, mutated in place.
+ */
+export function applyPrecacheListRetirementMigration(data: UserConfig): void {
+
+  // Cast to a permissive shape because the retired key is not declared on UserChannelsConfig - it only exists on older on-disk files.
+  const channels = data.channels as Record<string, unknown> | undefined;
+
+  if(channels) {
+
+    delete channels["precacheServices"];
   }
 }
 
@@ -1460,7 +1466,6 @@ export const DEFAULTS: Config = {
     channelSortField: "name",
     disabledPredefined: [],
     enabledServices: [],
-    precacheServices: [],
     setupCompleted: false,
     visibleColumns: []
   },
@@ -1950,12 +1955,6 @@ const SETTINGS_TAB_SECTIONS: { displayName: string; id: string; paths: string[] 
     displayName: "Browser",
     id: "browser",
     paths: [ "browser.executablePath", "browser.initTimeout" ]
-  },
-  {
-
-    displayName: "Precaching",
-    id: "startup",
-    paths: ["channels.precacheServices"]
   },
   {
 

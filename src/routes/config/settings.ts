@@ -21,7 +21,6 @@ import { ACTIONS } from "../clientActions.ts";
 import { VIDEO_QUALITY_PRESETS } from "../../config/presets.ts";
 import { generateBadge } from "../components.ts";
 import { getConfigFilePath } from "../../config/paths.ts";
-import { getProviderModuleInfo } from "../../browser/channelSelection.ts";
 
 /* The checkboxList setting type renders a grid of checkboxes backed by a hidden JSON array input. Each checkboxList field specifies a listItemsKey that identifies
  * which item provider to use. The registry maps keys to functions that return the list of items to render. Keeping the registry in the routes layer (not the config
@@ -73,9 +72,7 @@ const LIST_ITEM_PROVIDERS: Record<string, () => ListItem[]> = {
   // Every recognized codec in order: the baseline as the fixed item, and every other codec disabled while this GPU cannot capture it.
   captureCodecs: (): ListItem[] => RECOGNIZED_CODECS.map((codec): ListItem => (codec === CAPTURE_BASELINE_CODEC) ?
     { fixed: true, label: CAPTURE_CODEC_LABELS[codec] + " (always enabled)", value: codec } :
-    { disabled: !isCaptureCodecSupported(codec), disabledReason: CAPTURE_CODEC_REASONS[codec], label: CAPTURE_CODEC_LABELS[codec], value: codec }),
-
-  providerModules: (): ListItem[] => getProviderModuleInfo().map((p) => ({ label: p.label, value: p.slug }))
+    { disabled: !isCaptureCodecSupported(codec), disabledReason: CAPTURE_CODEC_REASONS[codec], label: CAPTURE_CODEC_LABELS[codec], value: codec })
 };
 
 /* A setting whose metadata names a lockoutKey has its control decided at render by the lockout provider the key names: the provider reads the saved

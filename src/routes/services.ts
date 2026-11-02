@@ -5,7 +5,7 @@
 import type { DiscoveredChannel, ProviderModule } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
 import { LOG, formatError } from "../utils/index.ts";
-import { defaultPrecachingDeps, recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
+import { armDeferredRetry, defaultPrecachingDeps, recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
 import { getChannelListing, getChannelLogo, isPredefinedChannel } from "../config/userChannels.ts";
 import { getChannelServiceLabel, getResolvedChannel, getServiceGroup, getServiceTagForChannel, hasAlternativeService, hasPredefinedSuffix,
   resolveServiceKey } from "../config/services.ts";
@@ -81,36 +81,39 @@ function sendDiscoveryError(res: Response, label: string, error: unknown): void 
 }
 
 /* ServiceDiscoveryDeps is the cross-module collaborator set the discovery route composes on: the provider-registry lookup that resolves a slug to its module, the
- * precaching primitives the discovery walk delegates to - the guarded guide-page session and the discovery-outcome policy - and the collaborators that policy
- * itself composes on. It is injected as a default parameter threaded from setupServicesEndpoint through the route handler into runDiscovery, so a test can
- * substitute stubs at the same injection point - no loader mock - while production uses the real defaultServiceDiscoveryDeps built from the functions this module
- * already imports. getProviderBySlug earns its place here because the provider registry is module-private with no registration hook, so injecting the lookup is
- * the only way a test drives the route with a stub provider. This is the collaborator-injection form of the library's Clock port, matching VideoTuneDeps in
- * browser/video.ts and PrecachingDeps in browser/precaching.ts.
+ * precaching primitives the discovery walk delegates to - the guarded guide-page session, the discovery-outcome policy and the deferred re-attempt a failed read
+ * earns - and the collaborators those primitives compose on. It is injected as a default parameter threaded from setupServicesEndpoint through the route handler
+ * into runDiscovery, so a test can substitute stubs at the same injection point - no loader mock - while production uses the real defaultServiceDiscoveryDeps
+ * built from the functions this module already imports. getProviderBySlug earns its place here because the provider registry is module-private with no
+ * registration hook, so injecting the lookup is the only way a test drives the route with a stub provider. This is the collaborator-injection form of the
+ * library's Clock port, matching VideoTuneDeps in browser/video.ts and PrecachingDeps in browser/precaching.ts.
  */
 export interface ServiceDiscoveryDeps {
 
+  readonly armDeferredRetry: typeof armDeferredRetry;
   readonly getProviderBySlug: typeof getProviderBySlug;
 
-  // The precaching collaborators the discovery-outcome recorder itself composes on. The recorder takes them as a required parameter rather than defaulting them,
-  // so the route holds them like any other injected member: production wires the real set, and a test that drives this route against the real recorder substitutes
-  // them here instead of having the recorder reach for production wiring behind the test's back.
+  // The precaching collaborators the discovery-outcome recorder and the deferred re-attempt compose on. The recorder takes them as a required parameter rather
+  // than defaulting them, and the route hands the same set to the re-attempt it arms, so the route holds them like any other injected member: production wires
+  // the real set, and a test that drives this route substitutes them here instead of having the recorder or the re-attempt reach for production wiring behind
+  // the test's back.
   readonly precachingDeps: PrecachingDeps;
   readonly recordDiscoveryOutcome: typeof recordDiscoveryOutcome;
   readonly withProviderGuidePage: typeof withProviderGuidePage;
 }
 
-const defaultServiceDiscoveryDeps: ServiceDiscoveryDeps = { getProviderBySlug, precachingDeps: defaultPrecachingDeps, recordDiscoveryOutcome,
+const defaultServiceDiscoveryDeps: ServiceDiscoveryDeps = { armDeferredRetry, getProviderBySlug, precachingDeps: defaultPrecachingDeps, recordDiscoveryOutcome,
   withProviderGuidePage };
 
 /**
  * Runs service channel discovery through the shared guarded guide-page session, applying this endpoint's discovery-outcome policy. The helper owns the page
  * lifecycle, the consent-overlay poll, and the close-on-abort mechanics; this function contributes only the endpoint's policy: record the discovery outcome unless
- * the walk was aborted, sort the results, and settle every aborted walk as a DiscoveryAbortError, whether the walk failed or resolved, so the request loop
- * follows it to the walk started in its place.
+ * the walk was aborted, arm the deferred re-attempt for a walk of its own that found nothing or failed, sort the results, and settle every aborted walk as a
+ * DiscoveryAbortError, whether the walk failed or resolved, so the request loop follows it to the walk started in its place.
  * @param provider - The provider module to discover channels for.
  * @param signal - Abort signal for cancellation by refresh requests.
- * @param deps - The injected discovery collaborators; the walk and the outcome recording run through deps.withProviderGuidePage and deps.recordDiscoveryOutcome.
+ * @param deps - The injected discovery collaborators; the walk, the outcome recording and the re-attempt run through deps.withProviderGuidePage,
+ *   deps.recordDiscoveryOutcome and deps.armDeferredRetry.
  * @returns Sorted array of discovered channels.
  */
 async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps: ServiceDiscoveryDeps): Promise<DiscoveredChannel[]> {
@@ -135,14 +138,22 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
 
     if(!signal.aborted) {
 
-      // Sort by name for consistent output. Discovery functions sort at cache time, but fresh (uncached) results from the first call may not be sorted yet.
-      channels.sort((a, b) => a.name.localeCompare(b.name));
+      // A walk of this route's own that found nothing is a failed read like any other, so it earns the service the deferred re-attempt the precache module
+      // owns, on the route's own precaching collaborators. An aborted walk said nothing about the provider, so it earns none.
+      if(channels.length === 0) {
 
-      return channels;
+        deps.armDeferredRetry(provider, "empty", deps.precachingDeps);
+      }
+
+      // Sort by name for consistent output. Discovery functions sort at cache time, but fresh (uncached) results from the first call may not be sorted yet. The
+      // sorted copy leaves the walk's own array as the walk returned it.
+      return channels.toSorted((a, b) => a.name.localeCompare(b.name));
     }
   } catch(error) {
 
     if(!signal.aborted) {
+
+      deps.armDeferredRetry(provider, "rejected", deps.precachingDeps);
 
       throw error;
     }

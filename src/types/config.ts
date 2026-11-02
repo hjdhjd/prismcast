@@ -161,7 +161,7 @@ export interface HLSConfig {
 }
 
 /**
- * Channels configuration: channel table preferences, the service filter, precaching, the setup flow's completion, and which predefined channels are disabled.
+ * Channels configuration: channel table preferences, the service filter, the setup flow's completion, and which predefined channels are disabled.
  */
 export interface ChannelsConfig {
 
@@ -177,10 +177,6 @@ export interface ChannelsConfig {
   // Service tags that are enabled for filtering. Empty array means no filter (all services shown). Non-empty means only channels with at least one matching
   // service variant are included in the playlist and guide.
   enabledServices: string[];
-
-  // Service slugs selected for precaching. Empty array means no precaching. When non-empty, the listed services have their channel lineups discovered
-  // each time the browser launches, and a newly selected service's lineup once a save adds it, so that even the first tune benefits from cached lineup data.
-  precacheServices: string[];
 
   // Whether the user has completed the initial Service Setup flow. When false, the setup wizard auto-presents on the first visit to the channels tab.
   // Set to true on completion or explicit skip - never on browser close or navigation away.
@@ -351,7 +347,7 @@ export interface Config {
   // Chrome executable and launch timing.
   browser: BrowserConfig;
 
-  // Channel table preferences, the service filter, precaching, setup completion, and which predefined channels are disabled.
+  // Channel table preferences, the service filter, setup completion, and which predefined channels are disabled.
   channels: ChannelsConfig;
 
   // Connection settings for the user's external Channels DVR server.

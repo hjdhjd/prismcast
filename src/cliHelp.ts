@@ -20,7 +20,6 @@ const DESCRIPTION_COLUMN = 34;
 const CATEGORY_HEADINGS: Readonly<Record<string, string>> = {
 
   browser: "Browser",
-  channels: "Channels",
   channelsDvr: "Channels DVR",
   hdhr: "HDHomeRun",
   hls: "HLS",

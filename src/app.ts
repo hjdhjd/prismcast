@@ -474,7 +474,8 @@ function startBackgroundServices(backgroundServices: AsyncDisposableStack): void
   // Start the background services and register each one's stop on the stack the moment it starts, so the exit sequence can dispose them all wholesale and a
   // future service cannot be started without also being torn down. These are order-independent background loops/timers, so LIFO disposal order is immaterial.
   // HDHR is intentionally not a member (the exit sequence tears it down first so its sockets release before the rest), and the precache scheduler stays off the
-  // stack as well: browser launches and saves request its cycles, and the exit sequence stops it separately.
+  // stack as well: browser launches and its own periodic tick request its cycles, the end of a login requests its revalidation, and the exit sequence stops it
+  // separately.
   startStalePageCleanup();
   backgroundServices.defer(stopStalePageCleanup);
 
@@ -793,7 +794,7 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
    * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams
    * hold its relaunch off, the stream terminator a readiness loss tears streams down through, and the ready observer, with which each launch that yields a
-   * capture-ready browser requests a precache cycle over every listed service, since a new browser starts with every provider cache empty, asks for its startup
+   * capture-ready browser requests a precache cycle over every enabled service, since a new browser starts with every provider cache empty, asks for its startup
    * pictures, and arms the session renewal of every provider whose short-lived sign-in needs one. Composition-root wiring - the browser module imports none of
    * those layers, so the dependency runs one way. The observer's body keeps its no-argument signature apart from startPrecaching's and armSessionRenewal's
    * injected-dependencies parameters, and the install precedes the warm-up launch below, the first thing to reach the adapter.

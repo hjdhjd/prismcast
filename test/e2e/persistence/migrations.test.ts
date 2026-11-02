@@ -149,9 +149,9 @@ describe("persistence migrations - chain ordering and repeat safety across store
    *      stores that carry migrations (config.json's enabledProviders/foxcom/dvrHost migrations and channels.json's canonicalKey/foxcom-rename migrations) so the
    *      runner's contract holds independent of which store registers it.
    *
-   *   2. Skip-already-applied no-op: a v2 config.json must skip v2 and apply v3 and v4; a v3 channels.json must skip both. The skip-fully-current case is covered by
-   *      the existing test verifying that a file already at the current schema version is a no-op; this block adds the partial-skip case so the runner's
-   *      version-walking loop is asserted end-to-end.
+   *   2. Skip-already-applied no-op: a v2 config.json must skip v2 and apply every later migration; a v3 channels.json must skip both. The skip-fully-current case
+   *      is covered by the existing test verifying that a file already at the current schema version is a no-op; this block adds the partial-skip case so the
+   *      runner's version-walking loop is asserted end-to-end.
    *
    * Migration descriptions are hard-coded constants in production (configMigrations and channelsMigrations registries). Tests reference them via inline string
    * literals because the registries are module-internal - the constants live in exactly one place in production, so a future rename forces a deliberate test
@@ -159,11 +159,12 @@ describe("persistence migrations - chain ordering and repeat safety across store
    * equality so the guarantee that migrations run in chain order is enforced structurally.
    */
 
-  // Production-canonical migration descriptions: config.json's v2, v3 and v4 from configMigrations in src/config/userConfig.ts, and channels.json's v2 and v3 from
-  // channelsMigrations in src/config/userChannels.ts. See the block comment above for why these live as test-side constants.
+  // Production-canonical migration descriptions, config.json's from configMigrations in src/config/userConfig.ts and channels.json's from channelsMigrations
+  // in src/config/userChannels.ts. See the block comment above for why these live as test-side constants.
   const CONFIG_V2_DESCRIPTION = "Rename legacy provider-themed channel field names and foxcom service tag to foxone";
   const CONFIG_V3_DESCRIPTION = "Move dvrHost into channelsDvr.host (split legacy host:port format)";
   const CONFIG_V4_DESCRIPTION = "Drop the retired capture mode setting";
+  const CONFIG_V5_DESCRIPTION = "Drop the retired channel lineup precaching list";
   const CHANNELS_V2_DESCRIPTION = "Stamp canonicalKey on legacy user channel variant entries";
   const CHANNELS_V3_DESCRIPTION = "Rename foxcom service references to foxone and persist legacy field name cleanup";
 
@@ -171,7 +172,7 @@ describe("persistence migrations - chain ordering and repeat safety across store
 
     /* Seed a config.json with no schemaVersion (treated as v1), an enabledProviders array (v2 renames to enabledServices and remaps foxcom -> foxone), AND a
      * legacy dvrHost with an embedded port (v3 splits into channelsDvr.host + channelsDvr.port). After ensureAllMigrated runs, all three transformations must be
-     * visible together and migrationsApplied must list v2's, v3's and v4's descriptions in version order.
+     * visible together and migrationsApplied must list every migration's description from v2 on, in version order.
      */
     await using ctx = await createIntegrationContext();
 
@@ -206,8 +207,8 @@ describe("persistence migrations - chain ordering and repeat safety across store
     assert.equal((persisted as { dvrHost?: unknown }).dvrHost, undefined, "legacy dvrHost field should be deleted by v3");
 
     // Application order is the runner's structural rule: applied[0] is the version it ran first.
-    assert.deepEqual(persisted.migrationsApplied, [ CONFIG_V2_DESCRIPTION, CONFIG_V3_DESCRIPTION, CONFIG_V4_DESCRIPTION ],
-      "migrationsApplied should list v2, v3 and v4 in version order");
+    assert.deepEqual(persisted.migrationsApplied, [ CONFIG_V2_DESCRIPTION, CONFIG_V3_DESCRIPTION, CONFIG_V4_DESCRIPTION, CONFIG_V5_DESCRIPTION ],
+      "migrationsApplied should list every migration from v2 on, in version order");
   });
 
   test("v1 channels.json chains canonicalKey stamping (v2) and foxcom rename (v3) in a single boot", async () => {
@@ -254,11 +255,11 @@ describe("persistence migrations - chain ordering and repeat safety across store
     assert.deepEqual(persisted.migrationsApplied, [ CHANNELS_V2_DESCRIPTION, CHANNELS_V3_DESCRIPTION ], "migrationsApplied should list v2 before v3");
   });
 
-  test("v2 config.json skips v2 and applies v3 and v4 (partial-chain repeat safety)", async () => {
+  test("v2 config.json skips v2 and applies every later migration (partial-chain repeat safety)", async () => {
 
     /* The runner walks from currentVersion + 1 up to currentSchemaVersion. A file declaring schemaVersion: 2 must skip v2 and apply the chain from v3 to the current
-     * version - migrationsApplied gains exactly v3's and v4's descriptions, in version order, schemaVersion ends at the current version, and the v3 transformation is
-     * visible. The structural assertion is the migrationsApplied shape: v3's and v4's descriptions are appended, never v2's. (Note: the persisted file is rewritten
+     * version - migrationsApplied gains exactly the descriptions from v3 on, in version order, schemaVersion ends at the current version, and the v3 transformation is
+     * visible. The structural assertion is the migrationsApplied shape: the descriptions from v3 on are appended, never v2's. (Note: the persisted file is rewritten
      * by filterDefaults on every save, which strips legacy unknown keys regardless of migration state; we therefore assert the chain-runner contract via
      * migrationsApplied + schemaVersion + the v3 transformation, not via legacy-key survival.)
      */
@@ -284,10 +285,10 @@ describe("persistence migrations - chain ordering and repeat safety across store
     // The positive case: v3 ran exactly once.
     assert.equal(persisted.channelsDvr?.host, "10.0.0.5", "v3 should split dvrHost into channelsDvr.host");
 
-    // The structural rule: migrationsApplied carries v3's and v4's descriptions only - never v2's. The seeded historical entry is preserved by the recordMigration
+    // The structural rule: migrationsApplied carries the descriptions from v3 on only - never v2's. The seeded historical entry is preserved by the recordMigration
     // hook's append-only contract.
-    assert.deepEqual(persisted.migrationsApplied, [ "seeded-v2-applied", CONFIG_V3_DESCRIPTION, CONFIG_V4_DESCRIPTION ],
-      "the seeded v2-applied entry should be preserved and only v3's and v4's descriptions appended, in version order");
+    assert.deepEqual(persisted.migrationsApplied, [ "seeded-v2-applied", CONFIG_V3_DESCRIPTION, CONFIG_V4_DESCRIPTION, CONFIG_V5_DESCRIPTION ],
+      "the seeded v2-applied entry should be preserved and only the descriptions from v3 on appended, in version order");
     assert.equal(persisted.migrationsApplied.includes(CONFIG_V2_DESCRIPTION), false,
       "v2 was already declared as applied; its description must not be re-appended");
   });

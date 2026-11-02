@@ -12,18 +12,22 @@
  * Strategy execute paths that drive Chrome (every provider's tune flow, scroll-to-bottom and matchSelector polling, category resolution against page DOM) are
  * outside the unit-test scope and listed in the deferred-coverage block at the bottom of this file.
  */
-import type { ChannelStrategyEntry, ResolvedSiteProfile } from "../types/index.ts";
+import type { ChannelStrategyEntry, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
 import { EvaluateAbortError, extractDomain } from "../utils/index.ts";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { clearChannelSelectionCaches, getCachedProviderChannels, getProviderBySlug, getProviderByStrategy, getProviderDomainMap, getProviderGuideUrls,
-  getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, getSessionRenewalProviders, invalidateDirectUrl, resolveDirectUrl,
+  getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, getSessionRenewalProviders, invalidateDirectUrl, isProviderInUse, resolveDirectUrl,
   selectChannel } from "./channelSelection.ts";
-import { describe, test } from "node:test";
+import { getEnabledServices, setEnabledServices } from "../config/services.ts";
 import { getPersistedWatchUrl, loadProviderLineups, persistProviderLineup } from "../config/providerLineups.ts";
+import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import type { Page } from "puppeteer-core";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { initializeDataDir } from "../config/paths.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
+import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 import { withTempDir } from "../testing.helpers.ts";
 
 /* makeProfile builds a ResolvedSiteProfile literal with all required fields populated. selectChannel only inspects channelSelection and channelSelector; the rest
@@ -116,6 +120,81 @@ describe("getProviderSlugs", () => {
 
       assert.ok(slugs.has(expected), "registered slug includes " + expected);
     }
+  });
+});
+
+/* The one statement of a provider in use, read against the real service filter and the real health store, which each row establishes on a clock of its own so
+ * a verified mark can be aged past its expiry. Each row's stand-in provider sits on a guide domain of its own, so no mark from one row colors another.
+ */
+describe("isProviderInUse", () => {
+
+  // The age at which a verified mark stops counting, mirroring HEALTH_TTL in health.ts, which keeps the constant to itself.
+  const HEALTH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+  let clock = new TestClock();
+  let disposeHealthStore: () => Promise<void>;
+  let originalEnabled: string[];
+
+  /**
+   * Builds a stand-in provider carrying the fields the rule reads.
+   * @param slug - The provider's slug, which is also its guide domain's first label.
+   * @returns The provider.
+   */
+  function inUseProvider(slug: string): ProviderModule {
+
+    return { guideUrl: "https://www." + slug + ".test/guide", slug } as unknown as ProviderModule;
+  }
+
+  beforeEach(async () => {
+
+    clock = new TestClock();
+    disposeHealthStore = await useHealthStoreOnClock(clock);
+    originalEnabled = getEnabledServices();
+    setEnabledServices([]);
+  });
+
+  afterEach(async () => {
+
+    setEnabledServices(originalEnabled);
+    await disposeHealthStore();
+  });
+
+  test("with a service filter set, admits the providers the filter names and leaves out every other, whatever its login state", () => {
+
+    markDomainAuth("use-filtered-out.test");
+    setEnabledServices([ "use-admitted", "disneyplus" ]);
+
+    assert.equal(isProviderInUse(inUseProvider("use-admitted")), true, "a provider the filter names is in use with no login state at all");
+    assert.equal(isProviderInUse(inUseProvider("use-filtered-out")), false, "a verified provider the filter leaves out is not");
+
+    setEnabledServices(["disneyplus"]);
+
+    assert.equal(isProviderInUse(inUseProvider("use-admitted")), false, "and a filter naming no provider's tag admits none");
+  });
+
+  test("with no filter set, admits a provider whose domain is verified or flagged as needing login, and leaves out an unknown one", () => {
+
+    markDomainAuth("use-verified.test");
+    markDomainAuthRequired("use-flagged.test");
+
+    assert.equal(isProviderInUse(inUseProvider("use-verified")), true, "a verified provider is in use");
+    assert.equal(isProviderInUse(inUseProvider("use-flagged")), true, "a provider flagged as needing login is in use");
+    assert.equal(isProviderInUse(inUseProvider("use-unknown")), false, "a provider with no recorded state is not");
+  });
+
+  test("with no filter set, leaves out a provider whose verified mark has expired, and keeps a flagged one past the same age", () => {
+
+    markDomainAuth("use-expired.test");
+    markDomainAuthRequired("use-flag-aged.test");
+
+    clock.advance(HEALTH_TTL_MS - 1);
+
+    assert.equal(isProviderInUse(inUseProvider("use-expired")), true, "a verified mark counts until its expiry");
+
+    clock.advance(1);
+
+    assert.equal(isProviderInUse(inUseProvider("use-expired")), false, "and not from its expiry on");
+    assert.equal(isProviderInUse(inUseProvider("use-flag-aged")), true, "while a flag never ages out");
   });
 });
 

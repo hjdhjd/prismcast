@@ -2293,7 +2293,7 @@ describe("config.ts: window.updateCheckboxList", () => {
   test("collects the checked .checkbox-list-grid checkboxes into the hidden input as a JSON array string", async () => {
 
     /* The handler walks every checkbox in the form-group's grid and writes a JSON-serialized array of checked values into the hidden input. The settings page
-     * already renders its own data-checkbox-list inputs for its checkboxList settings (streaming.captureCodecs and channels.precacheServices among them), which
+     * already renders its own data-checkbox-list inputs for its checkboxList settings (streaming.captureCodecs among them), which
      * would shadow our fixture under document.querySelector; we strip every existing data-checkbox-list element first, then insert a clean isolated form-group.
      * We also explicitly set .checked = true after parsing because happy-dom does not always reflect the `checked` attribute into the property for checkboxes
      * inserted via insertAdjacentHTML.

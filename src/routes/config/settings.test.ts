@@ -124,7 +124,7 @@ describe("generateSettingsTabContent", () => {
 
   test("renders one settings-section block per section", () => {
 
-    // The Settings tab is composed of ordered sections (Server, Browser, Precaching, Capture, etc.) each emitted as a settings-section div with a
+    // The Settings tab is composed of ordered sections (Server, Browser, Capture, etc.) each emitted as a settings-section div with a
     // header. We count the section divs to ensure none are dropped silently. The exact count depends on SETTINGS_TAB_SECTIONS but must always be
     // at least 1.
     const html = generateSettingsTabContent(NO_CONTEXT);
@@ -649,7 +649,7 @@ describe("the pending view of the gap", () => {
 
     const cases: readonly (readonly [ SettingMetadata, string ])[] = [
       [ settingAt("streaming.captureCodecs"), "Default: h264, hevc" ],
-      [ settingAt("channels.precacheServices"), "Default: none" ],
+      [ { ...settingAt("streaming.captureCodecs"), path: "channels.enabledServices" }, "Default: none" ],
       [ settingAt("browser.executablePath"), "Default: autodetect" ],
       [ settingAt("browser.initTimeout"), "Default: 3 seconds" ],
       [ settingAt("recovery.backoffJitter"), "Default: 1 second" ],

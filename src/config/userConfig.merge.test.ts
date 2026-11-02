@@ -5,8 +5,9 @@
  * CONFIG). These are the tests that mutate process.env, kept apart from the pure-function tests in userConfig.test.ts.
  */
 import { CONFIG_METADATA, DEFAULTS, PROCESS_FIELDS, filterDefaults, getEnvOverrideValue, getEnvOverrides, getNestedValue, mergeConfiguration,
-  setNestedValue } from "./userConfig.ts";
+  normalizeStoredConfig, setNestedValue } from "./userConfig.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import type { CaptureCodec } from "../types/index.ts";
 import { LOG } from "../utils/index.ts";
 import type { UserConfig } from "./userConfig.ts";
 import assert from "node:assert/strict";
@@ -91,14 +92,14 @@ describe("mergeConfiguration", () => {
     assert.deepEqual(userConfig.channels?.disabledPredefined, ["abc"], "user config array unchanged");
   });
 
-  test("a list setting merges as a clone, so mutating the merged precache list leaves the parsed file's list untouched", () => {
+  test("a list setting merges as a clone, so mutating the merged codec list leaves the parsed file's list untouched", () => {
 
-    const userConfig: UserConfig = { channels: { precacheServices: ["hulu"] } };
+    const userConfig: UserConfig = { streaming: { captureCodecs: ["h264"] } };
     const result = mergeConfiguration(userConfig);
 
-    result.channels.precacheServices.push("sling");
+    result.streaming.captureCodecs.push("hevc");
 
-    assert.deepEqual(userConfig.channels?.precacheServices, ["hulu"], "the parsed file's list is unchanged");
+    assert.deepEqual(userConfig.streaming?.captureCodecs, ["h264"], "the parsed file's list is unchanged");
   });
 
   test("a stored list holding the default's members in another order merges in the default's order", () => {
@@ -110,9 +111,9 @@ describe("mergeConfiguration", () => {
 
   test("a stored value that is not a list at a list setting merges as the default", () => {
 
-    const result = mergeConfiguration({ channels: { precacheServices: "hulu" as unknown as string[] } });
+    const result = mergeConfiguration({ streaming: { captureCodecs: "h264" as unknown as CaptureCodec[] } });
 
-    assert.deepEqual(result.channels.precacheServices, []);
+    assert.deepEqual(result.streaming.captureCodecs, [ "h264", "hevc" ]);
   });
 
   test("user-supplied enabledServices array survives the merge", () => {
@@ -582,12 +583,17 @@ describe("filterDefaults", () => {
     assert.deepEqual(getNestedValue(filtered, "streaming.captureCodecs"), [ "h264", "hevc", "av1" ], "a superset of the default is a customization and survives");
   });
 
-  test("the precache list is kept when it names a service, and dropped when empty or not a list", () => {
+  test("a retired precaching list is dropped from every document a write carries, a saved file's or an imported one's, whatever it names", () => {
 
-    assert.deepEqual(getNestedValue(filterDefaults({ channels: { precacheServices: ["hulu"] } }), "channels.precacheServices"), ["hulu"], "a listed service is kept");
-    assert.equal(getNestedValue(filterDefaults({ channels: { precacheServices: [] } }), "channels.precacheServices"), undefined, "the empty default is dropped");
-    assert.equal(getNestedValue(filterDefaults({ channels: { precacheServices: null as unknown as string[] } }), "channels.precacheServices"), undefined,
-      "a null list counts as absent and is dropped");
+    /* No setting declares the list, so the write normalization every save and import passes through keeps none of it: a document carrying it beside a real
+     * setting is written with the setting and without the list.
+     */
+    const imported = { channels: { precacheServices: ["hulu"] }, recovery: { backoffJitter: 0 } } as unknown as UserConfig;
+    const written = normalizeStoredConfig(imported);
+
+    assert.equal(getNestedValue(written, "channels.precacheServices"), undefined, "the retired list is not written");
+    assert.equal(getNestedValue(written, "recovery.backoffJitter"), 0, "while the setting beside it is");
+    assert.equal(getNestedValue(filterDefaults(imported), "channels.precacheServices"), undefined, "and the defaults filter alone drops it too");
   });
 
   test("recursive removeEmptyObjects walks nested mixed levels (some children empty, some populated)", () => {

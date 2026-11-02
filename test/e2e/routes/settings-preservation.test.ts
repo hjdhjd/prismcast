@@ -274,7 +274,6 @@ describe("POST /config - parameterized preservation sweep over PROCESS_FIELDS", 
  */
 const LIST_SEED_VALUES: Record<string, unknown> = {
 
-  "channels.precacheServices": ["hulu"],
   "streaming.captureCodecs": ["h264"]
 };
 

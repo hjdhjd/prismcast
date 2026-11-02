@@ -3,6 +3,7 @@
  * registry.ts: Stream tracking for PrismCast.
  */
 import type { CaptureCodec, MediaContainer, Nullable, ResolvedSiteProfile } from "../types/index.ts";
+import { LOG, formatError } from "../utils/index.ts";
 import type { VideoBitrateMode, VideoRate } from "../capture/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { CaptureSurface } from "../config/captureSurface.ts";
@@ -352,7 +353,27 @@ const streamRegistry = new Map<number, StreamRegistryEntry>();
 // Counter for generating unique stream IDs. Incremented for each new stream.
 let streamIdCounter = 0;
 
+// The subscribers told of each registration. Module-level rather than per-stream, because the fact reported is about the registry rather than any one stream,
+// and a subscriber holds its subscription only for as long as it has work that a stream starting should stop.
+const registrationListeners = new Set<() => void>();
+
 // Public API.
+
+/**
+ * Subscribes to stream registration: every stream registerStream records, announced once its entry is in the registry, so a subscriber reading the registry
+ * from inside its listener finds the stream that started.
+ * @param listener - Called after each registration.
+ * @returns The closure that ends the subscription.
+ */
+export function onStreamRegistered(listener: () => void): () => void {
+
+  registrationListeners.add(listener);
+
+  return (): void => {
+
+    registrationListeners.delete(listener);
+  };
+}
 
 /**
  * Gets the next unique stream ID by incrementing the counter. Each call returns a new, higher ID that has never been used before in this process lifetime.
@@ -364,13 +385,26 @@ export function getNextStreamId(): number {
 }
 
 /**
- * Registers a stream in the registry. Callers register the pending entry before setup begins, so a concurrent request for the channel finds the stream at once
- * and every later stage of the stream reads the entry it registered.
+ * Registers a stream in the registry and tells every registration subscriber. Callers register the pending entry before setup begins, so a concurrent request
+ * for the channel finds the stream at once and every later stage of the stream reads the entry it registered.
  * @param entry - The stream registry entry to add.
  */
 export function registerStream(entry: StreamRegistryEntry): void {
 
   streamRegistry.set(entry.id, entry);
+
+  // Each listener is called inside a swallow of its own, because a subscriber is somebody else's code and a registration cannot rest on it: a throw here would
+  // leave the caller's entry registered without the channel mapping it writes next, a stream the registry counts for the life of the process.
+  for(const listener of registrationListeners) {
+
+    try {
+
+      listener();
+    } catch(error) {
+
+      LOG.debug("streaming:setup", "A stream-registration subscriber failed to handle the report: %s.", formatError(error));
+    }
+  }
 }
 
 /**

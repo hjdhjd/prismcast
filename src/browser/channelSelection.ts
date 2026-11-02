@@ -6,6 +6,7 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEnt
   SessionRenewalConfig, StrategyNavigator } from "../types/index.ts";
 import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isPageDeathError, pollUntil } from "../utils/index.ts";
 import { evictPersistedWatchUrl, getPersistedLineup, getPersistedWatchUrl } from "../config/providerLineups.ts";
+import { getEnabledServices, isServiceTagEnabled } from "../config/services.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
@@ -13,6 +14,7 @@ import { coxProvider } from "./tuning/cox.ts";
 import { directvProvider } from "./tuning/directv.ts";
 import { fiosProvider } from "./tuning/fios.ts";
 import { foxProvider } from "./tuning/fox.ts";
+import { getDomainAuthState } from "../config/health.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { hboProvider } from "./tuning/hbo.ts";
 import { huluProvider } from "./tuning/hulu.ts";
@@ -223,7 +225,7 @@ export function getStrategyPreparer(profile: ResolvedSiteProfile): ChannelStrate
 }
 
 /**
- * Returns all registered provider module slugs. Used for validation in the checkboxList setting for precache providers.
+ * Returns all registered provider module slugs, in registry order. The background guide reads walk the providers in this order.
  * @returns Array of provider slugs.
  */
 export function getProviderSlugs(): string[] {
@@ -232,9 +234,27 @@ export function getProviderSlugs(): string[] {
 }
 
 /**
- * Returns slug, label, domain, and optional icon URL for all registered provider modules. Used by the checkboxList setting for precache labels and by the
- * browse modal for provider picker cards with icons. The domain is extracted from the guide URL. The icon URL is derived from the provider's DOMAIN_CONFIG
- * entry - the single source of truth for provider icon URLs.
+ * Reports whether PrismCast counts a provider as in use, and is the one statement of that rule. With a service filter set, a provider is in use when the filter
+ * admits its slug. With none - nothing picked in Service Setup or on the Channels tab - a provider is in use when its guide domain has a recorded login state:
+ * a login a tune or a guide read confirmed within the health store's expiry window, or a flag that the domain needs login. A provider whose guide domain has no
+ * recorded state is left out, so an install with no filter reads only the services it has evidence of. A filter naming no provider's tag admits none, because
+ * every service it picks lacks a guide.
+ * @param provider - The provider to test.
+ * @returns True when the provider is in use.
+ */
+export function isProviderInUse(provider: ProviderModule): boolean {
+
+  if(getEnabledServices().length > 0) {
+
+    return isServiceTagEnabled(provider.slug);
+  }
+
+  return getDomainAuthState(extractDomain(provider.guideUrl)) !== null;
+}
+
+/**
+ * Returns slug, label, domain, and optional icon URL for all registered provider modules. Used by the browse modal for provider picker cards with icons. The
+ * domain is extracted from the guide URL. The icon URL is derived from the provider's DOMAIN_CONFIG entry - the single source of truth for provider icon URLs.
  * @returns Array of objects with domain, iconUrl, label, noDirectTuneOptimization, and slug properties.
  */
 export function getProviderModuleInfo(): { domain: string; iconUrl?: string; label: string; noDirectTuneOptimization?: boolean; slug: string }[] {

@@ -1,14 +1,13 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * precaching.test.ts: Unit tests for the precaching coordinator's empty-list gate and the discovery-outcome recorder in precaching.ts. The module exports
- * startPrecaching (the gated scheduler tested here), stopPrecaching (the shutdown-time canceller), precacheService (the per-service primitive), and
- * recordDiscoveryOutcome (the discovery-outcome policy, covered by the matrix below). startPrecaching checks only the CONFIG.channels.precacheServices list before
- * handing its request to requestPrecache; the tests here cover that gate and the single cycle it lets through. When the list is empty, the function returns
- * immediately with no side effects (no timer scheduled, no log lines, no internal flag mutated).
+ * precaching.test.ts: Unit tests for the precaching scheduler's launch request and the discovery-outcome recorder in precaching.ts. The module exports
+ * startPrecaching (the launch's request tested here), stopPrecaching (the shutdown-time canceller), precacheService (the per-service primitive), and
+ * recordDiscoveryOutcome (the discovery-outcome policy, covered by the matrix below). startPrecaching reads nothing about which services are in use - the cycle
+ * reads that when it fires - so the rows here cover what a launch arms: one cycle at the settle delay and one periodic tick, each replaced by the next launch's.
  *
- * requestPrecache's merge-or-record logic - the isGracefulShutdown() drop, the merge into a pending cycle, and the request recorded while a run holds the
- * precacheInProgress guard - is covered in the sibling precaching.revalidation.test.ts, along with the full runPrecacheCycle/precacheService flow driven through
- * the PrecachingDeps injection point. The unit tests here lock the gate-behavior contract so that a refactor of the gate cannot silently regress it.
+ * requestPrecache's merge logic - the isGracefulShutdown() drop and the merge into a pending cycle - and the cycle's own gates, the precacheInProgress guard's
+ * hand-off among them, are covered in the sibling precaching.revalidation.test.ts, along with the full runPrecacheCycle/precacheService flow driven through the
+ * PrecachingDeps injection point. The unit tests here lock what a launch arms, so that a refactor of the request cannot silently regress it.
  *
  * One row drives withProviderGuidePage for the page preparation the walk runs before its load. The walk resolves its guide's profile from the guide URL, so the row
  * names a guide on a registered provider's domain and sets a stub preparer on that provider's strategy entry for the row's duration, the entry the registry
@@ -17,8 +16,8 @@
  * precacheService rows run a walk over a provider built on a real cache and the shared draft walk, and read the lineup it holds while the walk runs and after.
  *
  * The rows that fire the scheduler's timers inside a stream's context read the context each fire runs in rather than what the cycle walks. A launch is usually
- * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them inside a stream's
- * context and reads the stream ID the fired timer's first dependency call sees.
+ * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them - the cycle, the
+ * deferred re-attempt, and the periodic tick - inside a stream's context and reads the stream ID the fired timer's first dependency call sees.
  */
 import type { AuthWallIndicators, DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
@@ -28,7 +27,7 @@ import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
-import { CONFIG } from "../config/index.ts";
+import { getEnabledServices, setEnabledServices } from "../config/services.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import type { PrecachingDeps } from "./precaching.ts";
 import type { ProviderChannelCache } from "./tuning/cache.ts";
@@ -70,91 +69,60 @@ describe("startPrecaching", () => {
   // row states rather than one it imports.
   const PRECACHE_DELAY_MS = 5000;
 
+  // The interval of the periodic tick each launch restarts, mirroring the module-private PRECACHE_INTERVAL in precaching.ts the same way.
+  const PRECACHE_INTERVAL_MS = 21600000;
+
   // The delay before the deferred re-attempt fires, mirroring the module-private PRECACHE_RETRY_DELAY in precaching.ts the same way.
   const PRECACHE_RETRY_DELAY_MS = 300000;
 
-  let originalServices: string[];
+  let originalEnabled: string[];
 
   beforeEach(() => {
 
-    // Snapshot CONFIG.channels.precacheServices so each test can mutate freely without affecting other test files. We replace it with an empty default rather
-    // than rely on whatever the runtime config holds.
-    originalServices = CONFIG.channels.precacheServices;
-    CONFIG.channels.precacheServices = [];
+    // The cycle reads the running service filter when it fires, so each row starts from no filter and states the one it needs.
+    originalEnabled = getEnabledServices();
+    setEnabledServices([]);
   });
 
   afterEach(() => {
 
-    CONFIG.channels.precacheServices = originalServices;
+    setEnabledServices(originalEnabled);
 
-    // Drain whatever a row left scheduled, so a pending cycle cannot outlive the test that armed it. A no-op when nothing is pending.
+    // Drain whatever a row left scheduled, so a pending cycle or tick cannot outlive the test that armed it. A no-op when nothing is pending.
     stopPrecaching();
   });
 
-  test("returns immediately and schedules no work when precacheServices is empty", () => {
+  test("arms one cycle at the settle delay and one periodic tick, whatever the enabled set holds", () => {
 
-    // The first guard: with no services configured, the function must return without arming anything on the clock its dependencies carry. The clock's own pending
-    // count is the instrument - an arm that slipped past the guard would show up there.
+    /* The launch reads nothing about which services are in use - the cycle reads that when it fires - so with no filter and no login state on record the launch
+     * still arms its cycle and its tick. The clock's ledger proves the arms without firing them: firing the cycle is precaching.revalidation.test.ts's job, which
+     * drives it on a TestClock through injected PrecachingDeps, so this row stops at the arms.
+     */
     const clock = new TestClock();
-
-    assert.doesNotThrow(() => {
-
-      startPrecaching({ ...defaultPrecachingDeps, clock });
-    }, "empty precache list -> clean no-op");
-
-    assert.equal(clock.pending, 0, "the empty-list guard armed nothing on the injected clock");
-  });
-
-  test("returns silently when precacheServices contains only entries (the no-services-configured case is a no-op even after mutation)", () => {
-
-    // Boundary: the guard explicitly checks length === 0. This test confirms that with an empty array the early-exit short-circuits and the function remains safely
-    // callable without scheduling any work.
-    const clock = new TestClock();
-
-    CONFIG.channels.precacheServices = [];
-
-    assert.doesNotThrow(() => {
-
-      startPrecaching({ ...defaultPrecachingDeps, clock });
-    }, "empty list short-circuits regardless of prior state");
-
-    assert.equal(clock.pending, 0, "the empty-list guard armed nothing on the injected clock");
-  });
-
-  test("does not throw on repeated calls with an empty precacheServices list", () => {
-
-    // Repeat safety: callers (browser launch sequence) may invoke startPrecaching once per launch, including after browser crash recovery. With no services
-    // configured, every call must be a clean no-op.
-    const clock = new TestClock();
-
-    for(let i = 0; i < 3; i++) {
-
-      assert.doesNotThrow(() => {
-
-        startPrecaching({ ...defaultPrecachingDeps, clock });
-      }, "iteration " + String(i + 1));
-    }
-
-    assert.equal(clock.pending, 0, "no call in the sequence armed anything on the injected clock");
-  });
-
-  test("schedules a deferred cycle when precacheServices is non-empty (timer queued)", () => {
-
-    // Boundary: with at least one service configured, the function arms the cycle on the clock its dependencies carry. Reading the clock's ledger proves the arm
-    // without firing it - firing the cycle is precaching.revalidation.test.ts's job, which drives it on a TestClock through injected PrecachingDeps, so this row
-    // stops at the arm.
-    const clock = new TestClock();
-
-    CONFIG.channels.precacheServices = ["never-registered-slug"];
 
     startPrecaching({ ...defaultPrecachingDeps, clock });
 
-    assert.equal(clock.pending, 1, "the cycle is armed on the injected clock");
-    assert.deepEqual(clock.requested, [PRECACHE_DELAY_MS], "the arm waits the precache delay");
+    assert.equal(clock.pending, 2, "the cycle and the tick are armed on the injected clock");
+    assert.deepEqual(clock.requested, [ PRECACHE_DELAY_MS, PRECACHE_INTERVAL_MS ], "the cycle waits the settle delay and the tick the interval");
 
     stopPrecaching();
 
-    assert.equal(clock.pending, 0, "the stop drained the pending cycle off the clock");
+    assert.equal(clock.pending, 0, "the stop drained both off the clock");
+  });
+
+  test("a repeated launch leaves one cycle and one tick pending, so the tick runs from the latest launch alone", () => {
+
+    // A relaunch inside the settle delay re-arms the cycle and the tick, and each write disposes the timer it replaces, so a process relaunched any number of
+    // times holds one tick rather than one per launch.
+    const clock = new TestClock();
+    const deps = { ...defaultPrecachingDeps, clock };
+
+    startPrecaching(deps);
+    clock.advance(PRECACHE_DELAY_MS / 2);
+    startPrecaching(deps);
+
+    assert.deepEqual(clock.requested, [ PRECACHE_DELAY_MS, PRECACHE_INTERVAL_MS, PRECACHE_DELAY_MS, PRECACHE_INTERVAL_MS ], "each launch armed a cycle and a tick");
+    assert.equal(clock.pending, 2, "and the second launch's replaced the first's rather than standing beside them");
   });
 
   /**
@@ -176,13 +144,11 @@ describe("startPrecaching", () => {
   test("fires the cycle outside the stream context it was armed in", async () => {
 
     /* The row arms the cycle inside a tune's stream context and advances the clock there too. The test clock runs a timer's callback inside the advance, so the
-     * fire inherits the tune's context unless the scheduler's callback leaves it. The request's own shutdown check reads the tune's ID, which proves the context
-     * was live when the cycle was armed; the browser check then reports no browser, which ends the fired cycle before any walk.
+     * fire inherits the tune's context unless the scheduler's callback leaves it. The launch's and the request's shutdown checks read the tune's ID, which proves
+     * the context was live when the cycle was armed; the browser check then reports no browser, which ends the fired cycle before any walk.
      */
     const clock = new TestClock();
     const observed: (string | undefined)[] = [];
-
-    CONFIG.channels.precacheServices = ["context-cycle"];
 
     await runWithStreamContext({ streamId: "tune-cycle" }, async () => {
 
@@ -190,7 +156,31 @@ describe("startPrecaching", () => {
       clock.advance(PRECACHE_DELAY_MS);
     });
 
-    assert.deepEqual(observed, [ "tune-cycle", undefined ], "the request read the tune's context, and the fired cycle read none");
+    assert.deepEqual(observed, [ "tune-cycle", "tune-cycle", undefined ], "the launch and its request read the tune's context, and the fired cycle read none");
+  });
+
+  test("fires the periodic tick outside the stream context it was armed in", async () => {
+
+    /* The tick is armed beside the cycle, inside the same tune's context, and the row fires it there too. Its fire makes the launch's request again, so its first
+     * dependency calls are the launch's and the request's shutdown checks, and each reads no stream context. The cycle that fires first ends at its browser
+     * check, and the row reads only what the tick's fire saw.
+     */
+    const clock = new TestClock();
+    const observed: (string | undefined)[] = [];
+    let tickObserved: (string | undefined)[] = [];
+
+    await runWithStreamContext({ streamId: "tune-tick" }, async () => {
+
+      startPrecaching({ ...defaultPrecachingDeps, clock, isBrowserConnected: (): boolean => false, isGracefulShutdown: recordingShutdownCheck(observed) });
+      clock.advance(PRECACHE_DELAY_MS);
+
+      const beforeTick = observed.length;
+
+      clock.advance(PRECACHE_INTERVAL_MS - PRECACHE_DELAY_MS);
+      tickObserved = observed.slice(beforeTick);
+    });
+
+    assert.deepEqual(tickObserved, [ undefined, undefined ], "the fired tick's launch and request read no stream context");
   });
 
   test("fires the deferred re-attempt outside any stream context, whatever context the clock fires it in", async () => {
@@ -233,6 +223,7 @@ describe("startPrecaching", () => {
       emulateLayoutSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
       getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
       getProviderBySlug: (): ProviderModule => provider,
+      getProviderSlugs: (): string[] => ["context-retry"],
       isBrowserConnected: (): boolean => browserConnected,
       isGracefulShutdown: recordingShutdownCheck(observed),
       registerManagedPage: (): void => { /* The stub page needs no bookkeeping. */ },
@@ -241,7 +232,7 @@ describe("startPrecaching", () => {
       unregisterManagedPage: (): void => { /* The stub page needs no bookkeeping. */ }
     };
 
-    CONFIG.channels.precacheServices = ["context-retry"];
+    setEnabledServices(["context-retry"]);
 
     await runWithStreamContext({ streamId: "tune-retry" }, async () => {
 
@@ -891,7 +882,7 @@ describe("precacheService - the held lineup", () => {
 
     const gate = Promise.withResolvers<DiscoveredChannel[]>();
     const { provider } = heldLineupProvider(gate);
-    const walk = precacheService(provider, makeWalkDeps(new TestClock()));
+    const walk = precacheService(provider, {}, makeWalkDeps(new TestClock()));
 
     await settle(10);
 
@@ -911,7 +902,7 @@ describe("precacheService - the held lineup", () => {
     const clock = new TestClock();
     const gate = Promise.withResolvers<DiscoveredChannel[]>();
     const { provider } = heldLineupProvider(gate);
-    const walk = precacheService(provider, makeWalkDeps(clock));
+    const walk = precacheService(provider, {}, makeWalkDeps(clock));
 
     await settle(10);
 
@@ -932,7 +923,7 @@ describe("precacheService - the held lineup", () => {
 /* Deferred to e2e (require Puppeteer/Chrome integration):
  *
  * precaching.revalidation.test.ts covers runPrecacheCycle's deps threading through to precacheService, full multi-service cycles and the completion sentence their
- * counters compose, the service-filter skip, precacheService's navigation, mute injection, cleanup ordering, and the window sync on discovery-page cleanup, and the
+ * counters compose, the enabled-set skip, precacheService's navigation, mute injection, cleanup ordering, and the window sync on discovery-page cleanup, and the
  * precacheInProgress guard's positive case, all through the PrecachingDeps injection point without a real browser. What remains deferred is the real Puppeteer
  * mechanics of page.evaluateOnNewDocument and page.goto against an actual page, which the injection point stubs out.
  */

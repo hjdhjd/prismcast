@@ -7,11 +7,14 @@
  * v2 (applyChannelsProviderRenameMigration): renames legacy provider-themed channel fields and the foxcom service tag.
  * v3 (applyDvrHostNamespaceMigration): moves top-level dvrHost into channelsDvr.host, splitting any embedded host:port form at the LAST colon so bracketed
  *   IPv6 ([::1]:8089) survives. Invalid trailing portion (non-numeric, out-of-range port) falls back to host-only handling rather than fabricating a port.
+ * v5 (applyPrecacheListRetirementMigration): drops the retired channel lineup precaching list from the channels block and keeps everything beside it.
  *
  * Other migration framework behavior (audit-trail recording, schema-version stamping, version sequencing) is owned by the persistence framework and tested
- * in src/config/persistence.migrations.test.ts; this file is exclusively about the per-version transformation correctness.
+ * in src/config/persistence.migrations.test.ts; this file covers each migration's transformation, and the newest migration's rows assert the current schema
+ * version; the capture mode retirement's rows live in userConfig.test.ts.
  */
-import { applyChannelsProviderRenameMigration, applyDvrHostNamespaceMigration } from "./userConfig.ts";
+import { CURRENT_CONFIG_SCHEMA_VERSION, applyChannelsProviderRenameMigration, applyDvrHostNamespaceMigration, applyPrecacheListRetirementMigration,
+  getSettingByPath } from "./userConfig.ts";
 import { describe, test } from "node:test";
 import type { UserConfig } from "./userConfig.ts";
 import assert from "node:assert/strict";
@@ -263,5 +266,33 @@ describe("v2 channels provider->service rename migration", () => {
 
     assert.doesNotThrow(() => { applyChannelsProviderRenameMigration(data); }, "array-shape channels must not throw");
     assert.deepEqual(data.channels, [], "array-shape channels untouched after the migration runs");
+  });
+});
+
+// Migration 5, the precaching list's retirement: a saved list leaves the channels block silently, and the setting has no metadata left to restore one.
+describe("v5 precaching list retirement migration", () => {
+
+  test("drops a saved precaching list and keeps every other channels value", () => {
+
+    const data = { channels: { enabledServices: ["hulu"], precacheServices: [ "hulu", "sling" ], setupCompleted: true } } as unknown as UserConfig;
+
+    applyPrecacheListRetirementMigration(data);
+
+    assert.deepEqual(data, { channels: { enabledServices: ["hulu"], setupCompleted: true } });
+  });
+
+  test("leaves a file with no channels block untouched, and the schema version this build writes is the migration's", () => {
+
+    const data: UserConfig = { server: { port: 6000 } };
+
+    applyPrecacheListRetirementMigration(data);
+
+    assert.deepEqual(data, { server: { port: 6000 } });
+    assert.equal(CURRENT_CONFIG_SCHEMA_VERSION, 5, "every file this build writes carries the version migration 5 brings it to");
+  });
+
+  test("the retired setting has no metadata, so nothing on the settings page or in the environment can set it again", () => {
+
+    assert.equal(getSettingByPath("channels.precacheServices"), undefined);
   });
 });
