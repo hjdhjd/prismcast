@@ -10,6 +10,7 @@
 import type { GeneratorIO, ServiceDefinition } from "./generators.ts";
 import type { FakeExecFile } from "../testing.helpers.ts";
 import type { Platform } from "../utils/platform.ts";
+import type { ProcessInfo } from "../utils/index.ts";
 import { execFileFromMap } from "../testing.helpers.ts";
 
 export interface FakeIOCall {
@@ -31,6 +32,10 @@ export interface FakeIOOptions {
   files?: Record<string, string>;
 
   platform?: Platform;
+
+  // The process table listProcesses() answers, a copy on each call. Defaults to an empty table.
+  processes?: readonly ProcessInfo[];
+
   serviceFileDirectory?: string;
   serviceFilePath?: string;
 }
@@ -46,7 +51,7 @@ export interface FakeIOHarness {
  * Builds a fake GeneratorIO adapter that records every call it receives into calls (and every file write into writes), so tests can assert on the exact
  * subprocess invocations and file-write content a generator emits. access/existsSync/readFileSync answer from the existing/files maps in options; execFile
  * delegates to options.execFile (default: execFileFromMap({}), which throws on any command a test forgot to configure); getPlatform/getServiceFileDirectory/
- * getServiceFilePath answer from the matching options field or a darwin-flavored default.
+ * getServiceFilePath answer from the matching options field or a darwin-flavored default; listProcesses answers a copy of options.processes, or an empty table.
  * @param options - Overrides for the fake's platform, file-system state, and execFile behavior. Defaults to an empty options object.
  * @returns A FakeIOHarness: the GeneratorIO double (io), its recorded call log (calls), and its recorded file writes (writes).
  */
@@ -56,6 +61,7 @@ export function makeFakeIO(options: FakeIOOptions = {}): FakeIOHarness {
   const writes: { content: string; path: string }[] = [];
   const existing = options.existing ?? {};
   const files = options.files ?? {};
+  const processes = options.processes ?? [];
   const userExecFile = options.execFile ?? execFileFromMap({});
 
   const io: GeneratorIO = {
@@ -86,6 +92,12 @@ export function makeFakeIO(options: FakeIOOptions = {}): FakeIOHarness {
     getPlatform: (): Platform => options.platform ?? "darwin",
     getServiceFileDirectory: (): string => options.serviceFileDirectory ?? "/Users/test/Library/LaunchAgents",
     getServiceFilePath: (): string => options.serviceFilePath ?? "/Users/test/Library/LaunchAgents/com.prismcast.plist",
+    listProcesses: (): ProcessInfo[] => {
+
+      calls.push({ args: [], method: "listProcesses" });
+
+      return [...processes];
+    },
     mkdir: async (filePath: string, opts: { recursive: boolean }): Promise<void> => {
 
       calls.push({ args: [ filePath, opts ], method: "mkdir" });

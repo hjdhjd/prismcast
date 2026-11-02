@@ -1,13 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * lifecycle.context.ts: The default adapter that produces an UpgradeLifecycleContext from real runtime I/O. The strategies in lifecycle.ts are pure functions
- * over the context; this file is the only place in the upgrade-lifecycle module that spawns a process, reads the upgrade log's path, or reads process.pid /
- * process.platform. Tests bypass this file entirely by constructing UpgradeLifecycleContext literals inline.
+ * over the context; this file is the only place in the upgrade-lifecycle module that spawns a process, lists the running service's processes, reads the
+ * upgrade log's path, or reads process.pid / process.platform. Tests bypass this file entirely by constructing UpgradeLifecycleContext literals inline.
  */
 import type { UpgradeLifecycleContext, UpgradeRunResult } from "./lifecycle.ts";
 import type { Clock } from "homebridge-plugin-utils";
+import type { Nullable } from "../types/index.ts";
 import { SERVICE_NAME } from "../identity.ts";
+import type { ServiceProcesses } from "../service/generators.ts";
+import { findWindowsServiceProcesses } from "../service/generators.ts";
 import { getUpgradeLogPath } from "../config/paths.ts";
+import { isRunningAsService } from "../utils/platform.ts";
 import { spawn } from "node:child_process";
 import { spawnDetached } from "../service/powershell.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -76,6 +80,10 @@ async function runShellCommand(cmd: string, options: { readonly cwd?: string; re
  * Get-ScheduledTask for the running task and skips the stop/start steps cleanly when none is registered...the user may be running a global npm install of
  * prismcast on Windows without having registered a service yet, and the upgrade flow must still work.
  *
+ * serviceProcesses is findWindowsServiceProcesses() from service/generators.ts, the running service's server and launcher read from the process table, except in
+ * a process running as the service, where it answers null. That process is the server itself, on a web upgrade, whose helper stops the task only after the
+ * server has exited, so it asks nobody and never blocks the server on a process listing.
+ *
  * upgradeLogPath is getUpgradeLogPath(), `upgrade.log` inside the PrismCast data directory. The helper appends timestamped lines and the upgrade command's
  * captured stdout to this file; the user is told its location in the "handed-off" UpgradeStep so they can tail or read it.
  *
@@ -95,6 +103,7 @@ export function createDefaultLifecycleContext(options: LifecycleContextOptions =
     // The port's runCommand takes the command and its options only, so the clock is closed over here rather than added to a type the strategies would have to
     // carry through every call.
     runCommand: async (cmd, commandOptions) => runShellCommand(cmd, commandOptions, clock),
+    serviceProcesses: (): Nullable<ServiceProcesses> => (isRunningAsService() ? null : findWindowsServiceProcesses()),
     serviceTaskName: (process.platform === "win32") ? SERVICE_NAME : "",
     spawnDetached,
     upgradeLogPath: getUpgradeLogPath()

@@ -105,14 +105,20 @@ export const defaultGracefulShutdownDeps: GracefulShutdownDeps = {
 };
 
 /**
- * Sets up signal handlers for graceful shutdown. When SIGHUP, SIGINT or SIGTERM is received, the process runs the exit sequence, which closes all active streams,
- * the browser and the HTTP server before exiting, so every resource is released cleanly. The emitter and the exit are ports so a suite reads what each signal
- * hands the sequence.
+ * Sets up signal handlers for graceful shutdown. When SIGBREAK, SIGHUP, SIGINT or SIGTERM is received, the process runs the exit sequence, which closes all
+ * active streams, the browser and the HTTP server before exiting, so every resource is released cleanly. The emitter and the exit are ports so a suite reads
+ * what each signal hands the sequence.
  * @param deps - The emitter the handlers listen on and the exit they run: the process and the exit sequence in production, and stand-ins in a test.
  */
 export function setupGracefulShutdown(deps: GracefulShutdownDeps = defaultGracefulShutdownDeps): void {
 
   const exitOnSignal = async (): Promise<void> => deps.runExitSequence({ message: "Shutting down." });
+
+  // On Windows a console break, from Ctrl+Break or from the service stop, arrives as SIGBREAK, whose default ends the process at once without this teardown.
+  deps.emitter.on("SIGBREAK", (): void => {
+
+    void exitOnSignal();
+  });
 
   // A hangup asks the process to end as surely as an interrupt or a termination does, when the terminal or the session that started PrismCast goes away, and its
   // default action would end the process without this teardown or the exit handler, so it runs the same shutdown.

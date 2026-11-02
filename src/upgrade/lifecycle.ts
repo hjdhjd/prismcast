@@ -13,7 +13,8 @@
  *   - UpgradeLifecycleStrategy (this file) - a strategy record with the platforms it serves and a `perform` function that resolves with an UpgradeStep
  *   - UPGRADE_LIFECYCLES (this file) - the registry, in priority order
  *   - performUpgrade (this file) - the dispatcher; picks a strategy by platform and runs it
- *   - createDefaultLifecycleContext (lifecycle.context) - the adapter; the only place that calls spawn, reads the upgrade log's path, or reads process.pid
+ *   - createDefaultLifecycleContext (lifecycle.context) - the adapter; the only place that calls spawn, lists the running service's processes, reads the
+ *     upgrade log's path, or reads process.pid
  *
  * Why a strategy port at all? Windows introduces three facts that POSIX strategies never confront: (1) Windows file locks prevent
  * `npm install -g` from renaming the prismcast directory while any node.exe holds it open, so the upgrade cannot run in-process; (2) Windows Task Scheduler does
@@ -25,8 +26,10 @@
  * Adding a new platform-specific strategy is one record on the registry. The dispatcher and the adapter never change. Tests construct UpgradeLifecycleContext
  * literals inline; production calls performUpgrade(ctx, info) and the adapter wires the context to real I/O.
  */
-import { HELPER_LOG_FUNCTION, TASK_STOP_AND_POLL, WAIT_FOR_PARENT, composePowerShellCommand, indent, powerShellInvocation } from "../service/powershell.ts";
+import { HELPER_LOG_FUNCTION, SERVICE_STOP, WAIT_FOR_PARENT, composePowerShellCommand, indent, powerShellInvocation } from "../service/powershell.ts";
 import type { InstallInfo } from "./detection.ts";
+import type { Nullable } from "../types/index.ts";
+import type { ServiceProcesses } from "../service/generators.ts";
 
 /**
  * Outcome of a single upgrade attempt. Discriminated union over `kind`. Consumers narrow on it to choose between "the upgrade ran in-process, here is the
@@ -62,8 +65,8 @@ export interface UpgradeRunResult {
 
 /**
  * Runtime context the lifecycle strategies consume. Each field is one narrow capability some strategy needs. POSIX strategies use only `runCommand`; the
- * Windows handoff strategy uses `parentPid`, `serviceTaskName`, `spawnDetached`, `upgradeLogPath`. Splitting them onto one struct keeps the adapter (and the
- * UpgradeLifecycleContext interface it satisfies for tests) a single object, even though no strategy uses every field.
+ * Windows handoff strategy uses `parentPid`, `serviceProcesses`, `serviceTaskName`, `spawnDetached`, `upgradeLogPath`. Splitting them onto one struct keeps the
+ * adapter (and the UpgradeLifecycleContext interface it satisfies for tests) a single object, even though no strategy uses every field.
  */
 export interface UpgradeLifecycleContext {
 
@@ -84,6 +87,11 @@ export interface UpgradeLifecycleContext {
   // value reports only success or failure, not captured stdio. It resolves when the command finishes, so a caller that shares its event loop with the HTTP
   // server keeps serving requests for the length of a package install rather than blocking on it.
   readonly runCommand: (cmd: string, options: { readonly cwd?: string; readonly timeoutMs?: number }) => Promise<UpgradeRunResult>;
+
+  // The running service's server and launcher, read from the process table, or null when no running launcher with its node is found. The Windows handoff
+  // strategy reads it once and hands the server's and the launcher's PIDs to the helper, whose service stop asks that server to shut down before the task is
+  // stopped and then waits for the launcher to exit. A function, so only the Windows strategy pays for the listing.
+  readonly serviceProcesses: () => Nullable<ServiceProcesses>;
 
   // The name of the registered service task, when one exists. The Windows handoff helper queries this name via Get-ScheduledTask to know whether a running
   // service instance must be stopped before npm install and re-started afterward. Empty string when PrismCast is not registered as a service; the helper
@@ -120,17 +128,21 @@ export interface UpgradeLifecycleStrategy {
 }
 
 /**
- * The PowerShell helper that the Windows handoff strategy spawns. Reads five positional parameters: the parent process ID, the optional service task name
- * (empty string when no service is registered), the upgrade command exactly as detection.ts produced it, the optional working directory for npm-local
- * installs (empty string for npm-global), and the log path the helper appends its progress to.
+ * The PowerShell helper that the Windows handoff strategy spawns. Reads its positional parameters in this order: the parent process ID, the optional service
+ * task name (empty string when no service is registered), the upgrade command exactly as detection.ts produced it, the optional working directory for
+ * npm-local installs (empty string for npm-global), the log path the helper appends its progress to, and the running service's server and launcher PIDs
+ * (each an empty string when the strategy found no running launcher with its node).
  *
  * Sequence:
  *
- *   1. Wait up to PARENT_WAIT_SECONDS for the parent process to exit, through WAIT_FOR_PARENT, which tolerates the (theoretical) case where the parent has
+ *   1. Wait up to EXIT_WAIT_SECONDS for the parent process to exit, through WAIT_FOR_PARENT, which tolerates the (theoretical) case where the parent has
  *      already exited between us being spawned and the wait beginning. A parent still running when the wait lapses is hung, so the helper logs that it gave
  *      up and exits 1, leaving the task and the installed version untouched.
- *   2. If a service task is registered, disable it (so RestartOnFailure does not interfere) and stop it through TASK_STOP_AND_POLL, which polls for the task
- *      to leave Running with a 30-second ceiling, because Stop-ScheduledTask returns before the task's process has exited.
+ *   2. If a service task is registered, stop it through SERVICE_STOP: disable it first (so RestartOnFailure does not interfere), then send the running server
+ *      a console break and wait up to EXIT_WAIT_SECONDS for it to exit, then stop the task through TASK_STOP_AND_POLL, which polls for the task to leave
+ *      Running with a TASK_STOP_SECONDS ceiling because Stop-ScheduledTask returns before the task's process has exited, and then wait up to TASK_STOP_SECONDS
+ *      for the launcher to exit, because a disabled task's state need not read Running while its launcher lives. A web upgrade's server is the parent itself,
+ *      gone by this step, so its helper is handed no PIDs and sends no break.
  *   3. Run the upgrade command via cmd.exe /c so npm/brew shell-style command lines parse correctly. Output is captured for the log; the exit code is captured
  *      so we can re-raise it as our own exit code at the very end.
  *   4. If a service task is registered, re-enable it and start it. The re-enable is necessary because Disable-ScheduledTask persists across restarts; without
@@ -143,15 +155,14 @@ export interface UpgradeLifecycleStrategy {
  */
 const WINDOWS_HANDOFF_SCRIPT = [
 
-  "param($ParentPid, $TaskName, $UpgradeCommand, $WorkingDir, $LogPath)",
+  "param($ParentPid, $TaskName, $UpgradeCommand, $WorkingDir, $LogPath, $ServerPid, $LauncherPid)",
   ...HELPER_LOG_FUNCTION,
   ...WAIT_FOR_PARENT,
   "if($TaskName) {",
   "  $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue",
   "  if($existing) {",
   "    Write-HelperLog ('Disabling and stopping task ' + $TaskName + '.')",
-  "    Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
-  ...indent(TASK_STOP_AND_POLL, 2),
+  ...indent(SERVICE_STOP, 2),
   "    Write-HelperLog ('Task state after stop: ' + $state + '.')",
   "  } else {",
   "    Write-HelperLog 'No matching scheduled task found; skipping stop/start.'",
@@ -207,13 +218,16 @@ const WINDOWS_HANDOFF_LIFECYCLE: UpgradeLifecycleStrategy = {
   id: "windows-handoff",
   perform: async (ctx: UpgradeLifecycleContext, info: InstallInfo): Promise<UpgradeStep> => {
 
+    const processes = ctx.serviceProcesses();
     const handoffCommand = composePowerShellCommand(WINDOWS_HANDOFF_SCRIPT, [
 
       String(ctx.parentPid),
       ctx.serviceTaskName,
       info.upgradeCommand,
       info.packageDir ?? "",
-      ctx.upgradeLogPath
+      ctx.upgradeLogPath,
+      String(processes?.serverPid ?? ""),
+      String(processes?.launcherPid ?? "")
     ]);
 
     ctx.spawnDetached("powershell.exe", powerShellInvocation(handoffCommand));

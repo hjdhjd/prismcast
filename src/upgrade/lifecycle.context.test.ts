@@ -9,13 +9,15 @@
  * directory, because the adapter resolves the upgrade log's path from the data directory as it is constructed.
  *
  * The adapter's detached spawn is read by identity against the PowerShell module's, and its upgrade log against the paths module's getter, so a context wired
- * to a spawn of its own or a log elsewhere fails here.
+ * to a spawn of its own or a log elsewhere fails here. The service-process row sets the service marker for its own span and reads the listing answer null
+ * without looking for the service file.
  */
 import { describe, test } from "node:test";
-import { getUpgradeLogPath, initializeDataDir } from "../config/paths.ts";
+import { getServiceFilePath, getUpgradeLogPath, initializeDataDir } from "../config/paths.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { createDefaultLifecycleContext } from "./lifecycle.context.ts";
+import fs from "node:fs";
 import { spawnDetached } from "../service/powershell.ts";
 import { withTempDir } from "../testing.helpers.ts";
 
@@ -88,5 +90,45 @@ describe("createDefaultLifecycleContext - the detached spawn and the upgrade log
 
       return Promise.resolve();
     });
+  });
+});
+
+describe("createDefaultLifecycleContext - the running service's processes", () => {
+
+  test("answers null in a process running as the service", async (t) => {
+
+    // A process running as the service is the server itself, on a web upgrade, whose helper stops the task only after the server has exited, so the context
+    // hands the helper no PIDs. The marker is set for this row alone and the process's own value is restored after it.
+    const previous = process.env["PRISMCAST_SERVICE"];
+
+    process.env["PRISMCAST_SERVICE"] = "1";
+
+    try {
+
+      await withTempDir((dir) => {
+
+        initializeDataDir(dir);
+
+        const ctx = createDefaultLifecycleContext();
+
+        // The gate answers before any listing, which the null alone cannot show on a host running no Windows service, where the listing answers null as well. The
+        // spy reads it, because the default generator I/O reads fs.existsSync when the listing builds it, and the listing's first step looks for the service file.
+        const existsSync = t.mock.method(fs, "existsSync");
+
+        assert.equal(ctx.serviceProcesses(), null, "a process running as the service finds no service to ask");
+        assert.ok(existsSync.mock.calls.every((call) => call.arguments[0] !== getServiceFilePath()), "and it never looks for the service file");
+
+        return Promise.resolve();
+      });
+    } finally {
+
+      if(previous === undefined) {
+
+        delete process.env["PRISMCAST_SERVICE"];
+      } else {
+
+        process.env["PRISMCAST_SERVICE"] = previous;
+      }
+    }
   });
 });

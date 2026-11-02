@@ -4,11 +4,13 @@
  * composition row reads the script block and the literals after it; the invocation row reads the hidden-window flags, -Command and the command in order; the
  * indent row reads each depth's prefix; and the spawn rows hand the detached spawn a recording stand-in for Node's spawn, reading the options, the unref and
  * the warning a failed start logs,
- * without starting a process. Each fragment row reads the fragment's lines by exact equality against lines written out here, and the parent wait's bound is
- * read as its value.
+ * without starting a process. Each fragment row reads the fragment's lines by exact equality against lines written out here or, for the console break's
+ * source, the graceful task stop and the service stop, in powershell.helpers.ts, and the exit wait's bound and the task stop's ceiling are each read as their
+ * value.
  */
-import { HELPER_LOG_FUNCTION, PARENT_WAIT_SECONDS, POWERSHELL_HIDDEN_FLAGS, TASK_STOP_AND_POLL, WAIT_FOR_PARENT, composePowerShellCommand, indent,
-  powerShellInvocation, powerShellLiteral, spawnDetached } from "./powershell.ts";
+import { CONSOLE_BREAK_SOURCE, EXIT_WAIT_SECONDS, GRACEFUL_TASK_STOP, HELPER_LOG_FUNCTION, POWERSHELL_HIDDEN_FLAGS, SERVICE_STOP, TASK_STOP_AND_POLL,
+  TASK_STOP_SECONDS, WAIT_FOR_PARENT, composePowerShellCommand, indent, powerShellInvocation, powerShellLiteral, spawnDetached } from "./powershell.ts";
+import { CONSOLE_BREAK_SOURCE_LINES, GRACEFUL_TASK_STOP_LINES } from "./powershell.helpers.ts";
 import { describe, test } from "node:test";
 import { EventEmitter } from "node:events";
 import { LOG } from "../utils/index.ts";
@@ -135,9 +137,14 @@ describe("the script fragments", () => {
     ]);
   });
 
-  test("the parent wait's bound is 120 seconds", () => {
+  test("the exit wait's bound is 120 seconds", () => {
 
-    assert.equal(PARENT_WAIT_SECONDS, 120);
+    assert.equal(EXIT_WAIT_SECONDS, 120);
+  });
+
+  test("the task stop's ceiling is 30 seconds", () => {
+
+    assert.equal(TASK_STOP_SECONDS, 30);
   });
 
   test("TASK_STOP_AND_POLL stops the task and polls until it leaves Running", () => {
@@ -151,5 +158,22 @@ describe("the script fragments", () => {
       "  Start-Sleep -Milliseconds 250",
       "}"
     ]);
+  });
+
+  test("CONSOLE_BREAK_SOURCE attaches to the server's console, registers its own handler after the attach and raises CTRL_BREAK for every process on it", () => {
+
+    // Exact equality holds the steps the script's survival rests on: the handler registered after AttachConsole, which resets the handler table, nothing freed
+    // after the send, and the CTRL_BREAK event rather than CTRL_C.
+    assert.deepEqual(CONSOLE_BREAK_SOURCE, CONSOLE_BREAK_SOURCE_LINES);
+  });
+
+  test("GRACEFUL_TASK_STOP breaks a live server and waits for it, stops and polls the task, and waits for the launcher, each wait bounded", () => {
+
+    assert.deepEqual(GRACEFUL_TASK_STOP, GRACEFUL_TASK_STOP_LINES);
+  });
+
+  test("SERVICE_STOP disables the task ahead of the graceful stop", () => {
+
+    assert.deepEqual(SERVICE_STOP, [ "Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null", ...GRACEFUL_TASK_STOP_LINES ]);
   });
 });

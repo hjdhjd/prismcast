@@ -11,6 +11,7 @@ import type { Platform } from "../utils/platform.ts";
 import { execFile as execFileCallback } from "node:child_process";
 import fs from "node:fs";
 import { getPlatform } from "../utils/platform.ts";
+import { listProcesses } from "../utils/index.ts";
 import { promisify } from "node:util";
 
 const execFile = promisify(execFileCallback);
@@ -40,6 +41,7 @@ export function createDefaultGeneratorIO(): GeneratorIO {
     getPlatform: (): Platform => getPlatform(),
     getServiceFileDirectory,
     getServiceFilePath,
+    listProcesses,
     mkdir: async (path: string, options: { recursive: boolean }): Promise<void> => {
 
       await fsPromises.mkdir(path, options);

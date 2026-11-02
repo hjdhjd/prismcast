@@ -243,9 +243,9 @@ if(subcommand === "service") {
    * probe timeout) silently orphan Chrome processes and lose diagnostic messages that are still in the file logger's write buffer.
    *
    * The 'exit' event runs synchronously, so only synchronous operations are safe here. killStaleChrome() uses process.kill() for signaling and Atomics.wait()
-   * for polling, and flushLogBufferSync() writes directly to the filesystem. The graceful path is the exit sequence, which the signal handlers (SIGHUP, SIGINT
-   * and SIGTERM) and a scheduled restart or upgrade exit each run, and which handles cleanup through the async browser close and file logger drain - this
-   * handler is a fallback for paths that bypass it.
+   * for polling, and flushLogBufferSync() writes directly to the filesystem. The graceful path is the exit sequence, which the signal handlers (SIGBREAK,
+   * SIGHUP, SIGINT and SIGTERM) and a scheduled restart or upgrade exit each run, and which handles cleanup through the async browser close and file logger
+   * drain - this handler is a fallback for paths that bypass it.
    *
    * This is registered only in the server branch - not for service subcommands like `prismcast service status`. Running killStaleChrome() from a service
    * subcommand would kill Chrome belonging to the running PrismCast server instance.

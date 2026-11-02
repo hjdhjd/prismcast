@@ -104,37 +104,104 @@ export const HELPER_LOG_FUNCTION: readonly string[] = [
   "}"
 ];
 
-/* How long a helper waits for its parent to exit, in seconds. It sits well above the exit sequence's worst-case drain and the response's flush delay together,
- * so a parent still running when it lapses is hung rather than slow.
+/* How long a script waits for a PrismCast process to run its exit sequence and exit, in seconds: it bounds every such wait, a helper's on its parent and the
+ * graceful stop's on the server it has asked to shut down. It sits well above the exit sequence's worst-case drain and the response's flush delay together, so
+ * a process still running when it lapses is hung rather than slow.
  */
-export const PARENT_WAIT_SECONDS = 120;
+export const EXIT_WAIT_SECONDS = 120;
 
-/* Waits up to PARENT_WAIT_SECONDS for the process $ParentPid names to exit, logging through Write-HelperLog as the wait begins and once it ends. -ErrorAction
+/* Waits up to EXIT_WAIT_SECONDS for the process $ParentPid names to exit, logging through Write-HelperLog as the wait begins and once it ends. -ErrorAction
  * SilentlyContinue and the catch absorb the error Wait-Process reports for a parent that had already exited when the wait began, and the one it reports when
  * the timeout lapses. A parent still running once the wait ends is hung, and the script logs that it gave up and exits 1 before any later line runs, because
  * a hung parent still holds its port and its task is still running.
  */
 export const WAIT_FOR_PARENT: readonly string[] = [
   "Write-HelperLog ('Helper started; waiting for parent PID ' + $ParentPid + ' to exit.')",
-  "try { Wait-Process -Id $ParentPid -Timeout " + String(PARENT_WAIT_SECONDS) + " -ErrorAction SilentlyContinue } catch {}",
+  "try { Wait-Process -Id $ParentPid -Timeout " + String(EXIT_WAIT_SECONDS) + " -ErrorAction SilentlyContinue } catch {}",
   "if(Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {",
-  "  Write-HelperLog 'Parent did not exit within " + String(PARENT_WAIT_SECONDS) + " seconds; giving up.'",
+  "  Write-HelperLog 'Parent did not exit within " + String(EXIT_WAIT_SECONDS) + " seconds; giving up.'",
   "  exit 1",
   "}",
   "Write-HelperLog 'Parent exited.'"
 ];
 
+/* How long a script waits on Task Scheduler's own stop, in seconds: the ceiling on the poll for the task to leave the Running state, and on the wait for the
+ * task's launcher to exit once the poll has ended.
+ */
+export const TASK_STOP_SECONDS = 30;
+
 /* Stops the scheduled task $TaskName names and waits for it to leave the Running state, leaving the last state it read in $state. Stop-ScheduledTask begins
  * the stop and returns before the task's process has exited, with no switch to wait and no completion primitive to wait on, so the poll reads the task's state
- * every 250 ms against a 30-second ceiling. A null state, a task unregistered while the poll runs, counts as stopped. The ceiling is a fallback for a process
- * that is stuck, which Task Scheduler's own termination path cleans up later.
+ * every 250 ms against the TASK_STOP_SECONDS ceiling. A null state, a task unregistered while the poll runs, counts as stopped. The ceiling is a fallback for a
+ * process that is stuck, which Task Scheduler's own termination path cleans up later.
  */
 export const TASK_STOP_AND_POLL: readonly string[] = [
   "Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
-  "$deadline = (Get-Date).AddSeconds(30)",
+  "$deadline = (Get-Date).AddSeconds(" + String(TASK_STOP_SECONDS) + ")",
   "while((Get-Date) -lt $deadline) {",
   "  $state = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State",
   "  if(($null -eq $state) -or ($state -ne 'Running')) { break }",
   "  Start-Sleep -Milliseconds 250",
   "}"
+];
+
+/* The C# source of PrismCastConsoleBreak, whose Send raises a console break on the console of the process it names, which node's libuv delivers to PrismCast
+ * as SIGBREAK. The graceful stop compiles it with Add-Type, the one way a PowerShell script reaches the console API. Send frees any console the script holds,
+ * because AttachConsole refuses a caller that already has one, attaches to the server's console and raises the break for every process on it, the script
+ * among them. The event is CTRL_BREAK rather than CTRL_C because a process can inherit an attribute that ignores CTRL_C, while a CTRL_BREAK always reaches its
+ * handlers. The handler that keeps the break from ending the script is registered after the attach, because attaching resets the handler table to its initial
+ * state, and nothing is freed after the send, because a FreeConsole there would reset the table again before the thread the system creates to run the handlers
+ * has run. The lines carry no line comment, because the graceful stop joins them into one literal, where a line comment would run to the literal's end.
+ */
+export const CONSOLE_BREAK_SOURCE: readonly string[] = [
+  "using System.Runtime.InteropServices;",
+  "public static class PrismCastConsoleBreak {",
+  "  private const uint AllConsoleProcesses = 0;",
+  "  private const uint CtrlBreakEvent = 1;",
+  "  private delegate bool ConsoleCtrlHandler(uint ctrlType);",
+  "  [DllImport(\"kernel32.dll\")] private static extern bool AttachConsole(uint processId);",
+  "  [DllImport(\"kernel32.dll\")] private static extern bool FreeConsole();",
+  "  [DllImport(\"kernel32.dll\")] private static extern bool GenerateConsoleCtrlEvent(uint ctrlEvent, uint processGroupId);",
+  "  [DllImport(\"kernel32.dll\")] private static extern bool SetConsoleCtrlHandler(ConsoleCtrlHandler handler, bool add);",
+  "  private static readonly ConsoleCtrlHandler IgnoreBreak = ctrlType => true;",
+  "  public static bool Send(uint processId) {",
+  "    FreeConsole();",
+  "    if(!AttachConsole(processId) || !SetConsoleCtrlHandler(IgnoreBreak, true)) { return false; }",
+  "    return GenerateConsoleCtrlEvent(CtrlBreakEvent, AllConsoleProcesses);",
+  "  }",
+  "}"
+];
+
+/* Asks the PrismCast server $ServerPid names to shut down, then stops the task: while the server is alive, it compiles CONSOLE_BREAK_SOURCE, sends the server
+ * a console break and waits up to EXIT_WAIT_SECONDS for it to exit, then runs TASK_STOP_AND_POLL and waits up to TASK_STOP_SECONDS for the launcher
+ * $LauncherPid names to exit. Each PID may be empty, when the Node side found no launcher with a server as its child. The server's parent is read again from the
+ * process table just before the send, so a PID reused since the Node side's listing, or a server whose launcher is not the one found, is never sent the break and
+ * is left to the task stop alone, and an empty launcher PID never matches. An Add-Type that is refused, under Constrained Language Mode among others, a send that
+ * fails and a server still running past the bound each fall through to the task stop alone. The launcher wait is what proves the stop has finished, because the
+ * State a disabled task reports need not read Running while its launcher lives, so the poll can end on its first read, and a start that lands on a launcher still
+ * running is dropped under the IgnoreNew policy. A script composes this fragment only where a PrismCast server can still be running; a helper whose own server
+ * has already exited stops the task through TASK_STOP_AND_POLL alone.
+ */
+export const GRACEFUL_TASK_STOP: readonly string[] = [
+  "if($ServerPid -and (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue)) {",
+  "  try {",
+  "    Add-Type -TypeDefinition " + powerShellLiteral(CONSOLE_BREAK_SOURCE.join(" ")) + " -ErrorAction Stop",
+  "    $serverParent = (Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $ServerPid) -ErrorAction SilentlyContinue).ParentProcessId",
+  "    if(($serverParent -eq $LauncherPid) -and [PrismCastConsoleBreak]::Send([uint32]$ServerPid)) {",
+  "      try { Wait-Process -Id $ServerPid -Timeout " + String(EXIT_WAIT_SECONDS) + " -ErrorAction SilentlyContinue } catch {}",
+  "    }",
+  "  } catch {}",
+  "}",
+  ...TASK_STOP_AND_POLL,
+  "if($LauncherPid) {",
+  "  try { Wait-Process -Id $LauncherPid -Timeout " + String(TASK_STOP_SECONDS) + " -ErrorAction SilentlyContinue } catch {}",
+  "}"
+];
+
+/* The stop of a user's intent: disables the task, so neither its restart-on-failure policy nor its logon trigger brings PrismCast back, then stops it through
+ * GRACEFUL_TASK_STOP.
+ */
+export const SERVICE_STOP: readonly string[] = [
+  "Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
+  ...GRACEFUL_TASK_STOP
 ];

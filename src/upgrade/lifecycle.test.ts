@@ -4,13 +4,16 @@
  * functions over an UpgradeLifecycleContext that resolve with an UpgradeStep, so tests inject inline contexts that capture every side-effect (runCommand
  * invocations, spawnDetached calls) and assert against the awaited outcome. The Windows handoff strategy's PowerShell command string is asserted to contain the
  * structural elements the helper needs (positional parameters quoted correctly, the script body, etc.), and one ledger row reads the whole command by exact
- * equality against the script's lines written out in this file, so a line the composition from the shared fragments drops, adds or reorders fails that row
- * along with any literal out of place.
+ * equality against the script's lines written out in this file and in powershell.helpers.ts, with a running service's PIDs, so a line the composition from
+ * the shared fragments drops, adds or reorders fails that row along with any literal out of place.
  */
 import { UPGRADE_LIFECYCLES, performUpgrade, selectLifecycle } from "./lifecycle.ts";
 import type { UpgradeLifecycleContext, UpgradeRunResult } from "./lifecycle.ts";
 import { describe, test } from "node:test";
+import { GRACEFUL_TASK_STOP_LINES } from "../service/powershell.helpers.ts";
 import type { InstallInfo } from "./detection.ts";
+import type { Nullable } from "../types/index.ts";
+import type { ServiceProcesses } from "../service/generators.ts";
 import assert from "node:assert/strict";
 
 interface CapturedLifecycle {
@@ -26,12 +29,14 @@ interface ContextOverrides {
   readonly parentPid?: number;
   readonly platform?: NodeJS.Platform;
   readonly runCommand?: (cmd: string, options: { readonly cwd?: string; readonly timeoutMs?: number }) => UpgradeRunResult;
+  readonly serviceProcesses?: () => Nullable<ServiceProcesses>;
   readonly serviceTaskName?: string;
   readonly upgradeLogPath?: string;
 }
 
 /* makeLifecycleContext builds an UpgradeLifecycleContext literal with sensible defaults. Every field is captured for inspection by tests; the runner returns
- * success by default and spawnDetached pushes its arguments into an array rather than actually launching a child process.
+ * success by default, the service listing finds no running service by default, and spawnDetached pushes its arguments into an array rather than actually
+ * launching a child process.
  */
 function makeLifecycleContext(overrides: ContextOverrides = {}): CapturedLifecycle {
 
@@ -50,6 +55,7 @@ function makeLifecycleContext(overrides: ContextOverrides = {}): CapturedLifecyc
 
       return runCommand(cmd, options);
     },
+    serviceProcesses: overrides.serviceProcesses ?? ((): null => null),
     serviceTaskName: overrides.serviceTaskName ?? "PrismCast",
     spawnDetached: (command: string, args: readonly string[]): void => {
 
@@ -73,11 +79,11 @@ function makeInstallInfo(overrides: Partial<InstallInfo> = {}): InstallInfo {
   } as InstallInfo;
 }
 
-/* The handoff script's lines, written out here rather than composed from the shared fragments, so the ledger row reads the command the strategy composes against
- * a text that does not come from the module composing it.
+/* The handoff script's lines, written out here and in powershell.helpers.ts rather than composed from the shared fragments, so the ledger row reads the command
+ * the strategy composes against a text that does not come from the module composing it.
  */
 const HANDOFF_SCRIPT_LINES = [
-  "param($ParentPid, $TaskName, $UpgradeCommand, $WorkingDir, $LogPath)",
+  "param($ParentPid, $TaskName, $UpgradeCommand, $WorkingDir, $LogPath, $ServerPid, $LauncherPid)",
   "function Write-HelperLog($message) {",
   "  $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'",
   "  try { Add-Content -Path $LogPath -Value ('[' + $stamp + '] ' + $message) -Encoding utf8 -ErrorAction SilentlyContinue } catch {}",
@@ -94,13 +100,7 @@ const HANDOFF_SCRIPT_LINES = [
   "  if($existing) {",
   "    Write-HelperLog ('Disabling and stopping task ' + $TaskName + '.')",
   "    Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
-  "    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
-  "    $deadline = (Get-Date).AddSeconds(30)",
-  "    while((Get-Date) -lt $deadline) {",
-  "      $state = (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue).State",
-  "      if(($null -eq $state) -or ($state -ne 'Running')) { break }",
-  "      Start-Sleep -Milliseconds 250",
-  "    }",
+  ...GRACEFUL_TASK_STOP_LINES.map((line) => "    " + line),
   "    Write-HelperLog ('Task state after stop: ' + $state + '.')",
   "  } else {",
   "    Write-HelperLog 'No matching scheduled task found; skipping stop/start.'",
@@ -319,10 +319,11 @@ describe("performUpgrade with the Windows handoff strategy", () => {
     assert.equal(typeof args[7], "string");
   });
 
-  test("the -Command payload embeds the parent PID, the service task name, the upgrade command, the working directory, and the log path", async () => {
+  test("the -Command payload embeds the parent PID, the service task name, the upgrade command, the working directory, the log path, and the PIDs", async () => {
 
-    // The helper script reads five positional parameters: parent PID, task name, upgrade command, working dir, log path. The composed -Command string must
-    // expose all five so the helper can do its job. We assert each one appears in the payload via its single-quote-escaped literal form.
+    // The helper script reads its positional parameters in order: parent PID, task name, upgrade command, working dir, log path, then the running service's
+    // server and launcher PIDs. The composed -Command string must expose each so the helper can do its job. We assert each one appears in the payload via its
+    // single-quote-escaped literal form, and that the PIDs close the payload as empty literals when the listing found no running service.
     const cap = makeLifecycleContext({
 
       parentPid: 12345,
@@ -351,16 +352,18 @@ describe("performUpgrade with the Windows handoff strategy", () => {
     assert.match(payload, /'npm install prismcast@latest'/, "upgrade command must appear as a single-quoted literal");
     assert.match(payload, /'C:\\Users\\jp\\my-app'/, "working dir must appear as a single-quoted literal");
     assert.match(payload, /'C:\\Users\\jp\\\.prismcast\\upgrade\.log'/, "log path must appear as a single-quoted literal");
+    assert.ok(payload.endsWith(" 'C:\\Users\\jp\\.prismcast\\upgrade.log' '' ''"), "the server and launcher PIDs follow the log path as empty literals");
   });
 
-  test("the -Command payload is the handoff script's lines in order, followed by its positional literals in order", async () => {
+  test("the -Command payload is the handoff script's lines in order, followed by its positional literals in order, the service's PIDs last", async () => {
 
     // The ledger row: the whole payload by exact equality against the lines written out above, so a line the composition drops, adds or reorders fails it,
-    // as does a literal out of place.
+    // as does a literal out of place. The listing finds a running service here, so the server's PID and then the launcher's close the literals.
     const cap = makeLifecycleContext({
 
       parentPid: 12345,
       platform: "win32",
+      serviceProcesses: (): ServiceProcesses => ({ launcherPid: 6100, serverPid: 6200 }),
       serviceTaskName: "PrismCast",
       upgradeLogPath: "C:\\Users\\jp\\.prismcast\\upgrade.log"
     });
@@ -373,14 +376,15 @@ describe("performUpgrade with the Windows handoff strategy", () => {
     }));
 
     assert.equal(cap.spawnCalls[0]?.args[7], "& { " + HANDOFF_SCRIPT_LINES.join("\n") + " } '12345' 'PrismCast' 'npm install prismcast@latest' " +
-      "'C:\\Users\\jp\\my-app' 'C:\\Users\\jp\\.prismcast\\upgrade.log'", "the payload is the script's lines and the positional literals, exactly");
+      "'C:\\Users\\jp\\my-app' 'C:\\Users\\jp\\.prismcast\\upgrade.log' '6200' '6100'", "the payload is the script's lines and the positional literals, exactly");
   });
 
   test("encodes an empty working directory as an empty single-quoted literal when the install method has no packageDir", async () => {
 
     // npm-global on Windows has no packageDir. The handoff helper expects every positional parameter to be present (PowerShell positional binding is
     // order-sensitive), so we serialize the absent value as the empty string rather than dropping the argument. Locking this prevents a future refactor that
-    // "saved an argument" from breaking parameter binding in the helper.
+    // "saved an argument" from breaking parameter binding in the helper. The PIDs after the log path are empty literals too, so the row reads the whole literal
+    // tail exactly: an empty working dir dropped from it would leave other empty literals behind and still pass a presence check.
     const cap = makeLifecycleContext({ platform: "win32" });
 
     await performUpgrade(cap.context, makeInstallInfo({
@@ -398,7 +402,8 @@ describe("performUpgrade with the Windows handoff strategy", () => {
 
     assert.ok(payload, "the -Command payload must be present as args[7]");
 
-    assert.match(payload, /''/, "an empty working dir must serialize to an empty single-quoted literal, not be omitted");
+    assert.equal(payload.slice(payload.lastIndexOf(" } ") + 3), "'4242' 'PrismCast' 'npm install -g prismcast@latest' '' '/var/log/prismcast/upgrade.log' '' ''",
+      "an empty working dir must serialize to an empty single-quoted literal in its place, not be omitted");
   });
 
   test("escapes embedded single quotes in the upgrade command via doubled single quotes", async () => {

@@ -42,6 +42,7 @@ describe("createSystemdGenerator (via getServiceGenerator on linux)", () => {
     assert.match(unitWrite.content, /^\[Unit\]/m);
     assert.match(unitWrite.content, /^ExecStart="\/usr\/local\/bin\/node" "\/usr\/local\/lib\/prismcast\/dist\/index\.js"$/m);
     assert.match(unitWrite.content, /^Restart=always$/m);
+    assert.match(unitWrite.content, /^KillMode=mixed$/m);
     assert.match(unitWrite.content, /^Environment="PRISMCAST_SERVICE=1"$/m);
     assert.match(unitWrite.content, /^WantedBy=default\.target$/m);
 

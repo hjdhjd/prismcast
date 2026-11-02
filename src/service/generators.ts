@@ -7,12 +7,13 @@
  * against fakes that record subprocess invocations and file writes without spawning real launchctl/systemctl/powershell.exe.
  */
 import { BOOTSTRAP_ENV_VARS, getLogsDirectory } from "../config/paths.ts";
+import { GRACEFUL_TASK_STOP, SERVICE_STOP, composePowerShellCommand, indent, powerShellLiteral } from "./powershell.ts";
 import type { Platform, ServiceManager } from "../utils/platform.ts";
 import { SERVICE_ID, SERVICE_NAME } from "../identity.ts";
-import { TASK_STOP_AND_POLL, composePowerShellCommand, indent, powerShellLiteral } from "./powershell.ts";
 import { getNodeExecutablePath, getPrismCastEntryPoint, getPrismCastWorkingDirectory } from "../utils/platform.ts";
 import { CONFIG_METADATA } from "../config/userConfig.ts";
 import type { Nullable } from "../types/index.ts";
+import type { ProcessInfo } from "../utils/index.ts";
 import { createDefaultGeneratorIO } from "./generators.context.ts";
 import { escapeXml } from "../utils/index.ts";
 import path from "node:path";
@@ -33,7 +34,8 @@ import path from "node:path";
  *   journal, which is the native logging surface on that platform.
  *
  * All external tool invocations are genuinely asynchronous (promisified execFile, fsPromises) so that install/start/stop/uninstall honor their Promise<void>
- * contracts and do not block the event loop during multi-second operations such as the Windows task-state poll.
+ * contracts and do not block the event loop during multi-second operations such as the Windows task-state poll. The one synchronous invocation is the process
+ * listing the Windows generator takes ahead of a script that stops its task, because the process-inspector port it goes through is synchronous.
  */
 
 /**
@@ -64,6 +66,10 @@ export interface GeneratorIO {
 
   // The absolute path to the platform's service file (.plist, .service, or .ps1).
   readonly getServiceFilePath: () => string;
+
+  // The process-table snapshot the Windows generator reads to find the node its task's launcher started, so a script that stops the task can ask that node to
+  // shut down first.
+  readonly listProcesses: () => ProcessInfo[];
 
   // Async directory creation with recursive: true semantics.
   readonly mkdir: (path: string, options: { recursive: boolean }) => Promise<void>;
@@ -359,6 +365,7 @@ function createLaunchdGenerator(io: GeneratorIO): ServiceGenerator {
 /* Generates a systemd user service unit file for Linux. The unit is installed to ~/.config/systemd/user/ and configured with:
  * - Restart=always: Restart automatically if the process exits.
  * - RestartSec=5: Wait 5 seconds before restarting.
+ * - KillMode=mixed: A stop or restart sends SIGTERM to node alone and SIGKILLs whatever is left once node has exited, so PrismCast's exit sequence closes Chrome itself.
  * - WantedBy=default.target: Start when user session begins.
  *
  * Linux deliberately does not redirect stdout/stderr to files - systemd captures them to the journal, which is the native Linux logging surface (journalctl
@@ -515,6 +522,7 @@ function createSystemdGenerator(io: GeneratorIO): ServiceGenerator {
       "WorkingDirectory=" + definition.workingDir,
       "Restart=always",
       "RestartSec=5",
+      "KillMode=mixed",
       envLines,
       "",
       "[Install]",
@@ -665,17 +673,20 @@ function makePowerShellInvoker(io: GeneratorIO): (scriptBody: string, args?: str
  * interpolation or inline variables - so that Node-side argument quoting is always the single-quoted-literal escape and nothing else.
  */
 
-/* Registers (or replaces) the PrismCast Task Scheduler task. Takes two positional parameters: the task name and the absolute path to the launcher .ps1 file.
+/* Registers (or replaces) the PrismCast Task Scheduler task. Its positional parameters are the task name, the absolute path to the launcher .ps1 file, and the
+ * server's and the launcher's PIDs, each empty when no running launcher with its node was found.
  *
- * The first step stops any currently-running instance of the existing task and waits for its process to actually terminate before we replace the definition. Two
- * Microsoft-documented facts make this wait necessary: Stop-ScheduledTask initiates the stop but returns before the process has exited (there is no -Wait
- * switch and no builtin completion primitive), and "You can make changes to a task definition even if an instance of the task is running. The changes do not
- * affect the current instance." (Set-ScheduledTask docs, which applies equally to Register-ScheduledTask -Force). Without the poll loop, `prismcast service
- * install --force` on a running service would leave the old node process holding port 5589 while Start-ScheduledTask spawns a new node that fails to bind,
- * triggering the 1-minute RestartOnFailure backoff and silently delaying the service becoming available for up to three minutes.
+ * The first step asks any currently-running instance of the existing task to shut down through a console break and waits for it to exit, then stops the task
+ * and waits for its process to actually terminate before we replace the definition. Two Microsoft-documented facts make this wait necessary: Stop-ScheduledTask
+ * initiates the stop but returns before the process has exited (there is no -Wait switch and no builtin completion primitive), and "You can make changes to a
+ * task definition even if an instance of the task is running. The changes do not affect the current instance." (Set-ScheduledTask docs, which applies equally
+ * to Register-ScheduledTask -Force). Without the poll loop, `prismcast service install --force` on a running service would leave the old node process holding
+ * port 5589 while Start-ScheduledTask spawns a new node that fails to bind, triggering the 1-minute RestartOnFailure backoff and silently delaying the service
+ * becoming available for up to three minutes.
  *
- * The stop and the poll are TASK_STOP_AND_POLL from service/powershell.ts, whose doc states the poll's cadence, its ceiling and why a null state counts as
- * stopped.
+ * The break, the stop, the poll and the launcher wait are GRACEFUL_TASK_STOP from service/powershell.ts, whose doc states each wait's bound and what a break
+ * that cannot be sent falls through to. The script composes it without the disable SERVICE_STOP adds, because the registration that follows rewrites the task
+ * and the install then starts it.
  *
  * The action invokes powershell.exe with -WindowStyle Hidden and -File pointing at the launcher. -ExecutionPolicy Bypass is the Microsoft-documented pattern for
  * installer-scripted scenarios - it disables the interactive-use execution policy gate without globally weakening script security on the machine.
@@ -687,10 +698,10 @@ function makePowerShellInvoker(io: GeneratorIO): (scriptBody: string, args?: str
  * interval).
  */
 const WINDOWS_REGISTER_SCRIPT = [
-  "param($TaskName, $Launcher)",
+  "param($TaskName, $Launcher, $ServerPid, $LauncherPid)",
   "$existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue",
   "if($existing) {",
-  ...indent(TASK_STOP_AND_POLL, 1),
+  ...indent(GRACEFUL_TASK_STOP, 1),
   "}",
   "$userId = $env:USERDOMAIN + '\\' + $env:USERNAME",
   "if(-not $env:USERDOMAIN) { $userId = $env:COMPUTERNAME + '\\' + $env:USERNAME }",
@@ -703,10 +714,12 @@ const WINDOWS_REGISTER_SCRIPT = [
   "Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null"
 ].join("\n");
 
-/* Unregisters the task. Takes the task name as its sole parameter.
+/* Stops the service through SERVICE_STOP, as the launchd and systemd uninstalls stop theirs first, then unregisters the task. Its positional parameters are the
+ * task name and the server's and the launcher's PIDs, each empty when no running launcher with its node was found.
  */
 const WINDOWS_UNREGISTER_SCRIPT = [
-  "param($TaskName)",
+  "param($TaskName, $ServerPid, $LauncherPid)",
+  ...SERVICE_STOP,
   "Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null"
 ].join("\n");
 
@@ -718,13 +731,14 @@ const WINDOWS_START_SCRIPT = [
   "Start-ScheduledTask -TaskName $TaskName | Out-Null"
 ].join("\n");
 
-/* Stops the task. Disables it first to prevent the RestartOnFailure policy from re-launching the process after we stop it. Enable-ScheduledTask in WINDOWS_START_SCRIPT
- * re-enables the task. Takes the task name as its sole parameter.
+/* Stops the task through SERVICE_STOP. It disables the task first to prevent the RestartOnFailure policy from re-launching the process after we stop it, then
+ * asks the running PrismCast to shut down through a console break and waits for it to exit ahead of Task Scheduler's own stop. Enable-ScheduledTask in
+ * WINDOWS_START_SCRIPT re-enables the task. Its positional parameters are the task name and the server's and the launcher's PIDs, each empty when no running
+ * launcher with its node was found.
  */
 const WINDOWS_STOP_SCRIPT = [
-  "param($TaskName)",
-  "Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null",
-  "Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null"
+  "param($TaskName, $ServerPid, $LauncherPid)",
+  ...SERVICE_STOP
 ].join("\n");
 
 /* Exits 0 if the task is registered, 1 otherwise. Takes the task name as its sole parameter.
@@ -828,6 +842,18 @@ function createWindowsSchedulerGenerator(io: GeneratorIO): ServiceGenerator {
     await Promise.all(legacyFiles.map(async (filePath) => io.rm(filePath, { force: true })));
   }
 
+  /**
+   * Reads the running service's processes into the literals a script that stops the task takes after its other parameters: the server's PID, then the
+   * launcher's, each empty when no running launcher with its node was found, so the script runs the task stop alone.
+   * @returns The server's and the launcher's PIDs as strings, in the scripts' parameter order.
+   */
+  function serviceProcessLiterals(): [string, string] {
+
+    const processes = findWindowsServiceProcesses(io);
+
+    return [ String(processes?.serverPid ?? ""), String(processes?.launcherPid ?? "") ];
+  }
+
   return {
 
     async install(definition: ServiceDefinition): Promise<void> {
@@ -842,11 +868,15 @@ function createWindowsSchedulerGenerator(io: GeneratorIO): ServiceGenerator {
       // Remove legacy artifacts from pre-PowerShell versions so the data directory contains only the current launcher.
       await removeLegacyWindowsArtifacts(installDir);
 
+      // The running node is found by the entry point the installed launcher records, so its processes are read before the new launcher replaces that record
+      // with an entry point a reinstall may have changed.
+      const processLiterals = serviceProcessLiterals();
+
       // Write the launcher .ps1 with a UTF-8 BOM for unambiguous PowerShell parsing across versions.
       await io.writeFile(launcherPath, generateLauncher(definition));
 
       // Register (or replace) the scheduled task. -Force in the registration script handles reinstall.
-      await invokePowerShell(WINDOWS_REGISTER_SCRIPT, [ taskName, launcherPath ]);
+      await invokePowerShell(WINDOWS_REGISTER_SCRIPT, [ taskName, launcherPath, ...processLiterals ]);
 
       // Start the task immediately so the user does not need to log out and back in.
       try {
@@ -895,7 +925,7 @@ function createWindowsSchedulerGenerator(io: GeneratorIO): ServiceGenerator {
 
     async stop(): Promise<void> {
 
-      await invokePowerShell(WINDOWS_STOP_SCRIPT, [taskName]);
+      await invokePowerShell(WINDOWS_STOP_SCRIPT, [ taskName, ...serviceProcessLiterals() ]);
     },
 
     async uninstall(): Promise<void> {
@@ -903,10 +933,10 @@ function createWindowsSchedulerGenerator(io: GeneratorIO): ServiceGenerator {
       const launcherPath = io.getServiceFilePath();
       const installDir = io.getServiceFileDirectory();
 
-      // Deregister the task. SilentlyContinue in the script makes this a no-op if the task was never registered.
+      // Stop the service, then deregister the task. SilentlyContinue in the script makes each step a no-op if the task was never registered.
       try {
 
-        await invokePowerShell(WINDOWS_UNREGISTER_SCRIPT, [taskName]);
+        await invokePowerShell(WINDOWS_UNREGISTER_SCRIPT, [ taskName, ...serviceProcessLiterals() ]);
       } catch {
 
         // Ignore - task may not exist.
@@ -944,6 +974,18 @@ export interface StalePathResult {
 
   // True if one or more paths in the service file no longer exist on disk.
   stale: boolean;
+}
+
+/**
+ * The processes a running Windows service task holds, read from one process-table snapshot.
+ */
+export interface ServiceProcesses {
+
+  // The PID of the PowerShell launcher Task Scheduler started for the task, which stays alive until node and its descendants have exited.
+  readonly launcherPid: number;
+
+  // The PID of the node process the launcher started: the PrismCast server a stop asks to shut down.
+  readonly serverPid: number;
 }
 
 /**
@@ -1032,6 +1074,46 @@ export function getServicePaths(io: GeneratorIO = createDefaultGeneratorIO()): N
       return null;
     }
   }
+}
+
+/**
+ * Finds the PrismCast server a running Windows service task holds, and the launcher that started it, in one process-table snapshot. A launcher is any process
+ * whose command line names the service file, and the server is its child whose command line names the entry point the launcher's metadata records. The child
+ * is matched by that entry point rather than taken as the launcher's only child, because the launcher's other child is its console host. Every launcher
+ * candidate is tried in table order, because a process holding the launcher file open, an editor among them, names its path too. Each path is compared
+ * without regard to case, as Windows compares paths.
+ * @param io - The generator I/O context. Defaults to createDefaultGeneratorIO() which wires real runtime I/O.
+ * @returns The launcher's and the server's PIDs, or null when the service file cannot be read or no launcher in the table has the server as its child.
+ */
+export function findWindowsServiceProcesses(io: GeneratorIO = createDefaultGeneratorIO()): Nullable<ServiceProcesses> {
+
+  const paths = getServicePaths(io);
+
+  if(!paths) {
+
+    return null;
+  }
+
+  const launcherPath = io.getServiceFilePath().toLowerCase();
+  const entryPoint = paths.entryPoint.toLowerCase();
+  const processes = io.listProcesses();
+
+  for(const launcher of processes) {
+
+    if(!launcher.commandLine.toLowerCase().includes(launcherPath)) {
+
+      continue;
+    }
+
+    const server = processes.find((candidate) => (candidate.ppid === launcher.pid) && candidate.commandLine.toLowerCase().includes(entryPoint));
+
+    if(server) {
+
+      return { launcherPid: launcher.pid, serverPid: server.pid };
+    }
+  }
+
+  return null;
 }
 
 /**

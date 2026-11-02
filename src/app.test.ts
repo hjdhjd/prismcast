@@ -325,14 +325,14 @@ describe("handleStartupFailure", () => {
  */
 describe("setupGracefulShutdown", () => {
 
-  test("each of SIGHUP, SIGINT and SIGTERM runs the exit sequence once with the shutdown message and no relaunch", (t) => {
+  test("each of SIGBREAK, SIGHUP, SIGINT and SIGTERM runs the exit sequence once with the shutdown message and no relaunch", (t) => {
 
     const emitter = new EventEmitter();
     const recordingExit = t.mock.fn(async (_options: { message: string; relaunch?: boolean }): Promise<void> => { /* Captured via the mock. */ });
 
     setupGracefulShutdown({ emitter, runExitSequence: recordingExit });
 
-    for(const [ index, signal ] of [ "SIGHUP", "SIGINT", "SIGTERM" ].entries()) {
+    for(const [ index, signal ] of [ "SIGBREAK", "SIGHUP", "SIGINT", "SIGTERM" ].entries()) {
 
       emitter.emit(signal);
 
