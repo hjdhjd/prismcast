@@ -2,10 +2,10 @@
  *
  * recovery.ts: Recovery types, constants, metrics tracking, circuit breaker, and issue classification for PrismCast.
  */
+import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, largerSize, pixelArea } from "../types/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { Nullable, PixelSize, VideoState } from "../types/index.ts";
 import { TimeLimitError, isProtocolTimeoutError, someInErrorChain } from "../utils/index.ts";
-import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { StreamHealthStatus } from "./statusEmitter.ts";
 
@@ -24,6 +24,12 @@ export interface RecoveryMetrics {
 
   // The recovery method currently in progress, for logging success. Null if not recovering.
   currentRecoveryMethod: Nullable<string>;
+
+  /* The instant playback first progressed after the pending recovery, held while it keeps progressing and null otherwise. A recovery the monitor confirms only
+   * once its grace has passed is timed to this instant rather than to the confirmation, so its duration says how long playback was out. Every writer of the
+   * pending recovery's start time and method clears it with them, so a stamp never outlives the recovery it belongs to.
+   */
+  currentRecoveryProgressTime: Nullable<number>;
 
   // Page navigation recovery statistics.
   pageNavigationAttempts: number;
@@ -149,6 +155,7 @@ export function createRecoveryMetrics(): RecoveryMetrics {
   return {
 
     currentRecoveryMethod: null,
+    currentRecoveryProgressTime: null,
     currentRecoveryStartTime: null,
     pageNavigationAttempts: 0,
     pageNavigationSuccesses: 0,
@@ -304,6 +311,7 @@ export function recordRecoveryAttempt(metrics: RecoveryMetrics, method: string, 
 
   metrics.currentRecoveryStartTime = now;
   metrics.currentRecoveryMethod = method;
+  metrics.currentRecoveryProgressTime = null;
 }
 
 /**
@@ -328,8 +336,36 @@ export function recordRecoverySuccess(metrics: RecoveryMetrics, method: string, 
     metrics.totalRecoveryTimeMs += now - metrics.currentRecoveryStartTime;
   }
 
+  clearPendingRecovery(metrics);
+}
+
+/**
+ * Clears the pending recovery and its first-progress stamp without counting a success, for a recovery that ended without one, so a later healthy tick has
+ * nothing left to confirm.
+ * @param metrics - The metrics object to update.
+ */
+export function clearPendingRecovery(metrics: RecoveryMetrics): void {
+
   metrics.currentRecoveryStartTime = null;
   metrics.currentRecoveryMethod = null;
+  metrics.currentRecoveryProgressTime = null;
+}
+
+/**
+ * Records one tick's reading against the pending recovery's first-progress stamp: a progressing tick stamps the instant when none is held, and any other tick
+ * clears it, so the stamp always marks the start of the run of progressing ticks the confirmation will judge. Nothing is written while no recovery is pending.
+ * @param metrics - The metrics object to update.
+ * @param progressing - Whether the tick read playback as progressing: advancing, and neither paused, ended nor errored.
+ * @param now - The tick's instant.
+ */
+export function recordRecoveryProgress(metrics: RecoveryMetrics, progressing: boolean, now: number): void {
+
+  if(metrics.currentRecoveryMethod === null) {
+
+    return;
+  }
+
+  metrics.currentRecoveryProgressTime = progressing ? (metrics.currentRecoveryProgressTime ?? now) : null;
 }
 
 /**
@@ -921,16 +957,6 @@ export interface ResolutionPeak {
 }
 
 /**
- * The pixel area of a size. Every comparison below runs through it so "bigger" means one thing across the resolution helpers.
- * @param size - The size to measure.
- * @returns The area in pixels.
- */
-function resolutionArea(size: PixelSize): number {
-
-  return size.width * size.height;
-}
-
-/**
  * Folds a fresh intrinsic reading into the peak record, returning the record the stream should carry from here. This is the single source of truth for what "the
  * best this stream has delivered" means: the first reading establishes the peak, a larger-area reading replaces it whole - clearing any acceptance, because the
  * source has just proved it can do better than the level the ladder settled for - and anything smaller leaves the record alone. Area rather than per-dimension,
@@ -940,7 +966,7 @@ function resolutionArea(size: PixelSize): number {
  */
 export function updateResolutionPeak(inputs: { peak: Nullable<ResolutionPeak>; reading: PixelSize }): ResolutionPeak {
 
-  if(!inputs.peak || (resolutionArea(inputs.reading) > resolutionArea(inputs.peak))) {
+  if(!inputs.peak || largerSize(inputs.reading, inputs.peak)) {
 
     return { accepted: false, height: inputs.reading.height, width: inputs.reading.width };
   }
@@ -956,7 +982,7 @@ export function updateResolutionPeak(inputs: { peak: Nullable<ResolutionPeak>; r
  */
 export function resolutionAreaRatio(inputs: { peak: ResolutionPeak; reading: PixelSize }): number {
 
-  return resolutionArea(inputs.reading) / resolutionArea(inputs.peak);
+  return pixelArea(inputs.reading) / pixelArea(inputs.peak);
 }
 
 /**
@@ -979,7 +1005,7 @@ export function isResolutionDegraded(inputs: { peak: ResolutionPeak; reading: Pi
  */
 export function describeResolutionOutcome(inputs: { peak: ResolutionPeak; reading: PixelSize }): "improved" | "restored" {
 
-  return (resolutionArea(inputs.reading) >= resolutionArea(inputs.peak)) ? "restored" : "improved";
+  return (pixelArea(inputs.reading) >= pixelArea(inputs.peak)) ? "restored" : "improved";
 }
 
 /* How long a stream's first-minute observation runs, in milliseconds of monitor clock from its first gated reading. A minute gives a service's adaptive player
@@ -1049,7 +1075,7 @@ export function observeDeliveredSize({ disrupted, now, observation, reading }: {
         return { event: null, observation };
       }
 
-      const size = (resolutionArea(reading) > resolutionArea(observation.size)) ? reading : observation.size;
+      const size = largerSize(reading, observation.size) ? reading : observation.size;
 
       if(now >= (observation.openedAt + DELIVERED_SIZE_WINDOW_MS)) {
 
@@ -1061,7 +1087,7 @@ export function observeDeliveredSize({ disrupted, now, observation, reading }: {
 
     case "learned": {
 
-      if(!reading || (resolutionArea(reading) <= resolutionArea(observation.size))) {
+      if(!reading || !largerSize(reading, observation.size)) {
 
         return { event: null, observation };
       }

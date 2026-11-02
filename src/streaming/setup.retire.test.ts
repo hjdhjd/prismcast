@@ -22,7 +22,8 @@ import { subscribeToLogs } from "../utils/logEmitter.ts";
  */
 function makeStubCapture(stopped: Promise<void>): CaptureStream {
 
-  return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0),
+  return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
+    lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }), startSkewMs: Promise.resolve(0),
     stop: async (): Promise<void> => undefined, stopped, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
 }
 

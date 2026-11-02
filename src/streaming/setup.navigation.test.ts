@@ -119,8 +119,9 @@ function makeDeps(page: Page, verdicts: unknown[] = []): CreatePageWithCaptureDe
   return {
 
     acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
-        stopped: Promise.withResolvers<undefined>().promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
+      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
+        startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
+        videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
     awaitCaptureVerdict: async (error: unknown): Promise<null> => {
 
       verdicts.push(error);
@@ -131,6 +132,7 @@ function makeDeps(page: Page, verdicts: unknown[] = []): CreatePageWithCaptureDe
     getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => page } as unknown as Browser),
     installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
     installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what this path measures. */ },
+    installStreamPageLogging: (): void => { /* The page's event logging is not what this path measures. */ },
     openSharedWindowTab: async (): Promise<Page> => page,
     reaffirmCaptureSurface: async (): Promise<void> => { /* A failing establishment never reaches the re-affirmation. */ },
     startOverlayHandling: async (): Promise<void> => { /* No overlay poll matters on a failing establishment. */ },
@@ -867,5 +869,46 @@ describe("reestablishChannelManifest - the refresh's load", () => {
     const limit = "reached its " + formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit";
 
     assert.ok(warn.mock.calls.some((call) => String(call.arguments[2]).includes(limit)), "naming the ceiling it gave up at");
+  });
+
+  test("settles the window once, on the refresh's page, when the refresh answers", async (t) => {
+
+    // The load gives up at the navigation timeout as above, which fails the refresh after its page has loaded part of the way, the exit a page load restores
+    // a minimized window on.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "warn", () => { /* The refresh's failure line is not what this row measures. */ });
+
+    const passes: (Page | undefined)[] = [];
+    const fake = makeTuneDouble();
+    const page = tunePage(fake);
+    const outcome = track(reestablishChannelManifest({ channelName: "Refresh Test", page, profile: makeProfile(), streamIdStr: "refresh-window", url: TUNE_URL },
+      { syncWindowVisibility: async (passed?: Page): Promise<void> => { passes.push(passed); } }));
+
+    await untilNavigations(fake, 1);
+    emitNavigation(fake);
+    await tick(t, CONFIG.streaming.navigationTimeout - 1);
+
+    assert.deepEqual(passes, [], "no pass runs while the refresh is still loading");
+
+    await tick(t, 1);
+
+    assert.equal(outcome(), "resolved", "precondition: the refresh answered once its load gave up");
+    assert.deepEqual(passes, [page], "and one pass ran, carried by the page the refresh loaded");
+  });
+
+  test("settles the window once, on the refresh's page, when the refresh returns at its interceptor's install", async (t) => {
+
+    // A page that cannot open a CDP session installs no interceptor, the refresh's earliest exit, which returns its answer rather than throwing it, so the pass
+    // this row reads runs on an exit the catch never sees.
+    const warn = t.mock.method(LOG, "warn", () => { /* The refresh's warning is read below. */ });
+    const passes: (Page | undefined)[] = [];
+    const fake = makeFakePage();
+    const outcome = await reestablishChannelManifest({ channelName: "Refresh Test", page: fake.page, profile: makeProfile(), streamIdStr: "refresh-uninstalled",
+      url: TUNE_URL }, { syncWindowVisibility: async (passed?: Page): Promise<void> => { passes.push(passed); } });
+
+    assert.equal(outcome, null, "precondition: the refresh answered that it could not re-establish the channel");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), ["The channel for %s could not be re-established: the manifest interceptor did not install."],
+      "precondition: at its interceptor's install");
+    assert.deepEqual(passes, [fake.page], "and one pass ran, carried by the refresh's page");
   });
 });

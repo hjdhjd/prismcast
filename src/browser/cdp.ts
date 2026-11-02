@@ -3,7 +3,7 @@
  * cdp.ts: Chrome DevTools Protocol helpers for PrismCast.
  */
 import type { CDPSession, Page } from "puppeteer-core";
-import { EvaluateAbortError, LOG, delay, formatError, formatProseDuration, pollUntil, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, formatError, formatProseDuration, isCategoryEnabled, pollUntil, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -124,7 +124,7 @@ interface WindowBoundsReport {
 
 /**
  * Reads the window state Chrome reports for a window, through a session that is already open. Private to this module and the one place the bounds are
- * requested: the restore confirmation below and the page-level readWindowState both ask Chrome through this read, so no other site composes the request. A
+ * requested: the minimize's read-back, the restore confirmation and the page-level readWindowState all ask Chrome through this read, so no other site composes it. A
  * response carrying no bounds, or bounds carrying no state, reads as null rather than throwing, because an absent report is an answer its callers already
  * branch on.
  * @param session - An open CDP session attached to the page's target.
@@ -153,9 +153,15 @@ export async function readWindowState(page: Page): Promise<Nullable<string>> {
 /**
  * Minimizes the browser window, which keeps the desktop clear and the GPU idle. Only the window-visibility executor should call this: the window has to stay on
  * screen for as long as a login session needs it, and that decision belongs to decideWindowVisibility in windowSync.ts.
+ *
+ * With lifecycle debugging on, the minimize also reads the window's state back until Chrome reports it minimized or WINDOW_RESTORE_CEILING_MS lapses, and logs
+ * what it read and when, which is how a minimize Chrome dropped shows in the log. The read-back runs only then, because its line is its only reader: a tune
+ * awaits the pass that closes its establishment, and a window that never reports minimized - a fullscreen one, or one on a display with no window manager to
+ * minimize it - would hold every such pass for the whole ceiling.
  * @param page - The Puppeteer page object.
+ * @param clock - Clock driving the settle, the read-back's cadence and its elapsed measurement. Defaults to the system clock; tests inject a virtual clock.
  */
-export async function minimizeWindow(page: Page): Promise<void> {
+export async function minimizeWindow(page: Page, clock: Clock = systemClock): Promise<void> {
 
   await withCDPSession(page, async (session, windowId) => {
 
@@ -163,13 +169,25 @@ export async function minimizeWindow(page: Page): Promise<void> {
      * acknowledgement of a CDP command, and the page this call arrives on has usually just been created or navigated, which activates the window. A minimize
      * issued into that unfinished transition can be dropped, leaving the window on screen.
      */
-    await delay(100);
+    await clock.delay(100);
 
     await session.send("Browser.setWindowBounds", {
 
       bounds: { windowState: "minimized" },
       windowId
     });
+
+    if(!isCategoryEnabled("browser:lifecycle")) {
+
+      return;
+    }
+
+    const startedAt = clock.now();
+    const outcome = await pollUntil({ cadenceMs: WINDOW_STATE_POLL_MS, ceilingMs: WINDOW_RESTORE_CEILING_MS, clock,
+      read: (): Promise<Nullable<string>> => readWindowStateWith(session, windowId), until: (state: Nullable<string>): boolean => state === "minimized" });
+
+    LOG.debug("browser:lifecycle", "The window reported %s %dms after the minimize was sent (%d reads).", outcome.value ?? "no state", clock.now() - startedAt,
+      outcome.reads);
   });
 }
 

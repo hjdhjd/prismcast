@@ -7,8 +7,8 @@
 import { CAPTURE_PROBE_TIMEOUT_MESSAGE, STREAM_INIT_TIMEOUT_MESSAGE } from "./setup.ts";
 import { CaptureDeadlineError, CaptureTurnTimeoutError } from "./captureLock.ts";
 import { DELIVERED_SIZE_WINDOW_MS, RECOVERY_METHODS, classifyNativeSegmentHealth, computeNextRecoveryLevel, deriveStreamHealth, describeResolutionOutcome,
-  formatIssueType, getIssueCategory, getIssueDescription, getRecoveryMethod, isCaptureInfrastructureError, isResolutionDegraded, nextNativeIssueRecord,
-  observeDeliveredSize, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
+  formatIssueType, getIssueCategory, getIssueDescription, getRecoveryMethod, isCaptureInfrastructureError, isResolutionDegraded,
+  nextNativeIssueRecord, observeDeliveredSize, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
 import { EvaluateTimeoutError, TimeLimitError, timeoutSignal } from "../utils/index.ts";
 import type { PixelSize, VideoState } from "../types/index.ts";
 import { TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE } from "../browser/tabSelection.ts";

@@ -87,7 +87,8 @@ const deps: CreatePageWithCaptureDeps = {
       throw failure;
     }
 
-    return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0),
+    return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
+      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }), startSkewMs: Promise.resolve(0),
       stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
       videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
   },
@@ -114,6 +115,7 @@ const deps: CreatePageWithCaptureDeps = {
   },
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what these rows measure. */ },
   installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what these rows measure. */ },
+  installStreamPageLogging: (): void => { /* The page's event logging is not what these rows measure. */ },
   openSharedWindowTab: async (browser: Browser): Promise<Page> => {
 
     openedOn.push(browser);

@@ -571,6 +571,7 @@ describe("createCaptureSession - the audio gaps", () => {
 
     assert.equal(info.mock.callCount(), 0, "a capture with no gap writes no closing line");
   });
+
   test("follows a gap that inserted silence with the machine's load at debug level under streaming:capture while the category is on", (t) => {
 
     // The load is read through the os default export platform.ts holds, so the row fixes the reading there.

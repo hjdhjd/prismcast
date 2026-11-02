@@ -48,6 +48,23 @@ export function sameSize(a: PixelSize, b: PixelSize): boolean {
   return (a.width === b.width) && (a.height === b.height);
 }
 
+/**
+ * Answers the number of pixels a size covers, the one measure every comparison of sizes by area reads, so a size larger by area in one judgment is larger in all.
+ */
+export function pixelArea(size: PixelSize): number {
+
+  return size.width * size.height;
+}
+
+/**
+ * Answers whether one pixel size is larger than another by pixel area. Every judgment that asks whether a picture grew asks it here, so they share one meaning
+ * of larger: a size of equal area in another shape is not larger, and neither is a wider one of smaller area.
+ */
+export function largerSize(a: PixelSize, b: PixelSize): boolean {
+
+  return pixelArea(a) > pixelArea(b);
+}
+
 /* These types represent the state of HTML5 video elements as reported by the browser. The playback health monitor periodically evaluates video state to detect
  * problems and trigger recovery. Understanding these values is essential for diagnosing playback issues.
  */

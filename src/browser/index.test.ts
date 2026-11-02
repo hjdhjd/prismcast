@@ -26,6 +26,7 @@
  *   - prepareLoginPage (the login tab's preparation, composed from the profile its URL resolves to and that profile's strategy preparer, driven on the page double)
  *   - makeFocusReaffirmCallback (the pure factory behind the tab-activation heal, driven with an injected re-issue and an injected clock)
  *   - healActivatedCaptureTab (the heal's report-side trigger, driven against pages enrolled through installActivationHeal with injected collaborators)
+ *   - installStreamPageLogging (the listeners that log what a stream's page hits, driven by emitting on the page double from outside any stream's context)
  *   - observeCaptureExtensionClosed (the capture extension's closed reader, driven against connected and disconnected browser doubles with an injected mark)
  *   - getExecutablePath (the env-var-or-search executable resolver)
  *   - emitCurrentSystemStatus (the status emitter wrapper - we drain the resulting SSE event)
@@ -60,14 +61,14 @@ import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChange
   defaultBrowserAdapterPorts, describeAllowlistWithoutHardware, describeConstantModeWithoutHold,
   emitCurrentSystemStatus, emulateCaptureSurface, emulateLayoutSurface, ensureDataDirectory, findChromeProcessesUsingProfile, findProfileHolder, getBrowserInstance,
   getBrowserPages, getCaptureImpairment, getChromeVersion, getCurrentBrowser, getExecutablePath, hardwareSupportQueries, healActivatedCaptureTab, installActivationHeal,
-  installBrowserAdapter,
+  installBrowserAdapter, installStreamPageLogging,
   isBrowserConnected, isBrowserIdleForRestart, isCarrierPage, isGracefulShutdown, makeFocusReaffirmCallback, noteBrowserCaptureImpaired, noteBrowserCaptureRestored,
   noteSharedWindow,
   observeCaptureExtensionClosed, pickCarrierPage, prepareLoginPage, reaffirmCaptureSurface, registerManagedPage, resolveSharedWindowCarrier,
   restartBrowserIfImpairedAndIdle, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
   stopStalePageCleanup, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import type { Config, Nullable, StreamingMode } from "../types/index.ts";
-import { LOG, formatProseDuration } from "../utils/index.ts";
+import { LOG, formatProseDuration, getStreamContext, runWithStreamContext } from "../utils/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
@@ -89,6 +90,7 @@ import { PROTOCOL_TIMEOUT_MS } from "../types/index.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import { applyConfigChanges } from "../config/reactivity.ts";
 import assert from "node:assert/strict";
+import { format } from "node:util";
 import { getPresetViewport } from "../config/presets.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
@@ -1866,6 +1868,132 @@ describe("healActivatedCaptureTab", () => {
     assert.equal(first.shots.length, 5, "without adding anything to the first page's");
     assert.ok(first.shots.every((target) => target === first.page) && second.shots.every((target) => target === second.page),
       "each ladder's shots went to its own page");
+  });
+});
+
+describe("installStreamPageLogging", () => {
+
+  /* Each row emits on the page double from the test's own body, outside any stream's context, the way Puppeteer delivers a page's events from its session's
+   * callbacks. The mocked logger reads the stream context at the moment a warning is written, so a handler not bound to the context of its install would log
+   * under no stream at all and read as such here.
+   */
+  const install = async (streamId: string): Promise<FakePage> => {
+
+    const fake = makeFakePage();
+
+    registerManagedPage(fake.page);
+
+    await runWithStreamContext({ streamId }, async (): Promise<void> => {
+
+      installStreamPageLogging(fake.page);
+    });
+
+    return fake;
+  };
+
+  test("warns for a renderer crash on the stream's page, under that stream's context", async (t) => {
+
+    const warnings: [ string, string | undefined ][] = [];
+
+    t.mock.method(LOG, "warn", (message: string): void => { warnings.push([ message, getStreamContext()?.streamId ]); });
+
+    const fake = await install("crash-current");
+
+    fake.emit("error", new Error("Page crashed!"));
+
+    assert.deepEqual(warnings, [[ "The stream's page crashed its renderer.", "crash-current" ]], "one warning, written under the stream the page belongs to");
+
+    unregisterManagedPage(fake.page);
+  });
+
+  test("logs nothing for a crash on a page its stream retired", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const fake = await install("crash-retired");
+
+    // Every retirement of a stream's page, a replacement's swap among them, releases the page from management before it closes it.
+    unregisterManagedPage(fake.page);
+    fake.emit("error", new Error("Page crashed!"));
+
+    assert.equal(warn.mock.callCount(), 0, "a retired page says nothing");
+  });
+
+  /**
+   * Builds a dialog double that answers the type and message given and counts every answer it is given, so a row reads that the listener answered nothing.
+   * @param type - The dialog's type.
+   * @param message - The site's message.
+   * @returns The double, beside a count of the accept and dismiss calls it received.
+   */
+  const makeDialog = (type: string, message: string): { answers: () => number; dialog: unknown } => {
+
+    let answers = 0;
+
+    const answer = async (): Promise<void> => { answers++; };
+
+    return { answers: (): number => answers, dialog: { accept: answer, dismiss: answer, message: (): string => message, type: (): string => type } };
+  };
+
+  test("warns for a dialog the stream's page opens, quoting its message without the trailing punctuation, and answers nothing", async (t) => {
+
+    const warnings: [ string, string | undefined ][] = [];
+
+    t.mock.method(LOG, "warn", (message: string, ...args: unknown[]): void => { warnings.push([ format(message, ...args), getStreamContext()?.streamId ]); });
+
+    const fake = await install("dialog-current");
+    const { answers, dialog } = makeDialog("alert", "Are you still watching?");
+
+    fake.emit("dialog", dialog);
+
+    assert.deepEqual(warnings, [[ "The stream's page opened an alert dialog, which is left unanswered. It says \"Are you still watching\".", "dialog-current" ]],
+      "one warning, written under the stream the page belongs to");
+    assert.equal(answers(), 0, "the dialog is neither accepted nor dismissed");
+
+    unregisterManagedPage(fake.page);
+  });
+
+  test("gives each dialog type its article and leaves out a message that is empty", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const fake = await install("dialog-types");
+
+    fake.emit("dialog", makeDialog("beforeunload", "").dialog);
+    fake.emit("dialog", makeDialog("confirm", "Leave this page.").dialog);
+
+    assert.deepEqual(warn.mock.calls.map((call) => format(...(call.arguments as [ string, ...unknown[] ]))), [
+      "The stream's page opened a beforeunload dialog, which is left unanswered.",
+      "The stream's page opened a confirm dialog, which is left unanswered. It says \"Leave this page\"."
+    ]);
+
+    unregisterManagedPage(fake.page);
+  });
+
+  test("quotes a message that spans lines on the warning's one line, its line breaks collapsed to single spaces", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const fake = await install("dialog-lines");
+
+    // A blank line, a Windows line ending and the indent after a break each collapse into the one space between the message's lines.
+    fake.emit("dialog", makeDialog("confirm", "Are you still watching?\n\nPress OK to keep playing.\r\n  The stream pauses otherwise!\n").dialog);
+
+    assert.deepEqual(warn.mock.calls.map((call) => format(...(call.arguments as [ string, ...unknown[] ]))), [
+      "The stream's page opened a confirm dialog, which is left unanswered. It says \"Are you still watching? Press OK to keep playing. The stream pauses " +
+        "otherwise\"."
+    ], "one warning on one line, the message's trailing punctuation stripped after its last line break");
+
+    unregisterManagedPage(fake.page);
+  });
+
+  test("logs nothing for a dialog on a page its stream retired", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const fake = await install("dialog-retired");
+    const { answers, dialog } = makeDialog("prompt", "Enter your zip code.");
+
+    unregisterManagedPage(fake.page);
+    fake.emit("dialog", dialog);
+
+    assert.equal(warn.mock.callCount(), 0, "a retired page says nothing");
+    assert.equal(answers(), 0, "and answers nothing");
   });
 });
 

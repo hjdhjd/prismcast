@@ -34,8 +34,8 @@
  *
  * Scope: the composite owns ONLY the pipeline's resources. It deliberately does NOT own the browser page or the managed-page registration - those are the stream owner's
  * concern and remain caller-owned steps (unregisterManagedPage, page.close) that must still bracket dispose() at each teardown site. Window presentation is not a
- * teardown step at all: it follows from whether any stream is still capturing, which terminateStream settles once the registry entry is gone. dispose() is the
- * FULL-teardown entry point: tab replacement disposes the old session and constructs a fresh one rather than mutating a live session in place.
+ * teardown step at all: the policy reads only whether a login is on screen, and terminateStream settles the window once the registry entry is gone. dispose() is
+ * the FULL-teardown entry point: tab replacement disposes the old session and constructs a fresh one rather than mutating a live session in place.
  */
 import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, VIDEO_RATE_EVENT } from "../capture/index.ts";
 import type { AudioGap, RepeatBytes, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap, VideoRate } from "../capture/index.ts";
@@ -94,6 +94,9 @@ export interface CaptureSession extends Disposable {
   // stream's own error. The segmenter's error handling calls it for every error it meets. A fault is reported once per session, and a disposed session's fault
   // does nothing, because its teardown already ended the stream.
   readonly fault: (error: Error) => void;
+
+  // Answers when each of the capture's tracks last delivered a sample frame, the capture stream's own reading, which the monitor reads beside a segment stall.
+  readonly lastSampleArrivals: CaptureStream["lastSampleArrivals"];
 
   // The attached fMP4 segmenter, or null before attachSegmenter() has run. Exposed read-only so the registry, monitor, and shutdown resume-state collector can
   // read segment indices, init segments, and session statistics without reaching past the session. The reference is retained after disposal because the segmenter's
@@ -364,6 +367,7 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
     },
 
     fault,
+    lastSampleArrivals: rawCaptureStream.lastSampleArrivals,
 
     get segmenter(): Nullable<FMP4SegmenterResult> {
 

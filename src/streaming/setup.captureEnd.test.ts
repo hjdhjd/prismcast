@@ -135,6 +135,7 @@ const deps: CreatePageWithCaptureDeps = {
   getCurrentBrowser: async (): Promise<Browser> => ({} as unknown as Browser),
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
   installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what this path measures. */ },
+  installStreamPageLogging: (): void => { /* The page's event logging is not what this path measures. */ },
   openSharedWindowTab: async (): Promise<Page> => {
 
     stub = makeStubPage();

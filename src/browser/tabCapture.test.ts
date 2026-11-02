@@ -106,8 +106,8 @@ function makeFakeRecording(fake: FakeCapture, encoder: ResolvedEncoder = ENCODER
     return stopped.promise;
   };
 
-  return Object.assign(new PassThrough(), { encoder, startSkewMs: Promise.resolve(0), stop, stopped: stopped.promise,
-    videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
+  return Object.assign(new PassThrough(), { encoder, lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
+    startSkewMs: Promise.resolve(0), stop, stopped: stopped.promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
 }
 
 /**

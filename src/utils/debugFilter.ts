@@ -242,10 +242,12 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   { category: "recovery:general", description: "General recovery: playback buffering, monitor abort." },
   { category: "recovery:nav", description: "Page navigation recovery: new tab detection, URL validation." },
   { category: "recovery:resolution", description: "Video resolution monitoring: ABR degradation detection, grace periods, recovery escalation." },
-  { category: "recovery:tab", description: "Tab replacement: old tab cleanup, new tab creation, retries." },
+  { category: "recovery:tab", description: "Tab replacement: old tab cleanup, new tab creation, retries, and the stream page's memory, DOM node, listener " +
+    "and task time readings every five minutes." },
   { category: "retry", description: "Retry attempts, page-closed aborts." },
   { category: "streaming:capture", description: "Capture pipeline: audio input gaps and the silence inserted for them, video input pauses, samples dropped " +
-    "for a repeated timestamp, the frame rate the video encoder settles on, and the machine's load beside an audio gap or audio-video drift warning." },
+    "for a repeated timestamp, the frame rate the video encoder settles on, the machine's load beside an audio gap or audio-video drift warning, and how long " +
+    "each track has gone without a frame at a segment stall." },
   { category: "streaming:ffmpeg", description: "FFmpeg stderr output, pipe errors." },
   { category: "streaming:hls", description: "HLS segment storage, page close errors." },
   { category: "streaming:logos", description: "Channel logo cache: DVR device extraction, TMS station lookups, cache population." },

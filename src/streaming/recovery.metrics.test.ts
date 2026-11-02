@@ -1,11 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * recovery.metrics.test.ts: Unit tests for recovery metrics tracking - createRecoveryMetrics, getTotalRecoveryAttempts, recordRecoveryAttempt,
- * recordRecoverySuccess, formatRecoveryDuration, and formatRecoveryMetricsSummary with the resolution ladder's sentence beside the stall ladder's and its null
- * answer when no ladder acted. Issue classification helpers live in recovery.test.ts; circuit-breaker primitives live in recovery.circuitBreaker.test.ts.
+ * recordRecoverySuccess, the pending recovery's first-progress stamp (recordRecoveryProgress, clearPendingRecovery), formatRecoveryDuration, and
+ * formatRecoveryMetricsSummary with the resolution ladder's sentence beside the stall ladder's and its null answer when no ladder acted. Issue classification
+ * helpers live in recovery.test.ts; circuit-breaker primitives live in recovery.circuitBreaker.test.ts.
  */
-import { RECOVERY_METHODS, createRecoveryMetrics, formatRecoveryDuration, formatRecoveryMetricsSummary, getTotalRecoveryAttempts, recordRecoveryAttempt,
-  recordRecoverySuccess } from "./recovery.ts";
+import { RECOVERY_METHODS, clearPendingRecovery, createRecoveryMetrics, formatRecoveryDuration, formatRecoveryMetricsSummary, getTotalRecoveryAttempts,
+  recordRecoveryAttempt, recordRecoveryProgress, recordRecoverySuccess } from "./recovery.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -20,6 +21,7 @@ describe("createRecoveryMetrics", () => {
 
     assert.equal(metrics.currentRecoveryStartTime, null, "no recovery in progress");
     assert.equal(metrics.currentRecoveryMethod, null, "no method recorded");
+    assert.equal(metrics.currentRecoveryProgressTime, null, "no first-progress stamp");
     assert.equal(metrics.pageNavigationAttempts, 0);
     assert.equal(metrics.pageNavigationSuccesses, 0);
     assert.equal(metrics.playUnmuteAttempts, 0);
@@ -120,6 +122,66 @@ describe("recordRecoveryAttempt", () => {
     recordRecoveryAttempt(metrics, RECOVERY_METHODS.tabReplacement, BASE_TIME_MS);
 
     assert.equal(metrics.tabReplacementAttempts, 3, "three sequential attempts increment the counter three times");
+  });
+});
+
+describe("the pending recovery's first-progress stamp", () => {
+
+  test("is stamped by the first progressing tick, held by the next, and cleared by a tick that does not progress", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.sourceReload, BASE_TIME_MS);
+    recordRecoveryProgress(metrics, true, BASE_TIME_MS + 2000);
+    recordRecoveryProgress(metrics, true, BASE_TIME_MS + 4000);
+
+    assert.equal(metrics.currentRecoveryProgressTime, BASE_TIME_MS + 2000, "the first progressing tick's instant is held while playback keeps progressing");
+
+    recordRecoveryProgress(metrics, false, BASE_TIME_MS + 6000);
+
+    assert.equal(metrics.currentRecoveryProgressTime, null, "a tick that does not progress clears it");
+
+    recordRecoveryProgress(metrics, true, BASE_TIME_MS + 8000);
+
+    assert.equal(metrics.currentRecoveryProgressTime, BASE_TIME_MS + 8000, "and the next progressing tick starts a fresh run");
+  });
+
+  test("is not written while no recovery is pending", () => {
+
+    const metrics = createRecoveryMetrics();
+
+    recordRecoveryProgress(metrics, true, BASE_TIME_MS);
+
+    assert.equal(metrics.currentRecoveryProgressTime, null, "nothing is pending, so nothing is stamped");
+  });
+
+  test("is cleared by every writer of the pending pair", () => {
+
+    const metrics = createRecoveryMetrics();
+    const stamped = (): void => {
+
+      recordRecoveryProgress(metrics, true, BASE_TIME_MS + 1000);
+      assert.equal(metrics.currentRecoveryProgressTime, BASE_TIME_MS + 1000, "precondition: the stamp is held");
+    };
+
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.playUnmute, BASE_TIME_MS);
+    stamped();
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.sourceReload, BASE_TIME_MS + 2000);
+
+    assert.equal(metrics.currentRecoveryProgressTime, null, "a new attempt clears the stamp of the recovery it supersedes");
+
+    stamped();
+    recordRecoverySuccess(metrics, RECOVERY_METHODS.sourceReload, BASE_TIME_MS + 1000);
+
+    assert.equal(metrics.currentRecoveryProgressTime, null, "a success clears it");
+
+    recordRecoveryAttempt(metrics, RECOVERY_METHODS.tabReplacement, BASE_TIME_MS + 3000);
+    stamped();
+    clearPendingRecovery(metrics);
+
+    assert.deepEqual([ metrics.currentRecoveryStartTime, metrics.currentRecoveryMethod, metrics.currentRecoveryProgressTime ], [ null, null, null ],
+      "and a recovery that ended without success clears the pending recovery and its stamp together");
+    assert.equal(metrics.tabReplacementSuccesses, 0, "counting no success");
   });
 });
 

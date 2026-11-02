@@ -3,10 +3,10 @@
  * streaming.test.ts: Unit tests for the runtime exports of streaming.ts. RECOGNIZED_CODECS is a readonly tuple that drives the CaptureCodec union, the MIME type
  * lookup in codec.ts, and the captureCodecs allowlist validation in CONFIG; the tests assert its literal membership, ordering, and disjointness, plus the
  * type-level relationship between the array and the derived CaptureCodec union via @ts-expect-error. CAPTURE_BASELINE_CODEC is held to its value and to the
- * literal type the Exclude consumers read, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE to the wording Chrome reports, the one place a test fixes that wording, and sameSize
- * to equality in the width and the height.
+ * literal type the Exclude consumers read, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE to the wording Chrome reports, the one place a test fixes that wording, sameSize
+ * to equality in the width and the height, and largerSize to a strictly greater pixel area.
  */
-import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, RECOGNIZED_CODECS, sameSize } from "./streaming.ts";
+import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, RECOGNIZED_CODECS, largerSize, sameSize } from "./streaming.ts";
 import { describe, test } from "node:test";
 import type { CaptureCodec } from "./streaming.ts";
 import assert from "node:assert/strict";
@@ -133,5 +133,25 @@ describe("sameSize", () => {
     assert.equal(sameSize({ height: 720, width: 1280 }, { height: 720, width: 1280 }), true, "equal sizes are the same size");
     assert.equal(sameSize({ height: 720, width: 1280 }, { height: 720, width: 960 }), false, "a size that differs in width alone is not");
     assert.equal(sameSize({ height: 720, width: 1280 }, { height: 540, width: 1280 }), false, "and neither is one that differs in height alone");
+  });
+});
+
+describe("largerSize", () => {
+
+  test("a size of greater area is larger", () => {
+
+    assert.equal(largerSize({ height: 720, width: 1280 }, { height: 576, width: 1024 }), true);
+  });
+
+  test("a size of equal area in another shape is not larger", () => {
+
+    // 720x1280 is 1280x720 turned on its side, the same 921600 pixels, so the strict comparison reads it as no growth.
+    assert.equal(largerSize({ height: 1280, width: 720 }, { height: 720, width: 1280 }), false);
+  });
+
+  test("a wider frame of smaller area is not larger", () => {
+
+    // 1600x600 is wider than 1280x1080 but 960000 pixels against 1382400, less picture, where a comparison by width alone would call it larger.
+    assert.equal(largerSize({ height: 600, width: 1600 }, { height: 1080, width: 1280 }), false);
   });
 });

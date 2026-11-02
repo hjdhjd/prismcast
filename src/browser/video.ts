@@ -10,10 +10,10 @@ import type { Frame, Page } from "puppeteer-core";
 import { LoginOnScreenError, withTabSelected } from "./tabSelection.ts";
 import { ProfilePickerError, passProfilePicker, watchForProfilePicker } from "./profilePicker.ts";
 import { classifyBlockedPage, isDeclaredMarkerRendered } from "./blockedPage.ts";
+import { composeSignals, systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { documentReloadCeilingMs, loadDocument, reloadDocument } from "./navigation.ts";
 import { getProvidersForDomain, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
 import { isPageGiveUp, isPageWaitError } from "./pageWait.ts";
-import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -426,7 +426,10 @@ export async function checkVideoPresence(context: Frame | Page, selectorType: Vi
 
 /**
  * Reloads the video source to force the player to reinitialize. This clears the src attribute, calls load() to reset the player state, restores the original src,
- * and calls load() again. This is more disruptive than seeking but can fix players stuck in error states or with corrupted internal state.
+ * and calls load() again. This is more disruptive than seeking but can fix players stuck in error states or with corrupted internal state. The video it resets
+ * stays on the page's window as a weak reference, which the wait after the reload reads (readReloadedReadyState): once the reload resets the video the profile's
+ * selection chose, that selection on a page of several videos finds another one still ready, so only the reference reads the video the reload reset. It is weak
+ * so a player the site removes is never held alive.
  * @param context - The frame or page containing the video element.
  * @param selectorType - The video selector type for finding the element.
  */
@@ -435,6 +438,9 @@ export async function reloadVideoSource(context: Frame | Page, selectorType: Vid
   await evaluateWithAbort(context, (type: string): void => {
 
     const video = window.__prismcastSelectVideo?.(type) ?? null;
+
+    // A reload that finds no video clears the reference, so the wait after it never reads a video an earlier reload reset.
+    window.__prismcastReloadedVideo = video ? new WeakRef(video) : undefined;
 
     if(video) {
 
@@ -446,6 +452,20 @@ export async function reloadVideoSource(context: Frame | Page, selectorType: Vid
       video.load();
     }
   }, [selectorType]);
+}
+
+// How often the wait after a source reload reads the reloaded video's ready state.
+const SOURCE_RELOAD_CADENCE_MS = 100;
+
+/**
+ * Reads the ready state of the video the last source reload reset, through the weak reference reloadVideoSource leaves on the page's window.
+ * @param context - The frame or page containing the video element.
+ * @param options - The clock the read's bound arms on and how long the bound is.
+ * @returns The reset video's readyState, or -1 when no reload reset a video or the video is gone.
+ */
+async function readReloadedReadyState(context: Frame | Page, options: EvaluateOptions): Promise<number> {
+
+  return evaluateWithAbort(context, (): number => window.__prismcastReloadedVideo?.deref()?.readyState ?? -1, undefined, options);
 }
 
 /**
@@ -1553,6 +1573,24 @@ async function runFullscreenSequence(
   const retryDelay = 500;
   const verifyDelay = 200;
 
+  /* The pause before each verification gives the browser time to apply the styling and any fullscreen request, which a fullscreen that already holds has had,
+   * so a read taken at once that finds the video filling the viewport and, on the native path, the document's fullscreen active stands in for the read after
+   * the pause. Every other reading pays the pause and reads again as the verification below does, so each retry, escalation and warning comes from the read
+   * taken after the pause. A fullscreen the site undoes just after a read that found it holding is left to the monitor's styling pass and its correction.
+   * Answers whether the read taken at once found the fullscreen holding.
+   */
+  const pauseUnlessHeld = async (): Promise<boolean> => {
+
+    if((await verifyFullscreen(context, selectorType) === true) && (!useNativeFullscreen || await isNativeFullscreenActive(context))) {
+
+      return true;
+    }
+
+    await clock.delay(verifyDelay);
+
+    return false;
+  };
+
   for(let attempt = 1; attempt <= maxSimpleRetries; attempt++) {
 
     // On retry when the native Fullscreen API is in use, click the video, a second source of user activation beside the user gesture the request's own evaluate
@@ -1571,13 +1609,13 @@ async function runFullscreenSequence(
     // eslint-disable-next-line no-await-in-loop
     await applyVideoStyles(context, selectorType);
 
-    // Wait a moment for fullscreen to take effect. The browser needs time to process the style changes and any fullscreen API calls.
+    // Wait a moment for fullscreen to take effect, unless it already holds. The browser needs time to process the style changes and any fullscreen API calls.
     // eslint-disable-next-line no-await-in-loop
-    await clock.delay(verifyDelay);
+    const heldAtAttempt = await pauseUnlessHeld();
 
     // Verify that fullscreen succeeded by checking video dimensions.
     // eslint-disable-next-line no-await-in-loop
-    const isFullscreen = await verifyFullscreen(context, selectorType);
+    const isFullscreen = heldAtAttempt || await verifyFullscreen(context, selectorType);
 
     if(isFullscreen) {
 
@@ -1586,7 +1624,7 @@ async function runFullscreenSequence(
       if(useNativeFullscreen) {
 
         // eslint-disable-next-line no-await-in-loop
-        const nativeActive = await isNativeFullscreenActive(context);
+        const nativeActive = heldAtAttempt || await isNativeFullscreenActive(context);
 
         if(!nativeActive) {
 
@@ -1633,10 +1671,9 @@ async function runFullscreenSequence(
 
   await applyVideoStyles(context, selectorType, true);
 
-  // Final verification after the escalation.
-  await clock.delay(verifyDelay);
-
-  const finalCheck = await verifyFullscreen(context, selectorType);
+  // Final verification after the escalation, paused for as an attempt's is.
+  const heldAtEscalation = await pauseUnlessHeld();
+  const finalCheck = heldAtEscalation || await verifyFullscreen(context, selectorType);
 
   if(!finalCheck) {
 
@@ -1648,7 +1685,7 @@ async function runFullscreenSequence(
   // When the native Fullscreen API is in use, also verify native fullscreen is active after escalation.
   if(useNativeFullscreen) {
 
-    const nativeActive = await isNativeFullscreenActive(context);
+    const nativeActive = heldAtEscalation || await isNativeFullscreenActive(context);
 
     if(!nativeActive) {
 
@@ -2239,7 +2276,7 @@ export function watchFullscreenChanges(page: Page, handler: () => void): () => v
  */
 interface EnsurePlaybackOptions {
 
-  /** The clock the source-reload wait runs on, and the one the fullscreen ladder below it is handed. Defaults to the system clock. */
+  /** The clock the source-reload wait and its reads' bounds run on, and the one the fullscreen ladder below it is handed. Defaults to the system clock. */
   readonly clock?: Clock;
 
   /** The escalation level (1-2). Level 1 is basic play/unmute recovery. Level 2 adds video source reload. Defaults to 1. */
@@ -2271,10 +2308,11 @@ interface EnsurePlaybackOptions {
  * - All level 1 actions, plus:
  * - Reset video.src to empty, call load()
  * - Restore original src, call load() again
- * - Wait for source to reinitialize
+ * - Wait for the reloaded video to be ready to play, for at most the Source Reload Delay setting
  * - This forces the player to completely reinitialize, fixing stuck players
  *
- * Level 3 (full page navigation) is handled by the playback monitor, not this function.
+ * Level 3 (full page navigation) is handled by the playback monitor, not this function. A stream that stops while a step runs ends the recovery after the step it
+ * lands in, so no later step reaches the page. The fullscreen step's pauses take no signal, so a stop inside that step lets the rest of that step reach the page.
  * @param page - The Puppeteer page object.
  * @param context - The frame or page containing the video element.
  * @param profile - The site profile containing all behavior flags.
@@ -2291,6 +2329,10 @@ export async function ensurePlayback(
   const selectorType = buildVideoSelectorType(profile);
   const level = options?.recoveryLevel ?? 1;
 
+  // The recovery's stream signal, read once before its first call into the page. Termination aborts the signal and then unregisters it, so a step looking it up
+  // after the stream ended would find nothing registered and reach the page as though the stream were live; the signal held from here still reads as aborted.
+  const streamSignal = getStreamSignal();
+
   // LEVEL 2: Reload video source. This forces the player to completely reinitialize by clearing and restoring the src attribute. This can fix players stuck in
   // error states or with corrupted internal state.
   if(level >= 2) {
@@ -2299,11 +2341,35 @@ export async function ensurePlayback(
 
       await reloadVideoSource(context, selectorType);
 
-      // Wait for the source to reload. The player needs time to parse the manifest, establish connections, and buffer initial data.
-      await clock.delay(CONFIG.playback.sourceReloadDelay);
+      /* Wait for the reloaded video to buffer enough to play (readyState 3, HAVE_FUTURE_DATA) before playback restarts and the monitor's grace begins, for at
+       * most the Source Reload Delay setting. A read that fails counts as not ready, so a video that never readies goes on at the setting's figure. The bound
+       * is a signal beside the poll's ceiling because the poll checks its ceiling only after a read, so a figure off the cadence would otherwise run on to the
+       * read after it. The poll waits out a read it has started, so each read is bounded by the time the bound has left, on the same clock...a read a hung page
+       * never answers ends at the figure rather than at the evaluate's own default bound. The poll's signal carries the stream's beside the bound, so a stop
+       * ends the wait at once.
+       */
+      const reloadWaitMs = CONFIG.playback.sourceReloadDelay;
+      const bound = timeoutSignal(reloadWaitMs, { clock });
+      const elapsed = startTimer(clock);
+
+      try {
+
+        await pollUntil({ cadenceMs: SOURCE_RELOAD_CADENCE_MS, ceilingMs: reloadWaitMs, clock,
+          read: async (): Promise<number> => readReloadedReadyState(context, { clock, timeoutMs: Math.max(0, reloadWaitMs - elapsed()) }).catch((): number => -1),
+          signal: composeSignals(streamSignal, bound.signal), until: (readyState): boolean => (readyState >= 3) });
+      } finally {
+
+        bound.cancel();
+      }
     } catch(_error) {
 
       // Source reload errors are non-fatal - we continue with basic recovery actions.
+    }
+
+    // A stop during the reload or the wait ends the recovery here, because both are swallowed above and the play recovery would otherwise reach the page.
+    if(streamSignal?.aborted) {
+
+      return;
     }
   }
 
@@ -2317,6 +2383,12 @@ export async function ensurePlayback(
     // Basic recovery errors are non-fatal - we continue with other actions.
   }
 
+  // A stop during a level-1 step ends the recovery before the next one reaches the page.
+  if(streamSignal?.aborted) {
+
+    return;
+  }
+
   // Ensure fullscreen with verification and retry. This triggers native fullscreen, applies the CSS styling that raises the video above the page, verifies the video
   // fills the viewport, and retries, escalating to important priority if needed.
   /* The default path hands the ladder the shared collaborator const and allocates nothing; a call that carries its own clock composes one deps object over
@@ -2324,6 +2396,11 @@ export async function ensurePlayback(
    */
   await ensureFullscreen(page, context, profile, selectorType, options?.skipNativeFullscreen,
     options?.clock ? { ...defaultFullscreenDeps, clock: options.clock } : defaultFullscreenDeps);
+
+  if(streamSignal?.aborted) {
+
+    return;
+  }
 
   // Apply volume locking if the profile requires it. This prevents the site from muting the video after we've set volume.
   if(profile.lockVolumeProperties) {

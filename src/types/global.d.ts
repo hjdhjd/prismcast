@@ -11,7 +11,8 @@ declare global {
    * across a page's teardown. The fullscreen change report is a binding exposed by browser/video.ts on every capture page whose profile requests the video's
    * fullscreen, called by the fullscreenchange listener in each of its frames; it is optional for the same reason. The Redux store finder is injected via
    * page.evaluateOnNewDocument by browser/tuning/shared.ts on the pages of the providers that read a page's react-redux store; it is optional because only those
-   * pages carry it.
+   * pages carry it. The reloaded video is a weak reference browser/video.ts leaves on the window when a source reload resets a video, read by the wait after
+   * that reload; it is weak so a player the site removes is never held alive, and optional because only a page whose video was reloaded carries it.
    */
   interface Window {
 
@@ -23,6 +24,7 @@ declare global {
     } | null;
     __prismcastFullscreenChange?: () => Promise<void>;
     __prismcastReaffirmSurface?: () => Promise<void>;
+    __prismcastReloadedVideo?: WeakRef<HTMLVideoElement>;
     __prismcastSelectVideo?: (type: string) => HTMLVideoElement | null;
   }
 }

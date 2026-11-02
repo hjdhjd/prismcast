@@ -105,8 +105,9 @@ function makeStubPage(): Page {
 const deps: CreatePageWithCaptureDeps = {
 
   acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-    { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
-      stopped: Promise.withResolvers<undefined>().promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
+    { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
+      startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
+      videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
 
   // Every failure these rows drive happens past acquisition, where the verdict is started and never waited on, so the stub answers with no verdict. It counts
   // each hand-off, so the fallback row can read how many of its establishments handed a failure on.
@@ -120,6 +121,7 @@ const deps: CreatePageWithCaptureDeps = {
   getCurrentBrowser: async (): Promise<Browser> => ({ newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser),
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
   installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what this path measures. */ },
+  installStreamPageLogging: (): void => { /* The page's event logging is not what this path measures. */ },
   openSharedWindowTab: async (): Promise<Page> => makeStubPage(),
   reaffirmCaptureSurface: async (): Promise<void> => { /* A failing establishment never reaches the re-affirmation. */ },
   startOverlayHandling: async (): Promise<void> => { /* No overlay poll matters on a failing establishment. */ },

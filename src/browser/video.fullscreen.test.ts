@@ -1,9 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * video.fullscreen.test.ts: Unit tests for the fullscreen path in video.ts: the tab selection it takes, the order each attempt runs its steps in, and the
- * escalation. Chrome grants the Fullscreen API to the tab its window has selected, so a native sequence runs inside one hold of the selection primitive - taken
- * once, given back once, whatever the sequence has to do in between. Within an attempt, any native trigger runs before the styling, because the styling raises
- * the video into the browser's top layer and native fullscreen places its own element there.
+ * escalation, with the wait a level-2 recovery takes after its source reload beside them. Chrome grants the Fullscreen API to the tab its window has selected,
+ * so a native sequence runs inside one hold of the selection primitive - taken once, given back once, whatever the sequence has to do in between. Within an
+ * attempt, any native trigger runs before the styling, because the styling raises the video into the browser's top layer and native fullscreen places its own
+ * element there.
  *
  * Everything is faked here rather than mocked at the loader, in the shape browser/tuning's page doubles use: a context whose evaluate files each callback it is
  * handed under a needle that callback alone carries in its source text, a page recording its clicks and keystrokes, and a selection primitive recording the
@@ -22,7 +23,7 @@ import { EvaluateAbortError, LOG, formatError, registerAbortController, runWithS
 import type { Frame, Page } from "puppeteer-core";
 import type { FullscreenDeps, FullscreenWait } from "./video.ts";
 import type { Nullable, ResolvedSiteProfile, VideoSelectorType } from "../types/index.ts";
-import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
+import { TestClock, drainClock, settle, settleUntil } from "homebridge-plugin-utils/testing";
 import { assertTopLayerShowing, capturingLog, firstOf, installTopLayerShim, seedVideoSelector, withDocument } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import { ensureFullscreen, ensurePlayback } from "./video.ts";
@@ -50,11 +51,17 @@ const CALLBACK_NEEDLES: readonly (readonly [ needle: string, entry: string ])[] 
   [ "innerWidth", "verify" ],
   [ "rect.width / 2", "coords" ],
   [ "video.load()", "reload" ],
-  [ "video.play()", "play" ]
+  [ "deref()", "ready" ],
+  [ "video.play()", "play" ],
+  [ "__volumeLocked", "lock" ]
 ];
 
 // The bound video.ts hands each wait, its FULLSCREEN_LANDING_BOUND_MS, which the module keeps to itself, so a row reads the argument against this value.
 const LANDING_BOUND_MS = 300;
+
+// The cadence video.ts reads a reloaded video's ready state at, its SOURCE_RELOAD_CADENCE_MS, which the module keeps to itself, so a row reads the ledger
+// against this value.
+const RELOAD_CADENCE_MS = 100;
 
 // What the double answers for a wait the row scripts no answer for: a trigger that started nothing, waited out to its bound.
 const UNANSWERED_WAIT: FullscreenWait = { fullscreen: false, ms: LANDING_BOUND_MS, tag: "bound" };
@@ -106,15 +113,21 @@ function makeProfile(overrides: Partial<ResolvedSiteProfile> = {}): ResolvedSite
 
 /**
  * Builds the context double. Its evaluate files each callback under the needle that callback alone carries, which is how one double serves the lowering, the
- * trigger, the wait, the styling, and the verification reads without the production code needing a test-only branch.
+ * trigger, the wait, the styling, the verification reads, a level-2 recovery's reload and readiness reads, and the volume lock without the production code
+ * needing a test-only branch.
  * @param timeline - The shared ordering record.
  * @param options - The scripted answers.
  * @param options.captured - Receives every callback with its arguments, so a row can replay the steps against a fixture instead of only recording that they ran.
  * @param options.fullscreen - What the read before the triggers answers, whether the video's document has a fullscreen element. Defaults to false.
  * @param options.held - A promise per timeline entry that the entry's answer waits on, so a row can keep one step of a sequence in flight past a bound. Defaults
  *   to none.
- * @param options.nativeActive - What the native-fullscreen read answers. Defaults to true.
+ * @param options.nativeActive - What the native-fullscreen read answers: one answer for every read, or one per read in order, a read past the list's end
+ *   answering true. Defaults to true.
+ * @param options.readyStates - What each read of the reloaded video's ready state answers, in order, each a state or a promise of one, so a row can leave a
+ *   read unanswered. A read past the list's end answers 0, a video that never readies. Defaults to none.
  * @param options.rejects - An error per timeline entry that the entry's step rejects with in place of its answer, as a page refusing that step does. Defaults
+ *   to none.
+ * @param options.stamped - The clock read as each entry is filed and the list receiving the entry beside that reading, so a row reads when a step ran. Defaults
  *   to none.
  * @param options.verified - What the dimension check answers: one answer for every check, or one per check in order, a check past the list's end answering
  *   true. Defaults to true.
@@ -127,8 +140,10 @@ function makeContext(
     captured?: CapturedCallback[];
     fullscreen?: boolean;
     held?: Partial<Record<string, Promise<unknown>>>;
-    nativeActive?: boolean;
+    nativeActive?: boolean | boolean[];
+    readyStates?: (number | Promise<number>)[];
     rejects?: Partial<Record<string, Error>>;
+    stamped?: { clock: TestClock; entries: (readonly [ entry: string, at: number ])[] };
     verified?: boolean | boolean[];
     waits?: (Error | FullscreenWait)[];
   } = {}
@@ -150,6 +165,7 @@ function makeContext(
       const entry = ((filedEntry === "styles") && (args[1] === true)) ? "styles:important" : filedEntry;
 
       timeline.push(entry);
+      options.stamped?.entries.push([ entry, options.stamped.clock.now() ]);
       options.captured?.push({ args, callback: target as CapturedCallback["callback"], entry });
 
       const held = options.held?.[entry];
@@ -180,7 +196,12 @@ function makeContext(
 
         case "native": {
 
-          return options.nativeActive ?? true;
+          return Array.isArray(options.nativeActive) ? (options.nativeActive.shift() ?? true) : (options.nativeActive ?? true);
+        }
+
+        case "ready": {
+
+          return options.readyStates?.shift() ?? 0;
         }
 
         case "verify": {
@@ -309,6 +330,83 @@ async function captureWait(): Promise<CapturedWait> {
   return firstOf(captured.filter(({ entry }) => (entry === "wait")), "fullscreen wait").callback as CapturedWait;
 }
 
+// What one level-2 recovery leaves for a row to read.
+interface SourceReloadRun {
+
+  // The clock's reading once the drain has stepped every deadline, the last of them the latest anything the recovery armed came due. A bound left armed past its
+  // wait comes due in the drain, so this reading shows it where a count of what is pending after the drain cannot.
+  readonly endedAt: number;
+
+  // The clock's reading at each play recovery, which is where playback restarts once the wait after the reload ends.
+  readonly playedAt: number[];
+
+  // Every wait the recovery asked the clock for, in order.
+  readonly requested: readonly number[];
+
+  // The recovery's ordering record.
+  readonly timeline: readonly string[];
+}
+
+/**
+ * Runs one level-2 recovery to its end on a fresh clock, the video styled on the styling-only path, and answers what the recovery leaves for a row to read.
+ * @param options - The scripted recovery.
+ * @param options.captured - Receives every callback the context was handed, so a row can replay the reload and its readiness read against a fixture.
+ * @param options.held - A promise per timeline entry that the entry's answer waits on, so a row can leave a step unanswered. Defaults to none.
+ * @param options.profile - The profile fields the row cares about. Defaults to none.
+ * @param options.readyStates - What each read of the reloaded video's ready state answers, in order, each a state or a promise of one, a read past the list's
+ *   end answering 0. Defaults to none.
+ * @param options.rejects - An error per timeline entry that the entry's step rejects with in place of its answer. Defaults to none.
+ * @returns The recovery's readings.
+ */
+async function runSourceReload(options: { captured?: CapturedCallback[]; held?: Partial<Record<string, Promise<unknown>>>; profile?: Partial<ResolvedSiteProfile>;
+  readyStates?: (number | Promise<number>)[]; rejects?: Partial<Record<string, Error>>; } = {}): Promise<SourceReloadRun> {
+
+  const { profile, ...scripted } = options;
+  const clock = new TestClock();
+  const entries: (readonly [ entry: string, at: number ])[] = [];
+  const timeline: string[] = [];
+  const run = ensurePlayback(makePage(timeline), makeContext(timeline, { ...scripted, stamped: { clock, entries } }),
+    makeProfile({ ...profile, useRequestFullscreen: false }), { clock, recoveryLevel: 2 });
+
+  await drainClock(clock);
+  await run;
+
+  return { endedAt: clock.now(), playedAt: entries.filter(([entry]) => (entry === "play")).map(([ , at ]) => at), requested: clock.requested, timeline };
+}
+
+/**
+ * Runs one level-2 recovery, its reloaded video never reading ready, under a Source Reload Delay of the row's own, restoring the configured figure after.
+ * @param waitMs - The Source Reload Delay the recovery runs under.
+ * @returns The recovery's readings.
+ */
+async function runUnderReloadDelay(waitMs: number): Promise<SourceReloadRun> {
+
+  const configured = CONFIG.playback.sourceReloadDelay;
+
+  CONFIG.playback.sourceReloadDelay = waitMs;
+
+  try {
+
+    return await runSourceReload();
+  } finally {
+
+    CONFIG.playback.sourceReloadDelay = configured;
+  }
+}
+
+/**
+ * The ledger a level-2 recovery whose reloaded video never reads ready leaves: the bound, and then for each read the bound has not yet ended, that read's own
+ * bound, the time the wait has left, and the cadence after it. The styling-only ladder after it adds nothing, because the double's fullscreen holds at the
+ * ladder's first read, which pays no settle pause.
+ * @param waitMs - The Source Reload Delay the recovery ran under.
+ * @returns The ledger.
+ */
+function neverReadyLedger(waitMs: number): number[] {
+
+  return [ waitMs, ...Array.from({ length: Math.ceil(waitMs / RELOAD_CADENCE_MS) }, (_, read): number[] => [ waitMs - (read * RELOAD_CADENCE_MS), RELOAD_CADENCE_MS ])
+    .flat() ];
+}
+
 /**
  * Raises the replay fixture's video the way an earlier attempt's styling leaves it: the video the page-side selector answers, carrying the popover attribute and
  * showing in the top layer, with the top-layer shim installed on it.
@@ -363,10 +461,10 @@ describe("ensureFullscreen", () => {
       "the selection brackets the lowering, the trigger, the styling that follows it, and the verifications");
     assert.deepEqual(ceilings, [6000], "the fullscreen path holds under its own ceiling rather than the hold's default");
 
-    /* The windows the ladder asked for, in the order it asked: the queue bound arms before the queued sequence runs, and the sequence's one settle pause
-     * follows it. A pause left on real time is simply absent from this ledger.
+    /* The windows the ladder asked for, in the order it asked: the queue bound arms before the queued sequence runs, and the verification read taken at once
+     * found the fullscreen holding, so no settle pause follows it. A pause left on real time is simply absent from this ledger.
      */
-    assert.deepEqual(clock.requested, [ 10000, 200 ], "the queue bound is recorded first, then the sequence's settle pause");
+    assert.deepEqual(clock.requested, [10000], "the queue bound alone, the fullscreen holding at its first read");
     assert.equal(clock.pending, 0, "and nothing is left armed for the rows that follow");
   });
 
@@ -384,7 +482,7 @@ describe("ensureFullscreen", () => {
 
     assert.equal(timeline.includes("select"), false, "the recovery path never selects a tab");
     assert.ok(timeline.includes("styles"), "while the CSS styling it does own still ran");
-    assert.deepEqual(clock.requested, [200], "the CSS-only path records its settle pause alone, with no queue bound before it");
+    assert.deepEqual(clock.requested, [], "the CSS-only path arms no queue bound, and its fullscreen holding at its first read pays no settle pause");
     assert.equal(clock.pending, 0, "and leaves nothing armed");
   });
 
@@ -439,7 +537,7 @@ describe("ensureFullscreen", () => {
     assert.equal(timeline.includes("select"), false, "a CSS-only profile never selects a tab");
     assert.deepEqual(timeline, [ "styles", "verify" ], "and a profile with no native trigger pays no lowering round trip");
     assert.deepEqual(ceilings, [], "and never asks for a hold");
-    assert.deepEqual(clock.requested, [200], "its ledger is the settle pause alone");
+    assert.deepEqual(clock.requested, [], "its ledger is empty, the fullscreen holding at its first read");
     assert.equal(clock.pending, 0, "and leaves nothing armed");
   });
 
@@ -931,7 +1029,8 @@ describe("ensureFullscreen", () => {
 
   test("waits for the button's fullscreen in the page rather than pausing on the clock", async () => {
 
-    // The wait answers as soon as the click's fullscreen lands, so the only window the ladder asks the clock for is the verify pause.
+    // The wait answers as soon as the click's fullscreen lands, and the verification read taken at once finds it holding, so the ladder asks the clock for no
+    // window at all.
     const clock = new TestClock();
     const timeline: string[] = [];
 
@@ -942,7 +1041,7 @@ describe("ensureFullscreen", () => {
     await run;
 
     assert.deepEqual(timeline, [ "lowering", "button:.fs", "wait", "styles", "verify" ], "the click is followed by the page's wait");
-    assert.deepEqual(clock.requested, [200], "and the ledger holds the verify pause alone, with no pause after the click");
+    assert.deepEqual(clock.requested, [], "and the ledger is empty, with no pause after the click and none before a verification that held");
     assert.equal(clock.pending, 0, "and leaves nothing armed");
   });
 
@@ -1120,25 +1219,6 @@ describe("ensureFullscreen", () => {
     });
   });
 
-  test("runs the level-2 source-reload wait on the clock ensurePlayback was handed", async () => {
-
-    /* Level 2 is the one escalation that waits outside the fullscreen ladder: it reloads the video source and then gives the player time to reinitialize. That
-     * wait is what this row reads off the ledger, because a wait left on real time drops its entry while every other count in the row still passes.
-     */
-    const clock = new TestClock();
-    const timeline: string[] = [];
-    const run = ensurePlayback(makePage(timeline), makeContext(timeline), makeProfile({ useRequestFullscreen: false }), { clock, recoveryLevel: 2 });
-
-    await drainClock(clock);
-    await run;
-
-    assert.ok(timeline.includes("reload"), "the level-2 escalation reloaded the video source");
-    assert.ok(timeline.includes("play"), "and went on to the basic play recovery below it");
-    assert.deepEqual(clock.requested, [ CONFIG.playback.sourceReloadDelay, 200 ],
-      "the source-reload wait leads the ledger, ahead of the ladder's own settle pause");
-    assert.equal(clock.pending, 0, "and nothing is left armed");
-  });
-
   test("the Fullscreen API request meets a raised video lowered, and the raise that follows leaves the fullscreen video bare", async () => {
 
     /* The retry this exists for: an attempt whose request the browser refused still raised the video, so the next attempt's request meets a showing popover,
@@ -1224,9 +1304,9 @@ describe("ensureFullscreen", () => {
 
   test("the escalation reads native fullscreen once its own check verifies, and logs its success", async (t) => {
 
-    /* Each simple attempt fails its dimension check and the escalation's passes, so the sequence goes on to read native fullscreen after the styling at
-     * important priority and, finding it active, logs the escalation's success. A sequence whose checks never verify ends at the escalation's warning before
-     * that read, which is why the script answers the escalation's check apart from the attempts'.
+    /* Each simple attempt fails its dimension check taken at once and the one after the pause, and the escalation's first check passes, so the sequence goes on
+     * to read native fullscreen after the styling at important priority and, finding it active, logs the escalation's success. A sequence whose checks never
+     * verify ends at the escalation's warning before that read, which is why the script answers the escalation's check apart from the attempts'.
      */
     const clock = new TestClock();
     const timeline: string[] = [];
@@ -1234,8 +1314,8 @@ describe("ensureFullscreen", () => {
 
     t.mock.method(LOG, "debug", logger.debug);
 
-    const run = ensureFullscreen(makePage(timeline), makeContext(timeline, { verified: [ false, false, false, true ] }), makeProfile(), SELECTOR_TYPE, false,
-      makeDeps(timeline, [], clock));
+    const run = ensureFullscreen(makePage(timeline), makeContext(timeline, { verified: [ false, false, false, false, false, false, true ] }), makeProfile(),
+      SELECTOR_TYPE, false, makeDeps(timeline, [], clock));
 
     await drainClock(clock);
     await run;
@@ -1246,6 +1326,308 @@ describe("ensureFullscreen", () => {
       "the escalation's styling is followed by its check and its native read, inside the hold");
     assert.deepEqual(lines().filter((line) => (line.message === message)), [{ args: [], category: "browser:video", level: "debug", message }],
       "and the escalation logs its success under browser:video");
+  });
+
+  test("pays the settle pause and succeeds with no retry when the fullscreen holds only after it", async () => {
+
+    // The check taken at once finds the video short of the viewport, so the attempt pauses and checks again as it always has, and that check passing is the
+    // attempt's success.
+    const clock = new TestClock();
+    const timeline: string[] = [];
+
+    const run = ensureFullscreen(makePage(timeline), makeContext(timeline, { verified: [ false, true ] }), makeProfile({ useRequestFullscreen: false }),
+      SELECTOR_TYPE, false, makeDeps(timeline, [], clock));
+
+    await drainClock(clock);
+    await run;
+
+    assert.deepEqual(timeline, [ "styles", "verify", "verify" ], "one attempt: the styling, the check at once and the check after the pause");
+    assert.deepEqual(clock.requested, [200], "and the ledger holds the settle pause alone, with no retry pause");
+  });
+
+  test("pays the settle pause and succeeds with no retry when native fullscreen is active only after it", async () => {
+
+    // On the native path the video can fill the viewport before the document's fullscreen is active, so the read taken at once finds the fullscreen not yet
+    // holding, and the attempt pauses and reads the video's fill and the document's fullscreen again.
+    const clock = new TestClock();
+    const timeline: string[] = [];
+
+    const run = ensureFullscreen(makePage(timeline), makeContext(timeline, { nativeActive: [ false, true ] }), makeProfile(), SELECTOR_TYPE, false,
+      makeDeps(timeline, [], clock));
+
+    await drainClock(clock);
+    await run;
+
+    assert.deepEqual(timeline, [ "select", "lowering", "trigger", "styles", "verify", "native", "verify", "native", "release" ],
+      "one attempt: the reads at once, then the reads after the pause");
+    assert.deepEqual(clock.requested, [ 10000, 200 ], "and the ledger holds the queue bound and the settle pause, with no retry pause");
+  });
+
+  test("walks the whole ladder to its warning, paying every pause, when the fullscreen never holds", async (t) => {
+
+    // A fullscreen that never holds reads twice at each verification, once at once and once after the pause, and every retry, the escalation and the warning
+    // come from the reads after the pauses, which the ladder pays in full.
+    const clock = new TestClock();
+    const timeline: string[] = [];
+    const { lines, logger } = capturingLog();
+
+    t.mock.method(LOG, "warn", logger.warn);
+
+    const run = ensureFullscreen(makePage(timeline), makeContext(timeline, { verified: false }), makeProfile({ useRequestFullscreen: false }), SELECTOR_TYPE, false,
+      makeDeps(timeline, [], clock));
+
+    await drainClock(clock);
+    await run;
+
+    assert.equal(timeline.filter((entry) => entry === "verify").length, 8, "a check at once and one after the pause, at each attempt and at the escalation");
+    assert.deepEqual(clock.requested, [ 200, 500, 200, 500, 200, 200 ], "every settle and retry pause, in order");
+    assert.deepEqual(lines().map((line) => line.message),
+      ["Fullscreen could not be verified, even after forcing the fullscreen styling. The video may not fill the captured picture."], "and the ladder's warning");
+  });
+});
+
+/* Level 2 is the one escalation that waits outside the fullscreen ladder: it reloads the video source and then waits for the video it reset to be ready to play,
+ * for at most the Source Reload Delay, before the play recovery restarts it. The wait runs on the clock ensurePlayback is handed, so each row reads when
+ * playback restarted from the reading the context double stamps on the play recovery, and the waits it asked for off the clock's ledger.
+ */
+describe("the wait after a level-2 source reload", () => {
+
+  test("restarts playback at the first read that finds the reloaded video ready to play, and leaves nothing armed", async () => {
+
+    const run = await runSourceReload({ readyStates: [ 0, 1, 2, 3 ] });
+
+    assert.deepEqual(run.timeline.filter((entry) => [ "play", "ready", "reload" ].includes(entry)), [ "reload", "ready", "ready", "ready", "ready", "play" ],
+      "the reload is followed by a read on each cadence until the video reads ready, and then by the play recovery");
+    assert.deepEqual(run.playedAt, [300], "playback restarts at the read that finds the video ready, 300 ms after the reload");
+    assert.deepEqual(run.requested, [ 2000, 2000, 100, 1900, 100, 1800, 100, 1700 ], "the ledger is the bound and then each read's own bound, the time the " +
+      "wait has left, with the cadence between reads, the ladder's fullscreen holding at its first read and so paying no settle pause");
+    assert.equal(run.endedAt, 300, "and the bound is cancelled once the wait ends, so nothing comes due past the play at 300");
+  });
+
+  test("restarts playback at the Source Reload Delay for a video that never reads ready", async () => {
+
+    const run = await runSourceReload();
+
+    assert.deepEqual(run.playedAt, [CONFIG.playback.sourceReloadDelay], "playback restarts once the setting's figure has passed");
+    assert.deepEqual(run.requested, neverReadyLedger(CONFIG.playback.sourceReloadDelay), "after a read on each cadence the bound had not yet ended");
+    assert.equal(run.endedAt, CONFIG.playback.sourceReloadDelay, "and nothing comes due past it, the ladder's fullscreen holding at its first read");
+  });
+
+  test("restarts playback at the Source Reload Delay when the page never answers a read of the reloaded video", async () => {
+
+    // The first read's bound is the whole time the wait has left, on the wait's own clock, so a read a hung page never answers ends at the figure.
+    const run = await runSourceReload({ held: { ready: new Promise<never>(() => undefined) } });
+
+    assert.equal(run.timeline.filter((entry) => (entry === "ready")).length, 1, "precondition: the page never answered the first read");
+    assert.deepEqual(run.playedAt, [CONFIG.playback.sourceReloadDelay], "playback restarts once the setting's figure has passed");
+    assert.deepEqual(run.requested, [ CONFIG.playback.sourceReloadDelay, CONFIG.playback.sourceReloadDelay ], "the ledger is the wait's bound and the read's");
+    assert.equal(run.endedAt, CONFIG.playback.sourceReloadDelay, "and nothing comes due past the figure");
+  });
+
+  test("restarts playback at the Source Reload Delay when the page answers a read and never answers the next", async () => {
+
+    // A read after the first is bounded by the time the wait has left, the figure less the first read's cadence, so a read a hung page never answers late in the
+    // wait still ends at the figure rather than a whole figure after it started.
+    const run = await runSourceReload({ readyStates: [ 0, new Promise<never>(() => undefined) ] });
+
+    assert.equal(run.timeline.filter((entry) => (entry === "ready")).length, 2, "precondition: the page answered the first read and never the second");
+    assert.deepEqual(run.playedAt, [CONFIG.playback.sourceReloadDelay], "playback restarts once the setting's figure has passed");
+    assert.deepEqual(run.requested, [ 2000, 2000, 100, 1900 ], "the ledger is the wait's bound, the first read's, the cadence, and the second read's, the time " +
+      "the wait has left");
+    assert.equal(run.endedAt, CONFIG.playback.sourceReloadDelay, "and nothing comes due past the figure");
+  });
+
+  /* A stream that stops while a level-2 recovery runs ends the recovery where the stop lands. Each row stops the stream inside one step, in the order termination
+   * runs it, the controller aborted and then unregistered, so a step looking the signal up afresh would find none: the reload and the play recovery are left
+   * unanswered so the stop lands inside their calls, and the wait's reloaded video never reads ready so the stop lands in the cadence sleep after its first read.
+   */
+  for(const { during, held, readyStates, stopsAt } of [
+
+    { during: "the source reload", held: "reload", readyStates: [], stopsAt: "reload" },
+    { during: "the wait after it", held: null, readyStates: [], stopsAt: "ready" },
+    { during: "the play recovery", held: "play", readyStates: [3], stopsAt: "play" }
+  ]) {
+
+    test("sends nothing to the page once the stream stops during " + during, async () => {
+
+      const clock = new TestClock();
+      const controller = new AbortController();
+      const streamId = "source-reload-stop";
+      const timeline: string[] = [];
+
+      registerAbortController(streamId, controller);
+
+      try {
+
+        const context = makeContext(timeline, { held: held ? { [held]: new Promise<never>(() => undefined) } : {}, readyStates: [...readyStates] });
+        const run = runWithStreamContext({ streamId }, async () => ensurePlayback(makePage(timeline), context, makeProfile({ useRequestFullscreen: false }),
+          { clock, recoveryLevel: 2 }));
+
+        await settleUntil(() => timeline.includes(stopsAt), { description: "the recovery to reach " + during });
+
+        controller.abort();
+        unregisterAbortController(streamId);
+
+        const atStop = [...timeline];
+
+        await drainClock(clock);
+        await run;
+
+        assert.equal(atStop.at(-1), stopsAt, "precondition: the stream stopped during " + during);
+        assert.deepEqual(timeline, atStop, "and nothing reached the page after the stop");
+      } finally {
+
+        unregisterAbortController(streamId);
+      }
+    });
+  }
+
+  test("counts a read that fails as not ready, restarting playback at the bound", async () => {
+
+    const run = await runSourceReload({ rejects: { ready: new Error("Execution context was destroyed.") } });
+
+    assert.ok(run.timeline.filter((entry) => (entry === "ready")).length > 1, "the wait reads again after a read that failed");
+    assert.deepEqual(run.playedAt, [CONFIG.playback.sourceReloadDelay], "and playback restarts at the setting's figure");
+  });
+
+  test("bounds the wait at the setting's figure: a Source Reload Delay of 500 restarts playback at 500", async () => {
+
+    const run = await runUnderReloadDelay(500);
+
+    assert.deepEqual(run.playedAt, [500], "playback restarts at the configured figure");
+    assert.deepEqual(run.requested, neverReadyLedger(500), "the ledger opens with that figure's bound and then the cadence");
+  });
+
+  test("ends a wait whose figure falls between reads on the bound itself, rather than at the read after it", async () => {
+
+    // The poll checks its ceiling only after a read, so a figure off the cadence reads on to the next read unless the bound's signal ends the sleep before it.
+    const run = await runUnderReloadDelay(550);
+
+    assert.deepEqual(run.playedAt, [550], "playback restarts at the configured figure");
+    assert.deepEqual(run.requested, neverReadyLedger(550), "with no read after the bound");
+  });
+
+  test("reads the video the reload reset, through its own reference, while another video on the page stays ready", async () => {
+
+    /* A profile that selects the first ready video finds, once the reload resets that video, the other one still ready, so a read through the selection would end
+     * the wait at once on a video the reload never touched. Replaying the recovery's captured reload and readiness read against a page of two videos, each ready
+     * before the reload, is what shows the read following the video the reload reset. The fixture's load resets its video's ready state, as the browser's media
+     * load algorithm does, which the synthetic document does not model.
+     */
+    const captured: CapturedCallback[] = [];
+
+    await runSourceReload({ captured, profile: { selectReadyVideo: true }, readyStates: [3] });
+
+    const reload = firstOf(captured.filter(({ entry }) => (entry === "reload")), "source reload");
+    const read = firstOf(captured.filter(({ entry }) => (entry === "ready")), "readiness read");
+
+    assert.deepEqual(reload.args, ["selectReadyVideo"], "precondition: the reload resets the first video reading ready");
+
+    withDocument("<video id=\"a\"></video><video id=\"b\"></video>", (window) => {
+
+      const states = new Map<unknown, number>();
+      const fixtureVideo = (id: string): Element => {
+
+        const video = window.document.getElementById(id);
+
+        assert.ok(video, "the fixture holds video " + id);
+
+        states.set(video, 4);
+        Object.defineProperty(video, "readyState", { configurable: true, get: (): number => states.get(video) ?? 0 });
+        Object.defineProperty(video, "load", { configurable: true, value: (): void => { states.set(video, 0); } });
+
+        return video;
+      };
+      const first = fixtureVideo("a");
+      const second = fixtureVideo("b");
+
+      // The page-side selection production injects, which on this profile answers the first video reading ready.
+      const select = (type: string): Nullable<Element> => ((type === "selectReadyVideo") ?
+        (Array.from(window.document.querySelectorAll("video")).find((video) => ((states.get(video) ?? 0) >= 3)) ?? null) : window.document.querySelector("video"));
+
+      (window as unknown as { __prismcastSelectVideo?: (type: string) => unknown }).__prismcastSelectVideo = select;
+
+      assert.equal(read.callback(), -1, "a page whose video no reload reset reads -1");
+
+      reload.callback(...reload.args);
+
+      assert.equal(read.callback(), 0, "the read answers the reset video's own ready state");
+      assert.ok(Object.is(select("selectReadyVideo"), second), "while the profile's selection, after the reload, finds the other video still ready");
+
+      states.set(first, 3);
+
+      assert.equal(read.callback(), 3, "and answers the reset video's readiness once it readies");
+
+      states.set(first, 0);
+      states.set(second, 0);
+      reload.callback(...reload.args);
+
+      assert.equal(read.callback(), -1, "a later reload that finds no video clears the reference, so its wait reads no video an earlier reload reset");
+    });
+  });
+});
+
+/* A recovery on a profile that locks the video's volume runs the lock after the fullscreen step, and a stream that stops during that step ends the recovery
+ * before the lock reaches the page. The step's own pauses take no signal, so the stop is read after the step, by the recovery itself. Each row holds the
+ * step's read at once, the verification taken before any pause, so a stop lands inside it, and then lets it answer.
+ */
+describe("a recovery whose stream stops during the fullscreen step", () => {
+
+  // The profile the rows recover on: the styling-only path a recovery takes, and the volume lock after it.
+  const LOCKING_PROFILE = { lockVolumeProperties: true, useRequestFullscreen: false };
+
+  test("locks the volume once the fullscreen step ends, when the stream runs on", async () => {
+
+    const clock = new TestClock();
+    const read = Promise.withResolvers<undefined>();
+    const timeline: string[] = [];
+    const run = ensurePlayback(makePage(timeline), makeContext(timeline, { held: { verify: read.promise } }), makeProfile(LOCKING_PROFILE), { clock });
+
+    await settleUntil(() => timeline.includes("verify"), { description: "the fullscreen step to take its read at once" });
+
+    read.resolve(undefined);
+
+    await drainClock(clock);
+    await run;
+
+    assert.equal(timeline.filter((entry) => (entry === "verify")).length, 1, "precondition: the read at once found the fullscreen holding");
+    assert.equal(timeline.at(-1), "lock", "the recovery ends on the volume lock");
+  });
+
+  test("sends no volume lock once the stream stops during the fullscreen step, while the step's own second verify still reaches the page", async () => {
+
+    const clock = new TestClock();
+    const controller = new AbortController();
+    const read = Promise.withResolvers<undefined>();
+    const streamId = "fullscreen-step-stop";
+    const timeline: string[] = [];
+
+    registerAbortController(streamId, controller);
+
+    try {
+
+      const context = makeContext(timeline, { held: { verify: read.promise } });
+      const run = runWithStreamContext({ streamId }, async () => ensurePlayback(makePage(timeline), context, makeProfile(LOCKING_PROFILE), { clock }));
+
+      await settleUntil(() => timeline.includes("verify"), { description: "the fullscreen step to take its read at once" });
+
+      controller.abort();
+      unregisterAbortController(streamId);
+
+      const atStop = [...timeline];
+
+      read.resolve(undefined);
+
+      await drainClock(clock);
+      await run;
+
+      assert.equal(atStop.at(-1), "verify", "precondition: the stream stopped during the fullscreen step's read at once");
+      assert.deepEqual(timeline.slice(atStop.length), ["verify"], "the step's pause takes no signal, so its second verify reaches the page, and the lock " +
+        "after the step does not");
+    } finally {
+
+      unregisterAbortController(streamId);
+    }
   });
 });
 

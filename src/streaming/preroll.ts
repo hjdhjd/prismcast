@@ -2,7 +2,7 @@
  *
  * preroll.ts: Preroll generation and compositor for immediate HLS response during stream startup.
  */
-import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS, sameSize } from "../types/index.ts";
+import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS, pixelArea, sameSize } from "../types/index.ts";
 import type { ChangeRejection, ConfigChange, ConfigChangeHandler } from "../config/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
@@ -400,16 +400,6 @@ function findNearestReadyVariant(target: PrerollVariantKey, admits: (key: Prerol
   }
 
   return nearest;
-}
-
-/**
- * Returns a surface's pixel area, the measure the chooser's nearness and the generation order's ascending tier compare.
- * @param surface - The surface.
- * @returns Its width times its height.
- */
-function pixelArea(surface: PixelSize): number {
-
-  return surface.width * surface.height;
 }
 
 // Preroll Scheduler.

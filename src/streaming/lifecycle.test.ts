@@ -471,6 +471,7 @@ describe("terminateStream", () => {
       getMetrics: () => ({
 
         currentRecoveryMethod: null,
+        currentRecoveryProgressTime: null,
         currentRecoveryStartTime: null,
         pageNavigationAttempts: 0,
         pageNavigationSuccesses: 0,

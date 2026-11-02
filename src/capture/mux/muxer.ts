@@ -26,12 +26,14 @@
  * writes nothing to the readable side and is emitted as AUDIO_GAP_EVENT with its AudioGap instead, a video gap frame likewise as VIDEO_GAP_EVENT with its
  * VideoGap, a video rate frame as VIDEO_RATE_EVENT with its VideoRate, and a dropped repeat as SAMPLE_REPEAT_EVENT with its SampleRepeat, each an event where
  * the skew and the clock are promises because a recording can meet any number of them and has one skew and one clock, so an owner reads those that arrive once
- * its listener is attached.
+ * its listener is attached. Each track's last sample frame is stamped on the recording's clock where its kind is read, so an owner can tell how long each
+ * track has gone without a frame.
  */
 import { SAMPLE_FRAME, readSampleFrame } from "./frames.ts";
 import type { Sample, Track } from "./fragment.ts";
 import { createTrack, writeFragment } from "./fragment.ts";
 import { videoSampleEntryOf, writeInit } from "./init.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import type { SampleFrame } from "./frames.ts";
 import { Transform } from "node:stream";
 import type { TransformCallback } from "node:stream";
@@ -122,12 +124,22 @@ export interface VideoClock {
 }
 
 /**
- * What a muxer is constructed with: the audio bitrate the esds declares, the codec string whose family picks the video sample entry, the capture's surface the
- * video track header and sample entry carry, and the mark the readable side buffers to.
+ * When each track's last sample frame arrived, in milliseconds on the recording's clock, or null for a track that has delivered none.
+ */
+export interface TrackArrivals {
+
+  readonly audio: number | null;
+  readonly video: number | null;
+}
+
+/**
+ * What a muxer is constructed with: the audio bitrate the esds declares, the recording's clock each track's sample arrival is stamped on, the codec string whose
+ * family picks the video sample entry, the capture's surface the video track header and sample entry carry, and the mark the readable side buffers to.
  */
 export interface SampleMuxerOptions {
 
   readonly audioBitsPerSecond: number;
+  readonly clock: Clock;
   readonly codec: string;
   readonly height: number;
   readonly highWaterMark: number;
@@ -138,6 +150,9 @@ export interface SampleMuxerOptions {
  * The muxer: a Transform whose writable side takes one sample frame per write and whose readable side yields the fragmented MP4.
  */
 export interface SampleMuxer extends Transform {
+
+  // Answers when each track's last sample frame arrived, read at the call. A repeat the track dropped counts, because a frame arrived.
+  readonly lastSampleArrivals: () => TrackArrivals;
 
   // Settles with the startup skew the recording worker measured on its own clock - its first read of the audio stream less its first read of the video stream,
   // in milliseconds - once the start-skew frame arrives. A recording that ends before sending it leaves the promise unsettled.
@@ -171,13 +186,13 @@ interface OpenFragment extends GroupOfPictures {
 
 /**
  * Creates a muxer for one recording.
- * @param options - The audio bitrate, the codec string, the surface and the readable side's mark.
+ * @param options - The audio bitrate, the recording's clock, the codec string, the surface and the readable side's mark.
  * @returns The muxer.
  * @throws When the codec string names a family the muxer writes no sample entry for.
  */
 export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
 
-  const { audioBitsPerSecond, height, width } = options;
+  const { audioBitsPerSecond, clock, height, width } = options;
   const sampleEntry = videoSampleEntryOf(options.codec);
   const audio: Track = createTrack("audio");
   const video: Track = createTrack("video");
@@ -187,6 +202,9 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
   // The audio samples not yet written, in order, and the groups of pictures closed and waiting on their audio, oldest first.
   const heldAudio: Sample[] = [];
   const closed: ClosedFragment[] = [];
+
+  // When each track's last sample frame arrived, written as each one is read.
+  const arrivals: { audio: number | null; video: number | null } = { audio: null, video: null };
 
   let audioDescription: Buffer | null = null;
   let ended = false;
@@ -301,6 +319,8 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
           throw new Error("The recording sent an audio sample before its description.");
         }
 
+        arrivals.audio = clock.now();
+
         const placed = audio.place(frame);
 
         if(placed === "repeat") {
@@ -369,6 +389,8 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
 
           throw new Error("The recording sent a video sample before its description.");
         }
+
+        arrivals.video = clock.now();
 
         const placed = video.place(frame);
 
@@ -451,5 +473,5 @@ export function createSampleMuxer(options: SampleMuxerOptions): SampleMuxer {
     writableObjectMode: true
   });
 
-  return Object.assign(muxer, { startSkewMs: skew.promise, videoClock: videoClock.promise });
+  return Object.assign(muxer, { lastSampleArrivals: (): TrackArrivals => ({ ...arrivals }), startSkewMs: skew.promise, videoClock: videoClock.promise });
 }

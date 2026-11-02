@@ -10,11 +10,12 @@
  * The decision is a pure function over that one input, and every caller reaches it through one serialized executor. That shape is deliberate: window presentation
  * is a single shared resource driven from every lifecycle transition there is (startup, establishment, teardown, recovery, precaching, login, restart), and gating
  * each of those call sites individually is what let a stale decision land after a fresh one. Here a decision cannot be older than the command that carries it,
- * because the input is read inside the serialized loop, immediately before the command that acts on it. The asymmetric latencies of the two window primitives -
- * the minimize path waits for the window manager to settle, the un-minimize path does not - stop mattering for the same reason.
+ * because the input is read inside the serialized loop, immediately before the command that acts on it. The two window primitives wait on the window manager for
+ * different lengths of time - the un-minimize path polls until the window reports its restore, the minimize path lets a transition already in flight settle
+ * before it sends and, with lifecycle debugging on, polls until the window reports itself minimized - and the difference stops mattering for the same reason.
  *
- * There is no timer and no polling. Triggers are events: a capture page is established, a stream ends, a discovery walk finishes, login starts or ends.
- * Convergence comes from the drain loop, which keeps passing until no request is outstanding.
+ * The executor runs no timer and polls for no trigger: triggers are events, such as a capture page established, a stream ended, a discovery walk finished, or
+ * login started or ended. Convergence comes from the drain loop, which keeps passing until no request is outstanding.
  *
  * The module is dependency-free by design, in the shape captureLock.ts established: it imports no browser state and constructs nothing, taking its whole world
  * through WindowSyncDeps. browser/index.ts owns the supervisor and therefore builds the one production instance.

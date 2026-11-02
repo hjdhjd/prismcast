@@ -22,12 +22,12 @@
  */
 import type { CaptureWorker, HostClockReading, RecordingSettings, ResolvedEncoder } from "./protocol.ts";
 import type { RawData, WebSocket } from "ws";
+import type { TrackArrivals, VideoClock } from "./mux/muxer.ts";
 import type { Browser } from "puppeteer-core";
 import type { CaptureExtension } from "./launch/launcher.ts";
 import type { CaptureServer } from "./launch/server.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Readable } from "node:stream";
-import type { VideoClock } from "./mux/muxer.ts";
 import { createSampleMuxer } from "./mux/muxer.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
 
@@ -46,18 +46,22 @@ const MICROSECONDS_PER_MILLISECOND = 1000;
 
 /**
  * A live recording: the readable stream of its fragmented MP4, plus the members that let an owner end it, know when the ending is complete, and read the encoder
- * the recording worker resolved, the startup skew it measured and the video clock it placed from the clock the host read. Beside the startup skew and the video
- * clock, the stream emits AUDIO_GAP_EVENT with an AudioGap for each gap the recording worker's audio pump met in its buffers' capture timestamps,
- * VIDEO_GAP_EVENT with a VideoGap for each pause its video pump met in its frames' capture timestamps, VIDEO_RATE_EVENT with a VideoRate naming the rate its
- * video encoder settled on for the frame rate the tab delivers, at the measurement's first settlement and on each retune, and SAMPLE_REPEAT_EVENT with a
- * SampleRepeat for each sample the muxer dropped because its timestamp repeated its predecessor's, each of which an owner reads from the moment its listener is
- * attached.
+ * the recording worker resolved, the startup skew it measured, the video clock it placed from the clock the host read and when each track last delivered a
+ * frame. Beside the startup skew and the video clock, the stream emits AUDIO_GAP_EVENT with an AudioGap for each gap the recording worker's audio pump met in
+ * its buffers' capture timestamps, VIDEO_GAP_EVENT with a VideoGap for each pause its video pump met in its frames' capture timestamps, VIDEO_RATE_EVENT with a
+ * VideoRate naming the rate its video encoder settled on for the frame rate the tab delivers, at the measurement's first settlement and on each retune, and
+ * SAMPLE_REPEAT_EVENT with a SampleRepeat for each sample the muxer dropped because its timestamp repeated its predecessor's, each of which an owner reads from
+ * the moment its listener is attached.
  */
 export interface CaptureStream extends Readable {
 
   // The encoder the recording worker resolved for the recording's video: the bitrate mode it configured and whether it preferred a hardware encoder. Settled
   // before the stream is returned, because the start waits on the extension's answer.
   readonly encoder: ResolvedEncoder;
+
+  // Answers when each track's last sample frame reached the host, in milliseconds on the clock the recording was started with, or null for a track that has
+  // delivered none.
+  readonly lastSampleArrivals: () => TrackArrivals;
 
   // Settles with the startup skew the recording worker measured on its own clock, its first read of the audio stream less its first read of the video stream in
   // milliseconds. A recording that ends before the worker sent it leaves the promise unsettled.
@@ -105,8 +109,8 @@ export async function startTabCapture(options: StartTabCaptureOptions): Promise<
   const { browser, clock, extension, server, settings, signal } = options;
   const index = nextIndex++;
   const { maxHeight: height, maxWidth: width } = settings.videoConstraints.mandatory;
-  const muxer = createSampleMuxer({ audioBitsPerSecond: settings.audioBitsPerSecond, codec: settings.codec, height, highWaterMark: CAPTURE_STREAM_HIGH_WATER_MARK,
-    width });
+  const muxer = createSampleMuxer({ audioBitsPerSecond: settings.audioBitsPerSecond, clock, codec: settings.codec, height,
+    highWaterMark: CAPTURE_STREAM_HIGH_WATER_MARK, width });
   const arrived = Promise.withResolvers<WebSocket>();
   const refused = Promise.withResolvers<never>();
   // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.

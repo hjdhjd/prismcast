@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * cdp.test.ts: Unit tests for the Chrome DevTools Protocol helpers in cdp.ts. The module exports withCDPSession (the lifecycle wrapper around a CDP session
- * that surfaces the browser window ID), minimizeWindow (the one-shot that puts the shared window into its minimized state), unminimizeWindow (which commands the
- * restore and then confirms it against Chrome's own report), and readWindowState (that report, read for a page).
+ * that surfaces the browser window ID), minimizeWindow (which puts the shared window into its minimized state, reading the state back only with lifecycle
+ * debugging on), unminimizeWindow (which commands the restore and then confirms it against Chrome's own report), and readWindowState (that report, read for a
+ * page).
  * The tests use plain stub objects shaped per the Page and CDPSession contracts - no real browser is launched, and the window's dimensions never enter the
  * picture, because the window primitives drive presentation state alone. Which state the window should be in is decided in windowSync.ts and asserted there;
  * these tests cover only the commands each primitive issues, the confirmation the restore waits on, and what each read makes of the report it gets.
@@ -11,7 +12,7 @@ import type { CDPSession, Page } from "puppeteer-core";
 import { TestClock, advanceThroughSchedule, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { WINDOW_RESTORE_CEILING_MS, WINDOW_STATE_POLL_MS, minimizeWindow, readWindowState, unminimizeWindow, withCDPSession } from "./cdp.ts";
 import { describe, test } from "node:test";
-import { registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
+import { initDebugFilter, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import type { LogEntry } from "../utils/logEmitter.ts";
 import assert from "node:assert/strict";
 import { assertNoUnhandledRejections } from "../testing.helpers.ts";
@@ -126,6 +127,30 @@ async function captureWarnings(body: () => Promise<void>): Promise<LogEntry[]> {
   }
 
   return captured.filter((entry) => entry.level === "warn");
+}
+
+/* Runs a body with the browser:lifecycle debug category enabled, and hands back the debug lines that category emitted while the body ran. The filter is
+ * cleared on the way out, so no other row in this process runs with the category on.
+ * @param body - The work to run with the category enabled.
+ * @returns The messages of the category's debug entries, in emission order.
+ */
+async function captureLifecycleLines(body: () => Promise<void>): Promise<string[]> {
+
+  const captured: LogEntry[] = [];
+  const unsubscribe = subscribeToLogs((entry) => { captured.push(entry); });
+
+  initDebugFilter("browser:lifecycle");
+
+  try {
+
+    await body();
+  } finally {
+
+    initDebugFilter("");
+    unsubscribe();
+  }
+
+  return captured.filter((entry) => entry.level === "debug").map((entry) => entry.message);
 }
 
 /* A CDP router that answers the window-state read from a scripted sequence and every other command the way the default stub does. Once the script runs out the
@@ -474,15 +499,61 @@ describe("minimizeWindow", () => {
     assert.deepEqual(bounds, { windowState: "minimized" }, "the call carries the minimized state and nothing else");
   });
 
-  test("never reads the window bounds back (nothing is being verified)", async () => {
+  test("with lifecycle debugging off, settles on the clock, sends the minimize and reads no window state back", async () => {
 
-    // A read-back would only be worth its round trip if there were a resize to confirm. There is not: the command carries a window state and nothing else, so a
-    // getWindowBounds call here would cost latency on every pass and tell the caller nothing.
+    // The read-back's line is its only reader, so with the category off a getWindowBounds call here would cost latency on every pass and tell nobody anything.
     const cdpStub = makeCdpStub();
+    const clock = new TestClock();
 
-    await minimizeWindow(makePageStub({ cdpStub }));
+    const running = minimizeWindow(makePageStub({ cdpStub }), clock);
 
-    assert.equal(cdpStub.calls.filter((c) => c.method === "Browser.getWindowBounds").length, 0, "no bounds read-back");
+    await drainClock(clock);
+    await running;
+
+    assert.deepEqual(clock.requested, [100], "the settle ahead of the command runs on the clock the call was handed, and nothing waits after it");
+    assert.equal(cdpStub.calls.filter((c) => c.method === "Browser.setWindowBounds").length, 1, "the minimize was sent");
+    assert.equal(cdpStub.calls.filter((c) => c.method === "Browser.getWindowBounds").length, 0, "and no state was read back");
+  });
+
+  test("with lifecycle debugging on, reads the state back until Chrome reports minimized and logs it with the time it took", async () => {
+
+    // macOS acknowledges the command while the window manager is still working, so the first read can still report the window normal.
+    const router = windowStateRouter([ "normal", "minimized" ]);
+    const cdpStub = makeCdpStub({ overrideSend: router.send });
+    const clock = new TestClock();
+    const lines = await captureLifecycleLines(async () => {
+
+      const running = minimizeWindow(makePageStub({ cdpStub }), clock);
+
+      await drainClock(clock);
+      await running;
+    });
+
+    const methods = cdpStub.calls.map((call) => call.method);
+
+    assert.ok(methods.indexOf("Browser.setWindowBounds") < methods.indexOf("Browser.getWindowBounds"), "the command precedes its read-back");
+    assert.equal(router.reads(), 2, "the state is read until it reports minimized");
+    assert.deepEqual(lines, ["The window reported minimized " + String(WINDOW_STATE_POLL_MS) + "ms after the minimize was sent (2 reads)."],
+      "one debug line names the state read and the time it took");
+  });
+
+  test("with lifecycle debugging on, gives the read-back up at the ceiling and logs the state the window still reports", async () => {
+
+    // A window that never reports minimized - a fullscreen one, or one on a display with no window manager - ends the read-back at the restore's own ceiling.
+    const router = windowStateRouter(["normal"]);
+    const cdpStub = makeCdpStub({ overrideSend: router.send });
+    const clock = new TestClock();
+    const lines = await captureLifecycleLines(async () => {
+
+      const running = minimizeWindow(makePageStub({ cdpStub }), clock);
+
+      await drainClock(clock);
+      await running;
+    });
+
+    assert.equal(router.reads(), Math.floor(WINDOW_RESTORE_CEILING_MS / WINDOW_STATE_POLL_MS) + 1, "the ceiling affords one read plus one per cadence");
+    assert.deepEqual(lines, ["The window reported normal " + String(WINDOW_RESTORE_CEILING_MS) + "ms after the minimize was sent (" +
+      String(router.reads()) + " reads)."], "one debug line names the state the window still reports at the ceiling");
   });
 
   test("never measures the page (the window's content size is not an input)", async () => {

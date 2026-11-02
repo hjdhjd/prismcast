@@ -2,15 +2,16 @@
  *
  * setup.staticCapture.test.ts: Unit tests asserting contracts of createPageWithCapture: that it launches a bounded staticCapture overlay poll for static-capture profiles
  * and only for those; that it brings the browser window on screen, emulates the capture surface, and installs the activation heal before it acquires capture, with the
- * fullscreen watch after the heal on a profile that requests the video's fullscreen, re-affirming that surface once the capture is acquired; that its open carries the
- * stream's signal, so a stream ended while the open waits for its turn adopts no page and a replacement whose stream ends mid-turn has the page closed by its own unwind;
- * and that the capture it acquires runs at the stream's settings, its bitrates and bitrate mode, its frame rate on both bounds, its keyframe interval and its shed bound,
- * whatever the running configuration holds. createPageWithCapture composes on the browser boundary through its CreatePageWithCaptureDeps collaborators, so the test
- * drives it with a stub browser (no Chrome launch), a recording acquisition answering with a PassThrough capture stream (no capture extension), a recording overlay poll,
- * a recording window sync, a recording surface emulation, and recording surface re-affirmation steps, while the real pipeline runs everything else. The stub page is
- * shaped so the static branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op here), createCaptureSession merely wraps the injected PassThrough,
- * and skipManifestInterception avoids the CDP interceptor, leaving the static branch (page.goto then the staticCapture poll) as the only pipeline the call exercises. The
- * remaining browser calls (registerManagedPage, unregisterManagedPage) run real: they mutate an in-process page set, so they are inert against the stub.
+ * fullscreen watch after the heal on a profile that requests the video's fullscreen and the stream page's event logging after them, re-affirming that surface once the
+ * capture is acquired; that its open carries the stream's signal, so a stream ended while the open waits for its turn adopts no page and a replacement whose stream
+ * ends mid-turn has the page closed by its own unwind; and that the capture it acquires runs at the stream's settings, its bitrates and bitrate mode, its frame rate
+ * on both bounds, its keyframe interval and its shed bound, whatever the running configuration holds. createPageWithCapture composes on the browser boundary through
+ * its CreatePageWithCaptureDeps collaborators, so the test drives it with a stub browser (no Chrome launch), a recording acquisition answering with a PassThrough
+ * capture stream (no capture extension), a recording overlay poll, a recording window sync, a recording surface emulation, and recording surface re-affirmation steps,
+ * while the real pipeline runs everything else. The stub page is shaped so the static branch completes: injectVideoSelector uses only evaluateOnNewDocument (a no-op
+ * here), createCaptureSession merely wraps the injected PassThrough, and skipManifestInterception avoids the CDP interceptor, leaving the static branch (page.goto then
+ * the staticCapture poll) as the only pipeline the call exercises. The remaining browser calls (registerManagedPage, unregisterManagedPage) run real: they mutate an
+ * in-process page set, so they are inert against the stub.
  */
 import type { Browser, CDPSession, Page } from "puppeteer-core";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/tabCapture.ts";
@@ -64,6 +65,9 @@ let reaffirmPages: Page[] = [];
 // The page each fullscreen-watch install received, in call order, so a row can check the watch landed on the establishment's own page.
 let watchPages: Page[] = [];
 
+// The page each event-logging install received, in call order, so a row can check the logging landed on the establishment's own page.
+let loggedPages: Page[] = [];
+
 // The context each routed open was asked for, so a row can read that the capture page is opened through the tab-selection executor with the window-topology
 // answers that executor cannot resolve for itself, rather than created wherever Chrome would place it.
 let openContexts: OpenSharedWindowTabContext[] = [];
@@ -103,9 +107,10 @@ function makeStubPage(): Page {
  * browser fails loudly (no Chrome), openSharedWindowTab records the context it was asked for and returns the recording stub page, acquireCaptureStream records the
  * options it was asked for and yields a real PassThrough so the real createCaptureSession has a stream to own (no extension protocol), startOverlayHandling records each
  * poll's phase and abort signal in place of a live poll, syncWindowVisibility records the window passes in place of CDP traffic, emulateCaptureSurface records the
- * density step and the surface it was handed and answers with that surface, and installActivationHeal, installFullscreenWatch and reaffirmCaptureSurface record the
- * activation heal, the fullscreen watch and the surface re-affirmation rather than performing them. createPageWithCapture defaults every one of these to the real
- * functions; substituting them here is what keeps the call off a live browser, and recording the acquisition alongside the rest is what makes their order observable.
+ * density step and the surface it was handed and answers with that surface, and installActivationHeal, installFullscreenWatch, installStreamPageLogging and
+ * reaffirmCaptureSurface record the activation heal, the fullscreen watch, the page's event logging and the surface re-affirmation rather than performing them.
+ * createPageWithCapture defaults every one of these to the real functions; substituting them here is what keeps the call off a live browser, and recording the
+ * acquisition alongside the rest is what makes their order observable.
  */
 const deps: CreatePageWithCaptureDeps = {
 
@@ -115,7 +120,8 @@ const deps: CreatePageWithCaptureDeps = {
     depsCalls.push("acquireCaptureStream");
     acquiredOptions.push(options);
 
-    return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0),
+    return Object.assign(new PassThrough(), { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }),
+      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }), startSkewMs: Promise.resolve(0),
       stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
       videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
   },
@@ -147,6 +153,11 @@ const deps: CreatePageWithCaptureDeps = {
     depsCalls.push("installFullscreenWatch");
     watchPages.push(page);
   },
+  installStreamPageLogging: (page: Page): void => {
+
+    depsCalls.push("installStreamPageLogging");
+    loggedPages.push(page);
+  },
   openSharedWindowTab: async (_browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
 
     depsCalls.push("openSharedWindowTab");
@@ -173,6 +184,7 @@ beforeEach(() => {
   declaredSurfaces = [];
   depsCalls = [];
   healPages = [];
+  loggedPages = [];
   openContexts = [];
   overlayCalls = [];
   pageGotos = [];
@@ -305,13 +317,15 @@ describe("createPageWithCapture - window visibility ordering", () => {
 
     assert.deepEqual(depsCalls,
 
-      [ "openSharedWindowTab", "emulateCaptureSurface", "installActivationHeal", "acquireCaptureStream", "reaffirmCaptureSurface", "syncWindowVisibility" ],
-      "the page is opened through the selection executor, the surface emulated, the activation heal installed, capture acquired, the surface re-affirmed, and " +
-      "the window sync closes the establishment");
+      [ "openSharedWindowTab", "emulateCaptureSurface", "installActivationHeal", "installStreamPageLogging", "acquireCaptureStream", "reaffirmCaptureSurface",
+        "syncWindowVisibility" ],
+      "the page is opened through the selection executor, the surface emulated, the activation heal and the page's event logging installed, capture acquired, " +
+      "the surface re-affirmed, and the window sync closes the establishment");
     assert.equal(syncPages.length, 1, "the window is settled once, after the establishment, never ahead of the capture page's existence");
     assert.equal(syncPages[0], result.page, "the closing pass receives the page the establishment built");
     assert.equal(surfacePages[0], result.page, "the surface is emulated on the very page the establishment captured and handed back");
     assert.equal(healPages[0], result.page, "the activation heal is installed on that same page");
+    assert.deepEqual(loggedPages, [result.page], "and the page's event logging once, on that same page");
     assert.equal(reaffirmPages[0], result.page, "the closing re-affirmation is issued against that same page");
     assert.equal(openContexts.length, 1, "exactly one open, routed through the tab-selection executor rather than created on the browser");
     assert.equal(typeof openContexts[0]?.deps.resolveCarrier, "function", "the call site supplies the carrier resolver the executor cannot reach for itself");
@@ -332,8 +346,8 @@ describe("createPageWithCapture - window visibility ordering", () => {
     // Release the capture session the successful call transferred to us so its PassThrough does not linger past the test.
     result.captureSession.dispose();
 
-    assert.deepEqual(depsCalls, [ "openSharedWindowTab", "emulateCaptureSurface", "installActivationHeal", "installFullscreenWatch", "acquireCaptureStream",
-      "reaffirmCaptureSurface", "syncWindowVisibility" ], "the fullscreen watch follows the activation heal, ahead of capture acquisition");
+    assert.deepEqual(depsCalls, [ "openSharedWindowTab", "emulateCaptureSurface", "installActivationHeal", "installFullscreenWatch", "installStreamPageLogging",
+      "acquireCaptureStream", "reaffirmCaptureSurface", "syncWindowVisibility" ], "the fullscreen watch follows the activation heal, ahead of capture acquisition");
     assert.deepEqual(watchPages, [result.page], "and it is installed once, on the page the establishment captured and handed back");
   });
 });

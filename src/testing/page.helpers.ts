@@ -2,7 +2,7 @@
  *
  * page.helpers.ts: A general Puppeteer Page double for tests that drive page-shaped production code without a browser.
  */
-import type { HTTPRequest, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
+import type { HTTPRequest, HTTPResponse, Metrics, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -81,6 +81,9 @@ export interface FakePageOptions {
   // Answers a goto call as it is issued. Puppeteer's own goto resolves with a response or null, and the double mirrors that.
   onGoto?: (call: PendingPageCall<Nullable<HTTPResponse>>, index: number) => void;
 
+  // Answers a metrics call as it is issued. Puppeteer's own metrics resolves with the page's performance readings, and the double mirrors that.
+  onMetrics?: (call: PendingPageCall<Metrics>, index: number) => void;
+
   // Answers a mouse.click call as it is issued. Puppeteer's own mouse.click resolves with nothing, and the double mirrors that.
   onMouseClick?: (call: PendingPageCall<undefined>, index: number) => void;
 
@@ -139,6 +142,9 @@ export interface FakePage {
   // Every event listener registered through on() and not yet removed through off(), in registration order. Registration is synchronous, so these are recorded
   // rather than held open.
   readonly listeners: { event: string; listener: (...args: unknown[]) => void }[];
+
+  // Every metrics call received, in issue order.
+  readonly metricsReads: PendingPageCall<Metrics>[];
 
   // Every waitForNetworkIdle call received, in issue order.
   readonly networkIdleWaits: PendingPageCall<undefined>[];
@@ -252,9 +258,9 @@ export function isDocumentReadinessRead(pageFunction: unknown): boolean {
 
 /**
  * Builds a Page double covering the members page-driving production code reaches for: reading and navigating a document, waiting on the DOM and on network idle,
- * clicking with the mouse, registering scripts to run on every new document, opening a CDP session, and registering and removing event listeners, which the test
- * fires through emit. A row stands in for a navigation committing and for each frame's document reaching DOMContentLoaded and load through commitNavigation and
- * reportLifecycle, with child frames that report on their own.
+ * reading the page's performance metrics, clicking with the mouse, registering scripts to run on every new document, opening a CDP session, and registering and
+ * removing event listeners, which the test fires through emit. A row stands in for a navigation committing and for each frame's document reaching
+ * DOMContentLoaded and load through commitNavigation and reportLifecycle, with child frames that report on their own.
  * The cast through unknown is the established convention for these doubles: the double implements what the code under test calls and nothing else, so a
  * structural conformance to Puppeteer's full Page interface would be noise rather than safety.
  * @param options - Handlers and initial values for the double's members.
@@ -268,6 +274,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
   const frameWaits: PendingPageCall<unknown>[] = [];
   const functionWaits: PendingPageCall<unknown>[] = [];
   const listeners: FakePage["listeners"] = [];
+  const metricsReads: PendingPageCall<Metrics>[] = [];
   const mouseClicks: PendingPageCall<undefined>[] = [];
   const navigations: PendingPageCall<Nullable<HTTPResponse>>[] = [];
   const networkIdleWaits: PendingPageCall<undefined>[] = [];
@@ -368,6 +375,15 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
     },
     isClosed: (): boolean => closed,
     mainFrame: (): unknown => mainFrame,
+    metrics: (): Promise<Metrics> => {
+
+      const { call, promise } = openCall<Metrics>(clock);
+
+      metricsReads.push(call);
+      options.onMetrics?.(call, metricsReads.length - 1);
+
+      return promise;
+    },
     mouse: {
 
       click: (...args: unknown[]): Promise<undefined> => {
@@ -480,6 +496,7 @@ export function makeFakePage(options: FakePageOptions = {}): FakePage {
     frameWaits,
     functionWaits,
     listeners,
+    metricsReads,
     mouseClicks,
     navigations,
     networkIdleWaits,

@@ -77,6 +77,7 @@ function makeRecordingSession(options: { encoder?: ResolvedEncoder; onAttach?: (
     end: new AbortController().signal,
     ended: false,
     fault: (): void => { /* No row faults this double's pipeline. */ },
+    lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
     segmenter: null,
     videoRate: null,
     [Symbol.dispose]: dispose

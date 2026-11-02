@@ -11,8 +11,9 @@
  * The file also holds the monitor's reading of the stream's settings: its tick interval, which only a running monitor's cadence shows. And it holds the
  * replacement's one retry, counted the same way: made once on a browser that can still start a capture, a handler's throw included, and declined on a marked
  * browser or a stopped monitor. And it holds the reason each ending hands the stream's termination, read through the callback's double on every call that ends a
- * stream.
+ * stream, and the end of an episode with no video ready to play when the stream turns native.
  */
+import { LOG, initDebugFilter } from "../utils/index.ts";
 import type { MonitorDeps, MonitorStreamInfo } from "./monitor.ts";
 import type { MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -23,7 +24,6 @@ import { CONFIG } from "../config/index.ts";
 import type { CaptureImpairment } from "../browser/browserSupervisor.ts";
 import type { CaptureSession } from "./captureSession.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
-import { LOG } from "../utils/index.ts";
 import type { NativeProxy } from "../native/proxy.ts";
 import type { Nullable } from "../types/index.ts";
 import type { ResolvedEncoder } from "../capture/index.ts";
@@ -221,6 +221,7 @@ function makeSwappedSession(encoder: ResolvedEncoder = Object.freeze({ bitrateMo
     end: new AbortController().signal,
     ended: false,
     fault: (): void => { /* Nothing to fault on a double. */ },
+    lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
     segmenter: null,
     videoRate: null,
     [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }
@@ -613,23 +614,30 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
    * @param numericStreamId - The id the monitor and registry agree on.
    * @param segmenter - The segmenter double the session exposes, or null for a session whose segmenter has not attached yet.
    * @param ended - Whether the session reports that its recording ended under it. Defaults to a recording still running.
+   * @param lastSampleArrivals - What the session answers for each track's last arrival. Defaults to neither track having delivered a frame.
    */
-  function registerCapturing(numericStreamId: number, segmenter: Nullable<FMP4SegmenterResult>, ended = false): void {
+  function registerCapturing(numericStreamId: number, segmenter: Nullable<FMP4SegmenterResult>, ended = false,
+    lastSampleArrivals?: CaptureSession["lastSampleArrivals"]): void {
 
-    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(segmenter, ended) } };
+    entry = { ...makeEntry(numericStreamId), identity: { ...makePendingCaptureIdentity(),
+      captureSession: makeCapturingSession(segmenter, ended, lastSampleArrivals) } };
     registerStream(entry);
   }
 
   /**
-   * Builds a capture session double around the supplied segmenter, the shape the monitor reads every segment fact and the recording's end through.
+   * Builds a capture session double around the supplied segmenter, the shape the monitor reads every segment fact, the recording's end and each track's last
+   * arrival through.
    * @param segmenter - The segmenter double the session exposes, or null for a session whose segmenter has not attached yet.
    * @param ended - Whether the session reports that its recording ended under it. Defaults to a recording still running.
+   * @param lastSampleArrivals - What the session answers for each track's last arrival. Defaults to neither track having delivered a frame.
    * @returns The session double.
    */
-  function makeCapturingSession(segmenter: Nullable<FMP4SegmenterResult>, ended = false): CaptureSession {
+  function makeCapturingSession(segmenter: Nullable<FMP4SegmenterResult>, ended = false,
+    lastSampleArrivals: CaptureSession["lastSampleArrivals"] = (): { audio: null; video: null } => ({ audio: null, video: null })): CaptureSession {
 
     return { attachSegmenter: (): void => undefined, dispose: (): void => undefined, disposed: false,
-      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), ended, segmenter, [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
+      encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), ended, lastSampleArrivals, segmenter,
+      [Symbol.dispose]: (): void => undefined } as unknown as CaptureSession;
   }
 
   /**
@@ -1617,6 +1625,109 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
       assert.ok(((tick - 1 - advancedAt) * MONITOR_INTERVAL) <= SEGMENT_STALENESS_TIMEOUT_MS, "and on the first such tick, the one before it still inside the timeout");
     });
   });
+
+  describe("the capture tracks at a stall", () => {
+
+    /**
+     * Records the rendered warnings and streaming:capture debug lines in one sequence, beside which a row's replacement handler records its own call, so the row
+     * reads where the track line falls against the warning before it and the replacement after it.
+     * @param t - The test context whose mock registry restores the methods at row end.
+     * @returns The array the sequence accumulates into.
+     */
+    const captureSequence = (t: TestContext): string[] => {
+
+      const sequence: string[] = [];
+
+      t.mock.method(LOG, "warn", (message: string, ...args: unknown[]): void => { sequence.push(format(message, ...args)); });
+      t.mock.method(LOG, "debug", (category: string, message: string, ...args: unknown[]): void => {
+
+        if(category === "streaming:capture") {
+
+          sequence.push(format(message, ...args));
+        }
+      });
+
+      return sequence;
+    };
+
+    test("logs how long each track has gone without a frame right after the staleness warning, ahead of the replacement", async (t) => {
+
+      const clock = new TestClock();
+
+      initDebugFilter("streaming:capture");
+      t.after(() => { initDebugFilter(""); });
+
+      registerCapturing(9349, makeStalledSegmenter(), false, (): { audio: null; video: number } => ({ audio: null, video: clock.now() - 12000 }));
+
+      const sequence = captureSequence(t);
+      const fake = makeAnsweringPage(clock);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tracks-1", streamInfo(9349, clock), {
+
+        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          sequence.push("replacement");
+
+          return null;
+        }
+      }, makeUnmarkedDeps(clock));
+
+      for(let tick = 0; (tick < 80) && !sequence.includes("replacement"); tick++) {
+
+        // Sequential by definition: the staleness clock advances one tick at a time.
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+      }
+
+      const at = sequence.indexOf("No new segments produced for 20s - capture pipeline may have stalled.");
+
+      assert.ok(at >= 0, "precondition: the staleness warning fired");
+      assert.equal(sequence[at + 1], "Capture tracks at the stall: video its last frame 12 seconds ago, audio has delivered no frame.", "the track line follows it");
+      assert.ok(sequence.indexOf("replacement") > (at + 1), "and the replacement came after the track line");
+    });
+
+    test("reads no track arrival while streaming:capture is off, and the stall still reaches the replacement", async (t) => {
+
+      const clock = new TestClock();
+
+      let reads = 0;
+
+      registerCapturing(9350, makeStalledSegmenter(), false, (): { audio: null; video: null } => {
+
+        reads++;
+
+        return { audio: null, video: null };
+      });
+
+      const messages = captureLogs(t);
+      const fake = makeAnsweringPage(clock);
+
+      let replacements = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "tracks-2", streamInfo(9350, clock), {
+
+        onCircuitBreak: (): void => { /* The breaker is not what this row reads. */ },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return null;
+        }
+      }, makeUnmarkedDeps(clock));
+
+      for(let tick = 0; (tick < 80) && (replacements === 0); tick++) {
+
+        // Sequential by definition: the staleness clock advances one tick at a time.
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+      }
+
+      assert.equal(countMessages(messages, "No new segments produced"), 1, "precondition: the staleness warning fired");
+      assert.ok(replacements > 0, "the stall reached the replacement");
+      assert.equal(reads, 0, "with the track arrivals never read");
+    });
+  });
 });
 
 describe("monitorPlaybackHealth: the tick follows the stream's interval", () => {
@@ -2193,5 +2304,48 @@ describe("monitorPlaybackHealth: the reason each ending hands the stream's termi
 
     assert.equal(countMessages(messages, "Recovery failed after"), 1, "the recovery tripped the breaker");
     assert.deepEqual(reasons, ["recovery kept failing"], "and ended the stream naming the failures");
+  });
+});
+
+describe("monitorPlaybackHealth: a stream that turns native ends an episode with no video ready to play", () => {
+
+  test("reports no buffering in the status its capture fallback emits once the stream has turned native", async (t) => {
+
+    /* The capture ticks at two and four seconds, on a profile that selects a ready video, find a video none of which is ready, so the status reads the stream as
+     * buffering. The stream then turns native with a relay that has stopped itself, so the tick at six runs the capture fallback, whose replacement attempts
+     * all fail and whose exhaustion emits the stream's status on the capture identity the fallback declared. That status reports no buffering, because the tick
+     * that found the stream native ended the episode.
+     */
+    const clock = new TestClock();
+    const relay = makeProxyDouble({ errored: true });
+
+    entry = makeEntry(9370);
+    registerStream(entry);
+
+    using collector = collectStreamStatuses(9370);
+
+    const messages = captureLogs(t);
+
+    // The presence read finds a video none of which is ready, and every other read finds no ready video to read.
+    const fake = makeFakePage({ clock, onEvaluate: (call): void => {
+
+      call.resolve(String(call.args[0]).includes("anyVideoExists") ? { anyVideoExists: true, maxReadyState: 2, readyVideoFound: false, videoCount: 1 } : null);
+    } });
+
+    handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile({ selectReadyVideo: true }), "https://two-phase.test/watch", "native-episode-1",
+      streamInfo(9370, clock), { onCircuitBreak: (): void => undefined, onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null },
+      makeUnmarkedDeps(clock));
+
+    await advance(clock, MONITOR_INTERVAL * 2);
+
+    assert.equal(collector.statuses.at(-1)?.health, "buffering", "precondition: the capture ticks read the stream as buffering");
+
+    entry.identity = makeNativeIdentity({ nativeProxy: relay.proxy });
+
+    await advance(clock, MONITOR_INTERVAL);
+
+    assert.equal(countMessages(messages, "Capture fallback failed for"), 1, "precondition: the native tick ran the capture fallback, which failed");
+    assert.notEqual(collector.statuses.at(-1)?.health, "buffering", "and the status its exhaustion emitted reports no buffering in its health");
+    assert.equal(collector.statuses.at(-1)?.bufferingDuration, null, "nor in its buffering duration");
   });
 });

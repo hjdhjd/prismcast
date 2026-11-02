@@ -4,8 +4,9 @@
  */
 import type { Browser, Frame, Page } from "puppeteer-core";
 import { BrowserCaptureImpairedError, BrowserSupersededError, BrowserUnavailableError, CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, acquireCaptureStream,
-  emulateCaptureSurface, emulateLayoutSurface, getBrowserInstance, getCaptureImpairment, getCurrentBrowser, installActivationHeal, noteBrowserCaptureImpaired,
-  noteBrowserCaptureRestored, reaffirmCaptureSurface, registerManagedPage, syncWindowVisibility, unregisterManagedPage } from "../browser/index.ts";
+  emulateCaptureSurface, emulateLayoutSurface, getBrowserInstance, getCaptureImpairment, getCurrentBrowser, installActivationHeal, installStreamPageLogging,
+  noteBrowserCaptureImpaired, noteBrowserCaptureRestored, reaffirmCaptureSurface, registerManagedPage, syncWindowVisibility,
+  unregisterManagedPage } from "../browser/index.ts";
 import { CAPTURE_BASELINE_CODEC, CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, isChannelSelectionProfile } from "../types/index.ts";
 import { CaptureAbandonedError, CaptureTurnTimeoutError, createCaptureLock } from "./captureLock.ts";
 import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
@@ -588,7 +589,8 @@ function disposePage(page: Page): void {
  * ordering assertion has to observe it landing there. So are the surface re-affirmation steps - the activation heal installed before acquisition and the re-issue that
  * closes the establishment - which reach the page through the same boundary rather than being called on it directly, so a test's hand-built page double stays as small as
  * the pipeline it drives. So is the fullscreen watch, installed beside the activation heal on a page whose profile requests the video's fullscreen, which is how the
- * stream's monitor hears a site take that fullscreen or the fullscreen drop out. So is the page creation itself, which is a queued turn on the tab-selection executor
+ * stream's monitor hears a site take that fullscreen or the fullscreen drop out. So is the stream page's event logging installed beside them, whose listeners a
+ * hand-built page double then need not carry. So is the page creation itself, which is a queued turn on the tab-selection executor
  * rather than a bare browser call, so a test observes that the capture page is asked for through that primitive rather than opened wherever Chrome would put it. The
  * managed-page registration (registerManagedPage, unregisterManagedPage) stays a direct import because it mutates an in-process page set and needs no substitution; the
  * remaining direct calls are reached through the page double itself or are not exercised on the paths the tests drive. This is the collaborator-injection form of the
@@ -606,6 +608,7 @@ export interface CreatePageWithCaptureDeps {
   readonly getCurrentBrowser: typeof getCurrentBrowser;
   readonly installActivationHeal: typeof installActivationHeal;
   readonly installFullscreenWatch: typeof installFullscreenWatch;
+  readonly installStreamPageLogging: typeof installStreamPageLogging;
   readonly openSharedWindowTab: typeof openSharedWindowTab;
   readonly reaffirmCaptureSurface: typeof reaffirmCaptureSurface;
   readonly startOverlayHandling: typeof startOverlayHandling;
@@ -613,8 +616,8 @@ export interface CreatePageWithCaptureDeps {
 }
 
 const defaultCreatePageWithCaptureDeps: CreatePageWithCaptureDeps = { acquireCaptureStream, awaitCaptureVerdict: noteClassifiedCaptureFailure,
-  emulateCaptureSurface, getCurrentBrowser, installActivationHeal, installFullscreenWatch, openSharedWindowTab, reaffirmCaptureSurface, startOverlayHandling,
-  syncWindowVisibility };
+  emulateCaptureSurface, getCurrentBrowser, installActivationHeal, installFullscreenWatch, installStreamPageLogging, openSharedWindowTab, reaffirmCaptureSurface,
+  startOverlayHandling, syncWindowVisibility };
 
 /**
  * Answers the first-tune reload option an establishment hands its tune, without the bound establishChannelPlayback states. A tab replacement takes none, because
@@ -747,6 +750,10 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
 
     await deps.installFullscreenWatch(page);
   }
+
+  // Install the stream page's event logging beside them. The establishment runs in its stream's context, which the install binds each handler to, so whatever the
+  // page hits from here on logs under this stream's prefix.
+  deps.installStreamPageLogging(page);
 
   // The capture-pipeline composite, assigned once the capture stream exists and registered on the DisposableStack the moment it is built.
   let captureSession: CaptureSession;
@@ -1017,8 +1024,8 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
     // the URL and reports that verdict back. The retention policy lives there and is read from there - this file never re-derives which failures count.
     const urlEvidence = usedDirectUrl && invalidateDirectUrl(profile, error);
 
-    // Window presentation is deliberately left alone here. Every failure arrives at the terminate path, which settles the window once the entry is torn down, so a
-    // pass here would only duplicate that one.
+    // Window presentation is deliberately left alone here. A first tune's failure arrives at the terminate path, which settles the window once the entry is torn
+    // down. A tab replacement's failure leaves its stream running on the existing capture, and the monitor settles the window once the replacement is exhausted.
     // Resource teardown (capture session, interceptor, page) is handled by the DisposableStack as this throw unwinds the function scope; the capture session
     // disposes first, destroying the capture stream before the page closes, so the stop's ordering is preserved.
 
@@ -1786,12 +1793,15 @@ export interface ReestablishChannelManifestOptions {
  * only on the proactive timer's path, which has none. The page's audio is re-muted on the initialization's own settlement rather than at any fixed step: playback
  * establishment unmutes by direct property write, so an already-playing element stays audible until re-muted, and attaching the re-mute to the initialization
  * promise covers every outcome - success, failure, and a timed-out attempt whose establishment completes late - while the play-override the native upgrade
- * registered keeps future play() calls muted without re-registration.
+ * registered keeps future play() calls muted without re-registration. The page's load restores a minimized shared window, so every exit settles the window
+ * afterwards, which covers every caller of the refresh chain: the proactive token refresh and the monitor's native reload.
  *
  * @param options - The stream facts the re-establishment closes over. See ReestablishChannelManifestOptions.
+ * @param deps - The window sync the settle runs through; defaults to the production collaborators, so a test observes the settle without a real window.
  * @returns The verified manifest interception, or null when the channel could not be re-established.
  */
-export async function reestablishChannelManifest(options: ReestablishChannelManifestOptions): Promise<Nullable<ManifestInterceptionResult>> {
+export async function reestablishChannelManifest(options: ReestablishChannelManifestOptions,
+  deps: Pick<CreatePageWithCaptureDeps, "syncWindowVisibility"> = defaultCreatePageWithCaptureDeps): Promise<Nullable<ManifestInterceptionResult>> {
 
   const { channelName, page, profile, streamIdStr, url } = options;
 
@@ -1865,6 +1875,10 @@ export async function reestablishChannelManifest(options: ReestablishChannelMani
       LOG.warn("The channel for %s could not be re-established: %s.", channelName ?? url, formatError(error));
 
       return null;
+    } finally {
+
+      // Not awaited, so the refresh's answer is not held behind the minimize's settle; the executor runs the pass outside this stream's context.
+      void deps.syncWindowVisibility(page);
     }
   };
 

@@ -6,8 +6,8 @@
  * times monotonic on each track from the shared origin, every duration in the trun and each time rounded to the nearest unit, and the init's bitrate and
  * surface fields - and each streaming choice the muxer makes: the emit trigger waiting for the audio past the closing key, the stall bound and the carried
  * audio sample, the empty audio traf, both tracks written from the first video key with nothing captured ahead of it, nothing ahead of the init, the end's
- * flush, the start skew, the video clock, the audio gap's event, the video gap's event, the video rate's event, the repeated sample's drop and its event, and
- * the refusals.
+ * flush, the start skew, the video clock, the audio gap's event, the video gap's event, the video rate's event, the repeated sample's drop and its event, each
+ * track's last arrival, and the refusals.
  *
  * Every frame's time but the rounding row's is chosen so its conversion is exact: video every 20 ms is 1800 units of the 90 kHz video timescale, audio every
  * 20 ms is 960 units of the 48 kHz audio timescale, and the 13 ms distance between the tracks is 624 audio units. The tracks' timestamps are on the
@@ -20,6 +20,8 @@ import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, VIDEO_RATE_EVENT
 import type { AudioGap, SampleRepeat, VideoGap, VideoRate } from "./muxer.ts";
 import type { WalkedBox, WalkedTraf } from "./mux.helpers.ts";
 import { describe, test } from "node:test";
+import type { Clock } from "homebridge-plugin-utils";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 
@@ -70,11 +72,12 @@ interface Driver {
 /**
  * Creates a muxer with a recorder of its output and its errors.
  * @param codec - The codec string.
+ * @param clock - The recording's clock, each track's arrival stamped on it. Defaults to a virtual clock no row but the stamps' advances.
  * @returns The driver.
  */
-function createDriver(codec = "avc1.64002A"): Driver {
+function createDriver(codec = "avc1.64002A", clock: Clock = new TestClock()): Driver {
 
-  const muxer = createSampleMuxer({ audioBitsPerSecond: AUDIO_BITS_PER_SECOND, codec, height: 720, highWaterMark: 8 * 1024 * 1024, width: 1280 });
+  const muxer = createSampleMuxer({ audioBitsPerSecond: AUDIO_BITS_PER_SECOND, clock, codec, height: 720, highWaterMark: 8 * 1024 * 1024, width: 1280 });
   const chunks: Buffer[] = [];
   const errors: Error[] = [];
   const finished = Promise.withResolvers<undefined>();
@@ -883,6 +886,42 @@ describe("createSampleMuxer - a repeated sample", () => {
   });
 });
 
+describe("createSampleMuxer - each track's last arrival", () => {
+
+  test("stamps each track's sample frames on the recording's clock as they arrive, a repeat among them, and answers null for a track that delivered none", async () => {
+
+    const clock = new TestClock();
+    const driver = createDriver(undefined, clock);
+
+    assert.deepEqual(driver.muxer.lastSampleArrivals(), { audio: null, video: null }, "nothing has arrived before the first sample");
+
+    await driver.write(...descriptionFrames());
+
+    assert.deepEqual(driver.muxer.lastSampleArrivals(), { audio: null, video: null }, "and a description is no sample");
+
+    clock.advance(1000);
+    await driver.write(videoFrame(FIRST_KEY_US, true));
+
+    const keyAt = clock.now();
+
+    assert.deepEqual(driver.muxer.lastSampleArrivals(), { audio: null, video: keyAt }, "the key stamps the video track alone");
+
+    clock.advance(500);
+    await driver.write(audioFrame(FIRST_KEY_US));
+    clock.advance(500);
+    await driver.write(videoFrame(FIRST_KEY_US + STEP_US));
+
+    assert.deepEqual(driver.muxer.lastSampleArrivals(), { audio: keyAt + 500, video: keyAt + 1000 }, "each track keeps its own last arrival");
+
+    // The same timestamp again, which the video track drops as a repeat: a frame still arrived.
+    clock.advance(500);
+    await driver.write(videoFrame(FIRST_KEY_US + STEP_US));
+
+    assert.deepEqual(driver.muxer.lastSampleArrivals(), { audio: keyAt + 500, video: keyAt + 1500 }, "a repeat stamps its track too");
+    assert.deepEqual(driver.errors, [], "and nothing was refused");
+  });
+});
+
 describe("createSampleMuxer - refusals", () => {
 
   // Each row's frames end in the fault, and the muxer has to destroy its stream with an Error naming it, which emits error and no end.
@@ -938,7 +977,7 @@ describe("createSampleMuxer - refusals", () => {
 
   test("refuses a codec string whose family it writes no sample entry for", () => {
 
-    assert.throws(() => createSampleMuxer({ audioBitsPerSecond: 128000, codec: "av01.0.08M.08", height: 720, highWaterMark: 1024, width: 1280 }),
-      /no video sample entry for the codec av01\.0\.08M\.08/, "an AV1 codec string has no sample entry");
+    assert.throws(() => createSampleMuxer({ audioBitsPerSecond: 128000, clock: new TestClock(), codec: "av01.0.08M.08", height: 720, highWaterMark: 1024,
+      width: 1280 }), /no video sample entry for the codec av01\.0\.08M\.08/, "an AV1 codec string has no sample entry");
   });
 });

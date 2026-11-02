@@ -2,7 +2,7 @@
  *
  * index.ts: Browser lifecycle management for PrismCast.
  */
-import type { Browser, LaunchOptions, Page } from "puppeteer-core";
+import type { Browser, Dialog, LaunchOptions, Page } from "puppeteer-core";
 import type { BrowserLifecycle, BrowserPurpose, CaptureImpairment } from "./browserSupervisor.ts";
 import { CAPTURE_BASELINE_CODEC, PROTOCOL_TIMEOUT_MS } from "../types/index.ts";
 import { CONFIG, getCaptureCodecAllowlist, getCustomCaptureCodecAllowlist, getVideoBitrateMode } from "../config/index.ts";
@@ -12,7 +12,7 @@ import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { EvaluateOptions, Platform, ProcessInfo } from "../utils/index.ts";
 import { GRACEFUL_CLOSE_BOUND_MS, closeChromeGracefully } from "./gracefulClose.ts";
 import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, formatProseDuration, getPlatform, getProcessUptime, isProcessRunning, listProcesses,
-  setChromeUserAgent, startTimer, timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+  setChromeUserAgent, startTimer, stripTrailingPunctuation, timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearChannelSelectionCaches, getStrategyPreparer } from "./channelSelection.ts";
 import { clearLoginState, isLoginModeActive, isLoginOnScreen, setLoginDeps } from "./login.ts";
@@ -23,6 +23,7 @@ import { getCaptureExtension, launchWithCaptureExtension, readHardwareSupport } 
 import { getChromeDataDir, getDataDir } from "../config/paths.ts";
 import { getGpuCapabilities, noteChromeVersion, setGpuCapabilities } from "./display.ts";
 import { minimizeWindow, unminimizeWindow, withCDPSession } from "./cdp.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Clock } from "homebridge-plugin-utils";
 import type { GpuCapabilities } from "./display.ts";
 import type { LaunchGovernorPolicy } from "./launchGovernor.ts";
@@ -471,8 +472,8 @@ export class CaptureLaunchError extends Error {
   }
 }
 
-/* The one window-presentation executor for the process lifetime. Its collaborators all live in this module: the registry predicate that says whether capture is
- * reading the compositor, login mode's own flag, the shutdown gate, the CDP window primitives, and a page resolver built on the installed adapter's published browser.
+/* The one window-presentation executor for the process lifetime. Its collaborators all live in this module: login mode's own flag, the one input the policy reads,
+ * the shutdown gate, the CDP window primitives, and a page resolver built on the installed adapter's published browser.
  *
  * The resolver prefers the page its caller handed over, borrows any page the browser already has open when there is none, and creates a temporary page only when
  * the browser has nothing open at all. A temporary page is the only resolution that carries a dispose, so the executor releases what the resolver created and
@@ -704,6 +705,19 @@ export function unregisterManagedPage(page: Page): void {
 function getManagedPageId(page: Page): string | undefined {
 
   return pageToId.get(page);
+}
+
+/**
+ * Reports whether a page is still managed: registered, and not yet released by the owner retiring it. Every path that retires a stream's page releases it before
+ * closing it, so a stream's page that is still managed is still its stream's page.
+ * @param page - The Puppeteer Page to look up.
+ * @returns True while the page is managed.
+ */
+function isManagedPage(page: Page): boolean {
+
+  const pageId = getManagedPageId(page);
+
+  return (pageId !== undefined) && managedPageIds.has(pageId);
 }
 
 /**
@@ -1641,6 +1655,54 @@ onTabActivation((tabId: number): void => {
 
   healActivatedCaptureTab(tabId);
 });
+
+/**
+ * Installs the listeners that log what a stream's page hits and nothing else reports: a renderer crash, which Puppeteer delivers as the page's error event, and a
+ * dialog the page opens.
+ *
+ * Puppeteer emits a page's events from its CDP session's callbacks, outside any stream's context, so each handler is bound to the context the install runs in,
+ * the stream's own, and its line carries the stream's prefix. A page keeps its listeners until it closes, and every retirement of a stream's page releases it from
+ * management before closing it, so each handler logs only while the page is still managed...a page a replacement swapped out or a teardown retired says nothing
+ * about the stream that left it.
+ * @param page - The stream's page, already registered as managed.
+ */
+export function installStreamPageLogging(page: Page): void {
+
+  // Puppeteer raises the error event for a renderer crash alone, with a fixed message, so the line carries no cause.
+  page.on("error", AsyncLocalStorage.bind((): void => {
+
+    if(isManagedPage(page)) {
+
+      LOG.warn("The stream's page crashed its renderer.");
+    }
+  }));
+
+  /* A dialog is read and left open. Puppeteer answers one only when a listener calls accept or dismiss, and this listener calls neither, so the page goes on
+   * exactly as it would with no listener at all...answering would change what the site does next. The type takes its article, and the site's own message is
+   * quoted on the warning's one line, its line breaks collapsed to single spaces, without its trailing punctuation, which the sentence supplies, and left out
+   * when it is empty.
+   */
+  page.on("dialog", AsyncLocalStorage.bind((dialog: Dialog): void => {
+
+    if(!isManagedPage(page)) {
+
+      return;
+    }
+
+    const type = dialog.type();
+    const article = /^[aeiou]/.test(type) ? "an" : "a";
+    const message = stripTrailingPunctuation(dialog.message().trim().replace(/\s*[\r\n]+\s*/g, " "));
+
+    if(message.length === 0) {
+
+      LOG.warn("The stream's page opened %s %s dialog, which is left unanswered.", article, type);
+
+      return;
+    }
+
+    LOG.warn("The stream's page opened %s %s dialog, which is left unanswered. It says \"%s\".", article, type, message);
+  }));
+}
 
 /**
  * Formats the GPU capabilities into a human-readable suffix for the "Chrome ready" log line. The renderer string is already cleaned (ANGLE wrapper and Metal

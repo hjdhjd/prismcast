@@ -5,12 +5,12 @@
 import { LOG, isPlainObject } from "../utils/index.ts";
 import type { Nullable, PixelSize } from "../types/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
+import { largerSize, pixelArea, sameSize } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { EventEmitter } from "node:events";
 import type { Migration } from "./persistence.ts";
 import { createFileStore } from "./persistence.ts";
 import { getHealthFilePath } from "./paths.ts";
-import { sameSize } from "../types/index.ts";
 
 /* This module tracks these kinds of observed state, each with a lifetime rule of its own:
  *
@@ -180,9 +180,6 @@ const isDeliveredSize = (value: unknown): value is PixelSize => isPlainObject(va
 
 // Copies exactly the width and height of a size, so a wider object a caller hands in - a capture surface carrying its reason - never reaches health.json.
 const copySize = ({ height, width }: PixelSize): PixelSize => ({ height, width });
-
-// The number of pixels a size covers, the measure every comparison between delivered sizes reads.
-const pixelArea = (size: PixelSize): number => size.width * size.height;
 
 // The largest of a channel's records by pixel area, the learned size getLearnedSize returns and the record verbs report. Ties go to the newer record.
 const largestSize = (sizes: readonly PixelSize[]): PixelSize => sizes.reduce((largest, size) => (pixelArea(size) >= pixelArea(largest)) ? size : largest);
@@ -809,7 +806,7 @@ export function raiseDeliveredSize(channelKey: string, domain: string, size: Pix
     return recordDeliveredSize(channelKey, domain, size);
   }
 
-  if(!isDeliveredSize(size) || (pixelArea(size) <= pixelArea(newest))) {
+  if(!isDeliveredSize(size) || !largerSize(size, newest)) {
 
     return null;
   }

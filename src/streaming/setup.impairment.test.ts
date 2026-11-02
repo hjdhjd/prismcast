@@ -73,8 +73,9 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
   return {
 
     acquireCaptureStream: async (): Promise<CaptureStream> => Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
-        stopped: Promise.withResolvers<undefined>().promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
+      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
+        startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: Promise.withResolvers<undefined>().promise,
+        videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) }),
 
     // The refusal lands at the browser accessor, before any capture is attempted, and leaves through the establishment's one hand-off; the stub records what it
     // is handed and answers with no verdict.
@@ -93,6 +94,7 @@ function makeDeps(failure: Error): CreatePageWithCaptureDeps {
     },
     installActivationHeal: async (): Promise<void> => { /* No page is ever created to heal. */ },
     installFullscreenWatch: async (): Promise<void> => { /* No page is ever created to watch. */ },
+    installStreamPageLogging: (): void => { /* No page is ever created to log for. */ },
 
     openSharedWindowTab: async (): Promise<Page> => {
 

@@ -78,8 +78,9 @@ export interface PlaybackConfig {
   // expires, the reload counter resets.
   pageReloadWindow: number;
 
-  // Time in milliseconds to wait after reloading the video source before resuming playback monitoring. Source reloads (resetting video.src and calling load())
-  // require time for the player to reinitialize its internal state.
+  // The longest time in milliseconds to wait after reloading the video source for the reloaded video to become ready to play (readyState 3) before playback
+  // restarts and monitoring resumes. Source reloads (resetting video.src and calling load()) require time for the player to reinitialize its internal state and
+  // buffer, and a video ready sooner resumes sooner.
   sourceReloadDelay: number;
 
   // Number of consecutive stalled checks before triggering recovery. A single stalled check might be a temporary glitch, so we require multiple consecutive

@@ -389,7 +389,7 @@ export const CONFIG_METADATA: Record<string, SettingMetadata[]> = {
     },
     {
 
-      description: "Delay after reloading video source before resuming monitoring.",
+      description: "Longest wait after reloading the video source for the video to become ready to play.",
       displayDivisor: 1000,
       displayUnit: "seconds",
       envVar: "SOURCE_RELOAD_DELAY",

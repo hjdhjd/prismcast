@@ -182,8 +182,9 @@ const deps: CreatePageWithCaptureDeps = {
     }
 
     return Object.assign(new Readable({ read: (): void => { /* Nothing is read from the stub capture. */ } }),
-      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined,
-        stopped: recording.promise, videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
+      { encoder: Object.freeze({ bitrateMode: "variable", hardware: true }), lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
+        startSkewMs: Promise.resolve(0), stop: async (): Promise<void> => undefined, stopped: recording.promise,
+        videoClock: Promise.resolve<VideoClock>({ latencyMs: 0, method: "bridge" }) });
   },
 
   // What these rows read is the status code each phase's failure produces and what was handed off, so the verdict records each failure and answers with the
@@ -207,6 +208,7 @@ const deps: CreatePageWithCaptureDeps = {
   },
   installActivationHeal: async (): Promise<void> => { /* The activation heal is not what this path measures. */ },
   installFullscreenWatch: async (): Promise<void> => { /* The fullscreen watch is not what this path measures. */ },
+  installStreamPageLogging: (): void => { /* The page's event logging is not what this path measures. */ },
   openSharedWindowTab: async (_browser: Browser, context: OpenSharedWindowTabContext): Promise<Page> => {
 
     if(openFailure) {

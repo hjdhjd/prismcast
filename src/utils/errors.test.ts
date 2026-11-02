@@ -1,21 +1,43 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * errors.test.ts: Unit tests for the error formatting helpers in errors.ts. Every export in this module is a pure function; the tests cover the
- * input-shape branches in formatError (Error instance, duck-typed message, fallback to String()), the cause chain formatErrorChain joins (its named links, its
- * skipped empty links, a cause that is no Error and a time limit written without its class name), the chain someInErrorChain walks, the pass-through and the
- * cause toError keeps, the documented unrecoverable patterns in
+ * errors.test.ts: Unit tests for the error formatting helpers in errors.ts. Every export in this module is a pure function; the tests cover the sentence-ending
+ * rule stripTrailingPunctuation states, the input-shape branches in formatError (Error instance, duck-typed message, fallback to String()), the cause chain
+ * formatErrorChain joins (its named links, its skipped empty links, a cause that is no Error and a time limit written without its class name), the chain
+ * someInErrorChain walks, the pass-through and the cause toError keeps, the documented unrecoverable patterns in
  * isSessionClosedError, the exact-phrase matching in isPageDeathError - including the errors carrying a page-death word in an unrelated sense, which are
  * what prove the phrase matching is not a word search - the error names isNavigationTimeoutError and isAbortError read, and the class and message
  * isProtocolTimeoutError reads together, against Puppeteer's own protocol timeout and the look-alikes that carry only one of the two.
  */
 import { describe, test } from "node:test";
 import { formatError, formatErrorChain, isAbortError, isNavigationTimeoutError, isPageDeathError, isProtocolTimeoutError, isSessionClosedError,
-  someInErrorChain, toError } from "./errors.ts";
+  someInErrorChain, stripTrailingPunctuation, toError } from "./errors.ts";
 import { EvaluateTimeoutError } from "./evaluate.ts";
 import { ProtocolError } from "puppeteer-core";
 import { TimeLimitError } from "./delay.ts";
 import assert from "node:assert/strict";
 import { driveProtocolTimeout } from "../testing.helpers.ts";
+
+describe("stripTrailingPunctuation", () => {
+
+  test("strips a trailing run of periods, exclamation marks and question marks", () => {
+
+    assert.equal(stripTrailingPunctuation("Leave this page."), "Leave this page");
+    assert.equal(stripTrailingPunctuation("Are you still watching?!."), "Are you still watching");
+  });
+
+  test("keeps interior punctuation and a text whose last character is no sentence punctuation", () => {
+
+    assert.equal(stripTrailingPunctuation("Step 1. Open the file."), "Step 1. Open the file", "only the trailing run goes");
+    assert.equal(stripTrailingPunctuation("Press OK, then wait"), "Press OK, then wait", "a text with no sentence ending stands as it is");
+    assert.equal(stripTrailingPunctuation("It said \"Done.\""), "It said \"Done.\"", "and so does one ending in a closing quote");
+  });
+
+  test("returns the empty string for a text that is all punctuation, or empty", () => {
+
+    assert.equal(stripTrailingPunctuation("?!"), "");
+    assert.equal(stripTrailingPunctuation(""), "");
+  });
+});
 
 describe("formatError", () => {
 

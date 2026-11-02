@@ -14,6 +14,18 @@ import { TimeLimitError } from "./delay.ts";
 const PROTOCOL_TIMEOUT_MARKER = "timed out. Increase the 'protocolTimeout'";
 
 /**
+ * Strips a text's trailing sentence punctuation, a run of periods, exclamation marks and question marks, so the sentence a log line carries the text in supplies
+ * its own ending and never doubles one. This is the one statement of that rule: formatError applies it to every error's text, and a line quoting a site's own
+ * words applies it to them.
+ * @param text - The text to strip.
+ * @returns The text without its trailing sentence punctuation.
+ */
+export function stripTrailingPunctuation(text: string): string {
+
+  return text.replace(/[.!?]+$/, "");
+}
+
+/**
  * Formats an error for logging by extracting the message if available, falling back to string conversion for non-Error objects. Trailing punctuation is stripped
  * to allow callers to add consistent punctuation in their log format strings.
  * @param error - The error to format.
@@ -34,8 +46,7 @@ export function formatError(error: unknown): string {
     message = String(error);
   }
 
-  // Strip trailing punctuation to prevent double punctuation when callers add their own.
-  return message.replace(/[.!?]+$/, "");
+  return stripTrailingPunctuation(message);
 }
 
 /**

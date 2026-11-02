@@ -3,8 +3,7 @@
  * registry.test.ts: Unit tests for the stream registry SSOT. registry.ts owns the in-memory state for every active streaming session: the streamRegistry Map keyed by
  * numeric stream ID, the monotonic streamIdCounter, and the createHLSState/getStreamMemoryUsage helpers used across capture, native, and lifecycle code paths. These
  * tests lock the registry's contract: register/unregister round-trips, ID monotonicity, getAllStreams snapshot independence, lookup with getStream, byte counter
- * arithmetic in getStreamMemoryUsage, the capture-activity predicate the browser window's visibility policy reads, the established-stream predicate the impaired
- * browser's relaunch waits on, and the shape of a freshly-minted HLSState.
+ * arithmetic in getStreamMemoryUsage, the established-stream predicate the impaired browser's relaunch waits on, and the shape of a freshly-minted HLSState.
  */
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getCaptureVideoRate, getNextStreamId, getStream, getStreamCount,
   getStreamMemoryUsage, getTotalSegmentMemory, hasEstablishedStreams, makePendingCaptureIdentity, onStreamRegistered, registerStream, unregisterStream,
@@ -653,6 +652,7 @@ describe("getCaptureVideoRate", () => {
       end: new AbortController().signal,
       ended: false,
       fault: (): void => { /* Nothing to fault on a double. */ },
+      lastSampleArrivals: (): { audio: null; video: null } => ({ audio: null, video: null }),
       segmenter: null,
       videoRate,
       [Symbol.dispose]: (): void => { /* Nothing to tear down. */ }

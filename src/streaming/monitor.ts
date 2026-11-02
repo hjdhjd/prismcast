@@ -4,15 +4,15 @@
  */
 import type { CircuitBreakerState, DeliveredSizeEvent, DeliveredSizeObservation, MonitorHandle, RecoveryMetrics, ResolutionPeak,
   TabReplacementResult } from "./recovery.ts";
-import { EvaluateTimeoutError, LOG, capitalize, formatError, formatProseDuration, formatResolution, getAbortSignal, isPageDeathError, isSessionClosedError,
-  runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
+import { EvaluateTimeoutError, LOG, capitalize, formatError, formatProseDuration, formatResolution, getAbortSignal, isCategoryEnabled, isPageDeathError,
+  isSessionClosedError, runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile, VideoState } from "../types/index.ts";
-import { RECOVERY_METHODS, checkCircuitBreaker, classifyNativeSegmentHealth, computeNextRecoveryLevel, createRecoveryMetrics, deriveStreamHealth,
-  describeResolutionOutcome, formatIssueType, formatRecoveryDuration, getIssueCategory, getIssueDescription, getRecoveryMethod, isResolutionDegraded,
-  nextNativeIssueRecord, observeDeliveredSize, recordRecoveryAttempt, recordRecoverySuccess, resetCircuitBreaker, resolutionAreaRatio, shouldTriggerRecovery,
-  updateResolutionPeak } from "./recovery.ts";
+import { RECOVERY_METHODS, checkCircuitBreaker, classifyNativeSegmentHealth, clearPendingRecovery, computeNextRecoveryLevel, createRecoveryMetrics,
+  deriveStreamHealth, describeResolutionOutcome, formatIssueType, formatRecoveryDuration, getIssueCategory, getIssueDescription, getRecoveryMethod,
+  isResolutionDegraded, nextNativeIssueRecord, observeDeliveredSize, recordRecoveryAttempt, recordRecoveryProgress, recordRecoverySuccess, resetCircuitBreaker,
+  resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
 import type { StreamHealthStatus, StreamStatus } from "./statusEmitter.ts";
 import { applyNativeQualityRefresh, getCaptureBitrateMode, getCaptureSurface, getCaptureVideoRate, getStream, getStreamMemoryUsage, getStreamSegmenter,
   isCaptureIdentity, isHardwareAccelerated, makePendingCaptureIdentity } from "./registry.ts";
@@ -30,6 +30,7 @@ import { emitStreamHealthChanged } from "./statusEmitter.ts";
 import { getChannelLogo } from "../config/userChannels.ts";
 import { getClientSummary } from "./clients.ts";
 import { getShowName } from "./showInfo.ts";
+import { largerSize } from "../types/index.ts";
 import { refreshNativeManifest } from "../native/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -44,7 +45,9 @@ import { systemClock } from "homebridge-plugin-utils";
  *    checks before triggering L1 recovery. This filters out transient rebuffer pauses where the player briefly pauses to refill its buffer and resumes on its own.
  *
  * 2. Buffering detection: Checks readyState and networkState to detect active buffering. Live streams occasionally buffer due to network conditions, so we allow a
- *    BUFFERING_GRACE_PERIOD (default 10 seconds) before declaring a stall. This prevents unnecessary recovery during normal buffering.
+ *    BUFFERING_GRACE_PERIOD (default 10 seconds) before declaring a stall. This prevents unnecessary recovery during normal buffering. A page whose video exists
+ *    but never becomes ready to play leaves the gentle rungs nothing to act on, since they act on the selected video, so once that has lasted the buffering grace
+ *    and the play and source-reload graces together, the monitor navigates the page as it does for a video it cannot find.
  *
  * 3. Volume enforcement: Some sites aggressively mute videos (e.g., France24). The monitor checks and restores volume on every interval to ensure audio capture.
  *
@@ -139,6 +142,9 @@ interface ResolutionState {
 
   consecutiveDegradedReadings: number;
 
+  // The instant from which a first step the page navigation limit deferred may try again, zero until a step is first deferred.
+  deferredUntil: number;
+
   /* The reading the count was last incremented on, null until the first counted reading. It is current only while the count is positive, and the line that
    * reports a run healing on its own reads it only then, so no site that zeroes the count has to clear it as well.
    */
@@ -153,8 +159,19 @@ interface ResolutionState {
    */
   peak: Nullable<ResolutionPeak>;
 
+  /* How many counted readings the run has gone without climbing, the reading that began the run or last climbed included. It starts again at one when a run
+   * begins and at each climb, rises by one with every other counted reading, and is read only while the count is positive, as the degraded reading is, so no
+   * site that zeroes the count has to clear it as well.
+   */
+  readingsSinceClimb: number;
+
   // The ladder step in flight: none, page reload issued, or tab replacement issued.
   recoveryAttempt: 0 | 1 | 2;
+
+  /* The largest reading of the run, which a later reading has to exceed to count as a climb, null until the first run begins. Like the readings since the climb,
+   * it is written when a run begins and at each climb and read only while the count is positive.
+   */
+  runBest: Nullable<PixelSize>;
 }
 
 /**
@@ -220,9 +237,11 @@ interface TryingFullscreenEpisode extends FullscreenEpisodeTally {
 type FullscreenEpisode = HoldingFullscreenEpisode | TryingFullscreenEpisode;
 
 /* MonitorDeps is the cross-module collaborator set the monitor reaches other layers through: the capture-impairment read the recovery ladder consults before offering tab
- * replacement, the window-visibility sync a mode revert settles the window with, and the fullscreen correction's collaborators - the login check every take of the shared
- * window's selection reads, which holds a correction off while a login is on screen, the fullscreen chain read a steady tick takes, the correction that restores the
- * chain, and the enrollment that hears the page's own fullscreen changes. It is injected as a default parameter, mirroring CreatePageWithCaptureDeps in
+ * replacement, the window-visibility sync, and the fullscreen correction's collaborators - the login check every take of the shared window's selection reads, which
+ * holds a correction off while a login is on screen, the fullscreen chain read a steady tick takes, the correction that restores the chain, and the enrollment that
+ * hears the page's own fullscreen changes. The window-visibility sync settles the shared window after each monitor action that can restore it: a page-navigation
+ * recovery on every exit, a tab replacement that failed while its stream continues, and a fullscreen correction that took the tab hold, and after the native
+ * fallback's deferred revert as well. It is injected as a default parameter, mirroring CreatePageWithCaptureDeps in
  * streaming/setup.ts and VideoTuneDeps in browser/video.ts, so a test can substitute stubs at the same collaborator-injection boundary - no loader mock - while
  * production uses the real defaultMonitorDeps built from the functions this module already imports. The impairment read belongs here for a reason of its own: a
  * replacement starts a fresh capture, so whether one can succeed is a fact about the browser, and injecting the read is what lets a test drive the ladder's availability
@@ -257,8 +276,33 @@ const STREAM_END_REASONS = {
   replacementFailed: "tab replacement failed",
   tabClosed: "tab closed",
   tabUnresponsive: "tab stopped responding",
+  videoNeverReady: "video never became ready",
   videoNotFound: "video player not found"
 } as const;
+
+/**
+ * What a page navigation taken for a video the monitor cannot play names, which the cause that sent the stream there decides: the issue the stream's status
+ * reports, the clause the page-reload limit's line ends on, and the reason the stream's end line names when that limit ends the stream.
+ */
+interface VideoNavigationEnding {
+
+  // The issue the stream's status names as its last.
+  readonly issueType: string;
+
+  // What the stream cannot recover without, the clause the page-reload limit's line ends on.
+  readonly limitClause: string;
+
+  // The reason the stream's end line names when the page-reload limit ends the stream.
+  readonly reason: string;
+}
+
+// The endings of the page navigation the monitor takes for a video it cannot play: one for a page that shows no video at all, and one for a page whose video
+// exists but never becomes ready to play.
+const VIDEO_NAVIGATION_ENDINGS = {
+
+  neverReady: { issueType: "buffering", limitClause: "cannot recover without a video ready to play", reason: STREAM_END_REASONS.videoNeverReady },
+  notFound: { issueType: "video not found", limitClause: "cannot recover without video element", reason: STREAM_END_REASONS.videoNotFound }
+} as const satisfies Record<string, VideoNavigationEnding>;
 
 /**
  * The per-stream hand-offs the monitor reports to its stream's owner. They are the owner's, built for this one stream, where MonitorDeps holds the process-wide
@@ -352,8 +396,8 @@ export function monitorPlaybackHealth(
 
   /* How many ticks pass between capture-surface re-affirmations, and the count of ticks since this stream's monitor started. Thirty ticks is about a minute at the
    * default cadence, which is the resolution the catch-all is aiming for: fast enough that no disturbance survives long in a recording, slow enough that the
-   * command costs nothing measurable next to the health reads the same tick performs. The count is also the timeline the fullscreen correction's back-off and an
-   * episode's hold are measured on, so each pauses with the ticks while a recovery runs.
+   * command costs nothing measurable next to the health reads the same tick performs. The count is also the timeline the fullscreen correction's back-off, an
+   * episode's hold and the page metrics read are measured on, so each pauses with the ticks while a recovery runs.
    */
   const SURFACE_REAFFIRM_TICK_INTERVAL = 30;
 
@@ -364,6 +408,12 @@ export function monitorPlaybackHealth(
    * whose length the interval sets.
    */
   const MINUTE_OF_TICKS = Math.ceil(60000 / streamInfo.settings.monitorInterval);
+
+  // Five minutes of ticks at this stream's own cadence, the interval between reads of the stream page's metrics.
+  const PAGE_METRICS_TICK_INTERVAL = Math.ceil(300000 / streamInfo.settings.monitorInterval);
+
+  // The bytes in the binary megabyte the page metrics line states the heap in, the unit it prints as MB.
+  const BYTES_PER_MEGABYTE = 1048576;
 
   // How long a stuck warning waits to repeat while its problem lasts, the correction's and the reinforcement's alike, so a problem that lasts is still reported
   // without a warning on every capped attempt.
@@ -383,8 +433,12 @@ export function monitorPlaybackHealth(
   // The video's currentTime from the previous check. Used to detect whether the video is progressing. Null on first check since we have no previous value.
   let lastTime: Nullable<number> = null;
 
-  // Timestamp when buffering started, or null if not currently buffering. Used to apply the buffering grace period - we don't trigger recovery for buffering until
-  // it exceeds BUFFERING_GRACE_PERIOD.
+  /* Timestamp when buffering started, or null if not currently buffering. Used to apply the buffering grace period - we don't trigger recovery for buffering until
+   * it exceeds BUFFERING_GRACE_PERIOD - and to time an episode in which a video exists but none is ready to play, which navigates the page once it has lasted
+   * the buffering grace and the gentle rungs' graces together. A tick that reads a video that is not buffering clears it, and so do a re-search that validates a
+   * video, a tick that finds the stream native, the page navigation for a video the monitor cannot play once its stop check has passed, and every reset that
+   * gives the stream a fresh start, while a tick that finds no video at all leaves it, so a page that loses its video for a tick does not restart the episode.
+   */
   let bufferingStartTime: Nullable<number> = null;
 
   // Timestamps of recent page reloads within the PAGE_RELOAD_WINDOW. Used to enforce MAX_PAGE_RELOADS limit. Old entries are pruned on each check.
@@ -480,9 +534,14 @@ export function monitorPlaybackHealth(
   // Grace period in milliseconds after stream start and after each recovery action. Gives ABR time to ramp up before flagging degradation.
   const RESOLUTION_GRACE_PERIOD = 30000;
 
-  // Number of consecutive degraded readings, one per monitor tick, required before triggering recovery. At the default monitor interval that is about 30 seconds
-  // of sustained degradation. This lets transient ABR dips (commercial breaks, ad transitions) self-heal without unnecessary page reloads.
-  const RESOLUTION_DEGRADED_COUNT_THRESHOLD = 15;
+  /* How long a degraded picture must go without climbing before the ladder takes a step, measured in readings at this stream's own monitor interval. A run
+   * counts from its first reading, and a reading larger than every earlier one in the run starts the count again, so a step is taken only for a picture that
+   * has stopped climbing. An adaptive player climbs out of a low rendition on its own, a rung at a time and often minutes apart, and a page navigation sends it
+   * back to its opening rendition, so a step taken while the picture is still climbing costs the recording a discontinuity to restart a climb the player was
+   * already making. A climb is judged against the run's largest reading rather than the one before it, so a picture wavering among low renditions cannot
+   * hold the ladder off past this period. Every step of the ladder waits out the same period.
+   */
+  const RESOLUTION_NO_CLIMB_PERIOD = 300000;
 
   // Fixed margin in milliseconds before the maxContinuousPlayback limit at which a proactive reload is triggered. Two minutes provides enough time for page
   // navigation and video reinitialization to complete before the site enforces its cutoff.
@@ -555,14 +614,18 @@ export function monitorPlaybackHealth(
   };
 
   // Resolution degradation monitoring. Separate from the recovery escalation (L1-L3 plus tab replacement) which handles broken playback. Resolution degradation is a
-  // quality issue - the stream works but at lower than the best it has delivered. Uses its own tracking and two-step escalation: page reload, then tab replacement.
+  // quality issue - the stream works but at lower than the best it has delivered. Uses its own tracking and two-step escalation: page reload, then tab replacement,
+  // each step and the acceptance after them waiting until the degraded picture has gone RESOLUTION_NO_CLIMB_PERIOD without climbing.
   const resolutionState: ResolutionState = {
 
     consecutiveDegradedReadings: 0,
+    deferredUntil: 0,
     degradedReading: null,
     graceEnd: deps.clock.now() + RESOLUTION_GRACE_PERIOD,
     peak: null,
-    recoveryAttempt: 0
+    readingsSinceClimb: 0,
+    recoveryAttempt: 0,
+    runBest: null
   };
 
   /* The first-minute observation, folded through observeDeliveredSize in recovery.ts on every capture tick that gets past the resolution check. It is separate
@@ -574,6 +637,9 @@ export function monitorPlaybackHealth(
   // How long the current degradation has lasted, as prose: the consecutive degraded readings times this stream's own monitor interval. The figure is a lower
   // bound when a tick is skipped while a read is still outstanding, because a skipped tick takes no reading.
   const degradedFor = (): string => formatProseDuration(resolutionState.consecutiveDegradedReadings * streamInfo.settings.monitorInterval);
+
+  // The readings RESOLUTION_NO_CLIMB_PERIOD spans at this stream's own monitor interval, rounded up so the wait never falls short of the period.
+  const noClimbReadings = Math.ceil(RESOLUTION_NO_CLIMB_PERIOD / streamInfo.settings.monitorInterval);
 
   /**
    * Checks segment delivery health for native streams. Detects stalled streams by comparing the proxy's segment index and last segment timestamp against thresholds.
@@ -910,9 +976,8 @@ export function monitorPlaybackHealth(
 
     LOG.debug("native:monitor", "Starting L3 fallback (capture mode) for %s.", entry.info.storeKey);
 
-    /* Declare capture mode before the replacement rather than after it. The window-visibility policy reads the registry, and createPageWithCapture syncs the window
-     * at the top of establishment - so an entry still marked native there would let the policy minimize the window under a capture that is being acquired. Every
-     * outcome below either keeps this or reverts it, so the entry never rests on a mode it is not in.
+    /* Declare capture mode before the replacement rather than after it, so for the whole attempt the entry reads as the capture being acquired. Every outcome
+     * below either keeps this or reverts it, so the entry never rests on a mode it is not in.
      *
      * The proxy is deliberately left running behind that declaration, right through the attempt. The replacement builds its capture on a new page and does not
      * touch the old one until the swap, so there is nothing for a polling proxy to trip over, and a fallback that fails hands back a stream that never stopped
@@ -979,16 +1044,14 @@ export function monitorPlaybackHealth(
       case "failed": {
 
         /* The replacement did not take, but the stream continues un-terminated - and because nothing was disposed before the swap, what it continues on is the
-         * native relay it has been running all along. Restoring the held identity whole hands back the same live proxy, and the window sync settles the presentation
-         * the attempt's page open may have restored.
+         * native relay it has been running all along. Restoring the held identity whole hands back the same live proxy. The replacement's exhaustion already
+         * settled the presentation the attempt's page open may have restored.
          *
          * The restore is correct in both entry conditions. A proxy that is still healthy simply resumes. A proxy that had already stopped itself on its error
          * threshold re-triggers this fallback on a later tick - deliberately: the grace window throttles each cycle and the circuit breaker bounds the count, so a
          * native stream whose relay died and whose capture fallback keeps failing escalates to termination rather than resting in a silent limbo.
          */
         entry.identity = previousIdentity;
-
-        void deps.syncWindowVisibility();
 
         LOG.warn("Capture fallback failed for %s: tab replacement unsuccessful.", entry.info.storeKey);
 
@@ -1169,13 +1232,15 @@ export function monitorPlaybackHealth(
   }
 
   /**
-   * Resets the failure and retry counters to zero, and makes a trying fullscreen episode's retry due, so a fresh page or document is corrected at its first steady
-   * tick. Called by a tab replacement's success, by each page navigation's success, and by the sustained-healthy reset, to give the stream a fresh start. It
-   * leaves the reinforcement's stuck-warning stamp, so a problem that lasts across a recovery still warns only on its repeat, and a holding episode's minute, so
-   * a hold carries across the recovery and the fresh page's steady ticks finish it; the episode itself carries across in every phase.
+   * Resets the failure and retry counters to zero, clears the buffering timer, and makes a trying fullscreen episode's retry due, so a fresh page or document is
+   * corrected at its first steady tick and times any buffering from its own first tick rather than from one the page before it saw. Called by a tab replacement's
+   * success, by each page navigation's success, and by the sustained-healthy reset, to give the stream a fresh start. It leaves the reinforcement's stuck-warning
+   * stamp, so a problem that lasts across a recovery still warns only on its repeat, and a holding episode's minute, so a hold carries across the recovery and
+   * the fresh page's steady ticks finish it; the episode itself carries across in every phase.
    */
   function resetRecoveryCounters(): void {
 
+    bufferingStartTime = null;
     consecutiveTimeouts = 0;
     consecutiveNavigationFailures = 0;
     fullscreenReapplyCount = 0;
@@ -1398,8 +1463,7 @@ export function monitorPlaybackHealth(
     }
 
     // Clear stale recovery metrics so the deferred-success check does not falsely log "Recovered" from leftover state set by recordRecoveryAttempt.
-    metrics.currentRecoveryStartTime = null;
-    metrics.currentRecoveryMethod = null;
+    clearPendingRecovery(metrics);
 
     LOG.warn("Tab replacement was unsuccessful. The stream continues on its existing capture.");
 
@@ -1435,6 +1499,15 @@ export function monitorPlaybackHealth(
       onCircuitBreak(STREAM_END_REASONS.replacementFailed);
 
       return { outcome: "terminated" };
+    }
+
+    /* A replacement that failed still opened a tab in the shared window and loaded its page there, each of which restores a minimized window, and its stream
+     * continues, so no termination pass follows. Every trigger's failure, the native fallback's included, passes through here, which makes this the one place
+     * that settles the window after a failed replacement. A terminated stream is settled by its termination instead.
+     */
+    if(failureOutcome.outcome === "failed") {
+
+      void deps.syncWindowVisibility(currentPage);
     }
 
     return failureOutcome;
@@ -1635,13 +1708,17 @@ export function monitorPlaybackHealth(
    * 3. Validates the page URL
    * 4. Validates the video element exists and is accessible
    * 5. Only returns success if all validations pass
+   *
+   * Every exit settles the shared window afterwards, because a page load restores a minimized window and a navigation that failed may have loaded a page too.
    * @returns Recovery result with the new context if successful.
    */
   async function performPageNavigationRecovery(): Promise<PageNavigationRecoveryResult> {
 
     const navRecoveryElapsed = startTimer(deps.clock);
 
-    const browser = currentPage.browser();
+    // The page this recovery navigates, taken once. A recovery holds the in-progress flag for its whole span, so no replacement moves the stream off it meanwhile.
+    const page = currentPage;
+    const browser = page.browser();
 
     try {
 
@@ -1654,7 +1731,7 @@ export function monitorPlaybackHealth(
 
       // Use tuneToChannel to reinitialize playback. It is the tune this recovery path owns, and it runs the phases stream setup ran - navigation, channel
       // selection, video detection, click-to-play, playback - so a recovered stream comes up the way a fresh one did.
-      const { context: newContext } = await tuneToChannel(currentPage, url, profile, deps.clock);
+      const { context: newContext } = await tuneToChannel(page, url, profile, deps.clock);
 
       // Check for unexpected new tabs created during tuning.
       const pageCountAfter = (await withEvaluateBound(() => browser.pages(), { clock: deps.clock })).length;
@@ -1665,7 +1742,7 @@ export function monitorPlaybackHealth(
       }
 
       // Validate that we're on the expected page.
-      const currentUrl = currentPage.url();
+      const currentUrl = page.url();
       const expectedHostname = new URL(url).hostname;
 
       if(!currentUrl.includes(expectedHostname)) {
@@ -1695,6 +1772,11 @@ export function monitorPlaybackHealth(
       LOG.debug("timing:recovery", "Page navigation recovery failed (error). Total: %sms.", navRecoveryElapsed());
 
       return { success: false };
+    } finally {
+
+      // Not awaited, so the recovery's outcome is not held behind the minimize's settle. The executor runs the pass outside this stream's context and coalesces
+      // it with any pass already pending, so one landing after the stream stopped mid-navigation only settles the window the stop's own pass settles.
+      void deps.syncWindowVisibility(page);
     }
   }
 
@@ -1702,13 +1784,34 @@ export function monitorPlaybackHealth(
   // that can exit the tick return a boolean: true means the caller should return immediately, false means continue.
 
   /**
+   * Adopts the context a re-search validated a video in, from the not-found ladder's re-search or the one after a detached frame. A validated video is one the
+   * profile's selection finds, so on a profile that selects a ready video it ends any episode with no video ready to play. It also means the tab answered the
+   * re-search's evaluates, and the timeout streak both drives the tab-replacement threshold and arms the short confirmation probe, so it must not outlive that
+   * evidence.
+   * @param newContext - The frame or page the re-search validated a video in.
+   */
+  function adoptValidatedContext(newContext: Frame | Page): void {
+
+    bufferingStartTime = null;
+    currentContext = newContext;
+    videoNotFoundCount = 0;
+    consecutiveTimeouts = 0;
+  }
+
+  /**
    * Handles the case where no video element was found in the current context. Applies a grace period before triggering recovery: first failure waits, second failure
-   * attempts frame re-search, third failure escalates to full page navigation. Distinguishes "no video element" from "video exists but not ready" (buffering).
+   * attempts frame re-search, third failure escalates to full page navigation. Distinguishes "no video element" from "video exists but not ready" (buffering): a
+   * video that exists but is not ready to play is timed as a buffering episode instead, and an episode that outlasts the gentle ladder's wait takes the same page
+   * navigation, because the gentle rungs act on the selected video and the selection finds none.
    *
    * Always exits the tick - no path falls through to subsequent health checks.
    * @param now - Current timestamp for timing calculations.
    */
   async function handleVideoNotFound(now: number): Promise<void> {
+
+    // A tick that finds no ready video is not a progressing one, so it ends the run of progressing ticks a pending recovery's confirmation judges...a recovery
+    // whose playback then holds is timed from the progress that follows rather than from progress this tick interrupted.
+    recordRecoveryProgress(metrics, false, now);
 
     // Determine context type for diagnostic logging.
     const contextType = currentContext === currentPage ? "main page" : "iframe";
@@ -1727,8 +1830,8 @@ export function monitorPlaybackHealth(
 
     if(presence?.anyVideoExists && !presence.readyVideoFound) {
 
-      // Video element exists but doesn't meet readyState criteria. This is a buffering condition, not a missing video condition. Apply the normal buffering grace
-      // period instead of escalating to navigation.
+      // Video element exists but doesn't meet readyState criteria. This is a buffering condition, not a missing video condition, so it is timed as a buffering
+      // episode rather than counted toward the not-found ladder's re-search and navigation.
       LOG.debug("recovery:general", "Video is buffering (readyState=%s, elements=%s).", presence.maxReadyState, presence.videoCount);
 
       // Reset video not found counter since video actually exists.
@@ -1738,7 +1841,32 @@ export function monitorPlaybackHealth(
       // short confirmation probe, so it must not outlive that evidence.
       consecutiveTimeouts = 0;
 
-      emitStatusUpdate();
+      /* The episode runs from its first tick with no ready video. The gentle rungs act on the selected video, and with none ready there is none to select, so a
+       * play or a source reload would act on nothing. The stream waits what the gentle ladder would have - the buffering grace, then the play and source-reload
+       * rungs' graces - read from the settings at this tick so a change to the grace applies to an episode already under way, and then navigates the page as the
+       * not-found ladder does, outside any recovery's grace so a recovery that just ran is given its settling time first.
+       */
+      bufferingStartTime ??= now;
+
+      const notReadyFor = now - bufferingStartTime;
+      const gentleLadderWait = CONFIG.playback.bufferingGracePeriod + recoveryGracePeriods[1] + recoveryGracePeriods[2];
+
+      if((notReadyFor < gentleLadderWait) || isWithinRecoveryGrace()) {
+
+        emitStatusUpdate();
+
+        return;
+      }
+
+      await navigateForUnplayableVideo({
+
+        announce: (): void => {
+
+          LOG.warn("No video has been ready to play for %s, so recovery will be attempted by %s.", formatProseDuration(notReadyFor), RECOVERY_METHODS.pageNavigation);
+        },
+        ending: VIDEO_NAVIGATION_ENDINGS.neverReady,
+        now
+      });
 
       return;
     }
@@ -1770,13 +1898,7 @@ export function monitorPlaybackHealth(
 
           LOG.info("Video found in different context after re-search. readyState=%s.", validationState.readyState);
 
-          currentContext = newContext;
-          videoNotFoundCount = 0;
-
-          // A validated video means the tab answered the re-search evaluates, and the timeout streak both drives the tab-replacement threshold and arms the
-          // short confirmation probe, so it must not outlive that evidence.
-          consecutiveTimeouts = 0;
-
+          adoptValidatedContext(newContext);
           emitStatusUpdate();
 
           return;
@@ -1796,13 +1918,34 @@ export function monitorPlaybackHealth(
     // After 3+ consecutive failures, escalate to full page navigation recovery.
     LOG.warn("Video element not found - recovering via %s.", RECOVERY_METHODS.pageNavigation);
 
-    // Post-await stop check guarding both breaker branches below. The only await on the path to here is checkVideoPresence above; a tick that resumed after the
+    await navigateForUnplayableVideo({ ending: VIDEO_NAVIGATION_ENDINGS.notFound, now });
+  }
+
+  /**
+   * Recovers a stream whose video the monitor cannot play by page navigation, the last rung of handleVideoNotFound for a page that shows no video and for one whose
+   * video never becomes ready to play. The navigation runs as the main ladder's level-3 rung does - the breaker read before it, the page-reload limit, the
+   * discontinuity and the grace window after it, and on success the fresh context with every tally reset - and the ending the caller hands it decides what it
+   * names: the issue the status reports, the clause the page-reload limit's line ends on, and the reason the stream ends on at that limit. The buffering timer is
+   * cleared once the stop check has passed, so an episode the navigation does not cure is timed again from the next tick that finds no video ready.
+   * @param options - The navigation's ending, the tick's instant, and the caller's warning.
+   * @param options.announce - Logs the caller's warning once the stop check has passed. Defaults to none, for a caller that warns before the check.
+   * @param options.ending - What the navigation names.
+   * @param options.now - The tick's instant, which the breaker and the recovery instant read.
+   */
+  async function navigateForUnplayableVideo({ announce, ending, now }: { announce?: () => void; ending: VideoNavigationEnding; now: number }): Promise<void> {
+
+    // Post-await stop check guarding both breaker branches below. The only await on the path to here is the caller's presence check; a tick that resumed after the
     // monitor stopped must neither trip the breaker nor navigate, because the stream both would act on has already been terminated. No await separates the two
     // breaker branches, so this single check makes both inert.
     if(intervalCleared) {
 
       return;
     }
+
+    // The caller's warning and the cleared timer follow the stop check, so a tick that resumed after the monitor stopped logs nothing and changes nothing.
+    announce?.();
+
+    bufferingStartTime = null;
 
     // Check circuit breaker for too many failures.
     const cbResult = checkCircuitBreaker(circuitBreaker, now);
@@ -1817,11 +1960,13 @@ export function monitorPlaybackHealth(
       return;
     }
 
-    // Set escalation to level 3 to trigger page navigation. We skip lower levels since they require a video element.
+    // Set escalation to level 3 to trigger page navigation. We skip lower levels since they act on the selected video, and the selection finds none.
     // Note: Keep state updates in sync with the main recovery path in executeRecoveryAction below.
     recoveryState.escalationLevel = 3;
     recoveryState.lastRecoveryTime = now;
     recoveryState.totalAttempts++;
+    lastIssueType = ending.issueType;
+    lastIssueTime = now;
     beginDisruption();
 
     recordRecoveryAttempt(metrics, RECOVERY_METHODS.pageNavigation, deps.clock.now());
@@ -1829,11 +1974,11 @@ export function monitorPlaybackHealth(
     // Check page reload limit before attempting recovery.
     if(!isPageReloadAllowed()) {
 
-      LOG.error("Page navigation rate limit reached (%s in %s minutes) - cannot recover without video element.",
-        CONFIG.playback.maxPageReloads, Math.round(CONFIG.playback.pageReloadWindow / 60000));
+      LOG.error("Page navigation rate limit reached (%s in %s minutes) - %s.", CONFIG.playback.maxPageReloads, Math.round(CONFIG.playback.pageReloadWindow / 60000),
+        ending.limitClause);
 
       stopMonitoring();
-      onCircuitBreak(STREAM_END_REASONS.videoNotFound);
+      onCircuitBreak(ending.reason);
 
       return;
     }
@@ -1917,6 +2062,7 @@ export function monitorPlaybackHealth(
 
         // No new segments for SEGMENT_STALL_TIMEOUT after recovery grace period. The capture pipeline is dead.
         LOG.warn("No segments produced for %ss after recovery - capture pipeline may have stalled.", SEGMENT_STALL_TIMEOUT / 1000);
+        logCaptureTrackAges(now);
 
         segmentState.productionStalled = true;
       }
@@ -1949,6 +2095,7 @@ export function monitorPlaybackHealth(
        * after tab replacement while the new capture pipeline is initializing).
        */
       LOG.warn("No new segments produced for %ss - capture pipeline may have stalled.", SEGMENT_STALENESS_TIMEOUT / 1000);
+      logCaptureTrackAges(now);
 
       // Replace the tab when a replacement can start, and otherwise raise the stalled-production flag. The recovery action reads that flag on this same tick and
       // terminates the stream, because no replacement can be started and the in-page ladder cannot revive a dead capture.
@@ -1967,9 +2114,37 @@ export function monitorPlaybackHealth(
   }
 
   /**
+   * Logs how long each of the capture's tracks has gone without a frame, at debug under streaming:capture, right after a segment stall warning, so the stall
+   * reads against which track stopped delivering. Nothing is read while the category is off, so nothing ahead of the stall's replacement can fail on it, and a
+   * stream holding no capture session writes nothing.
+   * @param now - The tick's instant.
+   */
+  function logCaptureTrackAges(now: number): void {
+
+    if(!isCategoryEnabled("streaming:capture")) {
+
+      return;
+    }
+
+    const entry = getStream(streamInfo.numericStreamId);
+    const arrivals = ((entry && isCaptureIdentity(entry)) ? entry.identity.captureSession : null)?.lastSampleArrivals();
+
+    if(!arrivals) {
+
+      return;
+    }
+
+    const describe = (at: Nullable<number>): string => ((at === null) ? "has delivered no frame" : ("its last frame " + formatProseDuration(now - at) + " ago"));
+
+    LOG.debug("streaming:capture", "Capture tracks at the stall: video %s, audio %s.", describe(arrivals.video), describe(arrivals.audio));
+  }
+
+  /**
    * Monitors video resolution against the best resolution the stream has delivered and triggers recovery for sustained ABR degradation. Uses a two-step escalation:
    * page reload (forces ABR restart), then tab replacement (fresh page with new network connections). Acceptance after both attempts is recorded on the peak record
    * and ends with the episode, so the ladder runs at most once per level the source has demonstrated rather than looping on content that is simply low-resolution.
+   * Each step and the acceptance wait until the degraded picture has gone RESOLUTION_NO_CLIMB_PERIOD of readings without climbing, a reading larger than every
+   * earlier one in the run starting the wait again, and a first step the page navigation limit defers tries again once its hold ends, keeping the wait it served.
    * Also logs how a counted degraded run ends when the picture climbs back: the restoration after a ladder step or an acceptance, and the recovery of a run that
    * healed on its own with no step issued. The ladder's steps, the restores after them and its acceptances are counted on the resolution metrics the stream's
    * end line reads, apart from the stall ladder's.
@@ -2057,21 +2232,36 @@ export function monitorPlaybackHealth(
 
     if(now >= resolutionState.graceEnd) {
 
+      // A reading that begins a run starts the wait, and one larger than every earlier reading in the run is a climb that starts it again. Any other reading adds
+      // one to the wait.
+      if((resolutionState.consecutiveDegradedReadings === 0) || (resolutionState.runBest === null) || largerSize(reading, resolutionState.runBest)) {
+
+        resolutionState.readingsSinceClimb = 1;
+        resolutionState.runBest = reading;
+      } else {
+
+        resolutionState.readingsSinceClimb++;
+      }
+
       resolutionState.consecutiveDegradedReadings++;
       resolutionState.degradedReading = reading;
 
-      LOG.debug("recovery:resolution", "Video resolution: %s\u00d7%s (peak: %s\u00d7%s, area: %s%%, consecutive: %s/%s).",
+      LOG.debug("recovery:resolution", "Video resolution: %s\u00d7%s (peak: %s\u00d7%s, area: %s%%, consecutive: %s, since the last climb: %s/%s).",
         String(state.videoWidth), String(state.videoHeight), String(peak.width), String(peak.height),
         String(Math.round(100 * resolutionAreaRatio({ peak, reading }))),
-        String(resolutionState.consecutiveDegradedReadings), String(RESOLUTION_DEGRADED_COUNT_THRESHOLD));
+        String(resolutionState.consecutiveDegradedReadings), String(resolutionState.readingsSinceClimb), String(noClimbReadings));
     } else {
 
       resolutionState.consecutiveDegradedReadings = 0;
     }
 
-    // Escalation step 1: page reload. Forces the service's ABR to restart quality negotiation. Only triggers after sustained degradation
-    // (RESOLUTION_DEGRADED_COUNT_THRESHOLD consecutive readings) to let transient ABR dips self-heal.
-    if((resolutionState.consecutiveDegradedReadings >= RESOLUTION_DEGRADED_COUNT_THRESHOLD) && (resolutionState.recoveryAttempt === 0)) {
+    // Whether the run has gone the whole period without climbing, the one judgment every step below and the acceptance wait on. The count is read with it
+    // because the readings since the climb are current only while a run is open.
+    const waitServed = (resolutionState.consecutiveDegradedReadings > 0) && (resolutionState.readingsSinceClimb >= noClimbReadings);
+
+    // Escalation step 1: page reload. Forces the service's ABR to restart quality negotiation. Only triggers once the picture has gone RESOLUTION_NO_CLIMB_PERIOD
+    // without climbing, so a player still climbing out of a low rendition on its own is left to finish, and not before a deferred step's hold has ended.
+    if(waitServed && (resolutionState.recoveryAttempt === 0) && (now >= resolutionState.deferredUntil)) {
 
       LOG.warn("Video resolution has been degraded to %s from its peak of %s for %s, so recovery will be attempted by %s.",
         formatResolution(state.videoWidth, state.videoHeight), formatResolution(peak.width, peak.height), degradedFor(), RECOVERY_METHODS.pageNavigation);
@@ -2083,8 +2273,9 @@ export function monitorPlaybackHealth(
         LOG.warn("Resolution recovery deferred - page navigation rate limit reached (%s in %s minutes).",
           CONFIG.playback.maxPageReloads, Math.round(CONFIG.playback.pageReloadWindow / 60000));
 
-        // Defer by pushing grace end forward to avoid re-triggering on every tick.
-        resolutionState.graceEnd = now + RESOLUTION_GRACE_PERIOD;
+        // Hold the step for the grace period rather than retrying it on every tick. The hold keeps the run, so the step is tried again once the hold ends as long
+        // as the picture has not climbed in the meantime.
+        resolutionState.deferredUntil = now + RESOLUTION_GRACE_PERIOD;
         recoveryState.inProgress = false;
 
         emitStatusUpdate();
@@ -2142,7 +2333,7 @@ export function monitorPlaybackHealth(
     }
 
     // Escalation step 2: tab replacement. Creates a fresh page with new capture pipeline and network connections.
-    if((resolutionState.consecutiveDegradedReadings >= RESOLUTION_DEGRADED_COUNT_THRESHOLD) && (resolutionState.recoveryAttempt === 1)) {
+    if(waitServed && (resolutionState.recoveryAttempt === 1)) {
 
       if(canReplaceTab()) {
 
@@ -2168,7 +2359,7 @@ export function monitorPlaybackHealth(
     /* Acceptance: still degraded after both recovery attempts. Log once and record the acceptance on the peak record, which is what holds the ladder for the rest
      * of this episode. The ladder step stays at 2 so the eventual restoration names the tab replacement, and the reading count is zeroed so no further step fires.
      */
-    if((resolutionState.consecutiveDegradedReadings >= RESOLUTION_DEGRADED_COUNT_THRESHOLD) && (resolutionState.recoveryAttempt === 2)) {
+    if(waitServed && (resolutionState.recoveryAttempt === 2)) {
 
       LOG.warn("Video resolution remains degraded (%s\u00d7%s against a %s\u00d7%s peak) after recovery attempts. The stream will continue at reduced quality.",
         String(state.videoWidth), String(state.videoHeight), String(peak.width), String(peak.height));
@@ -2373,7 +2564,7 @@ export function monitorPlaybackHealth(
       sourceReloadAttempted: recoveryState.sourceReloadAttempted
     });
 
-    // Note: Keep state updates in sync with the video-not-found recovery path in handleVideoNotFound above.
+    // Note: Keep state updates in sync with the video-not-found recovery path in navigateForUnplayableVideo above.
     recoveryState.escalationLevel = nextLevel;
     recoveryState.lastRecoveryTime = now;
     recoveryState.totalAttempts++;
@@ -2682,6 +2873,13 @@ export function monitorPlaybackHealth(
 
         const restore = await deps.restoreVideoFullscreen(currentPage, currentContext, selectorType, (): boolean => mayCorrect() && (currentPage === targetPage));
 
+        // A correction that took the tab hold requested the video's fullscreen, which restores a minimized window, so the window is settled on the corrected page
+        // whether or not the monitor still runs. A correction that declined or had nothing to do raised nothing.
+        if((restore.result === "failed") || (restore.result === "restored")) {
+
+          void deps.syncWindowVisibility(targetPage);
+        }
+
         if(!intervalCleared && (targetPage === currentPage)) {
 
           noteFullscreenRestore(restore);
@@ -2931,6 +3129,36 @@ export function monitorPlaybackHealth(
       });
     }
 
+    /* The stream page's metrics, read on the same timeline every five minutes at this stream's cadence and never awaited by the tick, so a page whose memory or
+     * DOM grows over a long stream shows the trend in the log. The read's debug line is its only reader, so the read runs only while recovery:tab is enabled
+     * and costs no round trip to Chrome otherwise. A renderer too busy to answer is what the tick's own reads detect, so this read takes the confirmation
+     * probe's short bound rather than the evaluate default. The page is taken as the read starts, and a read that fails or lapses is reported only while that
+     * page is still the stream's page and the monitor still runs...a read a replacement or a stop overtook describes a page the stream has left.
+     */
+    if(((reaffirmTickCounter % PAGE_METRICS_TICK_INTERVAL) === 0) && isCategoryEnabled("recovery:tab")) {
+
+      const metricsPage = currentPage;
+
+      void runWithStreamContext(streamContext, async (): Promise<void> => {
+
+        try {
+
+          const metrics = await withEvaluateBound(() => metricsPage.metrics(), { clock: deps.clock, timeoutMs: UNRESPONSIVE_PROBE_TIMEOUT });
+          const heap = (metrics.JSHeapUsedSize === undefined) ? "unknown" : ((metrics.JSHeapUsedSize / BYTES_PER_MEGABYTE).toFixed(1) + " MB");
+          const taskTime = (metrics.TaskDuration === undefined) ? "unknown" : formatProseDuration(metrics.TaskDuration * 1000, { beforeNoun: true });
+
+          LOG.debug("recovery:tab", "Stream page metrics: heap %s, %s DOM nodes, %s listeners, %s task time so far.", heap, metrics.Nodes ?? "unknown",
+            metrics.JSEventListeners ?? "unknown", taskTime);
+        } catch(error) {
+
+          if(!intervalCleared && (metricsPage === currentPage)) {
+
+            LOG.debug("recovery:tab", "Could not read the stream page's metrics: %s.", formatError(error));
+          }
+        }
+      });
+    }
+
     // For static capture profiles (e.g., staticPage), there is no video element to monitor. Skip all video health checks and just emit a status update.
     if(profile.staticCapture) {
 
@@ -2944,6 +3172,10 @@ export function monitorPlaybackHealth(
     const nativeEntry = getStream(streamInfo.numericStreamId);
 
     if(nativeEntry?.identity.mode === "native") {
+
+      // A native stream has no video for the monitor to read, so an episode its capture ticks timed before it turned native ends here, and the status the
+      // monitor emits for it while a recovery runs reports no buffering.
+      bufferingStartTime = null;
 
       // Re-establish stream context for this interval tick before running the native health check. AsyncLocalStorage context is lost when entering the callback
       // timer, so without this wrapper the native path's non-debug warnings would emit without the stream-ID prefix. This mirrors the capture-mode branch below.
@@ -3017,12 +3249,11 @@ export function monitorPlaybackHealth(
 
               LOG.info("Video found in new context after detachment. readyState=%s.", validationState.readyState);
 
-              currentContext = newContext;
-              videoNotFoundCount = 0;
+              adoptValidatedContext(newContext);
 
-              // A validated video means the tab answered the re-search evaluates, and the timeout streak both drives the tab-replacement threshold and arms the
-              // short confirmation probe, so it must not outlive that evidence.
-              consecutiveTimeouts = 0;
+              // The re-search found the video but read none of its playback, so this tick is not a progressing one and ends the run of progressing ticks a
+              // pending recovery's confirmation judges, as a tick that finds no video does.
+              recordRecoveryProgress(metrics, false, now);
 
               // Emit status so SSE clients stay current even when returning early after context re-search.
               emitStatusUpdate();
@@ -3210,17 +3441,26 @@ export function monitorPlaybackHealth(
         /* Escalation reset. After sustained healthy playback (SUSTAINED_PLAYBACK_REQUIRED, default 60 seconds), we reset the escalation level and circuit breaker.
          * This allows a stream that recovered to start fresh, rather than immediately escalating to aggressive recovery on the next issue.
          */
-        if(isProgressing && !state.paused && !state.ended && !state.error) {
+        const isPlaying = isProgressing && !state.paused && !state.ended && !state.error;
 
-          // If a recovery was pending confirmation (L1/L2), log success now that we have healthy playback.
-          if((metrics.currentRecoveryStartTime !== null) && (metrics.currentRecoveryMethod !== null)) {
+        recordRecoveryProgress(metrics, isPlaying, now);
 
-            const settledAt = deps.clock.now();
-            const duration = formatRecoveryDuration(metrics.currentRecoveryStartTime, settledAt);
+        if(isPlaying) {
+
+          /* A recovery pending confirmation - a play/unmute or a source reload, or a page navigation that failed and whose playback later came back - is confirmed
+           * only once its grace has passed with playback still progressing, because a player that moves for a tick and stalls again inside the grace has not
+           * recovered, and the next recovery then reads it as one that did not resolve. The line and the success are timed to the first progressing tick of the
+           * run that held, so the duration says how long playback was out rather than how long the grace lasted.
+           */
+          if(!withinRecoveryGrace && (metrics.currentRecoveryStartTime !== null) && (metrics.currentRecoveryMethod !== null) &&
+            (metrics.currentRecoveryProgressTime !== null)) {
+
+            const recoveredAt = metrics.currentRecoveryProgressTime;
+            const duration = formatRecoveryDuration(metrics.currentRecoveryStartTime, recoveredAt);
 
             LOG.info("Recovered in %s via %s.", duration, metrics.currentRecoveryMethod);
 
-            recordRecoverySuccess(metrics, metrics.currentRecoveryMethod, settledAt);
+            recordRecoverySuccess(metrics, metrics.currentRecoveryMethod, recoveredAt);
           }
 
           const healthyDuration = now - recoveryState.lastRecoveryTime;
@@ -3229,14 +3469,9 @@ export function monitorPlaybackHealth(
           // replaced stream reaches the breaker's one reset only through this term.
           if(((recoveryState.escalationLevel > 0) || (circuitBreaker.totalFailureCount > 0)) && (healthyDuration > CONFIG.playback.sustainedPlaybackRequired)) {
 
-            // Clear buffering state. The bufferingStartTime may persist through recovery cycles due to networkState === 2 (NETWORK_LOADING) being true for live streams
-            // even during healthy playback. The stream has gone sustainedPlaybackRequired (60 seconds by default) since its last recovery attempt and is progressing
-            // on this tick, so it is not buffering.
-            bufferingStartTime = null;
-
-            // Reset escalation, failure counters, segment tracking, and circuit breaker. Sustained healthy playback confirms the stream works, so we clear every
-            // failure tally for a true fresh start. Without resetting the counters here, a stale consecutiveNavigationFailures count could carry across the healthy
-            // window and prematurely escalate a future L3 episode, defeating the purpose of the 60-second reset.
+            // Reset escalation, failure counters, the buffering timer, segment tracking, and circuit breaker. Sustained healthy playback confirms the stream works,
+            // so we clear every failure tally for a true fresh start. Without resetting the counters here, a stale consecutiveNavigationFailures count could carry
+            // across the healthy window and prematurely escalate a future L3 episode, defeating the purpose of the 60-second reset.
             resetEscalationState();
             resetRecoveryCounters();
             resetSegmentMonitoringState();
@@ -3276,6 +3511,11 @@ export function monitorPlaybackHealth(
 
           if(holdsCaptureStream()) {
 
+            // A closed session ended this tick, and it can do so after the video's state was read, from a later call such as the volume write, so the tick
+            // counts as no progress whatever it read. On a monitor that keeps ticking it ends the run of progressing ticks a pending recovery's confirmation
+            // judges, as a tick that timed out does.
+            recordRecoveryProgress(metrics, false, deps.clock.now());
+
             emitStatusUpdate();
 
             return;
@@ -3296,6 +3536,11 @@ export function monitorPlaybackHealth(
           // Update issue state so SSE clients can show the degraded state.
           lastIssueType = "tab timing out";
           lastIssueTime = deps.clock.now();
+
+          // A timeout ended this tick, and it can come after the video's state was read, from a later call such as the volume write under the evaluate wrapper's
+          // default bound, so the tick counts as no progress whatever it read and ends the run of progressing ticks a pending recovery's confirmation judges, as
+          // a tick that finds no video does.
+          recordRecoveryProgress(metrics, false, lastIssueTime);
 
           /* After 3 consecutive timeouts the tab has stopped answering and only a replacement can save the stream. When one cannot be started, the stream is
            * unrecoverable: the ladder has nothing left to try, and leaving it in the registry would hold open the very relaunch that would cure a marked browser.
@@ -3343,6 +3588,10 @@ export function monitorPlaybackHealth(
         }
 
         LOG.error("Monitor check failed: %s.", formatError(error));
+
+        // A failure ended this live stream's check, and it can come after the video's state was read, from a later call such as the volume write, so the tick
+        // counts as no progress whatever it read and ends the run of progressing ticks as a tick that timed out does.
+        recordRecoveryProgress(metrics, false, deps.clock.now());
 
         emitStatusUpdate();
       }
