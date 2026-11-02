@@ -1,16 +1,17 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * retry.ts: PrismCast's retry policy over the library's retry loop. homebridge-plugin-utils owns the attempt loop, the attempt budget, and the between-attempt
- * wait, together with the exponential ladder that wait is measured by; this file owns what one attempt is - the abort gate, the per-attempt bound, the
- * pass-through of a closed session and of a failure the caller names, the ladder's ceiling and jitter, and the logging - and the
- * closed-form estimate of a run's worst-case duration. The loop and the wait policies both run on the library's Clock, so a test drives an entire retry - every
- * per-attempt bound and every backoff - from one TestClock and asserts the schedule rather than waiting it out.
+ * wait, together with the exponential ladder that wait is measured by and the caller's signal that ends that wait; this file owns what one attempt is - the
+ * abort gate, the per-attempt bound, the attempt's end on the caller's signal, the pass-through of a closed session, of a stopped run and of a failure the
+ * caller names, the ladder's ceiling and jitter, and the logging - and the closed-form estimate of a run's worst-case duration. The loop and the wait policies
+ * run on the library's Clock, so a test drives an entire retry - every per-attempt bound and every backoff - from one TestClock and asserts the schedule rather
+ * than waiting it out.
  */
-import { exponentialBackoff, retry, systemClock } from "homebridge-plugin-utils";
+import { composeSignals, exponentialBackoff, retry, systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { formatError, isSessionClosedError } from "./errors.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { LOG } from "./logger.ts";
-import { waitWithTimeout } from "./delay.ts";
+import { timeoutSignal } from "./delay.ts";
 
 // Default maximum jitter added to each backoff sleep in milliseconds. Prevents synchronized retries across concurrent operations. Read by both retryOperation's
 // destructuring default and maxRetryDuration, so the worst-case estimate cannot drift from the policy that produces the sleeps.
@@ -20,8 +21,9 @@ const DEFAULT_BACKOFF_JITTER = 1000;
 // destructuring default and maxRetryDuration, so the worst-case estimate cannot drift from the policy that produces the sleeps.
 const DEFAULT_MAX_BACKOFF_DELAY = 3000;
 
-// Thrown by the attempt gate when shouldAbort reports the abort condition before an attempt starts. It is its own class so the retry veto can tell it from an
-// attempt's own failure: the gate's throw is never warned about and never retried, exactly as a closed session is not.
+// Thrown by the attempt gate when the caller's signal has aborted or shouldAbort reports the abort condition before an attempt starts. It is its own class so
+// the retry veto can tell it from an attempt's own failure: the gate's throw is never warned about and never retried, exactly as a closed session is not. On a
+// stopped run the library answers the signal's reason in its place.
 class RetryAbortedError extends Error {
 
   public constructor() {
@@ -63,6 +65,11 @@ export interface RetryOptions<T> {
   // leaves at once, unwarned and unretried, exactly as a closed session does.
   shouldPassThrough?: (error: unknown) => boolean;
 
+  // The caller's signal, whose abort ends the run at once with its reason: the library's backoff wait ends on it, an attempt's wait ends on it as its bound
+  // does, and the library answers its reason for whatever failure the run then leaves with. The abort gate and the pass-through read it as well, so a stopped
+  // run starts no attempt and warns about none, and a caller names it nowhere else.
+  signal?: AbortSignal;
+
   // Timeout in milliseconds for each individual attempt: one number every attempt shares, or a function of the attempt's number, counted from 1, answering that
   // attempt's own bound, for a caller whose attempts share one deadline and so each get the time left of it.
   timeoutMs: number | ((attempt: number) => number);
@@ -76,33 +83,41 @@ export interface RetryOptions<T> {
  * Implements a generic retry mechanism with exponential backoff and jitter. This function attempts an operation multiple times, waiting progressively longer between
  * attempts to avoid overwhelming failing services. The exponential backoff with jitter prevents thundering herd problems where many clients retry simultaneously.
  * The library's retry loop owns the attempt budget and the backoff wait; this policy owns the backoff ladder the loop waits on (seeded at one second, doubling,
- * capped, and jittered) and what one attempt is: the abort gate, the per-attempt bound, the pass-through of a closed session and of a failure the caller names,
- * and the logging.
+ * capped, and jittered) and what one attempt is: the abort gate, the per-attempt bound, the pass-through of a closed session, of a stopped run and of a failure
+ * the caller names, and the logging.
+ *
+ * A caller's signal is the library's own cancel: the library ends its backoff wait on it and answers its reason for any failure once it has aborted, and hands it
+ * to every attempt, whose wait ends on it beside the attempt's bound. So a run stopped during an attempt or a backoff leaves at that moment with the signal's
+ * reason, rather than when its operation or its wait would have ended on their own. The policy reads the signal too: its abort gate, so a stop that lands as a
+ * backoff ends starts no attempt, and its pass-through, so a stopped attempt is never warned about.
  * @param options - Retry configuration including the operation, attempt limits, timeouts, and optional backoff tuning.
  * @returns The result of the operation's first successful attempt.
- * @throws The last error encountered if all attempts fail, or at once a failure that passes through.
+ * @throws The last error encountered if all attempts fail, at once a failure that passes through, or the caller's signal's reason once it has aborted.
  */
 export async function retryOperation<T>(options: RetryOptions<T>): Promise<T> {
 
   const { backoffJitter = DEFAULT_BACKOFF_JITTER, clock = systemClock, description, maxAttempts, maxBackoffDelay = DEFAULT_MAX_BACKOFF_DELAY, operation,
-    shouldAbort, shouldPassThrough, timeoutMs, timeoutReason } = options;
+    shouldAbort, shouldPassThrough, signal, timeoutMs, timeoutReason } = options;
 
   // The ladder is the library's exponential backoff at the configured ceiling; the jitter added to each wait is PrismCast's, so concurrent retries never synchronize.
   const ladder = exponentialBackoff({ ceilingMs: maxBackoffDelay });
 
-  // The failures no retry can change: a closed session, and any failure the caller names. The attempt's catch and the loop's veto both read this one predicate, so
-  // a failure that leaves unwarned is one the loop never retries.
-  const passesThrough = (error: unknown): boolean => isSessionClosedError(error) || (shouldPassThrough?.(error) ?? false);
+  // The failures no retry can change: a closed session, every failure once the caller's signal has aborted, and any failure the caller names. The attempt's
+  // catch and the loop's veto both read this one predicate, so a failure that leaves unwarned is one the loop never retries.
+  const passesThrough = (error: unknown): boolean => isSessionClosedError(error) || (signal?.aborted ?? false) || (shouldPassThrough?.(error) ?? false);
 
   // The attempt number the log lines report, advanced as each attempt starts; the loop that runs the attempts is the library's.
   let attempt = 0;
 
-  return retry(async (): Promise<T> => {
+  // The library hands every attempt the caller's signal, or a signal that never aborts when the caller gave none.
+  return retry(async (runSignal: AbortSignal): Promise<T> => {
 
     attempt++;
 
-    // The abort gate runs before every attempt, so a page closed during the backoff is caught before another attempt is issued against it.
-    if(shouldAbort?.()) {
+    // The abort gate runs before every attempt, so a run stopped or a page closed during the backoff is caught before another attempt is issued. The library's
+    // backoff wait ends on the caller's signal, but a stop that lands as that wait ends finds the loop already going on to its next attempt, so the gate reads
+    // the signal itself.
+    if(signal?.aborted || shouldAbort?.()) {
 
       throw new RetryAbortedError();
     }
@@ -112,9 +127,15 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T> {
       LOG.debug("retry", "Retrying %s (attempt %s of %s).", description, attempt, maxAttempts);
     }
 
+    // The attempt's wait ends at its bound or at the caller's signal, whichever comes first, so a run stopped mid-attempt leaves at the stop with the signal's
+    // reason rather than when its operation gives up. The wait listens on the two joined rather than on the caller's signal itself, and the bound is cancelled as
+    // the wait ends, so an attempt leaves no listener on the caller's long-lived signal however it ends, its bound's lapse included. The operation itself runs on,
+    // and its caller owns what it holds, as it does past a lapsed bound.
+    const bound = timeoutSignal((typeof timeoutMs === "number") ? timeoutMs : timeoutMs(attempt), { clock, reason: timeoutReason });
+
     try {
 
-      return await waitWithTimeout(operation(), (typeof timeoutMs === "number") ? timeoutMs : timeoutMs(attempt), { clock, reason: timeoutReason });
+      return await waitWithSignal(operation(), composeSignals(runSignal, bound.signal));
     } catch(error) {
 
       // A failure no retry can change leaves immediately without a warning, since we're not going to retry it. Each kind says so in its own debug line.
@@ -136,6 +157,9 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T> {
       LOG.warn("Attempt %s failed for %s: %s.", attempt, description, formatError(error));
 
       throw error;
+    } finally {
+
+      bound.cancel();
     }
   }, {
 
@@ -145,7 +169,8 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T> {
 
     // A failure that passes through and a met abort condition are the failures the loop never retries; every other failure retries until the attempt budget runs
     // out.
-    shouldRetry: (error: unknown): boolean => !passesThrough(error) && !(error instanceof RetryAbortedError)
+    shouldRetry: (error: unknown): boolean => !passesThrough(error) && !(error instanceof RetryAbortedError),
+    signal
   });
 }
 

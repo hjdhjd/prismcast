@@ -75,11 +75,11 @@ export interface ProseDurationOptions {
 }
 
 /**
- * Formats a duration the way a sentence states it, the one form every warning, info line and error message uses for a limit or a wait. A value whose rounded
- * milliseconds are under a second reads in milliseconds attached to the number, "450ms", in both forms. Any other reads in seconds to one decimal, the decimal
- * dropped on a whole number, so "10 seconds" and "1.5 seconds", with "1 second" singular. Before a noun the unit reads singular, "10 second limit" and "1.5
- * second limit", as English writes a measure that modifies a noun. The branch reads the rounded value, so a value just short of a second that rounds to one reads
- * in seconds rather than as "1000ms".
+ * Formats a duration the way a sentence states it: the form a warning, info line or error message takes to state a limit or a wait in prose. A value whose
+ * rounded milliseconds are under a second reads in milliseconds attached to the number, "450ms", in both forms. Any other reads in seconds to one decimal, the
+ * decimal dropped on a whole number, so "10 seconds" and "1.5 seconds", with "1 second" singular. Before a noun the unit reads singular, "10 second limit" and
+ * "1.5 second limit", as English writes a measure that modifies a noun. The branch reads the rounded value, so a value just short of a second that rounds to one
+ * reads in seconds rather than as "1000ms".
  * @param ms - The duration in milliseconds.
  * @param options - Whether the duration stands before a noun. See ProseDurationOptions.
  * @returns The duration as prose.

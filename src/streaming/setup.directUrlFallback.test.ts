@@ -52,8 +52,8 @@ const SURFACE: PixelSize = { height: 1080, width: 1920 };
 let gotoFailure: Error = new Error("navigation refused");
 let gotoUrls: string[] = [];
 
-// What the stub navigation does after recording its target and before it fails. Nothing, except in the row that terminates its stream mid-navigation.
-let onNavigate: () => void = (): void => { /* Most rows only record the target. */ };
+// What the stub page does as it is closed. Nothing, except in the row that terminates its stream as its first establishment unwinds.
+let onClose: () => void = (): void => { /* Most rows only close the page. */ };
 
 // The stream's termination signal the createPageWithCapture rows are handed. None of them terminates its stream, so it never aborts; setupStream registers its
 // own for the rows that drive it.
@@ -78,13 +78,12 @@ function makeStubPage(): Page {
 
   return {
 
-    close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
+    close: async (): Promise<void> => { onClose(); },
     evaluate: async (): Promise<unknown> => undefined,
     evaluateOnNewDocument: async (): Promise<void> => { /* The injected video-selector helper needs no real document on a stub. */ },
     goto: async (url: string): Promise<void> => {
 
       gotoUrls.push(url);
-      onNavigate();
 
       throw gotoFailure;
     },
@@ -168,7 +167,7 @@ beforeEach(async () => {
 
   gotoFailure = new Error("navigation refused");
   gotoUrls = [];
-  onNavigate = (): void => { /* Most rows only record the target. */ };
+  onClose = (): void => { /* Most rows only close the page. */ };
   verdictCalls = 0;
 
   // Reseed the hint each case, because a case that reaches the coordinator's eviction removes it.
@@ -445,14 +444,15 @@ describe("setupStream - the guide fallback", () => {
 
   test("stops before the guide attempt when the stream is terminated during the first one", async () => {
 
-    /* The stream's signal does not bound the first attempt's navigation, so its typed failure can arrive after the stream was terminated. The termination here
-     * lands mid-navigation, aborting and releasing the stream's controller the way terminateStream does, and the typed failure follows it; the fallback reads the
-     * aborted signal and stops, so the guide is never navigated to and the abort is the tune's failure.
+    /* The first attempt's typed failure can arrive after the stream was terminated, from a step the stream's signal does not end. The termination here lands
+     * after the navigation's failure was raised against the hint, as the first establishment's unwind closes its page, aborting and releasing the stream's
+     * controller the way terminateStream does; the fallback reads the aborted signal and stops, so the guide is never navigated to and the abort is the tune's
+     * failure.
      */
     const streamId = "direct-url-fallback-terminated";
     let termination: AbortSignal | undefined;
 
-    onNavigate = (): void => {
+    onClose = (): void => {
 
       const controller = getAbortController(streamId);
 

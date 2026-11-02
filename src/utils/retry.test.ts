@@ -1,7 +1,7 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * retry.test.ts: Unit tests for retryOperation as PrismCast's policy over the library's retry loop, and for the pure maxRetryDuration estimator. Every policy
- * row drives one TestClock and asserts its requested ledger, which carries the per-attempt bound (registered by waitWithTimeout before each attempt)
+ * row drives one TestClock and asserts its requested ledger, which carries the per-attempt bound (registered by timeoutSignal as each attempt starts)
  * interleaved with the backoff sleeps in registration order - so a policy that reached for the system clock, skipped a wait, or handed the ladder the wrong
  * attempt number fails its row loudly rather than passing it slowly. The estimator is tested against the same default constants the policy reads, so the
  * worst-case closed form stays tied to the schedule it estimates.
@@ -10,6 +10,7 @@ import { TestClock, advanceThroughSchedule, drainClock, settle } from "homebridg
 import { describe, mock, test } from "node:test";
 import { maxRetryDuration, retryOperation } from "./retry.ts";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { initDebugFilter } from "./debugFilter.ts";
 import { subscribeToLogs } from "./logEmitter.ts";
 
@@ -418,6 +419,176 @@ describe("retryOperation over the library's retry loop", () => {
     assert.equal(attempts, 1, "second attempt was skipped because abort fired");
     assert.deepEqual(clock.requested, [ 1000, 100 ], "one backoff ran before the gate fired, and nothing after it");
   });
+
+  test("a signal aborted during an attempt ends the run at that moment with its reason, unwarned, the attempt's bound cancelled and no attempt after it",
+    async (t) => {
+
+      /* The operation never settles, so only the signal or the attempt's bound can end the attempt, and the clock never reaches the bound. The caller hands its
+       * signal and nothing else, so the policy's own pass-through is what leaves the stopped attempt unwarned, with its debug line.
+       */
+      const lines: { level: string; message: string }[] = [];
+      const unsubscribe = subscribeToLogs((entry) => { lines.push({ level: entry.level, message: entry.message }); });
+
+      initDebugFilter("retry");
+      t.after(() => {
+
+        unsubscribe();
+        initDebugFilter("");
+      });
+
+      const clock = new TestClock();
+      const controller = new AbortController();
+      let attempts = 0;
+      let outcome: unknown = "pending";
+
+      void retryOperation({
+
+        backoffJitter: 0,
+        clock,
+        description: "stopped-mid-attempt",
+        maxAttempts: 3,
+        maxBackoffDelay: 100,
+        operation: async () => {
+
+          attempts++;
+
+          return new Promise<string>(() => { /* never settles */ });
+        },
+        signal: controller.signal,
+        timeoutMs: 1000
+      }).catch((error: unknown) => { outcome = error; });
+
+      await settle();
+      controller.abort(new Error("The run was stopped."));
+      await settle();
+
+      assert.equal(outcome, controller.signal.reason, "the run left at the abort, the clock unmoved, with the signal's reason");
+      assert.equal(attempts, 1, "after the one attempt");
+      assert.deepEqual(clock.requested, [1000], "with no backoff after it");
+      assert.equal(clock.pending, 0, "and the attempt's bound was cancelled");
+      assert.deepEqual(lines.filter((line) => line.level === "warn"), [], "the stopped attempt warned nothing");
+      assert.deepEqual(lines.filter((line) => line.level === "debug").map((line) => line.message), ["Not retrying stopped-mid-attempt: The run was stopped."],
+        "and passed through with its debug line");
+    });
+
+  test("a signal aborted during the backoff ends the wait at that moment with its reason, and no attempt follows", async () => {
+
+    const clock = new TestClock();
+    const controller = new AbortController();
+    let attempts = 0;
+    let outcome: unknown = "pending";
+
+    void retryOperation({
+
+      backoffJitter: 0,
+      clock,
+      description: "stopped-mid-backoff",
+      maxAttempts: 3,
+      maxBackoffDelay: 100,
+      operation: async () => {
+
+        attempts++;
+
+        throw new Error("attempt " + String(attempts));
+      },
+      signal: controller.signal,
+      timeoutMs: 1000
+    }).catch((error: unknown) => { outcome = error; });
+
+    await settle();
+    assert.equal(clock.nextDeadline, 100, "precondition: the first backoff is parked on the clock");
+    clock.advance(50);
+    controller.abort();
+    await settle();
+
+    assert.equal(outcome, controller.signal.reason, "the run left halfway through the backoff with the signal's reason");
+    assert.equal(attempts, 1, "after the one attempt");
+    assert.deepEqual(clock.requested, [ 1000, 100 ], "with the attempt's bound and the backoff the only waits registered");
+    assert.equal(clock.pending, 0, "and the backoff's wait was ended rather than left on the clock");
+  });
+
+  test("a signal aborted as the backoff ends starts no further attempt, the abort gate reading the caller's signal", async () => {
+
+    // The backoff's wait has already ended when the signal aborts, so the library's loop goes on to its next attempt, and only the abort gate, which reads the
+    // caller's signal before each attempt, stands between the stop and a second call of the operation. The caller hands its signal and nothing else.
+    const clock = new TestClock();
+    const controller = new AbortController();
+    let attempts = 0;
+    let outcome: unknown = "pending";
+
+    void retryOperation({
+
+      backoffJitter: 0,
+      clock,
+      description: "stopped-as-backoff-ends",
+      maxAttempts: 3,
+      maxBackoffDelay: 100,
+      operation: async () => {
+
+        attempts++;
+
+        throw new Error("attempt " + String(attempts));
+      },
+      signal: controller.signal,
+      timeoutMs: 1000
+    }).catch((error: unknown) => { outcome = error; });
+
+    await settle();
+    assert.equal(clock.nextDeadline, 100, "precondition: the first backoff is parked on the clock");
+    clock.advance(100);
+    controller.abort();
+    await settle();
+
+    assert.equal(outcome, controller.signal.reason, "the run left with the signal's reason");
+    assert.equal(attempts, 1, "before the operation was called again");
+    assert.deepEqual(clock.requested, [ 1000, 100 ], "and no bound was armed for a second attempt");
+  });
+
+  test("an attempt whose bound lapses leaves no listener on the caller's signal while its operation runs on, and a stop still ends the next attempt",
+    async () => {
+
+      /* The operation never settles, so the first attempt ends at its bound with its operation still running. The attempt's wait listens on its bound and the
+       * caller's signal joined, never on the caller's signal itself, and ends as the bound lapses, so nothing of the lapsed attempt stays on the caller's
+       * long-lived signal, while the next attempt's wait still ends the moment the caller stops.
+       */
+      const clock = new TestClock();
+      const controller = new AbortController();
+      let attempts = 0;
+      let outcome: unknown = "pending";
+
+      void retryOperation({
+
+        backoffJitter: 0,
+        clock,
+        description: "lapsed-then-stopped",
+        maxAttempts: 3,
+        maxBackoffDelay: 100,
+        operation: async () => {
+
+          attempts++;
+
+          return new Promise<string>(() => { /* never settles */ });
+        },
+        signal: controller.signal,
+        timeoutMs: 1000
+      }).catch((error: unknown) => { outcome = error; });
+
+      await settle();
+      clock.advance(1000);
+      await settle();
+      clock.advance(100);
+      await settle();
+
+      assert.equal(attempts, 2, "precondition: the first attempt lapsed and the second is running");
+      assert.equal(getEventListeners(controller.signal, "abort").length, 0, "the lapsed attempt's wait left no listener on the caller's signal");
+
+      controller.abort();
+      await settle();
+
+      assert.equal(outcome, controller.signal.reason, "the stop ended the running attempt with the signal's reason");
+      assert.deepEqual(clock.requested, [ 1000, 100, 1000 ], "after the lapsed attempt's bound, the backoff and the running attempt's bound");
+      assert.equal(clock.pending, 0, "and the running attempt's bound was cancelled");
+    });
 
   test("the per-attempt bound lapses on the clock when the operation hangs, and the loop moves to the next attempt", async () => {
 

@@ -26,23 +26,27 @@
  * and that position. What the route then serves is generatePrerollPlaylist's own output, so the assertions read the production consumer rather than a playlist
  * the test built.
  */
+import type { Browser, Page } from "puppeteer-core";
 import type { Request, Response } from "express";
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
-import { cleanupIdleStreams, handleHLSSegment } from "../../../src/streaming/hls.ts";
+import { cleanupIdleStreams, fillPendingEntry, handleHLSSegment } from "../../../src/streaming/hls.ts";
 import { deleteResumeData, getResumePosition, loadResumeState, saveResumeState } from "../../../src/streaming/hlsResume.ts";
 import { describe, test } from "node:test";
 import { endLoginMode, setLoginDeps, startLoginMode } from "../../../src/browser/login.ts";
 import { ensurePrerollVariant, generatePreroll, isPrerollReady, prerollVariantId } from "../../../src/streaming/preroll.ts";
 import { getBrowserInstance, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility } from "../../../src/browser/index.ts";
-import { getStream, registerStream } from "../../../src/streaming/registry.ts";
+import { getStream, getStreamCount, registerStream } from "../../../src/streaming/registry.ts";
 import { makeSyntheticFmp4, makeSyntheticPrerollEncoder, presetVariantKey } from "../../../src/streaming/preroll.helpers.ts";
 import { setChannelStreamId, terminateStream } from "../../../src/streaming/lifecycle.ts";
 import { storeInitSegment, storeSegment, updateAudioPlaylist, updatePlaylist, updateVideoPlaylist } from "../../../src/streaming/hlsSegments.ts";
-import type { Browser } from "puppeteer-core";
 import { CONFIG } from "../../../src/config/index.ts";
+import type { CaptureSession } from "../../../src/streaming/captureSession.ts";
+import type { MonitorHandle } from "../../../src/streaming/recovery.ts";
 import type { PrerollVariantKey } from "../../../src/streaming/preroll.ts";
 import assert from "node:assert/strict";
 import { buildPlaylist } from "../../../src/streaming/playlistBuilder.ts";
+import { createRecoveryMetrics } from "../../../src/streaming/recovery.ts";
+import { makeProfile } from "../../../src/config/profiles.helpers.ts";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 import { snapshotStreamSettings } from "../../../src/config/streamSettings.ts";
 
@@ -455,12 +459,16 @@ describe("HLS variant playlist serving for separate-audio streams", () => {
 
 describe("cleanupIdleStreams idle reclamation", () => {
 
+  // The page an established stream's entry holds, which marks its setup complete. It reports itself closed, so the teardown has no close to send to it.
+  const ESTABLISHED_PAGE = { isClosed: (): boolean => true } as unknown as Page;
+
   test("terminates only idle capture streams, excluding fresh, preTuned, and MPEG-TS-attached streams", async () => {
 
-    /* The idle-reclamation contract, driven directly through the exported cleanupIdleStreams without a browser. A stream is idle when its last playlist request is
-     * older than CONFIG.hls.idleTimeout AND it has zero MPEG-TS clients AND it is not preTuned. We seed one stream in each of four states - stale-and-plain,
-     * freshly-requested, stale-but-preTuned, and stale-but-MPEG-TS-attached - and assert exactly the stale-and-plain stream is terminated while the other three
-     * survive. preTuned streams have no clients by design and the pretune module owns their lifecycle; MPEG-TS clients are connection-tracked, not TTL-tracked, so a
+    /* The idle-reclamation contract, driven directly through the exported cleanupIdleStreams without a browser. An established stream is idle when its last
+     * playlist request is older than CONFIG.hls.idleTimeout AND it has zero MPEG-TS clients AND it is not preTuned. We seed one established stream in each state -
+     * stale-and-plain, freshly-requested, stale-but-preTuned, and stale-but-MPEG-TS-attached - and assert exactly the stale-and-plain stream is terminated while
+     * every other survives. Each holds a page, so the exemption a stream still in setup carries, which the rows below read, keeps none of
+     * them. preTuned streams have no clients by design and the pretune module owns their lifecycle; MPEG-TS clients are connection-tracked, not TTL-tracked, so a
      * positive count keeps the stream alive.
      *
      * Note on ordering: getIdleStreams sorts oldest-lastPlaylistRequest first, but that ordering is only observable through reclaimIdleStream (which picks idle[0]),
@@ -474,10 +482,12 @@ describe("cleanupIdleStreams idle reclamation", () => {
     // Comfortably past the idle threshold so a small clock drift between seeding and the cleanup call cannot flip the branch.
     const staleTs = now - (CONFIG.hls.idleTimeout + 60000);
 
-    const idleEntry = makeRegistryEntry({ channelName: "idle-plain", info: { lastPlaylistRequest: staleTs, storeKey: "idle-plain" } });
-    const freshEntry = makeRegistryEntry({ channelName: "idle-fresh", info: { lastPlaylistRequest: now, storeKey: "idle-fresh" } });
-    const preTunedEntry = makeRegistryEntry({ channelName: "idle-pretuned", info: { lastPlaylistRequest: staleTs, storeKey: "idle-pretuned" }, preTuned: true });
-    const mpegTsEntry = makeRegistryEntry({ channelName: "idle-mpegts", info: { lastPlaylistRequest: staleTs, storeKey: "idle-mpegts" }, mpegTsClientCount: 1 });
+    const idleEntry = makeRegistryEntry({ channelName: "idle-plain", info: { lastPlaylistRequest: staleTs, storeKey: "idle-plain" }, page: ESTABLISHED_PAGE });
+    const freshEntry = makeRegistryEntry({ channelName: "idle-fresh", info: { lastPlaylistRequest: now, storeKey: "idle-fresh" }, page: ESTABLISHED_PAGE });
+    const preTunedEntry = makeRegistryEntry({ channelName: "idle-pretuned", info: { lastPlaylistRequest: staleTs, storeKey: "idle-pretuned" }, page: ESTABLISHED_PAGE,
+      preTuned: true });
+    const mpegTsEntry = makeRegistryEntry({ channelName: "idle-mpegts", info: { lastPlaylistRequest: staleTs, storeKey: "idle-mpegts" }, mpegTsClientCount: 1,
+      page: ESTABLISHED_PAGE });
 
     for(const entry of [ idleEntry, freshEntry, preTunedEntry, mpegTsEntry ]) {
 
@@ -494,6 +504,122 @@ describe("cleanupIdleStreams idle reclamation", () => {
     assert.notEqual(getStream(freshEntry.id), undefined, "a stream requested within the idle window must survive");
     assert.notEqual(getStream(preTunedEntry.id), undefined, "a preTuned stream is exempt from idle cleanup");
     assert.notEqual(getStream(mpegTsEntry.id), undefined, "a stream with an active MPEG-TS client is exempt from idle cleanup");
+  });
+
+  /* The rows below seed streams still in setup the way makeRegistryEntry leaves an entry by default, with no page, each registered from an instant the row
+   * chooses. Every one is past the idle timeout by its last playlist request, so only its setup decides whether the sweep or the reclaim takes it.
+   */
+
+  /**
+   * Registers the row's entries under their channel keys, each terminated when the row's context closes.
+   * @param ctx - The row's integration context.
+   * @param ctx.registerCleanup - Registers a teardown the context runs as it closes.
+   * @param entries - The entries to register.
+   */
+  const registerAll = (ctx: { registerCleanup: (cleanup: () => void) => void }, entries: ReturnType<typeof makeRegistryEntry>[]): void => {
+
+    for(const entry of entries) {
+
+      registerStream(entry);
+      setChannelStreamId(entry.info.storeKey, entry.id);
+
+      // terminateStream is safe to call more than once, so cleaning up a stream a row already terminated is a no-op.
+      ctx.registerCleanup(() => { terminateStream(entry.id, entry.info.storeKey, "test cleanup"); });
+    }
+  };
+
+  test("keeps a stream still in setup past the idle timeout while it is inside the setup ceiling", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    const staleTs = Date.now() - (CONFIG.hls.idleTimeout + 60000);
+    const settingUp = makeRegistryEntry({ channelName: "setup-waiting", info: { lastPlaylistRequest: staleTs, storeKey: "setup-waiting" }, startTime: staleTs });
+
+    registerAll(ctx, [settingUp]);
+    cleanupIdleStreams();
+
+    assert.notEqual(getStream(settingUp.id), undefined, "a stream whose client is waiting on its setup is not idle");
+  });
+
+  test("reaps a stream that has been setting up far past the setup ceiling", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    // An hour is far past any setup the sweep waits out, so a setup that hung this long still ends.
+    const hourAgo = Date.now() - 3600000;
+    const hung = makeRegistryEntry({ channelName: "setup-hung", info: { lastPlaylistRequest: hourAgo, storeKey: "setup-hung" }, startTime: hourAgo });
+
+    registerAll(ctx, [hung]);
+    cleanupIdleStreams();
+
+    assert.equal(getStream(hung.id), undefined, "a setup that never ends is reaped as an idle stream is");
+  });
+
+  test("keeps an established stream whose last access is fresh, however long its setup ran", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    // Registered a minute past the idle timeout, and stamped at its completion a moment ago, as completeStreamSetup leaves a slow setup's entry.
+    const now = Date.now();
+    const completed = makeRegistryEntry({ channelName: "setup-completed", info: { lastPlaylistRequest: now, storeKey: "setup-completed" }, page: ESTABLISHED_PAGE,
+      startTime: now - (CONFIG.hls.idleTimeout + 60000) });
+
+    registerAll(ctx, [completed]);
+    cleanupIdleStreams();
+
+    assert.notEqual(getStream(completed.id), undefined, "a stream established a moment ago has not been idle, however long its setup ran");
+  });
+
+  test("starts a completed setup's idle clock at its completion, however long ago its entry registered", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    // Registered a minute past the idle timeout, with its last access still at its registration, as a setup that ran that long leaves its entry.
+    const registeredAt = Date.now() - (CONFIG.hls.idleTimeout + 60000);
+    const pending = makeRegistryEntry({ channelName: "setup-filled", info: { lastPlaylistRequest: registeredAt, storeKey: "setup-filled" },
+      startTime: registeredAt });
+
+    registerAll(ctx, [pending]);
+
+    // What setup produced. The teardown reads the session's segmenter and the monitor's metrics and disposes each, so the doubles answer those calls alone.
+    const monitor: MonitorHandle = { dispose: (): void => undefined, getMetrics: createRecoveryMetrics, [Symbol.dispose]: (): void => undefined };
+    const captureSession = { dispose: (): void => undefined, segmenter: null } as unknown as CaptureSession;
+    const completedAt = Date.now();
+
+    fillPendingEntry({ now: completedAt, setup: { captureSession, monitor, page: ESTABLISHED_PAGE, probeIdentity: { key: "setup-filled", stamp: "" },
+      profile: makeProfile(), url: pending.url }, stream: pending });
+
+    assert.equal(getStream(pending.id)?.info.lastPlaylistRequest, completedAt, "the entry's last access reads the completion instant");
+
+    cleanupIdleStreams();
+
+    assert.notEqual(getStream(pending.id), undefined, "so the sweep keeps the stream its setup has just established");
+  });
+
+  test("refuses a new stream at the limit rather than reclaiming a stream still in setup", async () => {
+
+    /* Every slot holds a stream still in setup and past the idle timeout, so the only stream the reclaim could take for the new request is one whose client is
+     * waiting on it. The request is answered with the limit's refusal instead, and every stream in setup is still registered.
+     */
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const staleTs = Date.now() - (CONFIG.hls.idleTimeout + 60000);
+
+    assert.equal(getStreamCount(), 0, "precondition: no stream is running");
+
+    const settingUp = Array.from({ length: CONFIG.streaming.maxConcurrentStreams }, (_unused, index) => makeRegistryEntry({ channelName: "reclaim-" + String(index),
+      info: { lastPlaylistRequest: staleTs, storeKey: "reclaim-" + String(index) }, startTime: staleTs }));
+
+    registerAll(ctx, settingUp);
+
+    const response = await fetch(urlFor("/play?url=" + encodeURIComponent("https://example.test/watch")), { redirect: "manual" });
+
+    assert.equal(response.status, 503, "the new stream is refused at the limit");
+    assert.match(await response.text(), /Maximum concurrent streams/, "with the limit's own message");
+    assert.ok(settingUp.every((entry) => getStream(entry.id) !== undefined), "and no stream still in setup was reclaimed for it");
   });
 });
 

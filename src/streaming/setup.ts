@@ -12,8 +12,8 @@ import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
-import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, isNavigationTimeoutError, maxRetryDuration,
-  registerAbortController, retryOperation, runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound,
+import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, maxRetryDuration, registerAbortController,
+  retryOperation, runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound,
   withEvaluateBound } from "../utils/index.ts";
 import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, mutateChannels } from "../config/userChannels.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
@@ -24,6 +24,7 @@ import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
 import { getServiceDisplayName, resolveChannelAuthDomain } from "../config/services.ts";
 import { initializePlayback, injectVideoSelector, installFullscreenWatch, muteExistingVideos, navigateToPage } from "../browser/video.ts";
+import { isPageGiveUp, isPageWaitError } from "../browser/pageWait.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureSession } from "./captureSession.ts";
@@ -37,7 +38,6 @@ import { getCachedEncryption } from "../native/probe.ts";
 import { getDomainAuthState } from "../config/health.ts";
 import { isCaptureInfrastructureError } from "./recovery.ts";
 import { isKnownProfile } from "../config/userProfiles.ts";
-import { isPageWaitError } from "../browser/pageWait.ts";
 import { loadDocument } from "../browser/navigation.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
 import { openSharedWindowTab } from "../browser/tabSelection.ts";
@@ -1221,33 +1221,36 @@ interface NavigateWithRetryOptions {
  *
  * A profile screen the pass could not answer passes through unretried and unwarned: a navigator that enters its site through the screen (Hulu's hub) meets
  * it inside an attempt, a retry would meet it again, and an attempt warning would repeat the pass's own sentence. So does every failure once the stream's own
- * signal has aborted, whatever it says: a stopped stream has nobody waiting on its tune, and the stream's state rather than a failure's wording is what says
- * it was stopped.
+ * signal has aborted, whatever it says, which retryOperation's own pass-through reads from the signal the step hands it: a stopped stream has nobody waiting on
+ * its tune, and the stream's state rather than a failure's wording is what says it was stopped.
+ *
+ * The stream's signal also ends the step the moment its stream is stopped. retryOperation hands it to the library's loop, whose backoff wait ends on it and which
+ * answers its reason, and each attempt's wait ends on it beside the attempt's bound, while the abort gate reads it before every attempt. So a stream stopped
+ * during an attempt or a backoff leaves the step at once with its own reason and starts no further attempt. That reason is no capture fault and no evidence
+ * about the browser, so the stopped tune answers 500 and hands the capture verdict nothing, and its failure closes the page, which ends the load still running.
  *
  * The step's own time limit is one TimeLimitError naming its deadline, the type the stream's failure classification reads PrismCast's own time limits by to
  * answer 503 and to hand the capture verdict its failure. It is the reason the attempt's bound lapses with and what an attempt starting past the deadline
- * throws, so a step that ran out of time leaves with it as it stands and names no wait it never watched. Every other give-up leaves as a TimeLimitError of the
- * same sentence that states the give-up after a colon and carries it as its cause: the page wait's, a Puppeteer wait's timeout, or a route's own lapse
- * carrying one of those as its cause, as Hulu's route names the wait its guide never landed in. The step knows a give-up by its type and a route's lapse by
- * the give-up it carries, and its own lapse is neither, so no message text decides which failures it rewrites; every other failure leaves as it stands.
+ * throws, so a step that ran out of time leaves with it as it stands and names no wait it never watched. Every other give-up leaves as a TimeLimitError that
+ * states the give-up itself and carries it as its cause: the page wait's, a Puppeteer wait's timeout, or a route's own lapse carrying one of those as its
+ * cause, as Hulu's route names the wait its guide never landed in. The step's own lapse alone names the deadline, because a give-up already names the limit its
+ * wait held, so one that arrives as the deadline is spent is stated the same way. The step knows a give-up by its type and a route's lapse by the give-up it
+ * carries, and its own lapse is neither, so no message text decides which failures it restates; every other failure leaves as it stands.
  * @param options - The page, its URL, its profile, the stream's signal and the step's deadline. See NavigateWithRetryOptions.
- * @throws The step's lapse when its deadline ran out, a give-up stated in that lapse, or the last attempt's other failure as it stands.
+ * @throws The step's lapse when its deadline ran out, a TimeLimitError stating a give-up, the stream's own reason when it was stopped, or the last attempt's
+ *   other failure as it stands.
  */
 async function navigateWithRetry({ deadlineMs, page, profile, signal, url }: NavigateWithRetryOptions): Promise<void> {
 
   const startedAt = systemClock.now();
   const remainingMs = (): number => Math.max(0, deadlineMs - (systemClock.now() - startedAt));
 
-  // The step's own lapse, one object for the whole step, carrying no cause and naming no wait, so it is no give-up of the kinds below and leaves as it stands.
+  // The step's own lapse, one object for the whole step, carrying no cause and naming no wait, so it is no give-up isPageGiveUp reads and leaves as it stands.
   const deadline = formatProseDuration(deadlineMs);
   const stepLapse = new TimeLimitError("The page did not finish loading within " + deadline + ".");
 
   // The failures that end the step unretried: a page wait's ceiling, and any failure once the deadline is spent.
   const endsStep = (error: unknown): boolean => (isPageWaitError(error) && (error.kind === "ceiling")) || (remainingMs() === 0);
-
-  // The give-ups the step states in its lapse: the page wait's, a Puppeteer wait's timeout, and a route's lapse carrying one of those as its cause.
-  const isWaitGiveUp = (error: unknown): boolean => isPageWaitError(error) || isNavigationTimeoutError(error);
-  const isGiveUp = (error: unknown): boolean => isWaitGiveUp(error) || ((error instanceof Error) && isWaitGiveUp(error.cause));
 
   try {
 
@@ -1270,18 +1273,19 @@ async function navigateWithRetry({ deadlineMs, page, profile, signal, url }: Nav
         await navigateToPage(page, url, profile, { ceilingMs });
       },
       shouldAbort: () => page.isClosed(),
-      shouldPassThrough: (error: unknown): boolean => signal.aborted || (error instanceof ProfilePickerError) || endsStep(error),
+      shouldPassThrough: (error: unknown): boolean => (error instanceof ProfilePickerError) || endsStep(error),
+      signal,
       timeoutMs: remainingMs,
       timeoutReason: stepLapse
     });
   } catch(error) {
 
-    if(!isGiveUp(error)) {
+    if(!isPageGiveUp(error)) {
 
       throw error;
     }
 
-    throw new TimeLimitError("The page did not finish loading within " + deadline + ": " + formatError(error) + ".", { cause: error });
+    throw new TimeLimitError(formatError(error) + ".", { cause: error });
   }
 }
 
@@ -1586,8 +1590,8 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
             throw error;
           }
 
-          // The first attempt's navigation is not bounded by the stream's signal, so its typed failure can arrive after the stream was terminated, and the
-          // signal is read here so a terminated stream stops rather than tuning again through the guide.
+          // The first attempt's typed failure can still arrive after the stream was terminated, from a step the stream's signal does not end, so the signal is
+          // read here and a terminated stream stops rather than tuning again through the guide.
           abortController.signal.throwIfAborted();
 
           LOG.warn("The direct watch URL for %s did not establish playback. Retrying once through the provider's guide.", streamLabel);

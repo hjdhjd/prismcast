@@ -3332,8 +3332,8 @@ export function monitorPlaybackHealth(
 
         /* A check that failed because its stream was stopped is expected during termination, so it is logged at debug level, and a check that failed on a stream
          * still live is logged at error level whatever its failure says. The stream's own signal is what tells the two apart rather than the failure's wording.
-         * Only a live stream's failure emits a status, so SSE clients stay current, because a stopped stream's termination is already in progress and the next
-         * tick's abort check cleans up.
+         * Only a live stream's failure emits a status, so SSE clients stay current, because a stopped stream's termination, already in progress, disposes the
+         * monitor.
          */
         if(abortSignal?.aborted) {
 

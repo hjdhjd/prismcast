@@ -85,7 +85,7 @@ export async function loadDocument(page: Page, url: string, options: DocumentLoa
   const { ceilingMs = DOCUMENT_LOAD_CEILING_MS, clock = systemClock, readiness } = options;
 
   await waitForDocument({ ceilingMs: Math.min(ceilingMs, PAGE_WAIT_LIMIT_MS), clock, describe: "the page at " + url + " to load",
-    navigate: async (timeout: number): Promise<Nullable<HTTPResponse>> => page.goto(url, { timeout }), page, readiness });
+    navigate: async (timeout: number): Promise<Nullable<HTTPResponse>> => page.goto(url, { timeout }), page, readiness, requestedUrl: url });
 }
 
 /**
@@ -125,6 +125,10 @@ interface DocumentWaitOptions {
 
   // Where the load ends.
   readonly readiness: DocumentReadiness;
+
+  // The address a load requested, which its description names, so the page wait's give-up names the last activity's address only where it differs. A
+  // reload's description names no address, so it leaves this unset.
+  readonly requestedUrl?: string;
 }
 
 /**
@@ -134,7 +138,7 @@ interface DocumentWaitOptions {
  * return rather than its own bound lapse, and a reload stays inside the ceiling its forecast reads.
  * @param options - The navigation, the page, the readiness, the ceiling, the clock and the wait's description. See DocumentWaitOptions.
  */
-async function waitForDocument({ ceilingMs, clock, describe, navigate, page, readiness }: DocumentWaitOptions): Promise<void> {
+async function waitForDocument({ ceilingMs, clock, describe, navigate, page, readiness, requestedUrl }: DocumentWaitOptions): Promise<void> {
 
   const startedAt = clock.now();
   const navigation = async (): Promise<Nullable<HTTPResponse>> => navigate(ceilingMs + NAVIGATION_RELEASE_MARGIN_MS);
@@ -154,6 +158,7 @@ async function waitForDocument({ ceilingMs, clock, describe, navigate, page, rea
 
       return ready;
     },
+    requestedUrl,
     stallMs: CONFIG.streaming.videoTimeout,
     startsNavigation: true
   });

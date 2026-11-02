@@ -4,12 +4,13 @@
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
 import type { HTTPResponse, Page } from "puppeteer-core";
-import { LOG, chromeFetch, delay, evaluateWithAbort, formatError, pollUntil, startTimer, withEvaluateBound } from "../../utils/index.ts";
+import { LOG, chromeFetch, delay, evaluateWithAbort, formatError, getStreamSignal, pollUntil, startTimer, timeoutSignal, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
 import type { ProviderChannelCacheDraft } from "./cache.ts";
+import { composeSignals } from "homebridge-plugin-utils";
 import { createProviderChannelCache } from "./cache.ts";
 import { loadDocument } from "../navigation.ts";
 import { searchVirtualizedGrid } from "./gridSearch.ts";
@@ -57,6 +58,9 @@ const pagesWithListeners = new WeakSet<Page>();
 
 // Base URL for constructing direct player URLs. This is the user-facing Sling domain, not a CDN edge - stable.
 const SLING_PLAYER_BASE = "https://watch.sling.com/1/asset";
+
+// The longest the playback info lookup may take, its response and its body together, in milliseconds. A lookup past it falls back to the guide as a failed one does.
+const SLING_PLAYBACK_LOOKUP_TIMEOUT_MS = 5000;
 
 // The A-Z grid guide page. The discovery walk navigates here, the provider module advertises it as its guide URL, and the not-found diagnostic points the user
 // at it, so all three read the one constant.
@@ -377,7 +381,10 @@ function getCacheFrontier(): Nullable<string> {
 
 /**
  * Fetches the current asset_id for a Sling channel from the public playback info endpoint. Returns null if the playback info base URL has not been captured yet
- * (cold cache), the endpoint returns a non-2xx (non-ok) response, or the response does not contain an asset GUID. Callers should catch network and JSON parse errors.
+ * (cold cache), the endpoint returns a non-2xx (non-ok) response, or the response does not contain an asset GUID. The request and its body read end together at
+ * SLING_PLAYBACK_LOOKUP_TIMEOUT_MS or with the tune's stream, whichever comes first, because the lookup only spares the tune its guide and an endpoint that
+ * never answers would hold the tune instead. Callers catch a failed lookup, its bound's lapse, a network or JSON parse error, and fall back to the guide, while a
+ * lookup the tune's stream ended leaves on the stream's reason.
  * @param channelGuid - The stable Sling channel GUID.
  * @returns The current asset_id string or null.
  */
@@ -388,16 +395,25 @@ async function fetchSlingAssetId(channelGuid: string): Promise<Nullable<string>>
     return null;
   }
 
-  const response = await chromeFetch(slingPlaybackInfoBase + "/" + channelGuid + "/schedule/now/playback_info.qvt");
+  const bound = timeoutSignal(SLING_PLAYBACK_LOOKUP_TIMEOUT_MS);
 
-  if(!response.ok) {
+  try {
 
-    return null;
+    const response = await chromeFetch(slingPlaybackInfoBase + "/" + channelGuid + "/schedule/now/playback_info.qvt",
+      { signal: composeSignals(getStreamSignal(), bound.signal) });
+
+    if(!response.ok) {
+
+      return null;
+    }
+
+    const data = await response.json() as { playback_info?: { asset?: { guid?: string } } };
+
+    return data.playback_info?.asset?.guid ?? null;
+  } finally {
+
+    bound.cancel();
   }
-
-  const data = await response.json() as { playback_info?: { asset?: { guid?: string } } };
-
-  return data.playback_info?.asset?.guid ?? null;
 }
 
 /**
@@ -565,6 +581,9 @@ async function resolveSlingDirectUrl(channelSelector: string, page: Page): Promi
     }
   } catch(error) {
 
+    // A lookup the tune's stream ended leaves on the stream's reason rather than sending a stopped tune on to the guide.
+    getStreamSignal()?.throwIfAborted();
+
     LOG.debug("tuning:sling", "Sling playback info fetch failed for %s: %s.", channelSelector, formatError(error));
 
     return null;
@@ -671,8 +690,14 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
     LOG.debug("tuning:sling", "Cache frontier \"%s\" passed target \"%s\". Channel not in Sling lineup.", frontierPoll.value.frontier, normalizedName);
   }
 
-  // After polling, attempt the full resolve pipeline: GUID lookup -> asset_id fetch -> player URL construction.
-  const playerUrl = await resolvePlayerUrl(normalizedName).catch(() => null);
+  // After polling, attempt the full resolve pipeline: GUID lookup -> asset_id fetch -> player URL construction. A failed lookup falls back to the guide, unless the
+  // tune's stream ended it, which leaves the tune on the stream's reason.
+  const playerUrl = await resolvePlayerUrl(normalizedName).catch((): null => {
+
+    getStreamSignal()?.throwIfAborted();
+
+    return null;
+  });
 
   if(playerUrl) {
 

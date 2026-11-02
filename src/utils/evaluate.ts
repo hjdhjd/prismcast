@@ -50,6 +50,19 @@ export function getAbortSignal(streamIdStr: string): AbortSignal | undefined {
 }
 
 /**
+ * Answers the signal of the stream the caller runs under, which aborts when that stream ends. It is the one read for every reader that finds its stream through
+ * the stream context: the bound every call into a stream's page waits under, a stream's page wait and any other wait a tune makes, and a tune asking whether its
+ * own stream ended. A reader that holds the stream's id, such as the playback monitor, reads getAbortSignal instead.
+ * @returns The stream's signal, or undefined outside a stream or for a stream with no registered signal.
+ */
+export function getStreamSignal(): AbortSignal | undefined {
+
+  const streamIdStr = getStreamId();
+
+  return (streamIdStr === undefined) ? undefined : getAbortSignal(streamIdStr);
+}
+
+/**
  * Gets the AbortController for a stream, if one exists.
  * @param streamIdStr - The stream ID string.
  * @returns The AbortController if found, undefined otherwise.
@@ -134,9 +147,7 @@ export async function withEvaluateBound<T>(start: () => Promise<T>, options: Eva
   const { clock, timeoutMs } = options;
   const timeout = timeoutMs ?? DEFAULT_EVALUATE_TIMEOUT;
 
-  // Get stream context to find the abort signal.
-  const streamIdStr = getStreamId();
-  const streamSignal = streamIdStr !== undefined ? getAbortSignal(streamIdStr) : undefined;
+  const streamSignal = getStreamSignal();
 
   // Check if already aborted before starting, so a stream that is already gone never issues a CDP call at all.
   if(streamSignal?.aborted) {

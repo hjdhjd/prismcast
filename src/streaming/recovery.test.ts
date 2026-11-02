@@ -212,7 +212,7 @@ describe("isCaptureInfrastructureError", () => {
 
   test("accepts either an Error or a bare string", () => {
 
-    // The supervisor may pass an Error or a message it already holds. Both normalize to the same judgment.
+    // A thrown value that is no Error, a bare string among them, reads the same way an Error with its text does.
     assert.equal(isCaptureInfrastructureError("Cannot capture a tab with an active stream"), true);
     assert.equal(isCaptureInfrastructureError(new Error("Cannot capture a tab with an active stream")), true);
   });
@@ -264,11 +264,11 @@ describe("isCaptureInfrastructureError", () => {
     // A failure whose words say it timed out, or that names the capture queue, is no time limit of PrismCast's unless it is one by type, and a page wait's
     // give-up is the site's failure, alone or carried by Hulu's route lapse.
     const giveUp = new PageWaitError({ describe: "Hulu's Live link", elapsedMs: 10000, kind: "ceiling", lastActivity: null, windowMs: 10000 });
-    const routeLapse = new Error("Hulu's home hub did not route to the live guide within 10 seconds: " + giveUp.message, { cause: giveUp });
+    const routeLapse = new Error("Hulu's home hub did not route to the live guide: " + giveUp.message, { cause: giveUp });
 
     assert.equal(isCaptureInfrastructureError(new Error("The upstream request timed out.")), false, "a foreign timed-out text is not a time limit");
     assert.equal(isCaptureInfrastructureError(new Error("Capture queue wait timed out.")), false, "nor is the turn wait's text without its type");
-    assert.equal(isCaptureInfrastructureError("Operation timed out after 10000ms."), false, "nor a bare string saying it timed out");
+    assert.equal(isCaptureInfrastructureError("Operation timed out after 10 seconds."), false, "nor a bare string saying it timed out");
     assert.equal(isCaptureInfrastructureError(giveUp), false, "a page wait's give-up alone is no capture fault");
     assert.equal(isCaptureInfrastructureError(routeLapse), false, "nor is a route lapse carrying one");
   });

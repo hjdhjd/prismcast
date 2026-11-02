@@ -314,7 +314,7 @@ describe("setupStream - capture-infrastructure classification across each establ
      * type - but this failure travels through each rethrow point before any caller sees it. The row goes red if a rethrow converts the error into something the
      * classifier does not recognise, so the failure no longer reaches setupStream's status mapping as a 503.
      */
-    navigationFailure = new TimeLimitError("Playback initialization timed out after 45000ms.");
+    navigationFailure = new TimeLimitError("Playback initialization timed out after 45 seconds.");
 
     const error = await runFailingTune();
 
@@ -339,8 +339,8 @@ describe("setupStream - capture-infrastructure classification across each establ
   test("a navigate step whose page wait gives up leaves with the navigate lapse, backs the client off and hands the capture verdict its failure", async (t) => {
 
     /* The plain load's page shows no progress, so its page wait gives up as stalled inside the one attempt this suite allows. The step leaves with the navigate
-     * lapse naming the step's deadline and stating the give-up it carries as its cause, and the lapse is a TimeLimitError, which the classification reads as
-     * capture infrastructure by its type. The navigation timeout is raised past the stall window, so the stall rather than the ladder's deadline ends the attempt.
+     * lapse stating the give-up it carries as its cause, and the lapse is a TimeLimitError, which the classification reads as capture infrastructure by its type.
+     * The navigation timeout is raised past the stall window, so the stall rather than the ladder's deadline ends the attempt.
      */
     const navigationTimeout = CONFIG.streaming.navigationTimeout;
 
@@ -355,8 +355,7 @@ describe("setupStream - capture-infrastructure classification across each establ
 
     assert.equal(error.statusCode, 503, "the give-up backs the client off");
     assert.ok(lapse instanceof TimeLimitError, "through the navigate lapse, a time limit of PrismCast's own");
-    assert.equal(lapse.message, "The page did not finish loading within 12 seconds: " + formatError(lapse.cause) + ".",
-      "naming the step's deadline and stating the page wait's give-up after it");
+    assert.equal(lapse.message, formatError(lapse.cause) + ".", "stating the page wait's give-up alone, which names the limit its wait held");
     assert.ok(isPageWaitError(lapse.cause) && (lapse.cause.kind === "stalled"), "carrying the page wait's give-up as its cause");
     assert.deepEqual(handedOff, [lapse], "the lapse was handed to the capture verdict once");
     assert.equal(navigations, 1, "after the one navigation the attempt made");
@@ -388,7 +387,7 @@ describe("setupStream - capture-infrastructure classification across each establ
   test("a failure on a stream still live logs its error line, whatever its wording", async (t) => {
 
     // A swapped player frame, a redirect's destroyed context, an aborted request and a session a crash closed all fail a stream nobody stopped, so each is
-    // logged, though their words would once have read as a stop.
+    // logged, though their words name a detached frame, a destroyed context, an abort or a closed session.
     const error = t.mock.method(LOG, "error", () => { /* Read below. */ });
     const failures = [ new Error("Navigating frame was detached"), new Error("Execution context was destroyed, most likely because of a navigation."),
       new Error("net::ERR_ABORTED at " + STREAM_URL), new Error("Protocol error (Page.navigate): Session closed. Most likely the page has been closed.") ];

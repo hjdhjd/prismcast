@@ -13,7 +13,7 @@ import type { Request, Response } from "express";
 import type { ResumeData, ResumePosition } from "./hlsResume.ts";
 import { StreamSetupError, createPageWithCapture, generateStreamId, isBrowserRefusal, reestablishChannelManifest, setupStream, validateStreamUrl } from "./setup.ts";
 import { applyNativeQualityRefresh, cancelPrerollTimer, createHLSState, getAllStreams, getNextStreamId, getStream, getStreamCount, isCaptureIdentity,
-  makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
+  isEstablishedStream, makePendingCaptureIdentity, registerStream, updateLastAccess } from "./registry.ts";
 import { buildProbeCacheStamp, clearProbeCache } from "../native/probe.ts";
 import { captureCodecName, formatCaptureCodecLabel, getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "./codec.ts";
 import { choosePrerollVariant, drainPrerollEncodes, ensureLearnedPrerollVariants, generatePrerollPlaylist, getPrerollSegmentCount, hasAnyPrerollVariant,
@@ -1846,6 +1846,43 @@ interface CompleteStreamSetupOptions extends InitializeStreamOptions {
 }
 
 /**
+ * Options for filling a pending entry with what its setup produced.
+ */
+export interface FillPendingEntryOptions {
+
+  // The instant setup completed, which starts the stream's idle clock.
+  now: number;
+
+  // What setup produced for the entry: the capture session, the health monitor, the page, the probe-cache identity, the resolved profile and the URL.
+  setup: Pick<StreamSetupResult, "captureSession" | "monitor" | "page" | "probeIdentity" | "profile" | "url">;
+
+  // The pending entry, still registered when setup completed.
+  stream: StreamRegistryEntry;
+}
+
+/**
+ * Fills a pending registry entry with what its setup produced and starts its idle clock at the completion instant. The page and the stamp are written in one
+ * synchronous step, so no idle sweep reads the entry as established while its last access still holds an instant from before the setup completed.
+ * @param options - The entry, what its setup produced, and the completion instant.
+ */
+export function fillPendingEntry({ now, setup, stream }: FillPendingEntryOptions): void {
+
+  // Setup produced the capture pipeline the entry was registered without. The identity is still the pending capture shape at this point - the native upgrade runs
+  // later in completeStreamSetup - so the write installs the pipeline and leaves the encoder facts to the completion write there.
+  stream.identity = { ...makePendingCaptureIdentity(), captureSession: setup.captureSession };
+  stream.monitor = setup.monitor;
+  stream.page = setup.page;
+  stream.probeIdentity = setup.probeIdentity;
+  stream.profile = setup.profile;
+  stream.url = setup.url;
+
+  // The idle clock starts at completion. The entry's last access may still hold its registration instant, and nothing refreshes it until a playlist is served,
+  // which a native stream's first proxy poll can hold off for seconds, so a setup that ran past the idle timeout would otherwise be reaped as it became
+  // established.
+  updateLastAccess(stream.id, now);
+}
+
+/**
  * Completes the async portion of stream initialization. Creates the browser page, emulates the capture surface, acquires the capture and its session, then
  * navigates to the URL and initializes playback, creates the segmenter, and fills in the pending registry entry. If the pending entry was terminated during setup
  * (e.g., idle timeout) before this function reaches it, it releases the now-orphaned setup resources via setup.cleanup() and returns null. On a thrown error, it
@@ -1955,7 +1992,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
 
   if(!stream) {
 
-    // Stream was terminated during setup (e.g., idle timeout on the pending entry). Clean up setupStream resources.
+    // Stream was terminated during setup. Clean up setupStream resources.
     setup.cleanup().catch((error: unknown) => {
 
       LOG.debug("streaming:setup", "Cleanup error for terminated pending stream: %s.", formatError(error));
@@ -1964,14 +2001,7 @@ async function completeStreamSetup(options: CompleteStreamSetupOptions): Promise
     return null;
   }
 
-  // Setup produced the capture pipeline the entry was registered without. The identity is still the pending capture shape at this point - the native upgrade runs
-  // later in this same function - so the write installs the pipeline and leaves the encoder facts to the completion write further down.
-  stream.identity = { ...makePendingCaptureIdentity(), captureSession: setup.captureSession };
-  stream.monitor = setup.monitor;
-  stream.page = setup.page;
-  stream.probeIdentity = setup.probeIdentity;
-  stream.profile = setup.profile;
-  stream.url = setup.url;
+  fillPendingEntry({ now, setup, stream });
 
   // Continue within stream context for consistent logging.
   return runWithStreamContext(
@@ -2109,17 +2139,29 @@ async function startHLSStream(channelName: string, url: string, req: Request, re
 
 // Idle Detection.
 
+/* How long the idle sweep leaves a stream that is still setting up alone, measured from its registration. Setup's own bounds hold one establishment: the
+ * capture lock's turn wait and the acquisition's deadline, a navigation timeout each, then the establishment budget past them (establishmentBudgetMs over the
+ * navigate step's retries and their backoff, PLAYBACK_INIT_TIMEOUT, the interceptor's settle and its margin). A refused capture start can run a second
+ * establishment, and at the default settings the ceiling clears a setup that runs it, with room left for the waits no bound states, a browser launch and the
+ * capture verdict among them. Settings that lengthen those bounds can carry a setup past the ceiling, where the sweep reaps it as it reaps any idle stream, so
+ * the ceiling is the backstop that ends a setup that hangs rather than an exact bound on a healthy one.
+ */
+const SETUP_CEILING_MS = 300000;
+
 /**
  * Returns all streams that have exceeded the idle timeout and have no active MPEG-TS clients. Pretuned streams are excluded - they have no clients by design and
- * the pretune module manages their lifecycle via a safety timeout. The result is sorted by last access time (oldest first) so callers can efficiently pick the
- * longest-idle stream for reclamation.
+ * the pretune module manages their lifecycle via a safety timeout. A stream still in setup, its entry holding no page yet, is excluded until it has been setting
+ * up for SETUP_CEILING_MS: its client is waiting on the setup rather than gone, so a stop during setup is always a real stop, and past the ceiling the sweep
+ * reaps it as it reaps any idle stream. The result is sorted by last access time (oldest first) so callers can efficiently pick the longest-idle stream for
+ * reclamation.
  * @param now - The instant each stream's idle window is measured against.
  * @returns Idle streams sorted by last access time ascending (oldest first).
  */
 function getIdleStreams(now: number): StreamRegistryEntry[] {
 
   return getAllStreams()
-    .filter((stream) => !stream.preTuned && (stream.mpegTsClientCount === 0) && ((now - stream.info.lastPlaylistRequest) >= CONFIG.hls.idleTimeout))
+    .filter((stream) => !stream.preTuned && (stream.mpegTsClientCount === 0) && ((now - stream.info.lastPlaylistRequest) >= CONFIG.hls.idleTimeout) &&
+      (isEstablishedStream(stream) || ((now - stream.startTime) >= SETUP_CEILING_MS)))
     .sort((a, b) => a.info.lastPlaylistRequest - b.info.lastPlaylistRequest);
 }
 
@@ -2144,7 +2186,9 @@ export function cleanupIdleStreams(): void {
 
 /**
  * Attempts to reclaim a single idle stream to free capacity for a new request. Terminates the stream that has been idle the longest. This is called when the
- * concurrent stream limit is reached, allowing channel-surfing users to get new streams without being rejected while abandoned streams linger.
+ * concurrent stream limit is reached, allowing channel-surfing users to get new streams without being rejected while abandoned streams linger. A stream still in
+ * setup is passed over inside the setup ceiling as the sweep passes over it, because preempting a client that is waiting on its setup fails that client the
+ * same way reaping it would.
  * @returns True if a stream was reclaimed, false if no idle streams exist.
  */
 function reclaimIdleStream(): boolean {

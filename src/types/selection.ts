@@ -74,7 +74,9 @@ export interface DocumentLoadBudget {
 
 /**
  * A strategy's own route onto a URL, taking the place of the plain document load for every navigation and reload of a profile on that strategy. The caller's
- * budget goes to the loads the route issues.
+ * budget goes to the loads the route issues, and the route runs inside it, a pass over a profile selection screen the route meets aside, whose polls hold
+ * ceilings of their own: every wait the route makes after its loads holds no longer than what is left of the budget's ceiling, so a caller that bounds a
+ * navigation or forecasts a reload by its ceiling bounds the route the same way. A budget with no ceiling leaves the route's waits their own windows.
  */
 export type StrategyNavigator = (page: Page, url: string, budget: DocumentLoadBudget) => Promise<void>;
 

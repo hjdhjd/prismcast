@@ -6,10 +6,10 @@
  * no progress for its stall window or its ceiling has arrived, a page whose main document is loading showing progress all the while.
  *
  * Teardown is guarded beside the outcome in most rows, because the wait is held on pages that live on after it: a listener left on the page or a timer left on
- * the clock would outlive every wait that ever ran on that page.
+ * the clock would outlive every wait that ever ran on that page. The give-up reader the navigate step and a reload share has a row of its own.
  */
 import { LOG, TimeLimitError, isSessionClosedError } from "../utils/index.ts";
-import { PageWaitError, isPageWaitError, waitForPage } from "./pageWait.ts";
+import { PageWaitError, isPageGiveUp, isPageWaitError, waitForPage } from "./pageWait.ts";
 import type { PageWaitOptions, PageWaitSlice } from "./pageWait.ts";
 import { assertNoUnhandledRejections, makeFakePage, makePageRequest } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
@@ -248,6 +248,42 @@ describe("waitForPage", () => {
     assert.equal(error.message, "The wait for " + DESCRIBE + " reached its 30 second limit; the page's last activity was 30 seconds earlier, at " +
       "https://guide.test/listings.", "naming what was awaited, the ceiling and the last activity");
     assertTornDown(fake, clock, "the ceiling");
+  });
+
+  test("names no address for a last activity at the address the load requested, which the load's description already names", async () => {
+
+    const clock = new TestClock();
+    const fake = makeFakePage();
+    const wait = start(fake, clock, { describe: "the page at https://guide.test/listings to load", requestedUrl: "https://guide.test/listings" });
+
+    fake.emit("request", navigationOf(fake));
+    await advance(clock, CEILING_MS);
+
+    const error = rejectionOf(wait.outcome()) as PageWaitError;
+
+    assert.equal(error.message, "The wait for the page at https://guide.test/listings to load reached its 30 second limit; the page's last activity was 30 " +
+      "seconds earlier.", "the address named once, in the description");
+    assert.deepEqual(error.lastActivity, { ageMs: CEILING_MS, url: "https://guide.test/listings" }, "while the give-up still carries the activity's address");
+  });
+
+  test("names the last activity's address where it differs from the address the load requested, as a redirect's does", async () => {
+
+    // The load's request is redirected, and the redirect's hop is the navigation in flight when the ceiling arrives, so the address the activity names is the
+    // one the page went to rather than the one the load requested.
+    const clock = new TestClock();
+    const fake = makeFakePage();
+    const wait = start(fake, clock, { describe: "the page at https://guide.test/listings to load", requestedUrl: "https://guide.test/listings" });
+
+    fake.emit("request", navigationOf(fake));
+    await advance(clock, 5000);
+    fake.emit("request", navigationOf(fake, "https://guide.test/sign-in"));
+    await advance(clock, CEILING_MS - 5000);
+
+    const error = rejectionOf(wait.outcome()) as PageWaitError;
+
+    assert.equal(error.kind, "ceiling", "precondition: the redirected load held the wait to its ceiling");
+    assert.equal(error.message, "The wait for the page at https://guide.test/listings to load reached its 30 second limit; the page's last activity was 25 " +
+      "seconds earlier, at https://guide.test/sign-in.", "naming the address the page went to");
   });
 
   test("a navigation request that fails ends loading, and the stall window runs from the failure", async () => {
@@ -519,5 +555,25 @@ describe("PageWaitError", () => {
         assert.ok(error.message.includes(DESCRIBE), "while naming what was awaited");
       }
     }
+  });
+});
+
+describe("isPageGiveUp", () => {
+
+  test("reads a wait's give-up, the page wait's or a Puppeteer wait's timeout, as itself or one cause down, and no other failure", () => {
+
+    // The navigate step and a reload read the same give-ups here: one a wait raised, or one a route's own lapse carries, while a failure that only names a time
+    // limit, a closed page, or a give-up buried deeper than the route's own cause is none.
+    const giveUp = new PageWaitError({ describe: DESCRIBE, elapsedMs: 11000, kind: "stalled", lastActivity: null, windowMs: 11000 });
+    const timeout = Object.assign(new Error("Navigation timeout of 10000 ms exceeded"), { name: "TimeoutError" });
+
+    assert.ok(isPageGiveUp(giveUp), "the page wait's give-up");
+    assert.ok(isPageGiveUp(timeout), "a Puppeteer wait's timeout");
+    assert.ok(isPageGiveUp(new Error("The route did not land.", { cause: giveUp })), "a route's lapse carrying the page wait's give-up");
+    assert.ok(isPageGiveUp(new Error("The route did not land.", { cause: timeout })), "a route's lapse carrying a Puppeteer wait's timeout");
+    assert.ok(!isPageGiveUp(new Error("Outer.", { cause: new Error("Inner.", { cause: giveUp }) })), "but no give-up two causes down");
+    assert.ok(!isPageGiveUp(new TimeLimitError("The page did not finish loading within 10 seconds.")), "nor a time limit of PrismCast's own");
+    assert.ok(!isPageGiveUp(new Error("Protocol error (Page.navigate): Target closed.")), "nor a closed page");
+    assert.ok(!isPageGiveUp(undefined), "nor no error at all");
   });
 });

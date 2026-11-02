@@ -2,9 +2,10 @@
  *
  * evaluate.test.ts: Unit tests for the Puppeteer evaluate wrapper in evaluate.ts and the bound it waits under. The wrapper takes a Page or Frame whose only
  * relevant API is .evaluate(); we stub that with a fake object so no real browser is needed, and the bound takes any call's start, which a row hands it directly.
- * AbortController registration, timeout fallback, and the stream-context abort path each get explicit coverage.
+ * AbortController registration, the stream signal read through the stream context, timeout fallback, and the stream-context abort path each get explicit
+ * coverage.
  */
-import { EvaluateAbortError, EvaluateTimeoutError, evaluateWithAbort, getAbortController, getAbortSignal, registerAbortController,
+import { EvaluateAbortError, EvaluateTimeoutError, evaluateWithAbort, getAbortController, getAbortSignal, getStreamSignal, registerAbortController,
   unregisterAbortController, withDisposingBound, withEvaluateBound } from "./evaluate.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, test } from "node:test";
@@ -83,6 +84,27 @@ describe("registerAbortController / unregisterAbortController / getAbortControll
     registerAbortController("test-stream", newController);
 
     assert.equal(getAbortController("test-stream"), newController);
+  });
+});
+
+describe("getStreamSignal", () => {
+
+  afterEach(() => {
+
+    unregisterAbortController("test-stream");
+  });
+
+  test("answers the signal of the stream the caller runs under, and none outside a stream or for a stream with no registered signal", async () => {
+
+    // The reader finds its stream through the stream context, so the same call answers the stream's signal inside the context and nothing outside it.
+    const controller = new AbortController();
+
+    assert.equal(await runWithStreamContext({ streamId: "test-stream" }, async () => getStreamSignal()), undefined, "a stream with no registered signal has none");
+
+    registerAbortController("test-stream", controller);
+
+    assert.equal(await runWithStreamContext({ streamId: "test-stream" }, async () => getStreamSignal()), controller.signal, "the stream's own signal inside it");
+    assert.equal(getStreamSignal(), undefined, "and none outside any stream");
   });
 });
 

@@ -2,18 +2,19 @@
  *
  * hulu.ts: Hulu Live TV channel selection. Fetch interception for direct tuning, with guide grid fallback (binary search, position-based inference, row caching).
  */
-import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide,
+import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, waitOnTunePage,
   walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import { LOG, delay, evaluateWithAbort, formatError, formatProseDuration, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
+import { LOG, delay, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
+import { PageWaitError, isPageWaitError } from "../pageWait.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { clickAtPoint, clickSelectorByCoordinate } from "../pointerClick.ts";
-import { isPageWaitError, waitForPage } from "../pageWait.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
 import type { GuideReadListeners } from "./shared.ts";
+import type { PageWaitSlice } from "../pageWait.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
 import { createProviderChannelCache } from "./cache.ts";
 import { loadDocument } from "../navigation.ts";
@@ -899,19 +900,46 @@ async function clickLiveLink(page: Page): Promise<void> {
  * header and wait for the application to route to the guide. The link routes inside the single-page application rather than requesting the guide's URL, which
  * Hulu's edge answers with an error. The document the route renders is the guide's own, so the Channels tab wait and everything after it run on it unchanged.
  *
+ * The route runs inside the budget it is handed, a pass over the "Who's Watching?" screen aside, whose polls hold ceilings of their own. The hub load takes the
+ * budget, and each wait after it holds the navigation timeout as its ceiling and its stall window, or what is left of the budget's ceiling when that is less, so
+ * a tune's route ends inside the navigate step's deadline and a reload's inside the reload's ceiling. A budget with no ceiling, a walk's or the monitor's
+ * re-tune's, leaves each wait the navigation timeout. The waits end with the tune's stream as every wait on a stream's page does.
+ *
  * Errors propagate. A hub that will not route is a failed navigation, and the callers' own retry and failure handling own what happens next.
  * @param page - The Puppeteer page object.
- * @param budget - The hub load's ceiling and clock: the navigate step's remaining deadline on a tune, and the default ceiling on a walk, which hands none.
+ * @param budget - The route's ceiling and clock: the navigate step's remaining deadline on a tune, the reload's ceiling on a reload, and none on a walk.
  */
 async function enterHuluGuide(page: Page, budget: DocumentLoadBudget = {}): Promise<void> {
 
+  // The route measures what it has spent as the page wait and the load measure theirs, on the budget's clock, so its windows and its waits share one timeline.
+  const { ceilingMs, clock = systemClock } = budget;
+  const startedAt = clock.now();
+
   await loadDocument(page, HULU_HUB_URL, { ...HULU_DOCUMENT_LOAD, ...budget });
 
+  /* Each wait reads what is left of the budget as it starts, inside the closure the profile screen's pass runs again after it answers the screen, so a wait the
+   * pass restarts holds only what the pass left. A wait with nothing left gives up at once as a wait whose ceiling ran out, the budget's whole ceiling, rather
+   * than starting a wait it has no time for.
+   */
+  const waitOnRoute = async <T>(describe: string, ready: (slice: PageWaitSlice) => Promise<T>, signal?: AbortSignal): Promise<T> => {
+
+    const windowMs = (ceilingMs === undefined) ? CONFIG.streaming.navigationTimeout :
+      Math.min(CONFIG.streaming.navigationTimeout, Math.max(0, ceilingMs - (clock.now() - startedAt)));
+
+    if((ceilingMs !== undefined) && (windowMs === 0)) {
+
+      throw new PageWaitError({ describe, elapsedMs: 0, kind: "ceiling", lastActivity: null, windowMs: ceilingMs });
+    }
+
+    return waitOnTunePage({ clock, describe, page, ready, signal, windowMs });
+  };
+
   /* A give-up on any of the route's waits below is the route's own lapse, which states the give-up after its own sentence and carries it as the cause, because
-   * the page wait's wording alone says nothing about the route. The lapse is a plain Error rather than a TimeLimitError, because a hub that will not route is
-   * the site's failure rather than a capture fault, and the capture-fault classifier reads PrismCast's time limits by that type. A give-up the page wait reads
-   * as its ceiling would also end the navigate step at once, while the route's lapse is retried like any other stall, so a hub whose Live link never shows is
-   * navigated again while the step's deadline lasts. A profile screen the pass could not answer, and a link laid out nowhere to click, leave as raised.
+   * the page wait's wording alone says nothing about the route. The lapse names no limit of its own, since the give-up it states names the window its wait
+   * held. The lapse is a plain Error rather than a TimeLimitError, because a hub that will not route is the site's failure rather than a capture fault, and the
+   * capture-fault classifier reads PrismCast's time limits by that type. A give-up the page wait reads as its ceiling would also end the navigate step at once,
+   * while the route's lapse is retried like any other stall, so a hub whose Live link never shows is navigated again while the step's deadline lasts. A profile
+   * screen the pass could not answer, and a link laid out nowhere to click, leave as raised.
    */
   try {
 
@@ -920,30 +948,27 @@ async function enterHuluGuide(page: Page, budget: DocumentLoadBudget = {}): Prom
     // exactly as it fronts the guide and would swallow the click. The click goes through the real pointer chain, so the page receives the pointer's arrival
     // (the move, the press, the release) and the user activation a trusted click grants. Hulu's live page reveals its guide chrome on pointer activity, and a
     // DOM click carries none of that: the route lands and the guide never renders (measured 2026-09-13). The helper hit-tests the point before it dispatches,
-    // falling back to the in-page click only when another element covers the link. The link waits through the page wait with the navigation timeout as its
-    // ceiling and its stall window, on a tune and a walk alike, because the route's budget is the navigate step's.
-    await waitPastHuluProfiles(page, async (signal: AbortSignal) => waitForPage({ ceilingMs: CONFIG.streaming.navigationTimeout, describe: "Hulu's Live link",
-      page, ready: untilSelector(page, HULU_LIVE_NAV_SELECTOR, { visible: true }), signal, stallMs: CONFIG.streaming.navigationTimeout }));
+    // falling back to the in-page click only when another element covers the link. The link waits on the route's window, handed the pass race's signal.
+    await waitPastHuluProfiles(page, async (signal: AbortSignal) => waitOnRoute("Hulu's Live link", untilSelector(page, HULU_LIVE_NAV_SELECTOR, { visible: true }),
+      signal));
 
     /* The route is awaited on the navigation signal the application's own history push raises: Chrome reports the main frame's new URL over the protocol and
      * Puppeteer raises its frame-navigated event on it, so the wait needs nothing from inside the page - a condition polled from within the document is never
      * evaluated in a document Chrome is not painting, and neither a discovery tab nor a tune's tab is always one it is (measured 2026-09-13). The frame wait
      * rather than the navigation wait, because the navigation wait also requires the frame's lifecycle events and Hulu's documents never fire the load event,
-     * while one of the hub's child frames never reports DOMContentLoaded either. The frame wait runs through the page wait with the navigation timeout as its
-     * ceiling and its stall window, on a tune and a walk alike, and is armed before the click so a route that lands first is never missed.
+     * while one of the hub's child frames never reports DOMContentLoaded either. The frame wait runs on the route's window and is armed before the click so a
+     * route that lands first is never missed.
      */
     await Promise.all([
-      waitForPage({ ceilingMs: CONFIG.streaming.navigationTimeout, describe: "Hulu's route to the live guide", page,
-        ready: async ({ signal }): Promise<Frame> => page.waitForFrame((frame) => (frame === page.mainFrame()) && (new URL(frame.url()).pathname === HULU_LIVE_PATH),
-          { signal, timeout: 0 }), stallMs: CONFIG.streaming.navigationTimeout }),
+      waitOnRoute("Hulu's route to the live guide", async ({ signal }): Promise<Frame> => page.waitForFrame((frame) => (frame === page.mainFrame()) &&
+        (new URL(frame.url()).pathname === HULU_LIVE_PATH), { signal, timeout: 0 })),
       clickLiveLink(page)
     ]);
   } catch(error) {
 
     if(isPageWaitError(error)) {
 
-      throw new Error("Hulu's home hub did not route to the live guide within " + formatProseDuration(CONFIG.streaming.navigationTimeout) + ": " +
-        formatError(error) + ".", { cause: error });
+      throw new Error("Hulu's home hub did not route to the live guide: " + formatError(error) + ".", { cause: error });
     }
 
     throw error;

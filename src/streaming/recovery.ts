@@ -663,7 +663,7 @@ export function getIssueCategory(state: VideoState, isStalled: boolean, isBuffer
 /* Capture-infrastructure error signatures in text. These indicate a fault in Chrome's capture pipeline itself - the tabCapture extension and the capture boundary
  * around it - rather than a site- or stream-specific problem. They are the texts no type carries: what Chrome writes when it refuses or collides on a capture
  * start, and the capture boundary's own messages, which name the capture extension whether the extension or the host side raised them. A capture Chrome refuses
- * on both attempts and a browser with no loaded extension are faults of the capture system rather than of the site being tuned.
+ * on its refusal retry as well and a browser with no loaded extension are faults of the capture system rather than of the site being tuned.
  *
  * The refusal Chrome answers a capture start with is read from the shared constant both this classifier and the capture module import, rather than re-typed here,
  * so a wording change in the extension's answer cannot leave the two spellings disagreeing.
@@ -681,7 +681,9 @@ const CAPTURE_INFRASTRUCTURE_PATTERNS = [ "Cannot capture", CAPTURE_SOURCE_UNAVA
  * protocol command Chrome never answered within the launch's protocol timeout is read by its class name and its message marker, as isProtocolTimeoutError
  * reads it. Each is read through the cause chain, so a failure a caller wrapped to state it, such as a channel selection that failed on an evaluate's lapse,
  * reads as what it carries. Text is read only for what no type carries, the signatures in CAPTURE_INFRASTRUCTURE_PATTERNS, in the failure's own message. A page
- * wait's give-up is none of these, because a page that stopped making progress is the site's failure rather than the capture system's.
+ * wait's give-up alone is none of these, because a page that stopped making progress is the site's failure rather than the capture system's. A give-up reads
+ * as a capture fault only when the navigate step's lapse states it, because that lapse is a time limit of PrismCast's own, which is how a page that never loads
+ * keeps its 503.
  * @param error - The error or message to classify.
  * @returns True when the error carries a time limit of PrismCast's own or a protocol timeout, or its message carries a capture-infrastructure signature.
  */

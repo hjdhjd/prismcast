@@ -4,13 +4,14 @@
  */
 import type { CDPSession, ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page, WaitForSelectorOptions } from "puppeteer-core";
 import type { ChannelSelectionProfile, DiscoveredChannel } from "../../types/index.ts";
-import { LOG, formatError, getAbortSignal, getStreamId, pollUntil } from "../../utils/index.ts";
+import { LOG, formatError, getStreamId, getStreamSignal, pollUntil } from "../../utils/index.ts";
 import type { ProviderChannelCache, ProviderChannelCacheDraft } from "./cache.ts";
 import { CHANNELS } from "../../channels/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { PageWaitSlice } from "../pageWait.ts";
 import type { PollUntilOptions } from "../../utils/index.ts";
+import { composeSignals } from "homebridge-plugin-utils";
 import { loadDocument } from "../navigation.ts";
 import { waitForPage } from "../pageWait.ts";
 
@@ -332,18 +333,6 @@ export async function waitOnTunePage<T>({ clock, describe, page, ready, signal, 
 }
 
 /**
- * Answers the signal of the stream the caller runs under, which aborts when that stream ends. Every reader that asks whether a tune's own stream ended - a
- * stream's page wait, and the coordinator before it reads a failed wait as evidence about the page - reads it here.
- * @returns The stream's signal, or undefined outside a stream or for a stream with no registered signal.
- */
-export function getStreamSignal(): AbortSignal | undefined {
-
-  const streamId = getStreamId();
-
-  return (streamId === undefined) ? undefined : getAbortSignal(streamId);
-}
-
-/**
  * Answers the signal a stream's page wait ends on: the stream's own, when the wait runs under a stream, joined with the caller's, so the wait ends at once with
  * its stream and a wait its caller supersedes ends with the caller.
  * @param signal - The caller's own signal, when it has one.
@@ -351,9 +340,10 @@ export function getStreamSignal(): AbortSignal | undefined {
  */
 function streamWaitSignal(signal?: AbortSignal): AbortSignal | undefined {
 
-  const signals = [ getStreamSignal(), signal ].filter((candidate) => candidate !== undefined);
+  const streamSignal = getStreamSignal();
 
-  return (signals.length > 1) ? AbortSignal.any(signals) : signals.at(0);
+  // The join takes at least one signal, so a wait with neither the stream's nor the caller's waits on none.
+  return ((streamSignal === undefined) && (signal === undefined)) ? undefined : composeSignals(streamSignal, signal);
 }
 
 /**

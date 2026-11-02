@@ -10,27 +10,31 @@
  * the provider's completeness threshold of channels, so the lineups here are generated. A tune leaves the live cache unmarked, so the rows that hold a tune's
  * entries read them back through the provider's tune validator, which reads the live cache entry by entry. The lookup row resolves one name on a tune's page
  * before and after the guide captures the exact name, reading which channel each resolution chose from the playback info request it makes, whose path carries
- * the channel's GUID. Every channel name and identifier here is invented.
+ * the channel's GUID; the lookup's bound rows hold that request open, ending it at its own bound or with the tune's stream. Every channel name and identifier
+ * here is invented.
  *
  * A walk and a tune that meet the profile screen pause on the system clock - each press's settle, the pass's polls - and the provider takes no clock, so a row
  * that meets the screen puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider through the settle it returns, which steps
  * the mocked clock until the provider answers.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import { TimeLimitError, formatProseDuration, registerAbortController, runWithStreamContext, subscribeToLogs, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
-import { formatProseDuration, runWithStreamContext, subscribeToLogs } from "../../utils/index.ts";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { FakePage } from "../../testing.helpers.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
+import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../profilePicker.ts";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { getProfilePicker } from "../../config/services.ts";
 import { isPageWaitError } from "../pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { slingProvider } from "./sling.ts";
+import { waitUntil } from "homebridge-plugin-utils/testing";
 
 // The provider's completeness threshold: a walk reaching this many channels marks its lineup complete.
 const COMPLETE_LINEUP_SIZE = 200;
@@ -727,6 +731,87 @@ describe("Sling channel lookup", () => {
 
     assert.ok(await slingProvider.strategy.resolveDirectUrl?.("ABC", fake.page), "the bare name resolves after the exact capture");
     assert.equal(nthOf(requested, 1, "playback info request"), playbackInfoUrl("guid-abc"), "the exact capture took the bare name's key from the affiliate");
+  });
+
+  /**
+   * Answers every playback info request with a response that never arrives, rejecting it with its signal's reason the moment that signal aborts, as a fetch
+   * does, and records each request's signal.
+   * @param t - The row's test context.
+   * @returns The signals the requests carried, in request order.
+   */
+  const holdLookups = (t: TestContext): AbortSignal[] => {
+
+    const signals: AbortSignal[] = [];
+
+    t.mock.method(globalThis, "fetch", async (_input: string | URL, init?: RequestInit): Promise<Response> => {
+
+      const { promise, reject } = Promise.withResolvers<Response>();
+      const signal = init?.signal ?? new AbortController().signal;
+
+      signals.push(signal);
+      signal.addEventListener("abort", () => { reject(signal.reason); }, { once: true });
+
+      return promise;
+    });
+
+    return signals;
+  };
+
+  test("ends a playback lookup that never answers at five seconds, and resolves no direct URL so the tune takes its guide", async (t) => {
+
+    // The lookup's bound covers its response and its body alike, so an endpoint that never answers costs the tune five seconds rather than holding it.
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const signals = holdLookups(t);
+
+    await tuneDelivers(["Alpha"]);
+
+    let resolved: unknown = "pending";
+
+    void slingProvider.strategy.resolveDirectUrl?.("Alpha", makeSlingPage().page).then((url) => { resolved = url; });
+    await immediate();
+    t.mock.timers.tick(4999);
+    await immediate();
+
+    assert.equal(resolved, "pending", "the lookup holds up to its bound");
+
+    t.mock.timers.tick(1);
+    await immediate();
+    await immediate();
+
+    assert.equal(resolved, null, "and at five seconds resolves no direct URL");
+    assert.ok(nthOf(signals, 0, "lookup signal").reason instanceof TimeLimitError, "the lookup ended on its own bound's lapse");
+  });
+
+  test("leaves a playback lookup the tune's stream ended on the stream's reason, in the direct resolution and in the fast path alike", async (t) => {
+
+    // A stopped stream has nobody waiting on its tune, so neither resolution sends it on to the guide: each rethrows the stream's reason the moment the stream
+    // ends its lookup.
+    const signals = holdLookups(t);
+
+    await tuneDelivers(["Alpha"]);
+
+    for(const resolve of [ async (page: Page): Promise<unknown> => slingProvider.strategy.resolveDirectUrl?.("Alpha", page),
+      async (page: Page): Promise<unknown> => slingProvider.strategy.execute(page, alphaProfile()) ]) {
+
+      const stream = new AbortController();
+      const streamId = "sling-lookup-stream-" + String(signals.length);
+
+      registerAbortController(streamId, stream);
+      t.after(() => { unregisterAbortController(streamId); });
+
+      const before = signals.length;
+      const outcome = runWithStreamContext({ streamId }, async () => resolve(makeSlingPage().page));
+
+      // eslint-disable-next-line no-await-in-loop -- Each resolution runs on to its lookup before its stream ends.
+      await waitUntil(() => signals.length > before, { description: "the resolution to start its lookup" });
+      stream.abort();
+
+      assert.equal(nthOf(signals, before, "lookup signal").reason, stream.signal.reason, "the stream's end ended the lookup's request at once");
+
+      // eslint-disable-next-line no-await-in-loop -- Each resolution's outcome is read before the next one starts.
+      await assert.rejects(outcome, (error: unknown) => error === stream.signal.reason, "the resolution left on the stream's reason");
+    }
   });
 });
 

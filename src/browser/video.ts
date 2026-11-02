@@ -3,8 +3,8 @@
  * video.ts: Video context and playback handling for PrismCast.
  */
 import type { DocumentLoadBudget, Nullable, PlaybackWall, ResolvedSiteProfile, TuneResult, VideoSelectorType } from "../types/index.ts";
-import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, formatProseDuration, pollUntil, startTimer, timeoutSignal, waitWithTimeout,
-  withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, formatProseDuration, getStreamSignal, pollUntil, startTimer, timeoutSignal,
+  waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { EvaluateOptions, PollOutcome } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import { LoginOnScreenError, withTabSelected } from "./tabSelection.ts";
@@ -12,8 +12,9 @@ import { ProfilePickerError, passProfilePicker, watchForProfilePicker } from "./
 import { classifyBlockedPage, isDeclaredMarkerRendered } from "./blockedPage.ts";
 import { documentReloadCeilingMs, loadDocument, reloadDocument } from "./navigation.ts";
 import { getProvidersForDomain, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
-import { getStreamSignal, untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
+import { isPageGiveUp, isPageWaitError } from "./pageWait.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
+import { untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { DeclaredProfilePicker } from "../config/services.ts";
@@ -22,7 +23,6 @@ import type { OverlayPhase } from "./consent.ts";
 import type { ProfilePickerOutcome } from "./profilePicker.ts";
 import { getProfilePicker } from "../config/services.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
-import { isPageWaitError } from "./pageWait.ts";
 import { markDomainAuthRequired } from "../config/health.ts";
 import { startOverlayHandling } from "./consent.ts";
 
@@ -525,13 +525,15 @@ export async function navigateToPage(page: Page, url: string, profile: ResolvedS
  * that route rather than reloading it, so the reload lands wherever the strategy would have put the page. The page is prepared for the strategy first, as a
  * navigation prepares it, so the reloaded document meets the same installs.
  *
- * Whichever route the reload takes, its document loads wait under documentReloadCeilingMs(), the ceiling the first tune's reload forecast reads, while a
- * navigator's own waits after its load, Hulu's route to its live guide among them, run their own windows. A reload that gives up warns and the tune goes on
- * with the page as it stands, because the player may already be present on a page that never finished reloading; every other failure propagates.
+ * Whichever route the reload takes, it runs inside documentReloadCeilingMs() on the tune's clock, the ceiling the first tune's reload forecast reads: the plain
+ * reload waits under it, and a strategy's navigator is handed it as the budget its route runs inside, a pass over a profile selection screen the route meets
+ * aside, whose polls hold ceilings of their own. A reload that gives up, its own wait's give-up or a route's lapse carrying one, warns and the tune goes on with
+ * the page as it stands, because the player may already be present on a page that never finished reloading; every other failure propagates.
  * @param page - The Puppeteer page object.
  * @param profile - The site profile, whose strategy and waitForNetworkIdle flag select the reload route and its readiness.
+ * @param clock - The tune's clock, which the reload's waits run on.
  */
-async function reloadPage(page: Page, profile: ResolvedSiteProfile): Promise<void> {
+async function reloadPage(page: Page, profile: ResolvedSiteProfile, clock: Clock): Promise<void> {
 
   await getStrategyPreparer(profile)?.(page);
 
@@ -539,10 +541,11 @@ async function reloadPage(page: Page, profile: ResolvedSiteProfile): Promise<voi
 
   try {
 
-    await (navigate ? navigate(page, page.url(), { ceilingMs: documentReloadCeilingMs() }) : reloadDocument(page, { readiness: documentReadinessOf(profile) }));
+    await (navigate ? navigate(page, page.url(), { ceilingMs: documentReloadCeilingMs(), clock }) :
+      reloadDocument(page, { clock, readiness: documentReadinessOf(profile) }));
   } catch(error) {
 
-    if(!isPageWaitError(error)) {
+    if(!isPageGiveUp(error)) {
 
       throw error;
     }
@@ -2524,7 +2527,9 @@ function firstTuneSecondPassMs(fit: Omit<FirstTuneReloadFit, "boundMs" | "elapse
 /**
  * Decides whether a first tune's reload fits what is left of the establishment's bound. A reload that cannot finish its second pass inside the bound would only
  * overrun it into the bound's own timeout, which the stream's failure classification reads as a capture-infrastructure error rather than the readiness failure
- * the tune already has, so a tune that ran long fails as it would have without the reload.
+ * the tune already has, so a tune that ran long fails as it would have without the reload. The reload's ceiling bounds the whole reload, a strategy's route
+ * included, because a navigator's route runs inside the budget it is handed; the one wait outside it is a pass over a profile selection screen the reloaded
+ * route meets, whose polls hold ceilings of their own.
  * @param fit - Where the tune stands against its bound and the timeouts the second pass spends. See FirstTuneReloadFit.
  * @returns True when the elapsed time and the second pass's worst case together fit inside the bound.
  */
@@ -2643,8 +2648,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   const declaredPicker = (requestedUrl === undefined) ? null : getProfilePicker(requestedUrl);
   const picker = ((requestedUrl === undefined) || (declaredPicker === null)) ? null : { declared: declaredPicker, url: requestedUrl };
 
-  // Passes a declared screen for a return address, loading the page back through the tune's own route, whose document loads wait under a ceiling of the
-  // navigation timeout on the tune's clock, so a load that never settles cannot hold the tune; a navigator's own waits after its load run their own windows.
+  // Passes a declared screen for a return address, loading the page back through the tune's own route, which runs inside a ceiling of the navigation timeout
+  // on the tune's clock, a navigator's waits after its load included, so a load that never settles cannot hold the tune.
   const passPicker = async (declared: DeclaredProfilePicker, returnTo: string): Promise<ProfilePickerOutcome> => passProfilePicker(page, {
 
     clock: deps.clock,
@@ -2701,9 +2706,10 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
          * cheap retries inside a single attempt, the coordinator owns this one.
          *
          * The budget it spends: the retry only fires after a selection has already failed, which for most providers costs up to videoTimeout and for Hulu - whose
-         * grid strategy chains a list wait and a two-phase rows wait - closer to half a minute. The reload adds up to navigationTimeout, and a second selection
-         * follows it. Hulu's worst case therefore runs past the 45-second establishment ceiling and is truncated by it, failing exactly as the un-retried attempt
-         * was already going to fail. The ceiling is deliberately left where it is: the retry can never make a tune worse than the certain failure it replaces.
+         * grid strategy chains a list wait and a two-phase rows wait - closer to half a minute. The reload adds up to its ceiling, Hulu's route to its guide
+         * included, and a reload whose route stops waiting warns and leaves the second selection the page as it stands. Hulu's worst case therefore runs past the
+         * playback-initialization bound and is truncated by it, failing exactly as the un-retried attempt was already going to fail. The bound is deliberately
+         * left where it is: the retry can never make a tune worse than the certain failure it replaces.
          * The video wait's first-tune reload never adds to this budget, because a tune that ran selection takes none, and it runs only when its own second pass
          * fits the ceiling.
          */
@@ -2716,7 +2722,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
           LOG.warn("Channel selection failed because the guide did not render: %s. Reloading the page and retrying once.",
             formatError(channelResult.reason ?? "Unknown reason"));
 
-          await reloadPage(page, profile);
+          await reloadPage(page, profile, deps.clock);
 
           // The reloaded page auto-plays its default channel again, and capture is live for the whole tune, so that audio would bleed into the recording until the
           // second selection lands. The re-establishment path mutes after its own reload for the same reason.
@@ -2898,7 +2904,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
   };
 
   // The entry the embed gate, the refused first manifest and the lapsed first load take into the second pass: the page loaded again.
-  const reload = async (): Promise<void> => reloadPage(page, profile);
+  const reload = async (): Promise<void> => reloadPage(page, profile, deps.clock);
 
   try {
 

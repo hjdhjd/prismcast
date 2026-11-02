@@ -3,7 +3,7 @@
  * pageWait.ts: The one wait PrismCast holds on a page, ending on the page's readiness or giving up once the page stops making progress.
  */
 import type { Frame, HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
-import { LOG, formatProseDuration } from "../utils/index.ts";
+import { LOG, formatProseDuration, isNavigationTimeoutError } from "../utils/index.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
@@ -67,6 +67,9 @@ export interface PageWaitOptions<T> {
   // the slice it was handed had ended, which the wait reads from the slice's signal.
   readonly ready: (slice: PageWaitSlice) => Promise<T>;
 
+  // The address the wait's load requested, which the load's description names. A reload and a guide wait leave it unset, their descriptions naming no address.
+  readonly requestedUrl?: string;
+
   // The caller's own signal, whose abort ends the wait with its reason.
   readonly signal?: AbortSignal;
 
@@ -109,6 +112,9 @@ export interface PageWaitErrorOptions {
   // The page's last activity, or null when the wait saw none.
   readonly lastActivity: Nullable<PageActivity>;
 
+  // The address the wait's load requested, when the wait was a load's.
+  readonly requestedUrl?: string;
+
   // The window that ran out, in milliseconds: the stall window for a stall, the ceiling for a ceiling.
   readonly windowMs: number;
 }
@@ -127,12 +133,14 @@ export class PageWaitError extends Error {
 
   public readonly lastActivity: Nullable<PageActivity>;
 
-  public constructor({ describe, elapsedMs, kind, lastActivity, windowMs }: PageWaitErrorOptions) {
+  public constructor({ describe, elapsedMs, kind, lastActivity, requestedUrl, windowMs }: PageWaitErrorOptions) {
 
     const what = (kind === "stalled") ? ("The page made no progress for " + formatProseDuration(windowMs) + " while waiting for " + describe) :
       ("The wait for " + describe + " reached its " + formatProseDuration(windowMs, { beforeNoun: true }) + " limit");
-    const activity = lastActivity ? ("the page's last activity was " + formatProseDuration(lastActivity.ageMs) + " earlier, at " + lastActivity.url) :
-      "the page showed no activity";
+
+    // A load's description already names the address it requested, so the last activity names its own address only where that differs, as a redirect's does.
+    const activity = lastActivity ? ("the page's last activity was " + formatProseDuration(lastActivity.ageMs) + " earlier" +
+      ((lastActivity.url === requestedUrl) ? "" : (", at " + lastActivity.url))) : "the page showed no activity";
 
     super(what + "; " + activity + ".");
 
@@ -152,6 +160,20 @@ export class PageWaitError extends Error {
 export function isPageWaitError(error: unknown): error is PageWaitError {
 
   return error instanceof PageWaitError;
+}
+
+/**
+ * Answers whether a failure is a wait on the page that gave up: the page wait's give-up, a Puppeteer wait's timeout, or a failure carrying one of those as its
+ * cause, as a provider's route names the wait it gave up on. The navigate step states such a give-up in its own lapse and a reload goes on past one, so each
+ * reads the same give-ups here and every other failure, a closed page or a refused load among them, stays a failure of its own.
+ * @param error - The error to check.
+ * @returns True when the error or its cause is a wait's give-up.
+ */
+export function isPageGiveUp(error: unknown): boolean {
+
+  const isWaitGiveUp = (candidate: unknown): boolean => isPageWaitError(candidate) || isNavigationTimeoutError(candidate);
+
+  return isWaitGiveUp(error) || ((error instanceof Error) && isWaitGiveUp(error.cause));
 }
 
 // What the wait has learned of the page, one record every listener writes, because the listeners and the timers are closures whose writes the compiler's
@@ -190,7 +212,7 @@ interface PageWatch {
  */
 export async function waitForPage<T>(options: PageWaitOptions<T>): Promise<T> {
 
-  const { ceilingMs, clock = systemClock, describe, page, ready, signal, stallMs, startsNavigation = false } = options;
+  const { ceilingMs, clock = systemClock, describe, page, ready, requestedUrl, signal, stallMs, startsNavigation = false } = options;
 
   signal?.throwIfAborted();
 
@@ -215,7 +237,8 @@ export async function waitForPage<T>(options: PageWaitOptions<T>): Promise<T> {
 
     const now = clock.now();
     const lastActivity = watch.activity && { ageMs: now - watch.activity.at, url: watch.activity.url };
-    const error = new PageWaitError({ describe, elapsedMs: now - startedAt, kind, lastActivity, windowMs: (kind === "stalled") ? stallMs : ceilingMs });
+    const error = new PageWaitError({ describe, elapsedMs: now - startedAt, kind, lastActivity, requestedUrl,
+      windowMs: (kind === "stalled") ? stallMs : ceilingMs });
 
     LOG.debug("browser:pageWait", "%s", error.message);
     end(error);

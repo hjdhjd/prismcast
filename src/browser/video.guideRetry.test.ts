@@ -13,7 +13,7 @@
  */
 import type { ChannelSelectionStrategy, ChannelSelectorResult, ResolvedSiteProfile } from "../types/index.ts";
 import { EvaluateTimeoutError, LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
-import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
+import { TestClock, drainClock, settle, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { isDocumentReadinessRead, makeDocumentResponse, makeFakePage, settleOnMockTimers } from "../testing.helpers.ts";
 import type { BlockedPageClassification } from "./blockedPage.ts";
@@ -22,6 +22,7 @@ import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "./profilePicker.ts";
 import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
+import { documentReloadCeilingMs } from "./navigation.ts";
 import { initializePlayback } from "./video.ts";
 import { isCaptureInfrastructureError } from "../streaming/recovery.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
@@ -436,26 +437,40 @@ describe("initializePlayback - the guide-unavailable retry", () => {
     assert.deepEqual(pageEvents, [ "mute", "select", "reload" ], "with no second selection");
   });
 
-  test("fails the tune when Hulu's re-entry never shows its Live link, the route's own lapse leaving as raised", async (t) => {
+  test("goes on with the page as it stands when Hulu's re-entry never shows its Live link, its route given up at the reload's ceiling on the tune's clock",
+    async (t) => {
 
-    // A reload tolerates only a page wait's give-up, and Hulu's route words a Live link that never shows as its own lapse, so the re-entry fails the tune
-    // rather than selecting again on a hub that never routed to the guide.
-    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+      /* A reload hands Hulu's route the reload's ceiling and the tune's clock, and the route runs inside them, so its link wait gives up as the ceiling arrives on
+       * the tune's own clock. A reload whose route gave up on a wait goes on as a reload's own give-up does, warning once with the route's lapse, and the tune
+       * selects again on the hub as it stands. The tune runs on a virtual clock no other timer shares, so only the tune's clock can end the link's wait.
+       */
+      const warn = t.mock.method(LOG, "warn", () => undefined);
+      const clock = new TestClock();
+      const page = Object.assign(makeStubPage(), { waitForSelector: async (selector: string): Promise<unknown> => (selector === "a[href=\"/live\"]") ?
+        Promise.withResolvers<never>().promise : Promise.reject(new Error(VIDEO_WAIT_FAILURE)) });
+      const reloadWarnings = (): string[] => warn.mock.calls.filter((call) => call.arguments[0] === "Page reload stopped waiting: %s.")
+        .map((call) => String(call.arguments[1]));
+      let outcome: unknown = "pending";
 
-    const warn = t.mock.method(LOG, "warn", () => undefined);
-    const page = Object.assign(makeStubPage(), { waitForSelector: async (selector: string): Promise<unknown> => (selector === "a[href=\"/live\"]") ?
-      Promise.withResolvers<never>().promise : Promise.reject(new Error(VIDEO_WAIT_FAILURE)) });
+      selectResults = [ { guideUnavailable: true, reason: "Hulu guide grid did not load.", success: false }, { success: true } ];
 
-    selectResults = [ { guideUnavailable: true, reason: "Hulu guide grid did not load.", success: false }, { success: true } ];
+      initializePlayback(page, makeGuideProfile("guideGrid"), {}, { ...deps, clock }).then(() => { outcome = "resolved"; }, (error: unknown) => { outcome = error; });
 
-    await assert.rejects(settleOnMockTimers(initializePlayback(page, makeGuideProfile("guideGrid"), {}, deps), { stepMs: 500, timers: t.mock.timers }),
-      { message: "Hulu's home hub did not route to the live guide within " + formatProseDuration(CONFIG.streaming.navigationTimeout) + ": The wait for Hulu's " +
-        "Live link reached its " + formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit; the page showed no activity." },
-      "the route's own lapse leaves the tune");
+      await waitUntil(() => pageEvents.includes("goto") && (clock.pending > 0), { description: "the reloaded route to arm its link wait on the tune's clock" });
+      clock.advance(documentReloadCeilingMs() - 1);
+      await settle();
 
-    assert.deepEqual(pageEvents, [ "mute", "select", "goto" ], "after the route's one hub load, with no second selection");
-    assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === "Page reload stopped waiting: %s.").length, 0, "and no reload give-up tolerated");
-  });
+      assert.deepEqual(reloadWarnings(), [], "the route holds its link wait up to the reload's ceiling");
+
+      clock.advance(1);
+      await waitUntil(() => outcome !== "pending", { description: "the tune to settle" });
+
+      assert.deepEqual(reloadWarnings(), ["Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its " +
+        formatProseDuration(documentReloadCeilingMs(), { beforeNoun: true }) + " limit; the page showed no activity"],
+      "where the route gave up and the reload warned once with its lapse, which names the one limit that ended it");
+      assert.deepEqual(pageEvents, [ "mute", "select", "goto", "mute", "select" ], "after the route's one hub load, selecting again on the hub as it stood");
+      assert.equal((outcome as Error).message, VIDEO_WAIT_FAILURE, "and the tune went on to the video wait");
+    });
 
   test("leaves on the stream's own reason, with no warning or reload, when the tune's stream ended its guide wait", async (t) => {
 

@@ -445,14 +445,26 @@ export function getStreamCount(): number {
 }
 
 /**
- * Reports whether any registered stream has been established on the browser. A stream is established once its entry holds its page, in either mode - a capture
- * reads that page's compositor output and a native relay keeps its page for re-establishment - and from that moment it depends on the browser the page lives in.
- * A pending entry holds no page, so a tune that has released its page to wait on a relaunch does not count itself among the reasons that relaunch cannot run.
+ * Reports whether a stream has been established on the browser. A stream is established once its entry holds its page, in every mode - a capture reads that
+ * page's compositor output and a native relay keeps its page for re-establishment - and from that moment it depends on the browser the page lives in. A pending
+ * entry holds no page until its setup completes. This is the one test of an established stream, which every reader asking whether a stream is still in setup
+ * applies.
+ * @param entry - The stream's registry entry.
+ * @returns True when the entry holds its page.
+ */
+export function isEstablishedStream(entry: StreamRegistryEntry): boolean {
+
+  return entry.page !== null;
+}
+
+/**
+ * Reports whether any registered stream has been established on the browser, by isEstablishedStream's test. A pending entry holds no page, so a tune that has
+ * released its page to wait on a relaunch does not count itself among the reasons that relaunch cannot run.
  * @returns True when at least one registered stream holds a page.
  */
 export function hasEstablishedStreams(): boolean {
 
-  return getAllStreams().some((entry) => entry.page !== null);
+  return getAllStreams().some(isEstablishedStream);
 }
 
 // Identity.

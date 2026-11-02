@@ -18,18 +18,19 @@
  * takes no clock, so a row that reaches a pause puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider through the settle
  * it returns, which steps the mocked clock until the provider answers.
  */
-import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
+import type { ChannelSelectionProfile, DocumentLoadBudget, Nullable } from "../../types/index.ts";
 import type { FakePage, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
+import { TimeLimitError, initDebugFilter, registerAbortController, runWithStreamContext, subscribeToLogs, unregisterAbortController } from "../../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { findCurrentEabFromPrograms, huluProvider } from "./hulu.ts";
 import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
-import { formatProseDuration, initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { HuluListingProgram } from "./hulu.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
+import { isCaptureInfrastructureError } from "../../streaming/recovery.ts";
 import { isPageWaitError } from "../pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 
@@ -645,19 +646,22 @@ interface EntryPage {
 interface EntryPageOptions {
 
   readonly holdSelectors?: readonly string[];
+  readonly linkAfterMs?: number;
   readonly loading?: boolean;
   readonly profileScreen?: "clears" | "stays";
   readonly rejectSelectors?: readonly string[];
   readonly routeNeverLands?: boolean;
   readonly routeWaitError?: Error;
+  readonly settleMs?: number;
 }
 
 /**
  * Builds the page double the guide-entry rows run against. Every asynchronous member is answered as it is issued, so the entry runs to completion without the row
  * driving it, and each answer is logged in issue order first.
  * @param options - The selectors whose waits stay open, a document still loading, the selectors whose waits reject, a route that never lands, which holds the
- *   frame wait open, the error the frame wait rejects with when a row wants it to fail, and a "Who's Watching?" screen over the hub from the start, which a
- *   press on its first profile clears or leaves standing.
+ *   frame wait open, the error the frame wait rejects with when a row wants it to fail, a "Who's Watching?" screen over the hub from the start, which a press on
+ *   its first profile clears or leaves standing, and how long the hub's network takes to settle and the Live link to show once each is waited on, on the
+ *   runner's mock timers, each answering at once when unset.
  * @returns The double and its event log.
  */
 function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
@@ -768,6 +772,14 @@ function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
     onWaitForNetworkIdle: (call) => {
 
       events.push("settle");
+
+      if(options.settleMs !== undefined) {
+
+        setTimeout(() => { call.resolve(undefined); }, options.settleMs);
+
+        return;
+      }
+
       call.resolve(undefined);
     },
     onWaitForSelector: (call) => {
@@ -777,6 +789,13 @@ function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
       events.push("wait:" + selector);
 
       if(options.holdSelectors?.includes(selector) === true) {
+
+        return;
+      }
+
+      if((selector === HULU_LIVE_NAV_SELECTOR) && (options.linkAfterMs !== undefined)) {
+
+        setTimeout(() => { call.resolve({}); }, options.linkAfterMs);
 
         return;
       }
@@ -800,14 +819,15 @@ function makeEntryPage(options: EntryPageOptions = {}): EntryPage {
  * this hook rather than through a module-private function, because the hook is what the navigation and reload paths in video.ts reach for.
  * @param page - The page double to navigate.
  * @param url - The URL to enter.
+ * @param budget - The route's budget, none unless the row hands one, as a walk and the monitor's re-tune hand none.
  */
-async function navigateHulu(page: Page, url: string): Promise<void> {
+async function navigateHulu(page: Page, url: string, budget: DocumentLoadBudget = {}): Promise<void> {
 
   const navigate = huluProvider.strategy.navigate;
 
   assert.ok(navigate, "the Hulu strategy registers its own navigator");
 
-  await navigate(page, url, {});
+  await navigate(page, url, budget);
 }
 
 describe("live guide entry", () => {
@@ -929,9 +949,10 @@ describe("live guide entry", () => {
 
       assert.ok(error instanceof Error, "the failure is an Error");
       assert.ok(isPageWaitError(error.cause), "which carries the page wait's give-up as the cause");
-      assert.equal(error.message, "Hulu's home hub did not route to the live guide within " + formatProseDuration(CONFIG.streaming.navigationTimeout) + ": " +
-        error.cause.message, "the route names what did not happen and states the page wait's give-up after it");
-      assert.doesNotMatch(error.message, /timed out/i, "in words the capture-fault classifier does not read as an infrastructure failure");
+      assert.equal(error.message, "Hulu's home hub did not route to the live guide: " + error.cause.message,
+        "the route names what did not happen and states the page wait's give-up after it, which names the one limit that ended it");
+      assert.ok(!(error instanceof TimeLimitError), "a plain failure rather than a time limit of PrismCast's own");
+      assert.ok(!isCaptureInfrastructureError(error), "which the capture-fault classifier reads as the site's failure");
       assert.equal(error.cause.describe, "Hulu's route to the live guide", "named for the route");
       assert.equal(error.cause.elapsedMs, CONFIG.streaming.navigationTimeout, "which gave the frame wait up at the navigation timeout");
 
@@ -943,9 +964,9 @@ describe("live guide entry", () => {
 
   test("gives the route up at the navigation timeout when the Live link never shows, naming its own lapse over the page wait's give-up", async (t) => {
 
-    // The link wait runs through the page wait with the navigation timeout as its ceiling and its stall window, on a tune and a walk alike, and the route words
-    // its give-up as its own lapse, as it does the frame wait's, so the navigate step retries the hub. The hub's document is still loading, as Hulu's documents
-    // always are, so the ceiling alone ends the wait.
+    // Handed no budget, as on a walk, the link wait runs through the page wait with the navigation timeout as its ceiling and its stall window, and the route
+    // words its give-up as its own lapse, as it does the frame wait's, so the navigate step retries the hub. The hub's document is still loading, as Hulu's
+    // documents always are, so the ceiling alone ends the wait.
     mockPagePauses(t);
 
     const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], loading: true });
@@ -957,8 +978,8 @@ describe("live guide entry", () => {
       const giveUp = (error as Error).cause;
 
       assert.ok(isPageWaitError(giveUp), "carrying the page wait's give-up as its cause");
-      assert.equal((error as Error).message, "Hulu's home hub did not route to the live guide within " +
-        formatProseDuration(CONFIG.streaming.navigationTimeout) + ": " + giveUp.message, "worded as the route's, stating the link wait's give-up after it");
+      assert.equal((error as Error).message, "Hulu's home hub did not route to the live guide: " + giveUp.message,
+        "worded as the route's, stating the link wait's give-up after it");
       assert.equal(giveUp.describe, "Hulu's Live link", "named for the link");
       assert.equal(giveUp.elapsedMs, CONFIG.streaming.navigationTimeout, "at the navigation timeout");
 
@@ -981,6 +1002,91 @@ describe("live guide entry", () => {
 
       return true;
     });
+  });
+
+  test("completes a route inside its budget when the hub settles 2.8 seconds into a 10 second ceiling and the Live link shows after it", async (t) => {
+
+    // A reload's budget is its ceiling, and a hub that spends some of it settling leaves the route's waits the rest, which a link that shows in time fits. The
+    // link shows 6.8 seconds in, and the click's own pauses follow it.
+    mockPagePauses(t);
+
+    const hulu = makeEntryPage({ linkAfterMs: 4000, settleMs: 2800 });
+    const startedAt = Date.now();
+    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000 }).then(() => Date.now() - startedAt);
+    const at = await settleOnMockTimers(entered, { maxSteps: 200, timers: t.mock.timers });
+
+    assert.ok((at >= 6800) && (at < 10000), "the route landed after the link showed and inside its ceiling");
+    assert.equal(hulu.events.at(-1), "click", "on the Live link's click");
+  });
+
+  test("gives the route up at its budget's ceiling when the Live link never shows, the link's window what the hub's load left", async (t) => {
+
+    // The hub settles 2.8 seconds into a 10 second ceiling, so the link's wait holds the 7.2 seconds left rather than the navigation timeout, and the link
+    // wait's give-up names that window: the route ends inside the ceiling it was handed.
+    mockPagePauses(t);
+
+    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], settleMs: 2800 });
+    const startedAt = Date.now();
+    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000 }).then(() => 0, (error: unknown) => ({ at: Date.now() - startedAt, error }));
+    const { at, error } = await settleOnMockTimers(entered, { maxSteps: 200, timers: t.mock.timers }) as { at: number; error: Error };
+
+    assert.equal(at, 10000, "the route gave up at its ceiling");
+    assert.equal(error.message, "Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its 7.2 second limit; the page showed no " +
+      "activity.", "naming the window the hub's load left");
+  });
+
+  test("restarts a wait the profile screen's pass superseded with only what the pass left of the budget", async (t) => {
+
+    // The screen shows over the hub, so the pass supersedes the link's first wait, answers the screen in half a second, and the link is waited on again with what
+    // is left of a 10 second ceiling, read as the wait restarts, so the route still gives up at its ceiling.
+    mockPagePauses(t);
+
+    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], profileScreen: "clears" });
+    const startedAt = Date.now();
+    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 10000 }).then(() => 0, (error: unknown) => ({ at: Date.now() - startedAt, error }));
+    const { at, error } = await settleOnMockTimers(entered, { maxSteps: 200, timers: t.mock.timers }) as { at: number; error: Error };
+
+    assert.equal(at, 10000, "the route gave up at its ceiling, the pass inside it");
+    assert.equal(error.message, "Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its 9.5 second limit; the page showed no " +
+      "activity.", "the restarted wait holding the 9.5 seconds the pass left");
+  });
+
+  test("gives the route up at once when the profile screen's pass spent the whole budget, naming the budget it ran out of", async (t) => {
+
+    // The pass runs outside the budget, so a pass that answers the screen half a second into a 300 millisecond ceiling leaves the link nothing, and the restarted
+    // wait gives up at once as a wait whose ceiling ran out rather than starting a wait it has no time for.
+    mockPagePauses(t);
+
+    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR], profileScreen: "clears" });
+    const startedAt = Date.now();
+    const entered = navigateHulu(hulu.fake.page, HULU_LIVE_URL, { ceilingMs: 300 }).then(() => 0, (error: unknown) => ({ at: Date.now() - startedAt, error }));
+    const { at, error } = await settleOnMockTimers(entered, { timers: t.mock.timers }) as { at: number; error: Error };
+
+    assert.equal(at, 500, "the route gave up as the pass ended");
+    assert.equal(error.message, "Hulu's home hub did not route to the live guide: The wait for Hulu's Live link reached its 300ms limit; the page showed no " +
+      "activity.", "naming the budget it ran out of");
+    assert.ok(isPageWaitError(error.cause) && (error.cause.kind === "ceiling") && (error.cause.elapsedMs === 0), "its give-up a ceiling that spent no time waiting");
+    assert.equal(hulu.events.filter((event) => event === "wait:" + HULU_LIVE_NAV_SELECTOR).length, 1, "with no second wait on the link");
+  });
+
+  test("ends the route at once with the tune's stream, with the stream's reason", async (t) => {
+
+    // The route's waits run on the stream's page, so they end with the tune's stream as every such wait does, rather than holding a hub nobody is waiting on.
+    mockPagePauses(t);
+
+    const stream = new AbortController();
+    const hulu = makeEntryPage({ holdSelectors: [HULU_LIVE_NAV_SELECTOR] });
+
+    registerAbortController("hulu-route-stream", stream);
+    t.after(() => { unregisterAbortController("hulu-route-stream"); });
+
+    const entered = runWithStreamContext({ streamId: "hulu-route-stream" }, async () => navigateHulu(hulu.fake.page, HULU_LIVE_URL));
+
+    await flushMicrotasks();
+    stream.abort();
+
+    await assert.rejects(settleOnMockTimers(entered, { maxSteps: 5, timers: t.mock.timers }), (error: unknown) => error === stream.signal.reason,
+      "the route left on the stream's reason at once");
   });
 });
 
