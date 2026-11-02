@@ -3,7 +3,7 @@
  * streams.ts: Stream management routes for PrismCast.
  */
 import type { Express, Request, Response } from "express";
-import { collectLoginAlerts, renderLoginAlert } from "./root/loginAlert.ts";
+import { collectLoginAlerts, collectLoginChecks, renderLoginAlert } from "./root/loginAlert.ts";
 import { getAllStreams, getStream, getStreamCount, getStreamMemoryUsage } from "../streaming/registry.ts";
 import { getStatusSnapshot, getStreamStatus, subscribeToStatus } from "../streaming/statusEmitter.ts";
 import { sendNotFoundError, sendSuccess, sendValidationError } from "./config/http/envelope.ts";
@@ -109,8 +109,8 @@ export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): 
   });
 
   /* The /streams/status endpoint provides real-time stream and system status via Server-Sent Events. Connected clients receive an initial snapshot of all streams,
-   * the system state, the channel table's catch-up and the login alert, then receive updates as streams are added, removed, or their health changes, as channel
-   * rows change, and as the login alert changes.
+   * the system state, the channel table's catch-up, the login alert and the login checks in progress, then receive updates as streams are added, removed, or
+   * their health changes, as channel rows change, as the login alert changes, and as a login check starts and reports its result.
    */
 
   app.get("/streams/status", (req: Request, res: Response): void => {
@@ -118,10 +118,12 @@ export function setupStreamsEndpoint(app: Express, clock: Clock = systemClock): 
     const sse = installSseStream(res, clock);
 
     /* Send the initial snapshot so clients have current state. The wire shape composes the stream/system snapshot owned by statusEmitter with the channel table
-     * catch-up patch owned by healthBridge and the login alert's view owned by loginAlert - assembled here at the route layer so none of those modules needs to
-     * know about the others. The view is rendered fresh rather than read from the alert's last emit, so a connecting page sees the current state.
+     * catch-up patch owned by healthBridge, and the login alert's view and the Checking views of the login checks in progress, which loginAlert owns -
+     * assembled here at the route layer so none of those modules needs to know about the others. The views are rendered fresh rather than read from the last
+     * emit, so a connecting page sees the current state, and a page that reconnects drops a Checking whose check ended while it was away.
      */
-    sse.sendEvent("snapshot", { ...getStatusSnapshot(), channelPatch: buildSnapshotChannelPatch(), loginAlert: renderLoginAlert(collectLoginAlerts()) });
+    sse.sendEvent("snapshot", { ...getStatusSnapshot(), channelPatch: buildSnapshotChannelPatch(), loginAlert: renderLoginAlert(collectLoginAlerts()),
+      loginChecks: collectLoginChecks() });
 
     // Subscribe to status events and forward them to the client; the heartbeat is owned by installSseStream.
     const unsubscribe = subscribeToStatus((eventType, data) => { sse.sendEvent(eventType, data); });

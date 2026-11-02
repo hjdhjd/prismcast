@@ -23,7 +23,7 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 ## Features
 
 ### Channels and Streaming
-- **10 builtin services** - Hulu, YouTube TV, Sling TV, Fox, HBO Max, DirecTV Stream, Spectrum TV, Xfinity Stream, Cox Contour TV, and Fios TV with hundreds of preconfigured channels ready to stream. Just authenticate with your TV provider and you're ready to go.
+- **10 builtin services** - Hulu, YouTube TV, Sling TV, Fox, HBO Max, DirecTV Stream, Spectrum TV, Xfinity Stream, Cox Contour TV, and Fios TV with hundreds of preconfigured channels ready to stream. Just log in to your TV provider and you're ready to go.
 - **Native HLS streaming** - For TV Everywhere sites that deliver non-DRMed streams, PrismCast automatically bypasses screen capture and consumes the stream directly — delivering full service quality with significantly lower CPU usage. This is especially valuable for Hulu + Live TV subscribers who can use their TVE credentials to stream channels like A&E, Food Network, HGTV, History, Discovery, and many more at native quality through those networks' own sites. Also works with Fox One, Fox Sports, BET, C-SPAN, VH1, and others. DRM-protected services automatically fall back to screen capture.
 - **User-defined service profiles** - Add support for any streaming site without waiting for a builtin update. A step-by-step builder wizard guides you through profile creation, and shareable service packs let you export and import complete service setups.
 - **Custom channel support** - Easily add your own streaming sources through the web interface, from YouTube live streams to niche international channels. If a site plays video in Chrome, there's a good chance PrismCast can capture it.
@@ -34,7 +34,8 @@ The name PrismCast reflects what the project does: like a prism transforming lig
 
 ### Web Interface
 - **Real-time dashboard** - Monitor all active streams with live health status, duration, memory usage, and (when recording via Channels DVR) the name of the show being recorded.
-- **Channel health indicators** - Green/red status dots and authentication badges show at-a-glance which channels are working and which services are logged in.
+- **Channel health indicators** - Green/red status dots and login badges show at-a-glance which channels are working and which services are logged in.
+- **Login alert** - When a service needs you to log in, PrismCast shows an alert at the top of its web page with a Log in button.
 - **Channel management** - Add, edit, and delete custom channels directly in the browser. No config files to edit.
 - **Live log viewer** - Stream server logs in real-time with level filtering, perfect for troubleshooting.
 - **Configuration UI** - Adjust all settings through an intuitive web interface with instant validation.
@@ -150,7 +151,7 @@ prismcast service uninstall # Remove the service
 ## Quick Start with Channels DVR
 
 1. **Start PrismCast** and open `http://localhost:5589` in your browser
-2. **Authenticate with your TV provider** - Click "Login" on any channel that requires authentication, complete the login in the browser window that opens, then click "Done"
+2. **Log in to your TV provider** - Click "Log in" on any channel that requires a TV provider login, complete the login in the browser window that opens, then click "Done"
 3. **Add to Channels DVR**:
    - Go to Settings → Custom Channels → Add Source
    - Select **M3U Playlist**
@@ -168,7 +169,7 @@ PrismCast includes builtin HDHomeRun emulation, allowing Plex to discover it as 
    - Go to Settings → Live TV & DVR → Set Up Plex DVR
    - Enter your PrismCast server address with the HDHR port: `<your-prismcast-host>:5004`
    - Plex will detect PrismCast as an HDHomeRun tuner and import available channels
-3. **Authenticate** — If channels require TV provider login, go to the PrismCast web interface at `http://localhost:5589` and use the Channels tab to log in
+3. **Log in to your TV provider** - If channels require TV provider login, go to the PrismCast web interface at `http://localhost:5589` and log in from the alert at the top of the page or from the Channels tab
 
 ## Configuration
 
@@ -196,7 +197,7 @@ Configuration is stored in `~/.prismcast/config.json` and your TV provider sessi
 
 ## Docker / Container Deployment
 
-PrismCast provides a prebuilt Docker image with everything included: Google Chrome, a virtual display (Xvfb), VNC access, and a browser-based noVNC interface for managing TV provider authentication. The image is available on [GitHub Container Registry](https://github.com/hjdhjd/prismcast/pkgs/container/prismcast).
+PrismCast provides a prebuilt Docker image with everything included: Google Chrome, a virtual display (Xvfb), VNC access, and a browser-based noVNC interface for logging in to your TV providers. The image is available on [GitHub Container Registry](https://github.com/hjdhjd/prismcast/pkgs/container/prismcast).
 
 ### Quick Start with Docker Compose
 
@@ -248,9 +249,9 @@ docker run -d \
 | 6080 | noVNC | Browser-based VNC access (no VNC client needed) |
 | 5004 | HDHomeRun | HDHomeRun emulation for Plex |
 
-### TV Provider Authentication
+### TV Provider Login
 
-TV provider authentication requires interacting with the Chrome browser running inside the container. The container includes two builtin options:
+Logging in to a TV provider requires interacting with the Chrome browser running inside the container. The container includes two builtin options:
 
 1. **noVNC (recommended)** - Open `http://localhost:6080/vnc.html` in any browser for a web-based view of the Chrome instance. No VNC client needed. Use this to complete TV provider logins, then return to the PrismCast web interface and click "Done" on the channel.
 2. **VNC** - Connect any VNC client to `localhost:5900` for direct access. Set the `NOVNC_PASSWORD` environment variable to require a password for VNC connections.

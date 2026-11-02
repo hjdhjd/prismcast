@@ -17,16 +17,17 @@
  * living in the same global scope.
  *
  * The harness loads the served landing-page HTML, stubs EventSource on the synthetic Window (happy-dom does not implement it), runs the shared utilities
- * script to install the externals (channelTable, dropdowns, copyToClipboard) that the status IIFE captures at init time, then runs the status script. Tests
- * call window.toggleStreamPopover, window.toggleLoginAlert, window.toggleStreamDetails, and window.copyOverviewPlaylistUrl directly - the same trampolines the
- * project-wide dispatcher invokes when a click matches a data-click-action attribute in the rendered page - and deliver status events through the stub.
+ * script to install the externals (channelDisplayHtml, channelTable, copyToClipboard, dismissToast, dropdowns, processServiceDisplays, showToast) that the
+ * status IIFE captures at init time, then runs the status script. Tests call window.toggleStreamPopover, window.toggleLoginAlert, window.toggleStreamDetails,
+ * and window.copyOverviewPlaylistUrl directly - the same trampolines the project-wide dispatcher invokes when a click matches a data-click-action attribute in
+ * the rendered page - and deliver status events through the stub.
  */
 import { describe, test } from "node:test";
+import { renderLoginAlert, renderLoginCheck } from "../../../src/routes/root/loginAlert.ts";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
 import assert from "node:assert/strict";
 import { createDomTestContext } from "../../helpers/dom.helpers.ts";
 import { generateBadge } from "../../../src/routes/components.ts";
-import { renderLoginAlert } from "../../../src/routes/root/loginAlert.ts";
 
 /* The EventSource stub. The IIFE calls new EventSource('/streams/status') inside connectStatusSSE, and happy-dom does not implement the class. The stub
  * satisfies the surface the IIFE exercises - addEventListener registration, close on reconnect, onerror assignment - and records each listener the IIFE
@@ -54,8 +55,8 @@ const EVENT_SOURCE_STUB = [
  * finishes loading, and window.harnessDispatch delivering status events.
  *
  * Script execution order matters: the status IIFE captures the externals namespace by evaluating bare identifiers (channelDisplayHtml, channelTable,
- * copyToClipboard, dropdowns) at init time. Running shared.ts first installs those globals so the capture sees the real values. Reversing the order would
- * crash the IIFE with ReferenceError before the trampolines are bound.
+ * copyToClipboard, dismissToast, dropdowns, processServiceDisplays, showToast) at init time. Running shared.ts first installs those globals so the capture sees
+ * the real values. Reversing the order would crash the IIFE with ReferenceError before the trampolines are bound.
  */
 async function setupStatusIifeRuntime(): Promise<DisposableDomTestContext> {
 
@@ -274,6 +275,82 @@ describe("status.ts: the login alert event (script-tag runtime)", () => {
     ctx.evaluate("window.harnessDispatch('loginAlert', " + JSON.stringify(view) + ")");
 
     assert.equal(ctx.evaluate("document.getElementById('login-alert-badge').textContent"), view.badge, "the event's view reaches the badge");
+  });
+
+  test("a loginAlert event's menu row and line draw the service's icon through the shared service-display pass", async () => {
+
+    /* The view names each service through a service display span, and the shared script's pass, the one that draws the service filter's chips, turns each span
+     * into the service's icon and name. The event reaches the pass through the IIFE's externals, so the menu row and the line each show the small icon the
+     * entry's icon URL names, beside the name.
+     */
+    await using ctx = await setupStatusIifeRuntime();
+    const view = renderLoginAlert([{ domain: "tv.example.test", iconUrl: "https://tv.example.test/icon.png", name: "Fios TV", tag: "fios" }]);
+
+    ctx.evaluate("window.harnessDispatch('loginAlert', " + JSON.stringify(view) + ")");
+
+    for(const place of [ "#login-alert-menu .login-alert-row", "#login-alert-lines .alert-title" ]) {
+
+      const drawn = ctx.evaluateJson("(() => { const span = document.querySelector('" + place + " .provider-display'); const img = span.querySelector('img'); " +
+        "return { icon: img.getAttribute('src'), iconClass: img.className, name: span.querySelector('.provider-chip-text').textContent, " +
+        "processed: span.getAttribute('data-processed') }; })()");
+
+      assert.deepEqual(drawn, { icon: "https://tv.example.test/icon.png", iconClass: "provider-icon-sm", name: "Fios TV", processed: "1" },
+        "the small icon is drawn beside the name in the " + place);
+    }
+  });
+});
+
+describe("status.ts: the login check event (script-tag runtime)", () => {
+
+  /**
+   * Reads the pop-ups a page shows, each with whether it is leaving and its text.
+   * @param ctx - The page's context.
+   * @returns The pop-ups in the toast container, in order.
+   */
+  function toastsOn(ctx: DisposableDomTestContext): { leaving: boolean; text: string }[] {
+
+    return ctx.evaluateJson("Array.from(document.querySelectorAll('#toast-container .toast'))" +
+      ".map((toast) => ({ leaving: toast.classList.contains('toast-exit'), text: toast.firstChild.textContent }))") as { leaving: boolean; text: string }[];
+  }
+
+  test("a loginCheck event shows Checking through the shared toast owner, and the check's result dismisses it and shows in its place", async () => {
+
+    /* The IIFE listens for loginCheck and hands each view to the shipped handler, which shows and dismisses its pop-ups through the showToast and dismissToast
+     * externals the IIFE wires from shared.ts. Delivering a check's Checking and then its result through the stub reads the listener and the toast externals
+     * working together: the Checking pop-up shows, and the result marks it leaving and shows its own beside it.
+     */
+    await using ctx = await setupStatusIifeRuntime();
+    const checking = renderLoginCheck({ service: "fios", state: "checking" });
+    const result = renderLoginCheck({ service: "fios", state: "confirmed" });
+
+    ctx.evaluate("window.harnessDispatch('loginCheck', " + JSON.stringify(checking) + ")");
+
+    assert.deepEqual(toastsOn(ctx), [{ leaving: false, text: checking.message }], "the Checking pop-up shows");
+
+    ctx.evaluate("window.harnessDispatch('loginCheck', " + JSON.stringify(result) + ")");
+
+    assert.deepEqual(toastsOn(ctx), [ { leaving: true, text: checking.message }, { leaving: false, text: result.message } ],
+      "the result dismisses the Checking pop-up and shows its own");
+  });
+
+  test("a snapshot listing a login check shows its Checking, and a later snapshot without it dismisses it", async () => {
+
+    /* The snapshot a page receives as it connects lists the login checks in progress, and the shipped reconcile shows a Checking for each the page holds
+     * nothing for and dismisses each it holds that the list leaves out, through the same toast externals. The snapshots carry the streams and the system state
+     * the snapshot handler renders beside them.
+     */
+    await using ctx = await setupStatusIifeRuntime();
+    const checking = renderLoginCheck({ service: "fios", state: "checking" });
+    const snapshot = (loginChecks: readonly unknown[]): string => JSON.stringify({ loginChecks, streams: [],
+      system: { browser: { captureImpaired: false, connected: true }, streams: { active: 0, limit: 5 } } });
+
+    ctx.evaluate("window.harnessDispatch('snapshot', " + snapshot([checking]) + ")");
+
+    assert.deepEqual(toastsOn(ctx), [{ leaving: false, text: checking.message }], "the listed check's Checking shows");
+
+    ctx.evaluate("window.harnessDispatch('snapshot', " + snapshot([]) + ")");
+
+    assert.deepEqual(toastsOn(ctx), [{ leaving: true, text: checking.message }], "and a later snapshot that leaves it out dismisses it");
   });
 });
 

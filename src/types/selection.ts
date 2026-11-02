@@ -139,9 +139,9 @@ export interface DiscoveredChannel {
 
 /**
  * Provider-declared identifiers for the provider's authentication wall, consumed by the blocked-page classifier when a discovery walk returns zero channels
- * and when a tune fails.
+ * and when a tune fails, and the selectors by the guide read's login watch while a walk runs.
  * Host patterns match the landed URL's hostname (exact, or any subdomain of the pattern); selectors match an element the page renders. Any match classifies the page
- * as an auth wall ahead of the generic sign-in shape probe. Declared per provider only when the generic probe cannot recognize that provider's wall.
+ * as an auth wall ahead of the generic sign-in shape probe.
  */
 export interface AuthWallIndicators {
 
@@ -160,8 +160,10 @@ export interface AuthWallIndicators {
  */
 export interface ProviderModule {
 
-  // Identifiers for this provider's authentication wall, checked by the blocked-page classifier ahead of its generic sign-in shape probe. Omitted when the
-  // generic probe recognizes the provider's wall on its own - declare indicators only when it cannot.
+  // Identifiers for this provider's authentication wall, checked by the blocked-page classifier ahead of its generic sign-in shape probe. A declared marker
+  // selector is what the classifier reads as the provider's login page, and the guide read's login watch reads the declared marker selectors too, stopping the
+  // walk once one stays rendered, so every provider whose logged-out page shows a login element declares one, whether or not the generic probe would also
+  // recognize that page; a provider whose logged-out page shows no login page declares none.
   authWallIndicators?: AuthWallIndicators;
 
   // Category resolution configuration. Present when this provider exposes selector values that represent a category of channels needing per-user resolution to a

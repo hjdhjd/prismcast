@@ -77,7 +77,7 @@ describe("validateChannel - login mode 503 branch", () => {
     const body = failure.body as Record<string, string>;
 
     assert.equal(body["error"], "Login in progress", "error field identifies the block reason");
-    assert.match(body["message"] ?? "", /authentication/i, "message field references the authentication-in-progress condition");
+    assert.match(body["message"] ?? "", /finish logging in/i, "message field asks the user to finish the login in progress");
   });
 
   test("does NOT block the request when login mode is inactive (negative control)", () => {

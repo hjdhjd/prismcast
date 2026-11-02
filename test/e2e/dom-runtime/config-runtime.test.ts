@@ -2285,11 +2285,12 @@ describe("config.ts: window.startChannelLogin, startServiceLogin, dismissService
       "each failure toasts its reason after the one prefix");
   });
 
-  test("endLogin POSTs /auth/done and hides the login-modal", async () => {
+  test("endLogin POSTs /auth/done, hides the login-modal and shows no message of its own", async () => {
 
     await using ctx = await setupConfigRuntime();
 
-    /* Open the login modal via showLoginModal (closure-scoped); we instead set inline display directly to mimic the post-startChannelLogin state.
+    /* Open the login modal via showLoginModal (closure-scoped); we instead set inline display directly to mimic the post-startChannelLogin state. The end of the
+     * session starts a check of the login whose pop-ups reach the page over the status stream, so a Done that lands shows nothing itself.
      */
     ctx.evaluate("document.getElementById('login-modal').style.display = 'flex';");
     installFetchSpy(ctx);
@@ -2301,6 +2302,30 @@ describe("config.ts: window.startChannelLogin, startServiceLogin, dismissService
     assert.equal(calls[0]!.url, "/auth/done");
     assert.equal(calls[0]!.method, "POST");
     assert.equal(getDisplay(ctx, "login-modal"), "none");
+    assert.equal(ctx.evaluate("document.querySelectorAll('#toast-container .toast').length"), 0, "no toast shows");
+  });
+
+  test("a status poll that finds the session ended hides the login-modal and shows no message of its own", async () => {
+
+    /* A login tab closed by hand or a session that times out ends the session as Done does, and the poll is how the page hears of it; the check that end starts
+     * reports over the status stream, so the poll shows nothing itself. The poll's callback is kept rather than armed, so the row runs one poll by hand.
+     */
+    await using ctx = await setupConfigRuntime();
+
+    stubReloadAndPoll(ctx);
+    routeFetch(ctx, { "/auth/login": { body: { success: true } }, "/auth/status": { body: { active: false } } });
+    ctx.evaluate("window.startServiceLogin('fios')");
+    await ctx.flushAsync();
+
+    const shown = ctx.evaluate("document.querySelectorAll('#toast-container .toast').length");
+
+    assert.equal(getDisplay(ctx, "login-modal"), "flex", "the login-modal shows while the session runs");
+
+    ctx.evaluate("window.harnessPoll()");
+    await ctx.flushAsync();
+
+    assert.equal(getDisplay(ctx, "login-modal"), "none", "the poll hides the login-modal");
+    assert.equal(ctx.evaluate("document.querySelectorAll('#toast-container .toast').length"), shown, "the poll adds no toast");
   });
 });
 

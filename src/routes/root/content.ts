@@ -200,25 +200,24 @@ export function generateOverviewContent(baseUrl: string, loginAlert: LoginAlertV
     "no re-tuning is needed. Combined with channel caching, the system gets faster the more you use it.</p>",
     "</div>",
 
-    // Channel Authentication.
+    // Channel Login.
     "<div class=\"section\">",
-    "<h3>Channel Authentication</h3>",
+    "<h3>Channel Login</h3>",
     "<p>When a service needs you to log in, PrismCast shows an alert at the top of every page and above the Overview's streams. ",
     "Click its Log in button to open that service in PrismCast's Chrome window.</p>",
-    "<p>Many streaming channels require TV provider authentication before content can be accessed. To authenticate:</p>",
+    "<p>Many streaming channels require a TV provider login before content can be accessed. To log in:</p>",
     "<ol>",
     "<li>Go to the <a href=\"#channels\">Channels tab</a>.</li>",
-    "<li>Click the <strong>Login</strong> button next to the channel you want to authenticate.</li>",
+    "<li>Click the <strong>Log in</strong> button next to the channel you want to log in to.</li>",
     "<li>A browser window will open with the channel's streaming page.</li>",
-    "<li>Complete the TV provider sign-in process in the browser.</li>",
-    "<li>Click <strong>Done</strong> when authentication is complete.</li>",
+    "<li>Finish logging in to your TV provider in the browser.</li>",
+    "<li>Click <strong>Done</strong> when your login is complete.</li>",
     "</ol>",
-    "<p>Your login credentials are saved in the browser profile and persist across restarts. You only need to authenticate once per TV provider. ",
+    "<p>Your login credentials are saved in the browser profile and persist across restarts. You only need to log in once per TV provider. ",
     "The <a href=\"#channels\">Channels tab</a> shows <strong>green and red indicators</strong> next to each channel reflecting the last tune result, ",
-    "and <strong>authentication badges</strong> that confirm which services have active sessions. Some TV providers periodically expire ",
-    "sessions on their end, requiring re-authentication. This is a service limitation, not a PrismCast issue &mdash; simply click Login again to ",
-    "re-authenticate.</p>",
-    "<p class=\"description-hint\">If PrismCast is running headless or on a remote server, use a VNC client to access the browser for authentication.</p>",
+    "and <strong>login badges</strong> that confirm which services have active sessions. Some TV providers periodically expire ",
+    "sessions on their end, requiring you to log in again. This is a service limitation, not a PrismCast issue &mdash; click Log in again.</p>",
+    "<p class=\"description-hint\">If PrismCast is running headless or on a remote server, use a VNC client to access the browser to log in.</p>",
     "</div>",
 
     // Working with Channels.
@@ -318,8 +317,8 @@ export function generateHelpContent(): string {
     "directory on the new machine and restart PrismCast. Docker users should ensure their container's data directory volume is backed up.</p>",
     "<h4>What Is Not Included</h4>",
     "<p><strong>Service login sessions</strong> are stored in Chrome's profile data, not in the configuration files. After migrating to a new ",
-    "machine, you will need to re-authenticate with each TV provider through the browser. The <code>health.json</code> file (channel health ",
-    "and authentication state indicators, and the resolution each channel has delivered) is also not exported &mdash; it rebuilds automatically as channels ",
+    "machine, you will need to log in again to each TV provider through the browser. The <code>health.json</code> file (channel health ",
+    "and login state indicators, and the resolution each channel has delivered) is also not exported &mdash; it rebuilds automatically as channels ",
     "are tuned.</p>",
     "</div>",
 
@@ -338,7 +337,7 @@ export function generateHelpContent(): string {
     "profiles that drive their player's own fullscreen, such as Hulu Live and iframe-embedded players, where starting a tune can bring ",
     "the Chrome window in front of what you are working on. If you restore the window and click a capture tab yourself, that stream records the window's view ",
     "of that page for about a second, until PrismCast re-issues the capture surface, so a window smaller than the preset shows a briefly clipped second in that ",
-    "recording. The window comes on screen only while you sign in to a service, and PrismCast minimizes it again once you finish. ",
+    "recording. The window comes on screen only while you log in to a service, and PrismCast minimizes it again once you finish. ",
     "While PrismCast reads a service's channel guide (at startup, when Chrome restarts, about every six hours while nothing is streaming, when you pick a service in ",
     "Service Setup, after you finish logging in to a service, and when the channel browser asks), it does so in a tab of the same Chrome window, opened in the ",
     "background: the window stays minimized, the tab you had selected stays selected, and the tab closes when the read completes.</p>",
@@ -363,7 +362,7 @@ export function generateHelpContent(): string {
     "<p>Docker containers support <strong>Intel GPU hardware acceleration</strong> when an Intel GPU with Quick Sync Video is available on the host. ",
     "Pass the GPU device to the container (<code>--device /dev/dri:/dev/dri</code>) for significantly lower CPU usage. The container auto-detects ",
     "the GPU and configures acceleration automatically. Without a GPU, the container falls back to software rendering. Access the browser via VNC ",
-    "for authentication &mdash; Docker containers expose noVNC at port 6080.</p>",
+    "to log in &mdash; Docker containers expose noVNC at port 6080.</p>",
     "</div>",
 
     // Troubleshooting.
@@ -384,7 +383,7 @@ export function generateHelpContent(): string {
     "<tr>",
     "<td>Chrome won't open for login</td>",
     "<td>Running headless or as a service.</td>",
-    "<td>Access the PrismCast machine via VNC or Screen Sharing to complete authentication.</td>",
+    "<td>Access the PrismCast machine via VNC or Screen Sharing to finish logging in.</td>",
     "</tr>",
     "<tr>",
     "<td>macOS blocks Node.js after install</td>",
@@ -411,7 +410,7 @@ export function generateHelpContent(): string {
     "<tr>",
     "<td>Channel worked before but now fails to tune</td>",
     "<td>TV provider session expired.</td>",
-    "<td>Click Login on the channel to re-authenticate with your TV provider. Sessions expire periodically on the provider's end.</td>",
+    "<td>Click Log in on the channel to log in to your TV provider again. Sessions expire periodically on the provider's end.</td>",
     "</tr>",
     "<tr>",
     "<td>" + slowProviderLabels.join(" / ") + " tunes take 15&ndash;30 seconds</td>",
@@ -494,7 +493,7 @@ export function generateApiReferenceContent(): string {
     "</div>",
 
     "<div class=\"api-index-group\">",
-    "<a href=\"#api-auth\" class=\"api-index-heading\">Authentication</a>",
+    "<a href=\"#api-auth\" class=\"api-index-heading\">Login</a>",
     "<span class=\"api-index-desc\">TV provider login sessions.</span>",
     "<a href=\"#api-auth\"><code>POST /auth/login</code></a>",
     "<a href=\"#api-auth\"><code>POST /auth/done</code></a>",
@@ -658,8 +657,11 @@ export function generateApiReferenceContent(): string {
     "a minute by default and longer when the navigation timeout is raised. " +
     "Add <code>?refresh=true</code> to ask for a fresh read of the guide rather than the cached lineup; " +
     "the cached lineup is kept until a read succeeds and replaces it. " +
-    "A refresh whose walk finds nothing or fails answers the cached lineup when there is one, with the response header " +
-    "<code>X-PrismCast-Refresh: incomplete</code>.</td>",
+    "When a refresh's walk finds nothing or fails, the background read it shares fails, the other page of the service stays open past that wait, or PrismCast " +
+    "is shutting down, the refresh answers the cached lineup when there is one, with the response header <code>X-PrismCast-Refresh: incomplete</code>. " +
+    "While a service is marked as needing a login, nothing is cached and no read of it is running, a read without <code>refresh=true</code> answers an empty list " +
+    "at once without walking the guide, and a read that reaches the service's login page answers the same way; each carries the response header " +
+    "<code>X-PrismCast-Login: needed</code>, which a refresh that answers the cached lineup carries beside <code>X-PrismCast-Refresh: incomplete</code>.</td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>PUT /config/channels/:key/service</code></td>",
@@ -718,7 +720,7 @@ export function generateApiReferenceContent(): string {
 
     // Authentication endpoints.
     "<div class=\"section\">",
-    "<h3 id=\"api-auth\">Authentication</h3>",
+    "<h3 id=\"api-auth\">Login</h3>",
     "<table>",
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",

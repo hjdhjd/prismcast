@@ -5,10 +5,12 @@
  * blob from the merged channel map; the route validates filter and sort query parameters and dispatches to the helpers. The validation paths and edge cases
  * are exercised end-to-end against an Express server, while the helpers are tested directly.
  */
-import type { AddressInfo, Server } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { generatePlaylistContent, resolveBaseUrl, setupPlaylistEndpoint } from "./playlist.ts";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { makeReqRes } from "./express.helpers.ts";
 
@@ -30,17 +32,6 @@ function makeServer(): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

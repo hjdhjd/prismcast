@@ -5,9 +5,11 @@
  * config layer; these tests verify the response shape, the optional-field contract, and the count agreement with the listing length. Because the listing
  * depends on PREDEFINED_CHANNELS at import time, we run against the actual production listing rather than fabricating a substitute fixture.
  */
-import type { AddressInfo, Server } from "node:net";
 import { after, before, describe, test } from "node:test";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { getChannelListing } from "../config/userChannels.ts";
 import { setupChannelsEndpoint } from "./channels.ts";
@@ -47,17 +49,6 @@ function makeServer(): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

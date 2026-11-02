@@ -7,6 +7,9 @@ import { createComcastPolymerProvider } from "./comcastPolymer.ts";
 
 export const xfinityProvider: ProviderModule = createComcastPolymerProvider({
 
+  // The selector marks the Sign In link in the header of the preview grid the listings page shows a signed-out visitor in place of the guide, which a
+  // signed-in page does not render.
+  authWallIndicators: { selectors: ["tv-page-grid-preview div.unauth tv-anchor.sign-in"] },
   debugCategory: "tuning:xfinity",
   guideUrl: "https://www.xfinity.com/stream/listings",
   label: "Xfinity Stream",

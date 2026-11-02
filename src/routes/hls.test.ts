@@ -5,9 +5,11 @@
  * path - that coverage lives in streaming/hls.test.ts and the e2e suite. Here we lock the route registration shape: every documented path must be reachable, and
  * an unknown channel name must produce a non-2xx response without crashing. The deeper handler logic is tested in streaming/hls.test.ts via validateChannel.
  */
-import type { AddressInfo, Server } from "node:net";
 import { after, before, describe, test } from "node:test";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { setupHLSRoutes } from "./hls.ts";
 
@@ -27,17 +29,6 @@ function makeServer(): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

@@ -70,7 +70,10 @@ export interface DomTestContextOptions {
  */
 export interface DomTestContext {
 
-  /** The bootApp Express application. Use to mount additional middleware in tests that need it. */
+  /**
+   * The bootApp Express application, for inspection. Nothing may be mounted on it: its request pipeline closes with the error handling, so anything mounted after
+   * it would hand its errors to Express's own handler rather than PrismCast's.
+   */
   readonly app: BootedApp["app"];
 
   /** Absolute path to the per-test temp data directory. Production paths resolver points here for the duration of the binding scope. */

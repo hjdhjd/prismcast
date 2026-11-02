@@ -105,6 +105,46 @@ describe("shared.ts: showToast", () => {
     assert.ok(actionBtn, "toast should carry a .toast-action button when action option is supplied");
     assert.equal(actionBtn.textContent, "Undo");
   });
+
+  test("returns the toast it shows, and null with no toast container", async () => {
+
+    // A caller that holds a toast open, as the status display holds a login check's Checking pop-up, needs the element showToast made to dismiss it later.
+    await using ctx = await setupSharedRuntime();
+
+    assert.equal(ctx.evaluate("window.showToast('Held', 'info', 0) === document.querySelector('#toast-container .toast')"), true,
+      "the answer is the toast the container holds");
+
+    ctx.evaluate("document.getElementById('toast-container').remove()");
+
+    assert.equal(ctx.evaluate("window.showToast('Nowhere', 'info', 0) === null"), true, "with no container there is no toast to answer");
+  });
+
+  test("window.dismissToast dismisses the toast it is handed, and leaves a toast its close button already dismissed as it is", async () => {
+
+    /* dismissToast marks a toast leaving and removes it at its animation's end, which the synthetic DOM never fires, so the mark is what a row reads. A toast its
+     * close button already dismissed is left as it is: a second dismissal adds no second listener for the animation's end, which a counting addEventListener
+     * on the toast reads.
+     */
+    await using ctx = await setupSharedRuntime();
+
+    ctx.evaluate("window.harnessHeld = window.showToast('Held', 'info', 0); window.dismissToast(window.harnessHeld);");
+
+    assert.equal(ctx.evaluate("window.harnessHeld.classList.contains('toast-exit')"), true, "the handed toast is marked leaving");
+
+    ctx.evaluate(
+      "window.harnessClosed = window.showToast('Closed', 'info', 0);" +
+      "window.harnessEnds = 0;" +
+      "const add = window.harnessClosed.addEventListener.bind(window.harnessClosed);" +
+      "window.harnessClosed.addEventListener = (type, listener) => { if(type === 'animationend') { window.harnessEnds++; } add(type, listener); };" +
+      "window.harnessClosed.querySelector('.toast-close').click();"
+    );
+
+    assert.equal(ctx.evaluate("window.harnessEnds"), 1, "the close button dismisses the toast");
+
+    ctx.evaluate("window.dismissToast(window.harnessClosed)");
+
+    assert.equal(ctx.evaluate("window.harnessEnds"), 1, "a second dismissal leaves the toast as it is");
+  });
 });
 
 describe("shared.ts: extractErrorMessage", () => {

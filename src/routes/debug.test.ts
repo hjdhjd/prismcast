@@ -8,17 +8,20 @@
  * verified by checking for the documented sections and section headers. A save the validation refuses is covered in test/e2e/routes/debug-filter.test.ts; a
  * save a handler partly refuses and a save whose write fails are covered here.
  */
-import type { AddressInfo, Server } from "node:net";
 import { CONFIG, getLoadedConfiguration, initializeConfiguration } from "../config/index.ts";
 import { DEBUG_CATEGORIES, LOG, initDebugFilter } from "../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
 import type { ChangeRejection } from "../config/reactivity.ts";
 import type { ConfigStore } from "../config/index.ts";
 import { SEEDED_DEVICE_ID } from "../config/index.helpers.ts";
+import type { Server } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { initializeDataDir } from "../config/paths.ts";
+import { installRequestPipeline } from "./requestPipeline.ts";
 import os from "node:os";
 import path from "node:path";
 import { registerConfigChangeHandler } from "../config/reactivity.ts";
@@ -28,10 +31,9 @@ function makeServer(): Promise<{ port: number; server: Server }> {
 
   const app = express();
 
-  // The POST handler reads req.body via Express's json/urlencoded parsers. Wire the urlencoded parser to match the form submission shape used by the page.
-  app.use(express.urlencoded({ extended: true }));
-  app.use(express.json());
-  setupDebugEndpoint(app);
+  // The POST handler reads req.body, which the page posts as a form, so the routes take requests through the production request pipeline, whose urlencoded
+  // parser reads that form.
+  installRequestPipeline(app, setupDebugEndpoint);
 
   return new Promise((resolve, reject) => {
 
@@ -43,17 +45,6 @@ function makeServer(): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

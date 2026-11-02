@@ -1036,6 +1036,9 @@ async function discoverDirectvChannels(page: Page): Promise<DiscoveredChannel[]>
 
 export const directvProvider: ProviderModule = {
 
+  // The selector marks the email field of the email-first sign-in form the signed-out guide address redirects to at identity.directv.com, a page a signed-in
+  // visitor never reaches.
+  authWallIndicators: { selectors: ["input[type=\"email\"][autocomplete=\"username\"]"] },
   discoverChannels: discoverDirectvChannels,
   getCachedChannels: directvCache.cached,
   guideUrl: DIRECTV_GUIDE_URL,

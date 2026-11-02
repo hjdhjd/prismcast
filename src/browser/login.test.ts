@@ -533,7 +533,7 @@ describe("startLoginMode", () => {
 
     // The observer is installed here rather than in a hook because this describe has none; the finally below restores a no-op the way the observer suite's own
     // afterEach does, so this closure cannot receive notifications from later tests.
-    setLoginModeEndObserver((url) => {
+    setLoginModeEndObserver(({ url }) => {
 
       observed.push(url);
     });
@@ -733,7 +733,7 @@ describe("setLoginModeEndObserver / login-end notification", () => {
     clearLoginState();
 
     observed = [];
-    setLoginModeEndObserver((url) => {
+    setLoginModeEndObserver(({ url }) => {
 
       observed.push(url);
     });
@@ -760,6 +760,67 @@ describe("setLoginModeEndObserver / login-end notification", () => {
     await endLoginMode();
 
     assert.deepEqual(observed, ["https://example.test/observer"], "one notification carrying the session URL");
+  });
+
+  test("hands the observer the service a session was opened for, and null for a session opened by URL", async () => {
+
+    /* The check after a login reads the service the session remembers, so the end hands it over beside the URL, read from the active session the end captured
+     * before it entered closing. A session started by service carries its tag, and one started with no service carries null, so the check falls back to the
+     * providers on the session page's domain.
+     */
+    const sessions: { service: Nullable<string>; url: string }[] = [];
+
+    setLoginModeEndObserver((session) => {
+
+      sessions.push({ ...session });
+    });
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }));
+
+    await startLoginMode("https://example.test/by-service", "fios");
+    await endLoginMode();
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }));
+
+    await startLoginMode("https://example.test/by-url");
+    await endLoginMode();
+
+    assert.deepEqual(sessions, [ { service: "fios", url: "https://example.test/by-service" }, { service: null, url: "https://example.test/by-url" } ],
+      "each end hands over its session's service and URL");
+  });
+
+  test("hands over the service when the user closes the tab and when the timeout ends the session", async () => {
+
+    const sessions: { service: Nullable<string>; url: string }[] = [];
+
+    setLoginModeEndObserver((session) => {
+
+      sessions.push({ ...session });
+    });
+
+    const closed = makePageStub();
+
+    installLoginDeps(makeBrowserStub({ pageStub: closed }));
+
+    await startLoginMode("https://example.test/closed", "hulu");
+
+    closed.isClosedReturn = true;
+    closed.onCloseHandlers[0]?.();
+
+    await settle();
+
+    const clock = new TestClock();
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }), clock);
+
+    await startLoginMode("https://example.test/timed-out", "sling");
+
+    clock.advance(15 * 60 * 1000);
+
+    await settle();
+
+    assert.deepEqual(sessions, [ { service: "hulu", url: "https://example.test/closed" }, { service: "sling", url: "https://example.test/timed-out" } ],
+      "the tab-close end and the timeout's end each hand over their session's service");
   });
 
   test("fires at most once when the tab's close handler runs inside the end's own close", async () => {
@@ -1194,7 +1255,7 @@ describe("endLoginMode / an end that lands while a start opens", () => {
     clearLoginState();
 
     observed = [];
-    setLoginModeEndObserver((url) => {
+    setLoginModeEndObserver(({ url }) => {
 
       observed.push(url);
     });
@@ -1327,7 +1388,7 @@ describe("endLoginMode / the release before the close", () => {
       }
     };
 
-    setLoginModeEndObserver((url) => {
+    setLoginModeEndObserver(({ url }) => {
 
       observed.push(url);
     });
@@ -1468,7 +1529,7 @@ describe("isLoginOnScreen / an end's closing state", () => {
     clearLoginState();
 
     observed = [];
-    setLoginModeEndObserver((url) => {
+    setLoginModeEndObserver(({ url }) => {
 
       observed.push(url);
     });

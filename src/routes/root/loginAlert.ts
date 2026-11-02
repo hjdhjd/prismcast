@@ -1,16 +1,19 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * loginAlert.ts: The login alert for PrismCast: the enabled services whose login lapsed, rendered on the server for the status stream and the page.
+ * loginAlert.ts: The login alert and the login check's pop-ups for PrismCast: the enabled services whose login lapsed, and where each check of a login stands,
+ * rendered on the server for the status stream and the page.
  */
-import { escapeHtml, serializeAttrs } from "../../utils/index.ts";
+import { assertNever, serializeAttrs } from "../../utils/index.ts";
+import { emitLoginAlert, emitLoginCheck } from "../../streaming/statusEmitter.ts";
+import { generateAlert, serviceDisplaySpan } from "../components.ts";
 import { getAllServiceTags, isServiceTagEnabled } from "../../config/services.ts";
 import { getDomainsNeedingLogin, subscribeToHealth } from "../../config/health.ts";
+import { getProviderBySlug, getProvidersForDomain } from "../../browser/channelSelection.ts";
 import { ACTIONS } from "../clientActions.ts";
+import type { LoginCheck } from "../../browser/precaching.ts";
 import type { Nullable } from "../../types/index.ts";
-import { emitLoginAlert } from "../../streaming/statusEmitter.ts";
-import { generateAlert } from "../components.ts";
-import { getProvidersForDomain } from "../../browser/channelSelection.ts";
 import { isDeepStrictEqual } from "node:util";
+import { isGracefulShutdown } from "../../browser/index.ts";
 
 /* The login alert names each service the user needs to log in to again: a provider whose domain the health store reads as needing login, among the services the
  * running service filter enables, since a service the user has turned off serves no channels. One renderer builds the alert's view, the header badge's text, the
@@ -21,15 +24,37 @@ import { isDeepStrictEqual } from "node:util";
  * The view changes only when the domains needing login change, which the health store announces with an event for every such change, or when the running
  * service filter changes, which the service filter's observer announces. The bridge refreshes on the first, and the composition root wires refreshLoginAlert to
  * the second. Every health event refreshes, a tune's success among them, so the refresh sends only a view that differs from the last one it sent.
+ *
+ * A login check, the guide read the precache scheduler makes when a login window closes, reaches the page as pop-ups rather than in the alert: Checking when the
+ * check starts, and then its result, with one more result alone, later, when the check could not confirm the login and its re-attempt reads the guide again.
+ * Only a service's newest check answers: once a newer check of the service is requested, an older one reports nothing more, its result and its re-attempt's
+ * alike, so a Checking it left stands until the newer check's own reports follow it. The composition root wires the scheduler's login check observer to
+ * reportLoginCheck, so the scheduler stays free of the page and this module renders every login text, naming a service in a pop-up through the same lookup the
+ * alert reads. A check's view carries the check's state beside its text, so the page holds a Checking pop-up by the state rather than by how the pop-up looks.
+ * The same reports keep the checks in progress, so the snapshot a connecting page receives carries a Checking view for each check still running, and the page
+ * drops any Checking it holds for a check that ended while it was away.
  */
+
+/**
+ * A service as the login alert and the login check's pop-ups show it: its name, with the domain and icon URL the page draws its icon from.
+ */
+interface ServiceDisplay {
+
+  // The service's own domain, the one the service list carries for it and the service filter's chips draw its icon from, never the login domain the health
+  // store keys a needs-login flag by; absent when the service list carries none, and the page then shows the name alone.
+  readonly domain?: string;
+
+  // The icon the service declares, which the page tries before the icons its domain derives; absent when it declares none.
+  readonly iconUrl?: string;
+
+  // The name the alert shows: the service's Service Setup name, or the provider's label when the service list has none.
+  readonly name: string;
+}
 
 /**
  * A service the login alert names.
  */
-export interface LoginAlertEntry {
-
-  // The name the alert shows: the service's Service Setup name, or the provider's label when the service list has none.
-  readonly name: string;
+export interface LoginAlertEntry extends ServiceDisplay {
 
   // The service tag, a provider's slug, which the alert's buttons carry to the login and the dismissal.
   readonly tag: string;
@@ -51,6 +76,25 @@ export interface LoginAlertView {
   readonly menu: string;
 }
 
+/**
+ * A login check as the page shows it: one pop-up's text and kind, the server's render, with the service and the check's state the page reads to hold a Checking
+ * pop-up until that service's result replaces it.
+ */
+export interface LoginCheckView {
+
+  // The pop-up's text.
+  readonly message: string;
+
+  // The checked provider's slug, which the page holds a Checking pop-up by.
+  readonly service: string;
+
+  // Checking once the check has started, and then the check's verdict.
+  readonly state: LoginCheck["state"];
+
+  // The pop-up's kind, which sets how it looks and how long it shows.
+  readonly type: "info" | "success" | "warning";
+}
+
 // The warning sign the badge and every line open with.
 const WARNING_SIGN = "\u26A0";
 
@@ -61,9 +105,32 @@ const WARNING_SIGN = "\u26A0";
  */
 let lastView: Nullable<LoginAlertView> = null;
 
+/* The services whose login checks are in progress, in the order their checks started: a checking report adds its service and the check's verdict removes it.
+ * The list is kept from the observer's reports rather than read from the scheduler's queue, because a check leaves that queue as its walk starts, so the queue
+ * cannot say a walking check is in progress. It is keyed by service, as the page holds one pop-up per service, so a verdict for a check of the service that
+ * never started, answered while another check of the service walks, removes the service as that verdict dismisses the page's pop-up. The shutdown's stop ends
+ * every check with no verdict, so the list answers none once the graceful shutdown begins, and a restart starts without it, its first snapshot dropping every
+ * Checking a reconnecting page still holds.
+ */
+const checksInProgress = new Set<string>();
+
+/**
+ * Reads how the login alert and the login check's pop-ups show services: a service's Service Setup name, or the provider's label when the service list has
+ * none, and the tag itself for a tag no provider carries, with the domain and icon URL the service list carries for the service, the ones the service filter's
+ * chips read. The service list is read once, here, because that read scans every channel, and the lookup this returns answers every service its caller asks
+ * for from that one read.
+ * @returns The lookup, which takes a service tag, a provider's slug, and answers the service as the alert shows it.
+ */
+function readServiceDisplays(): (tag: string) => ServiceDisplay {
+
+  const byTag = new Map(getAllServiceTags().map(({ displayName, domain, iconUrl, tag }): [ string, ServiceDisplay ] => [ tag, { domain, iconUrl, name: displayName } ]));
+
+  return (tag) => byTag.get(tag) ?? { name: getProviderBySlug(tag)?.label ?? tag };
+}
+
 /**
  * Collects the services the login alert names: every provider on a domain the health store reads as needing login whose service the running filter enables,
- * named by its Service Setup name or, failing that, its label.
+ * each shown as readServiceDisplays shows it.
  * @returns The services, sorted by name, and empty when no domain needs login.
  */
 export function collectLoginAlerts(): LoginAlertEntry[] {
@@ -76,7 +143,7 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
     return [];
   }
 
-  const names = new Map(getAllServiceTags().map(({ displayName, tag }): [ string, string ] => [ tag, displayName ]));
+  const serviceOf = readServiceDisplays();
   const entries: LoginAlertEntry[] = [];
 
   for(const domain of domains) {
@@ -85,7 +152,9 @@ export function collectLoginAlerts(): LoginAlertEntry[] {
 
       if(isServiceTagEnabled(provider.slug)) {
 
-        entries.push({ name: names.get(provider.slug) ?? provider.label, tag: provider.slug });
+        // The entry takes the service's own domain from the lookup rather than the login domain this loop walks, which can differ from it, so the alert draws
+        // the icon the service filter's chips draw for the service.
+        entries.push({ ...serviceOf(provider.slug), tag: provider.slug });
       }
     }
   }
@@ -111,8 +180,9 @@ function renderServiceButtons({ closesDropdown, tag }: { closesDropdown: boolean
 }
 
 /**
- * Renders the login alert's view for the services it names, each string empty when there are none. A service's name is escaped where it enters markup, by
- * generateAlert for a line and here for a menu row.
+ * Renders the login alert's view for the services it names, each string empty when there are none. A service enters markup through its small service display
+ * span, in a line's title and in a menu row alike, so the page's service-display pass draws its icon beside its name as it draws the service filter's chips. The
+ * span escapes the name, so a line's title reaches generateAlert as markup.
  * @param entries - The services to name, in the order the alert shows them.
  * @returns The view.
  */
@@ -126,11 +196,12 @@ export function renderLoginAlert(entries: readonly LoginAlertEntry[]): LoginAler
   const count = entries.length;
   const badge = WARNING_SIGN + " " + String(count) + ((count === 1) ? " service needs login" : " services need login");
 
-  // Each line is a warning alert whose title names the service and whose body is its buttons, which generateAlert takes as markup rather than escaping.
-  const lines = entries.map(({ name, tag }) => generateAlert("warning", WARNING_SIGN + " " + name + " needs you to log in.",
-    renderServiceButtons({ closesDropdown: false, tag }), false)).join("");
-  const menu = entries.map(({ name, tag }) => "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" + escapeHtml(name) + "</span>" +
-    renderServiceButtons({ closesDropdown: true, tag }) + "</div>").join("");
+  // Each line is a warning alert whose title names the service through its span, between the warning sign and the sentence's own words, and whose body is its
+  // buttons, so generateAlert takes the title and the body as markup rather than escaping them.
+  const lines = entries.map(({ domain, iconUrl, name, tag }) => generateAlert("warning", WARNING_SIGN + " " + serviceDisplaySpan(name, domain, iconUrl, true) +
+    " needs you to log in.", renderServiceButtons({ closesDropdown: false, tag }), false, false)).join("");
+  const menu = entries.map(({ domain, iconUrl, name, tag }) => "<div class=\"login-alert-row\"><span class=\"login-alert-service\">" +
+    serviceDisplaySpan(name, domain, iconUrl, true) + "</span>" + renderServiceButtons({ closesDropdown: true, tag }) + "</div>").join("");
 
   return { badge, lines, menu };
 }
@@ -162,4 +233,83 @@ export function installLoginAlertBridge(): () => void {
   lastView = renderLoginAlert(collectLoginAlerts());
 
   return subscribeToHealth(() => { refreshLoginAlert(); });
+}
+
+/**
+ * Renders a login check's pop-up for where the check stands, naming the service as the login alert names it.
+ * @param check - The check's service, a provider's slug, and its state.
+ * @param serviceOf - The lookup that names the service; defaults to one read of the service list, and a caller rendering several checks hands each the same
+ *   read.
+ * @returns The view, its state beside the text and kind that state shows.
+ */
+export function renderLoginCheck({ service, state }: LoginCheck, serviceOf: (tag: string) => ServiceDisplay = readServiceDisplays()): LoginCheckView {
+
+  const { name } = serviceOf(service);
+
+  switch(state) {
+
+    case "checking": {
+
+      return { message: "Checking your " + name + " login...", service, state, type: "info" };
+    }
+
+    case "confirmed": {
+
+      return { message: "You're logged in to " + name + ".", service, state, type: "success" };
+    }
+
+    case "loggedOut": {
+
+      return { message: name + " still needs you to log in.", service, state, type: "warning" };
+    }
+
+    case "unconfirmed": {
+
+      return { message: "PrismCast couldn't confirm your " + name + " login.", service, state, type: "warning" };
+    }
+
+    default: {
+
+      return assertNever(state);
+    }
+  }
+}
+
+/**
+ * Reports a login check to every open page: keeps the checks in progress, a checking report adding its service and a verdict removing it, then renders the
+ * check's view and emits it on the status stream. The composition root sets this as the precache scheduler's login check observer, which hears each check as it
+ * starts and as it answers, so these reports are the whole of what the list is kept from, and collectLoginChecks answers it at every connect, with none once a
+ * graceful shutdown begins. Unlike the alert's refresh, every report is emitted, since each is news to the page: a check that starts, or a check's result.
+ * @param check - The check's service, a provider's slug, and its state.
+ */
+export function reportLoginCheck(check: LoginCheck): void {
+
+  if(check.state === "checking") {
+
+    checksInProgress.add(check.service);
+  } else {
+
+    checksInProgress.delete(check.service);
+  }
+
+  emitLoginCheck(renderLoginCheck(check));
+}
+
+/**
+ * Collects the login checks in progress as the Checking views a connecting page shows, in the order the checks started, each service named as the login alert
+ * names it. The shutdown's stop ends every check without a verdict, so once a graceful shutdown begins the collect answers none, and a page connecting before
+ * the server closes takes no Checking that nothing would answer.
+ * @returns The views, and none during a graceful shutdown or while no check is in progress.
+ */
+export function collectLoginChecks(): LoginCheckView[] {
+
+  // Almost every connect finds no check in progress, so the service list is read only when one is, and then once for the collect.
+  if(isGracefulShutdown() || (checksInProgress.size === 0)) {
+
+    return [];
+  }
+
+  const serviceOf = readServiceDisplays();
+
+  return Array.from(checksInProgress, (service) => renderLoginCheck({ service, state: "checking" }, serviceOf));
 }

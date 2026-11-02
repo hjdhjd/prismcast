@@ -22,6 +22,8 @@ import { getProviderBySlug } from "../browser/channelSelection.ts";
  * 4. User completes TV provider authentication.
  * 5. User clicks "Done" in the web UI (POST /auth/done) or closes the browser tab.
  * 6. The browser tab is closed and the window settles where the visibility policy puts it: minimized.
+ * 7. PrismCast checks the login with a fresh read of the guide of the service the login was started for, or of every provider on its page's domain for a login
+ *    started by channel or by URL.
  *
  * During login mode, new stream requests are blocked to prevent interference.
  *
@@ -94,7 +96,9 @@ export function setupAuthEndpoint(app: Express): void {
 
     const body = req.body as LoginRequest;
 
-    // Resolve URL from channel or service, or use provided URL.
+    // Resolve URL from channel or service, or use provided URL. A login by service also carries its tag into the session, which the check after the login names;
+    // a login by channel or by URL carries none.
+    let service: Nullable<string> = null;
     let url: string | undefined;
 
     if(body.channel) {
@@ -124,6 +128,7 @@ export function setupAuthEndpoint(app: Express): void {
         return;
       }
 
+      service = body.service;
       url = serviceUrl;
     } else if(body.url) {
 
@@ -145,11 +150,11 @@ export function setupAuthEndpoint(app: Express): void {
       url = domainConfig.loginUrl;
     }
 
-    const result = await startLoginMode(url);
+    const result = await startLoginMode(url, service);
 
     if(result.success) {
 
-      sendSuccess(res, { message: "Login mode started. Complete authentication in the browser window." });
+      sendSuccess(res, { message: "Login mode started. Finish logging in through the browser window." });
     } else {
 
       sendConflictError(res, result.error ?? "Login mode could not be started.");

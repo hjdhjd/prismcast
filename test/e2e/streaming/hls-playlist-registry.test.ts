@@ -568,6 +568,6 @@ describe("handlePlayStream request guards", () => {
     const body = await response.json() as { error?: string; message?: string };
 
     assert.equal(body.error, "Login in progress", "the 503 body must carry the login-mode error label");
-    assert.equal(body.message, "Please complete authentication before starting new streams.", "the 503 body must carry the login-mode guidance message");
+    assert.equal(body.message, "Please finish logging in before starting new streams.", "the 503 body must carry the login-mode guidance message");
   });
 });

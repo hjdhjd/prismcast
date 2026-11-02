@@ -261,7 +261,8 @@ describe("withSignInGuidance", () => {
 
     const message = withSignInGuidance("Failed to start stream.", "abc", "ABC");
 
-    assert.equal(message, "ABC needs sign-in. Open PrismCast's channel table and click this channel's login icon to sign in. Failed to start stream.");
+    assert.equal(message, "ABC needs login. Log in from the alert at the top of PrismCast's web page, or from this channel's login icon in the channel table. " +
+      "Failed to start stream.");
   });
 
   test("returns the message unchanged when the domain is verified", () => {

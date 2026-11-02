@@ -6,12 +6,13 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel,
 import { LOG, delay, evaluateWithAbort, formatError, waitWithTimeout } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
+import { logAvailableChannels, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { DocumentLoadOptions } from "../navigation.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
+import type { ProviderChannelCacheTarget } from "./cache.ts";
 import { loadDocument } from "../navigation.ts";
-import { logAvailableChannels } from "./shared.ts";
 
 // Base URL for HBO Max watch page navigation. Used to build full watch URLs by concatenating with the relative /channel/watch/<uuid>/<uuid> path read from the
 // rail. Kept as a separate constant from HBO_CHANNELS_URL so the two roles (path-concatenation base vs. landing-URL constant) stay distinct.
@@ -83,36 +84,28 @@ function exportHboLineup(): Nullable<PersistedLineupChannel[]> {
 }
 
 /**
- * Populates the unified channel cache from raw channel rail data. For each channel, builds a DiscoveredChannel and pairs it with the full watch URL. A non-empty
- * read replaces the cached lineup rather than merging into it, so the cache mirrors the rail the read saw instead of accumulating every rail ever read.
- * Shared by hboGridStrategy (tuning-time population) and discoverHboChannels (discovery endpoint).
+ * Fills a draft of the unified channel cache from raw channel rail data. For each channel, builds a DiscoveredChannel and pairs it with the full watch URL. The
+ * caller commits the draft, which replaces the cached lineup whole rather than merging into it: the cache is a picture of the current rail, and carrying entries
+ * the rail no longer lists would keep serving dead watch URLs for removed or renamed channels until the browser restarts. A found rail whose extraction matched
+ * nothing leaves the draft empty, and an empty draft never commits, so that remote failure never discards the stale-but-live entries every later tune still
+ * serves. Shared by hboGridStrategy (tuning-time population) and discoverHboChannels (discovery endpoint).
  * @param rawChannels - Array of channel names and watch paths from readHboChannelRail().
+ * @param target - The draft the rail read fills and marks complete.
  */
-function populateHboChannelCache(rawChannels: { name: string; watchPath: string }[]): void {
-
-  // An empty read is a no-op rather than a wipe: the only way to reach here with zero channels is a found rail whose extraction matched nothing, and discarding a
-  // working cache on that remote failure would break every subsequent tune the stale-but-live entries still serve.
-  if(rawChannels.length === 0) {
-
-    return;
-  }
-
-  // Replace rather than merge: the cache is a picture of the current rail, and carrying entries the rail no longer lists would keep serving dead watch URLs for
-  // removed or renamed channels until the browser restarts.
-  hboCache.clear();
+function populateHboChannelCache(rawChannels: { name: string; watchPath: string }[], target: ProviderChannelCacheTarget<HboChannelEntry>): void {
 
   for(const ch of rawChannels) {
 
     const watchUrl = HBO_MAX_BASE_URL + ch.watchPath;
 
-    hboCache.map.set(ch.name.toLowerCase(), { discovered: { channelSelector: ch.name, name: ch.name }, watchUrl });
+    target.map.set(ch.name.toLowerCase(), { discovered: { channelSelector: ch.name, name: ch.name }, watchUrl });
 
-    LOG.debug("tuning:hbo", "Cached HBO Max watch URL for %s: %s.", ch.name, watchUrl);
+    LOG.debug("tuning:hbo", "Read HBO Max watch URL for %s: %s.", ch.name, watchUrl);
   }
 
-  // The rail read this pass was built from lists every live linear channel, so what sits in the cache at this point is the complete lineup and warm reads can
-  // be served from it.
-  hboCache.markComplete();
+  // The rail read this pass was built from lists every live linear channel, so what sits in the draft at this point is the complete lineup and warm reads can be
+  // served from it once it commits.
+  target.markComplete();
 }
 
 // Result of reading the HBO channel rail. Distinguishes between the rail not being found (page structure changed, navigation went sideways) and the rail being
@@ -260,7 +253,8 @@ async function hboGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
   const channelName = profile.channelSelector;
 
   // Phase 1: Read the channel rail in place. The strategy's navigator put the page on the /channels hub before channel selection runs, whether the channel
-  // names the hub itself or the site's home page.
+  // names the hub itself or the site's home page. The read fills a draft taken as it begins, and its commit replaces the lineup the cache holds.
+  const draft = hboCache.refresh();
   const railResult = await readHboChannelRail(page);
 
   if(!railResult.railFound) {
@@ -271,7 +265,8 @@ async function hboGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
 
   // Populate the unified channel cache with all discovered channels. Always repopulate rather than skipping when the cache has entries, because an entry the
   // invalidate hook dropped needs restoring with a fresh watch URL from the rail.
-  populateHboChannelCache(railResult.channels);
+  populateHboChannelCache(railResult.channels, draft);
+  draft.commit();
 
   // Look up the target channel from the populated cache.
   const watchUrl = resolveHboDirectUrl(channelName);
@@ -318,23 +313,33 @@ async function resolveHboDirectUrlAsync(channelSelector: string, _page: Page): P
 
 /**
  * Discovers all channels from the HBO Max channel rail, reading the rail on every call, in place on the /channels hub that withProviderGuidePage loads through
- * provider.guideUrl before it calls this. A rail that is missing or lists nothing returns an empty list and leaves the lineup the cache holds in place.
+ * provider.guideUrl before it calls this. The rail read fills a draft of the cache, which the walk commits only while its page is still open, so a walk its
+ * caller stopped leaves the lineup the cache holds in place, and so does a rail that is missing or lists nothing, which returns an empty list.
  * @param page - The Puppeteer page object, on https://play.hbomax.com/channels as withProviderGuidePage loaded it.
  * @returns Array of discovered channels.
  */
 async function discoverHboChannels(page: Page): Promise<DiscoveredChannel[]> {
 
-  // Read the channel rail directly, on the /channels hub withProviderGuidePage loaded through provider.guideUrl.
-  const railResult = await readHboChannelRail(page);
+  return walkIntoDraft({
 
-  if(!railResult.railFound || (railResult.channels.length === 0)) {
+    cache: hboCache,
+    listeners: () => ({}),
+    page,
+    walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-    return [];
-  }
+      // Read the channel rail directly, on the /channels hub withProviderGuidePage loaded through provider.guideUrl.
+      const railResult = await readHboChannelRail(page);
 
-  populateHboChannelCache(railResult.channels);
+      if(!railResult.railFound || (railResult.channels.length === 0)) {
 
-  return hboCache.discovered();
+        return [];
+      }
+
+      populateHboChannelCache(railResult.channels, draft);
+
+      return draft.discovered();
+    }
+  });
 }
 
 /**

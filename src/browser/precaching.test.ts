@@ -2,8 +2,9 @@
  *
  * precaching.test.ts: Unit tests for the precaching scheduler's launch request and the discovery-outcome recorder in precaching.ts. The module exports
  * startPrecaching (the launch's request tested here), stopPrecaching (the shutdown-time canceller), precacheService (the per-service primitive), and
- * recordDiscoveryOutcome (the discovery-outcome policy, covered by the matrix below). startPrecaching reads nothing about which services are in use - the cycle
- * reads that when it fires - so the rows here cover what a launch arms: one cycle at the settle delay and one periodic tick, each replaced by the next launch's.
+ * recordDiscoveryOutcome (the discovery-outcome policy, covered by the matrix below with the login verdict each case returns and the read order an accepted
+ * walk takes). startPrecaching reads nothing about which services are in use - the cycle reads that when it fires - so the rows here cover what a launch arms:
+ * one cycle at the settle delay and one periodic tick, each replaced by the next launch's.
  *
  * requestPrecache's merge logic - the isGracefulShutdown() drop and the merge into a pending cycle - and the cycle's own gates, the precacheInProgress guard's
  * hand-off among them, are covered in the sibling precaching.revalidation.test.ts, along with the full runPrecacheCycle/precacheService flow driven through the
@@ -13,9 +14,9 @@
  * names a guide on a registered provider's domain and sets a stub preparer on that provider's strategy entry for the row's duration, the entry the registry
  * already holds, since the provider declares no preparer of its own and the registry has no registration call. The withProviderPage rows read the shared page
  * helper beneath that walk: its record of the providers it holds pages for, taken before the browser acquisition and given back on every exit, the notice a
- * release or a background read gives, the waits on that notice, the signal it hands the page creator, and the load and overlay options a caller other than the
- * walk sets. The precacheService rows run a walk over a provider built on a real cache and the shared draft walk, and read the lineup it holds while the walk
- * runs and after.
+ * release or a background read gives, the waits on that notice, a background read's join and its settlement, the signal it hands the page creator, and the load
+ * and overlay options a caller other than the walk sets. The precacheService rows run a walk over a provider built on a real cache and the shared draft walk,
+ * and read the lineup it holds while the walk runs and after.
  *
  * The rows that fire the scheduler's timers inside a stream's context read the context each fire runs in rather than what the cycle walks. A launch is usually
  * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them - the cycle, the
@@ -23,19 +24,22 @@
  */
 import type { AuthWallIndicators, DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import type { Browser, Page } from "puppeteer-core";
-import { DiscoveryWalkTimeoutError, __internalForTests, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, precacheService, recordDiscoveryOutcome,
-  startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
+import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead,
+  precacheService, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
+import type { LoginVerdict, PrecachingDeps } from "./precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
+import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
 import { getEnabledServices, setEnabledServices } from "../config/services.ts";
 import type { DiscoveryPageOptions } from "./index.ts";
+import type { HealthEvent } from "../config/health.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
-import type { PrecachingDeps } from "./precaching.ts";
 import type { ProviderChannelCache } from "./tuning/cache.ts";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createProviderChannelCache } from "./tuning/cache.ts";
+import { format } from "node:util";
 import { getEventListeners } from "node:events";
 import { huluProvider } from "./tuning/hulu.ts";
 import { nthOf } from "../testing.helpers.ts";
@@ -56,11 +60,13 @@ let persistedLineups: { channels: PersistedLineupChannel[]; slug: string }[] = [
 // assigning here, so no case needs a file or the real store.
 let savedLineup: Nullable<PersistedLineupChannel[]> = null;
 
-/* The injected deps the recorder runs against. recordDiscoveryOutcome reaches the lineup store's members of PrecachingDeps and nothing else, so the double-cast
- * documents that this stub covers the recorder's slice of the port rather than the whole surface, matching the makeProvider convention below.
+/* The injected deps the recorder runs against. recordDiscoveryOutcome reaches the lineup store's members of PrecachingDeps and the clock its page classification
+ * runs on, and nothing else, so the double-cast documents that this stub covers the recorder's slice of the port rather than the whole surface, matching the
+ * makeProvider convention below. The rows' pages answer every read at once, so each bound the classification arms on the clock is disposed as its read settles.
  */
 const recorderDeps = {
 
+  clock: new TestClock(),
   getPersistedLineup: (): Nullable<PersistedLineupChannel[]> => savedLineup,
   persistProviderLineup: async (slug: string, channels: PersistedLineupChannel[]): Promise<void> => {
 
@@ -310,15 +316,18 @@ describe("recordDiscoveryOutcome", () => {
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
     const provider = makeProvider({ authWallIndicators: { hosts: ["auth.case-wall.test"] }, guideUrl: "https://www.case-wall.test/guide" });
 
-    await recordDiscoveryOutcome(provider, [], makePage("https://auth.case-wall.test/login"), recorderDeps);
+    const verdict = await recordDiscoveryOutcome(provider, [], makePage("https://auth.case-wall.test/login"), recorderDeps);
 
+    assert.equal(verdict, "loggedOut", "the login wall reads as logged out");
     assert.deepEqual(getDomainAuthState("case-wall.test"), { status: "needsLogin", timestamp: BASE_TIME_MS }, "domain marked needs-sign-in");
     assert.equal(warn.mock.calls.length, 1, "exactly one WARN");
 
-    const message = String(warn.mock.calls[0]?.arguments[0]);
+    // The line is read as the logger renders it, so a format argument missing for any mention of the service shows as a raw specifier.
+    const [ message, ...args ] = warn.mock.calls[0]?.arguments ?? [];
 
-    assert.match(message, /authentication wall/, "names the wall");
-    assert.match(message, /Sign in from the channel table's login icon\./, "names the remedy");
+    assert.equal(format(message, ...args), "Stub Service returned no channels because it needs you to log in (the landed URL matches the provider's login page " +
+      "host at auth.case-wall.test/login instead of the requested www.case-wall.test/guide). Log in to Stub Service from the alert at the top of PrismCast's web " +
+      "page, or from any Stub Service channel's login icon in the channel table.", "names the service, the evidence and the remedy");
   });
 
   test("an empty result classified as a consent overlay warns but never marks auth state", async (t) => {
@@ -330,8 +339,7 @@ describe("recordDiscoveryOutcome", () => {
     const provider = makeProvider({ guideUrl: "https://www.case-consent.test/guide" });
     const page = makePage("https://www.case-consent.test/guide", (arg) => Array.isArray(arg));
 
-    await recordDiscoveryOutcome(provider, [], page, recorderDeps);
-
+    assert.equal(await recordDiscoveryOutcome(provider, [], page, recorderDeps), "unconfirmed", "a consent overlay confirms nothing");
     assert.equal(getDomainAuthState("case-consent.test"), null, "no auth state change on a consent overlay");
     assert.equal(warn.mock.calls.length, 1, "the overlay is reported at WARN");
   });
@@ -354,8 +362,7 @@ describe("recordDiscoveryOutcome", () => {
       return ((typeof arg === "object") && (arg !== null) && ("maxDepth" in arg)) ? [] : null;
     });
 
-    await recordDiscoveryOutcome(provider, [], page, recorderDeps);
-
+    assert.equal(await recordDiscoveryOutcome(provider, [], page, recorderDeps), "unconfirmed", "a page that explains nothing confirms nothing");
     assert.equal(getDomainAuthState("case-unknown.test"), null, "no auth state change on unknown");
     assert.equal(warn.mock.calls.length, 0, "no WARN on unknown");
   });
@@ -365,7 +372,8 @@ describe("recordDiscoveryOutcome", () => {
     // Traced path: channels.length > 0 -> the !provider.validatePrecache disjunct -> markDomainAuth. This is the verified mark.
     const provider = makeProvider({ guideUrl: "https://www.case-plain.test/guide" });
 
-    await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-plain.test/guide"), recorderDeps);
+    assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-plain.test/guide"), recorderDeps), "confirmed",
+      "an accepted walk confirms the login");
 
     assert.deepEqual(getDomainAuthState("case-plain.test"), { status: "verified", timestamp: BASE_TIME_MS }, "verified without a validator");
   });
@@ -375,7 +383,8 @@ describe("recordDiscoveryOutcome", () => {
     // Traced path: channels.length > 0 -> validatePrecache returns true -> markDomainAuth.
     const provider = makeProvider({ guideUrl: "https://www.case-validated.test/guide", validatePrecache: (): boolean => true });
 
-    await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-validated.test/guide"), recorderDeps);
+    assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-validated.test/guide"), recorderDeps), "confirmed",
+      "a walk the validator accepts confirms the login");
 
     assert.deepEqual(getDomainAuthState("case-validated.test"), { status: "verified", timestamp: BASE_TIME_MS }, "verified through the validator");
   });
@@ -390,7 +399,8 @@ describe("recordDiscoveryOutcome", () => {
 
     markDomainAuthRequired("case-unproven.test");
 
-    await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-unproven.test/guide"), recorderDeps);
+    assert.equal(await recordDiscoveryOutcome(provider, ONE_CHANNEL, makePage("https://www.case-unproven.test/guide"), recorderDeps), "unconfirmed",
+      "a walk the validator rejects confirms nothing");
 
     assert.deepEqual(getDomainAuthState("case-unproven.test"), { status: "needsLogin", timestamp: BASE_TIME_MS }, "the needs-sign-in entry stands");
   });
@@ -508,7 +518,8 @@ describe("recordDiscoveryOutcome", () => {
 
       savedLineup = savedOf(129);
 
-      await recordDiscoveryOutcome(provider, walkOf(12), makePage("https://www.case-truncated.test/guide"), recorderDeps);
+      assert.equal(await recordDiscoveryOutcome(provider, walkOf(12), makePage("https://www.case-truncated.test/guide"), recorderDeps), "confirmed",
+        "a walk too small to keep still confirms the login");
 
       assert.deepEqual(persistedLineups, [], "the truncated walk never reaches the lineup store");
       assert.equal(warn.mock.calls.length, 1, "exactly one WARN");
@@ -591,6 +602,133 @@ describe("recordDiscoveryOutcome", () => {
 
       assert.deepEqual(persistedLineups, [], "a rejected walk still persists nothing");
       assert.equal(warn.mock.calls.length, 0, "and the incomplete-walk line is not emitted for it");
+    });
+  });
+
+  test("a second walk at the login wall of a domain the first walk flagged logs at debug, warns nothing, and reads as logged out", async (t) => {
+
+    /* The first walk flags the domain and warns. The second finds the flag standing: it marks the domain again all the same, refreshing the time the channel table's
+     * login icon reports, and logs the same finding at debug under precache rather than warning again. The verdict is the recorder's whatever the flag reads,
+     * so a check reads a flag the read marked again as logged out rather than reading the standing flag as no answer at all.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+    const provider = makeProvider({ authWallIndicators: { hosts: ["auth.case-wall-again.test"] }, guideUrl: "https://www.case-wall-again.test/guide" });
+    const walkToWall = async (): Promise<LoginVerdict> => recordDiscoveryOutcome(provider, [], makePage("https://auth.case-wall-again.test/login"), recorderDeps);
+    const STANDING_LINE = "%s returned no channels because it needs you to log in (%s), and it is already marked as needing login.";
+
+    assert.equal(await walkToWall(), "loggedOut", "the first walk reads as logged out");
+    assert.equal(warn.mock.calls.length, 1, "and warns as it flags the domain");
+    assert.equal(getDomainAuthState("case-wall-again.test")?.status, "needsLogin", "precondition: the domain reads as needing login");
+
+    // The store's change events are collected from the second walk on, so the mark read below is that walk's and never the first walk's.
+    const marks: HealthEvent[] = [];
+
+    t.after(subscribeToHealth((event) => {
+
+      marks.push(event);
+    }));
+
+    assert.equal(await walkToWall(), "loggedOut", "the second walk reads as logged out on the domain already flagged");
+    assert.deepEqual(marks, [{ channelKey: "", domain: "case-wall-again.test", status: "needsLogin", timestamp: BASE_TIME_MS }],
+      "and marks the domain as needing login again");
+    assert.equal(warn.mock.calls.length, 1, "and warns nothing");
+    assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === STANDING_LINE).map((call) => call.arguments),
+      [[ "precache", STANDING_LINE, "Stub Service", "the landed URL matches the provider's login page host at auth.case-wall-again.test/login instead of the " +
+        "requested www.case-wall-again.test/guide" ]],
+      "it logs the finding once, at debug under precache");
+  });
+
+  /* An accepted walk takes the next read order beside the domain's mark, which is what settles a re-attempt or a request the service is owed, and a walk the
+   * recorder does not accept takes none. Each row arms a re-attempt, records a walk, and fires the re-attempt: a pass that skips the service read an order the
+   * walk took, and one that walks it found none. The pass's walk fails at its browser acquisition, so it opens nothing and logs its failure line.
+   */
+  describe("the read order an accepted walk takes", () => {
+
+    // The delay before the deferred re-attempt fires, mirroring the module-private PRECACHE_RETRY_DELAY in precaching.ts.
+    const PRECACHE_RETRY_DELAY_MS = 300000;
+
+    let originalEnabled: string[] = [];
+
+    beforeEach(() => {
+
+      originalEnabled = getEnabledServices();
+    });
+
+    afterEach(() => {
+
+      setEnabledServices(originalEnabled);
+      stopPrecaching();
+    });
+
+    /**
+     * Arms a re-attempt for the provider, records a walk through the row's recorder call, fires the re-attempt, and reads whether the pass skipped the service
+     * for a read since its failure or walked it.
+     * @param t - The row's test context, whose mocks capture the pass's lines.
+     * @param provider - The provider owed the re-attempt.
+     * @param record - The row's recorder call, handed the dependencies the pass runs on.
+     * @returns Whether the pass skipped the service and whether it walked it.
+     */
+    async function passAfterRecord(t: TestContext, provider: ProviderModule,
+      record: (deps: PrecachingDeps) => Promise<LoginVerdict>): Promise<{ skipped: boolean; walked: boolean }> {
+
+      const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const clock = new TestClock(BASE_TIME_MS);
+      const deps: PrecachingDeps = {
+
+        ...defaultPrecachingDeps,
+        clock,
+        getCaptureImpairment: (): null => null,
+        getCurrentBrowser: async (): Promise<Browser> => {
+
+          throw new Error("The row's browser acquisition fails.");
+        },
+        getPersistedLineup: (): Nullable<PersistedLineupChannel[]> => savedLineup,
+        getProviderBySlug: (): ProviderModule => provider,
+        getStreamCount: (): number => 0,
+        isBrowserConnected: (): boolean => true,
+        isGracefulShutdown: (): boolean => false,
+        persistProviderLineup: recorderDeps.persistProviderLineup,
+        syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ }
+      };
+
+      setEnabledServices([provider.slug]);
+      armDeferredRetry(provider, "rejected", deps);
+
+      await record(deps);
+
+      clock.advance(PRECACHE_RETRY_DELAY_MS);
+
+      await settle(10);
+
+      return {
+
+        skipped: debug.mock.calls.some((call) => call.arguments[1] === "Skipping the deferred re-attempt for %s: a read has succeeded since it failed."),
+        walked: warn.mock.calls.some((call) => String(call.arguments[0]).startsWith("The deferred channel discovery re-attempt failed"))
+      };
+    }
+
+    test("a walk the validator rejects takes no place in the read order, so a re-attempt owed before it still walks the service", async (t) => {
+
+      const provider = makeProvider({ guideUrl: "https://www.case-order-rejected.test/guide", slug: "case-order-rejected", validatePrecache: (): boolean => false });
+      const pass = await passAfterRecord(t, provider, async (deps) => recordDiscoveryOutcome(provider, ONE_CHANNEL,
+        makePage("https://www.case-order-rejected.test/guide"), deps));
+
+      assert.deepEqual(pass, { skipped: false, walked: true }, "the rejected walk settled nothing, so the pass walked the service");
+    });
+
+    test("an accepted walk too small to keep still takes its place in the read order, so a re-attempt owed before it is skipped", async (t) => {
+
+      const provider = makeProvider({ guideUrl: "https://www.case-order-small.test/guide", slug: "case-order-small" });
+
+      savedLineup = Array.from({ length: 129 }, (_unused, index) => ({ channelSelector: "Saved" + String(index), name: "Saved " + String(index) }));
+
+      const pass = await passAfterRecord(t, provider, async (deps) => recordDiscoveryOutcome(provider, ONE_CHANNEL,
+        makePage("https://www.case-order-small.test/guide"), deps));
+
+      assert.deepEqual(pass, { skipped: true, walked: false }, "the walk confirmed the login and settled the re-attempt, its lineup withheld or not");
+      assert.deepEqual(persistedLineups, [], "and the walk's lineup was withheld");
     });
   });
 });
@@ -986,6 +1124,58 @@ describe("withProviderPage", () => {
     await read;
   });
 
+  test("a request that joins a background read and the read's own caller meet the same read, its channels and its verdict", async (t) => {
+
+    t.mock.method(LOG, "info", () => { /* The timing line is not under test here. */ });
+
+    const gate = Promise.withResolvers<DiscoveredChannel[]>();
+    const walked = [{ channelSelector: "Stub", name: "Stub" }] as unknown as DiscoveredChannel[];
+
+    // The validator rejects the read, so the outcome recorder writes no health state for it and its verdict is unconfirmed.
+    const provider = Object.assign(heldProvider("held-join", async (): Promise<DiscoveredChannel[]> => gate.promise), { validatePrecache: (): boolean => false });
+    const read = precacheService(provider, {}, makeHelperDeps(() => makeHeldPage("held-join")));
+
+    await settle();
+
+    const joined = joinBackgroundRead("held-join");
+
+    assert.ok(joined, "precondition: the read is the provider's background read");
+
+    gate.resolve(walked);
+
+    const settled = await read;
+
+    assert.deepEqual(settled, { channels: walked, verdict: "unconfirmed" }, "the read's caller meets its channels with the recorder's verdict");
+    assert.equal(await joined, settled, "and the joiner meets that same read");
+  });
+
+  test("a background read that fails with no request joined leaves no rejection unhandled", async (t) => {
+
+    /* The record keeps the read's own settlement, the one promise a joiner is handed, and precacheService awaits that promise on every path. A promise derived
+     * from it at the walk instead would reject with nobody holding it whenever a read no request joined fails, which the process handler reports.
+     */
+    const captured: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+
+      captured.push(reason);
+    };
+
+    process.on("unhandledRejection", onRejection);
+    t.after(() => process.off("unhandledRejection", onRejection));
+
+    const provider = heldProvider("held-failed", async (): Promise<DiscoveredChannel[]> => {
+
+      throw new Error("The guide failed to render.");
+    });
+
+    await assert.rejects(precacheService(provider, {}, makeHelperDeps(() => makeHeldPage("held-failed"))), /The guide failed to render/,
+      "the read's caller meets the failure");
+
+    await settle();
+
+    assert.deepEqual(captured, [], "and the record's own promise, which precacheService awaits, rejected with nothing left unhandled");
+  });
+
   test("one notice wakes every waiter of the provider, and each leaves the provider's set", async () => {
 
     const deps = makeHelperDeps(() => makeHeldPage("held-waiters"));
@@ -1221,7 +1411,7 @@ describe("precacheService - the held lineup", () => {
 
     gate.resolve(WALKED);
 
-    assert.deepEqual(await walk, WALKED, "the walk answers its own read");
+    assert.deepEqual((await walk).channels, WALKED, "the walk answers its own read");
     assert.deepEqual(provider.getCachedChannels(), WALKED, "which replaced the held lineup");
     assert.equal(clears, 0, "and nothing cleared the cache");
   });

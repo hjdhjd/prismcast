@@ -3,9 +3,10 @@
  * blockedPage.ts: Blocked-page classification for empty channel discoveries in PrismCast.
  */
 import type { AuthWallIndicators, Nullable } from "../types/index.ts";
+import { consentOverlayPresent, isAnySelectorRendered } from "./consent.ts";
+import { evaluateWithAbort, pollUntil, waitWithTimeout } from "../utils/index.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import type { Page } from "puppeteer-core";
-import { consentOverlayPresent } from "./consent.ts";
-import { waitWithTimeout } from "../utils/index.ts";
 
 /* When a channel discovery walk returns zero channels, the page it walked is still open - and what is on that page is evidence. This module classifies that
  * still-open page as a provider authentication wall, a consent overlay, or unknown, so the discovery-outcome policy in precaching.ts can persist the needs-sign-in
@@ -13,8 +14,8 @@ import { waitWithTimeout } from "../utils/index.ts";
  *
  * The module follows the pure-decision-core / thin-impure-adapter split (the browserSupervisor / launchGovernor precedent): decideBlockedPage is a pure function
  * over collected signals, and classifyBlockedPage is the thin adapter that gathers those signals from the live page. The signal gathering itself composes
- * consentOverlayPresent from consent.ts (never duplicated) with this module's own in-page functions: isAnySelectorRendered, which answers whether a provider's
- * declared wall marker is shown, and collectSignInContainers, which reports candidate sign-in containers.
+ * consentOverlayPresent and the shared shown-marker check isAnySelectorRendered, each from consent.ts (never duplicated), the check answering whether a
+ * provider's declared wall marker is shown, with this module's own in-page collector, collectSignInContainers, which reports candidate sign-in containers.
  *
  * Decision order: (a) provider-declared indicators, (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown. Consent is checked before the
  * generic shape because a CMP banner can mask a wall behind it - we cannot see through the mask, so consent is the more actionable signal. The discovery walk runs
@@ -23,6 +24,12 @@ import { waitWithTimeout } from "../utils/index.ts";
  *
  * classifyBlockedPage never throws: classification is best-effort advisory evidence, so any internal failure (the page closed or navigated mid-probe, an evaluate
  * error) degrades to the unknown classification rather than propagating into the discovery path.
+ *
+ * The module also watches a guide walk for the provider's login page while the walk runs (watchForLoginPage), so a read of a logged-out service stops soon after
+ * its login page renders rather than waiting out the provider's guide wait. The watch reads the provider's declared marker selectors alone, because a declared
+ * marker is an element only the provider's signed-out page shows. A declared host can show on a signed-in read passing through a redirect, and the generic shape
+ * counts a CSS-hidden password input and the PIN and profile screens a signed-in walk can meet, so a watch reading them could stop a read that would have found
+ * channels. They stay evidence for the classification of a walk that comes back empty.
  */
 
 // Ancestor depth bound for the container search in collectSignInContainers. Mirrors consent.ts's embed-gate ancestor bound - deep enough to find the form-like
@@ -42,15 +49,25 @@ const SIGN_IN_PHRASING_SOURCE = "\\b(sign[ -]?in|log[ -]?in|sign[ -]?on|enter(in
 // The compiled sign-in phrasing matcher used by the pure decision core.
 const SIGN_IN_PHRASING_RE = new RegExp(SIGN_IN_PHRASING_SOURCE, "i");
 
-// Upper bound in milliseconds on the blocked-page classification. classifyBlockedPage bounds its own signal gathering with this budget, so it is never-throwing AND
-// never-hanging: a hung renderer cannot stall a caller's failure path, and no caller needs a timeout wrapper of its own. Four seconds accommodates the DOM probes on
-// a responsive page while keeping the added window negligible inside the callers' own time budgets (the tune's playback-initialization race, the precache cycle).
+// Upper bound in milliseconds on a blocked-page classification, and on each declared-marker read. classifyBlockedPage bounds its own signal gathering with this
+// budget, so it is never-throwing AND never-hanging: a hung renderer cannot stall a caller's failure path, and no caller needs a timeout wrapper of its own. Four
+// seconds accommodates the DOM probes on a responsive page while keeping the added window negligible inside the time budget of whatever reads the page.
 const BLOCKED_PAGE_CLASSIFY_TIMEOUT = 4000;
+
+// How often in milliseconds the login watch reads the page for a declared marker. Half a second finds a login page moments after it renders, and costs the walk
+// beside it one cheap page read each time.
+const LOGIN_WATCH_INTERVAL_MS = 500;
+
+// How long in milliseconds a declared marker has to stay rendered, on every read, before the login watch stops the walk. A login page keeps its form until someone
+// signs in, so the hold costs a logged-out read a moment against the guide wait it ends, while a marker a signed-in page renders briefly as it boots, before it
+// has read its session, is gone before the hold ends and stops nothing.
+const LOGIN_WATCH_HOLD_MS = 2000;
 
 /**
  * The classification of a page whose discovery walk returned zero channels.
  *
- * - "authWall": the provider is presenting an authentication wall; evidence is a short human-readable summary naming the landed page's host and path.
+ * - "authWall": the provider is presenting an authentication wall; evidence is a short human-readable summary naming the landed page's host and path, and the
+ *   requested page's when the page landed on another host.
  * - "consentOverlay": a consent or cookie prompt is present and may be masking the guide (or a wall behind it).
  * - "unknown": nothing recognizable - the emptiness is unexplained and no state should change on its account.
  */
@@ -61,11 +78,32 @@ export type BlockedPageClassification = { evidence: string; kind: "authWall" } |
  */
 export interface ClassifyBlockedPageOptions {
 
+  // The clock every timer the classification arms runs on: the bound on the whole gathering and each page read's own bound.
+  clock: Clock;
+
   // Provider-declared auth wall indicators, when the provider defines them. Checked ahead of the generic shape probe.
   indicators?: AuthWallIndicators;
 
   // The URL the discovery originally requested. Compared against the landed URL to strengthen evidence - a URL change alone never classifies.
   requestedUrl: string;
+}
+
+/**
+ * Options for watchForLoginPage().
+ */
+export interface WatchForLoginPageOptions {
+
+  // The clock the watch's cadence, its hold and each read's bound run on.
+  readonly clock: Clock;
+
+  // The provider's declared indicators, of which the watch reads the marker selectors alone.
+  readonly indicators: AuthWallIndicators;
+
+  // The URL the walk requested, which the classification's evidence names when the page landed on another host.
+  readonly requestedUrl: string;
+
+  // Ends the watch, which then resolves with null.
+  readonly signal: AbortSignal;
 }
 
 /**
@@ -110,32 +148,6 @@ export interface BlockedPageSignals {
 
   // The URL the discovery originally requested.
   readonly requestedUrl: string;
-}
-
-/**
- * In-page check for a provider-declared auth wall marker: whether any element matching any of the given selectors is rendered. An element counts only when
- * checkVisibility finds it shown, which rules out display: none (the display the browser's own stylesheet gives the hidden attribute) or zero opacity on the
- * element or any ancestor, and a computed visibility of hidden. Each selector is queried on its own, so one the page rejects as invalid matches nothing without
- * voiding the others.
- *
- * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document
- * global.
- * @param selectors - The provider's declared selectors.
- * @returns True when an element matching any of the selectors is rendered.
- */
-function isAnySelectorRendered(selectors: readonly string[]): boolean {
-
-  return selectors.some((selector) => {
-
-    try {
-
-      return Array.from(document.querySelectorAll(selector)).some((element) => element.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
-    } catch {
-
-      // The page rejected the selector as invalid, so it matches nothing.
-      return false;
-    }
-  });
 }
 
 /**
@@ -268,18 +280,26 @@ const hostMatchesPattern = (hostname: string, pattern: string): boolean => (host
 /**
  * The pure decision core: classifies a blocked page from its collected signals. Decision order is (a) provider indicators, (b) consent overlay, (c) the generic
  * container-scoped sign-in shape, (d) unknown - see the module comment for the (b)-before-(c) rationale. The landed-URL-differs signal strengthens authWall
- * evidence but never suffices alone: with no indicator, no consent overlay, and no qualifying container, a redirect classifies as unknown.
+ * evidence but never suffices alone: with no indicator, no consent overlay, and no qualifying container, a redirect classifies as unknown. Whichever arm reports
+ * a login page, its evidence names the requested page whenever the page landed on another host.
  * @param signals - The collected page signals.
  * @returns The classification.
  */
 export function decideBlockedPage(signals: BlockedPageSignals): BlockedPageClassification {
 
+  // A login page reached by a redirect names the page that was asked for, so a log line a user shares says where the read went as well as where it landed. Every
+  // arm that reports a login page carries the same note, so it is built once.
+  const landedHost = hostnameOf(signals.landedUrl);
+  const requestedHost = hostnameOf(signals.requestedUrl);
+  const redirectNote = (landedHost !== null) && (requestedHost !== null) && (landedHost !== requestedHost) ?
+    " instead of the requested " + displayUrlOf(signals.requestedUrl) : "";
+
   // (a) Provider-declared indicators are authoritative: the provider named its own wall, so no shape inference is needed.
   if(signals.indicatorHostMatched || signals.indicatorSelectorMatched) {
 
-    const detail = signals.indicatorHostMatched ? "the landed URL matches the provider's auth wall host" : "a provider auth wall selector matched";
+    const detail = signals.indicatorHostMatched ? "the landed URL matches the provider's login page host" : "a provider login page selector matched";
 
-    return { evidence: detail + " at " + displayUrlOf(signals.landedUrl), kind: "authWall" };
+    return { evidence: detail + " at " + displayUrlOf(signals.landedUrl) + redirectNote, kind: "authWall" };
   }
 
   // (b) A consent overlay is present. It may be masking a wall behind it, but we cannot see through the mask - report the actionable signal we can see.
@@ -295,12 +315,7 @@ export function decideBlockedPage(signals: BlockedPageSignals): BlockedPageClass
 
   if(match) {
 
-    const landedHost = hostnameOf(signals.landedUrl);
-    const requestedHost = hostnameOf(signals.requestedUrl);
-    const redirectNote = (landedHost !== null) && (requestedHost !== null) && (landedHost !== requestedHost) ?
-      " instead of the requested " + displayUrlOf(signals.requestedUrl) : "";
-
-    return { evidence: "a sign-in form is present at " + displayUrlOf(signals.landedUrl) + redirectNote, kind: "authWall" };
+    return { evidence: "a login form is present at " + displayUrlOf(signals.landedUrl) + redirectNote, kind: "authWall" };
   }
 
   // (d) Nothing recognizable - including the URL-change-only case, which never suffices on its own.
@@ -308,11 +323,27 @@ export function decideBlockedPage(signals: BlockedPageSignals): BlockedPageClass
 }
 
 /**
+ * Reads whether the page shows any of a provider's declared marker selectors, in one evaluate of the shared shown-marker check bounded by
+ * BLOCKED_PAGE_CLASSIFY_TIMEOUT. A marker counts only when the page shows it: a page can carry a marker it does not show, such as a sign-in button a signed-in
+ * page keeps hidden, and counting mere presence would read that signed-in page as a wall. This is the one marker read the classification and the login watch
+ * share, and a provider declaring no selectors costs it no page read.
+ * @param page - The page to read.
+ * @param selectors - The provider's declared marker selectors.
+ * @param clock - The clock the read's bound arms on.
+ * @returns True when the page shows a declared marker.
+ * @throws Whatever the evaluate rejects with, a lapse of its bound included.
+ */
+async function isDeclaredMarkerRendered(page: Page, selectors: readonly string[], clock: Clock): Promise<boolean> {
+
+  return (selectors.length > 0) && await evaluateWithAbort(page, isAnySelectorRendered, [selectors], { clock, timeoutMs: BLOCKED_PAGE_CLASSIFY_TIMEOUT });
+}
+
+/**
  * Classifies a still-open page whose discovery walk returned zero channels. Gathers signals lazily in decision order - each probe is skipped once an earlier signal
  * already decides the outcome - and hands them to the pure decision core. The gathering is bounded by BLOCKED_PAGE_CLASSIFY_TIMEOUT internally, so the classifier is
  * both never-throwing AND never-hanging: every caller gets an advisory result within the budget with no wrapper of its own.
  * @param page - The still-open discovery page.
- * @param options - The provider's optional auth wall indicators and the originally requested URL.
+ * @param options - The clock, the provider's optional auth wall indicators and the originally requested URL.
  * @returns The page's classification.
  */
 export async function classifyBlockedPage(page: Page, options: ClassifyBlockedPageOptions): Promise<BlockedPageClassification> {
@@ -329,16 +360,12 @@ export async function classifyBlockedPage(page: Page, options: ClassifyBlockedPa
       const landedHost = hostnameOf(landedUrl);
       const indicatorHostMatched = (landedHost !== null) && (options.indicators?.hosts ?? []).some((pattern) => hostMatchesPattern(landedHost, pattern));
 
-      /* A provider's declared marker counts only when the page shows it. A page can carry a marker it does not show, such as a sign-in button a signed-in page
-       * keeps hidden, and counting mere presence would read that signed-in page as a wall. The probe is one evaluate over every declared selector, run only when
-       * the provider declares any and the host indicator has not already decided.
-       */
-      const selectors = options.indicators?.selectors ?? [];
-      const indicatorSelectorMatched = !indicatorHostMatched && (selectors.length > 0) && await page.evaluate(isAnySelectorRendered, selectors);
+      // The marker read runs only when the host indicator has not already decided.
+      const indicatorSelectorMatched = !indicatorHostMatched && await isDeclaredMarkerRendered(page, options.indicators?.selectors ?? [], options.clock);
       const indicatorMatched = indicatorHostMatched || indicatorSelectorMatched;
-      const consentPresent = indicatorMatched ? false : await consentOverlayPresent(page);
+      const consentPresent = indicatorMatched ? false : await consentOverlayPresent(page, options.clock);
       const containers = (indicatorMatched || consentPresent) ? [] :
-        await page.evaluate(collectSignInContainers, { maxDepth: CONTAINER_SEARCH_DEPTH, textLimit: CONTAINER_TEXT_LIMIT });
+        await evaluateWithAbort(page, collectSignInContainers, [{ maxDepth: CONTAINER_SEARCH_DEPTH, textLimit: CONTAINER_TEXT_LIMIT }], { clock: options.clock });
 
       return decideBlockedPage({ consentOverlayPresent: consentPresent, containers, indicatorHostMatched, indicatorSelectorMatched, landedUrl,
         requestedUrl: options.requestedUrl });
@@ -353,9 +380,59 @@ export async function classifyBlockedPage(page: Page, options: ClassifyBlockedPa
   // page would produce.
   try {
 
-    return await waitWithTimeout(gather(), BLOCKED_PAGE_CLASSIFY_TIMEOUT);
+    return await waitWithTimeout(gather(), BLOCKED_PAGE_CLASSIFY_TIMEOUT, { clock: options.clock });
   } catch {
 
     return { kind: "unknown" };
   }
+}
+
+/**
+ * Watches the page a guide walk runs on for the provider's login page: a declared marker selector the page shows on every read across LOGIN_WATCH_HOLD_MS. Each
+ * read is one declared-marker read, a read that fails counts as no marker, and a read finding none restarts the hold. A declared host is never read here, because
+ * a signed-in read can pass through the provider's sign-in host on a redirect. The watch has no ceiling of its own: the walk it runs beside ends it, through the
+ * signal.
+ *
+ * The watch reads the page while the discovery overlay poll still acts on it, and that is safe: the poll clicks a consent banner's reject or a site's dismiss
+ * control, which can only take a marker off the page and never draws one, so a click restarts the hold. The worst a click can cost is a missed stop, never a
+ * false one.
+ * @param page - The page the walk runs on.
+ * @param options - The clock, the provider's indicators, the requested URL and the signal. See WatchForLoginPageOptions.
+ * @returns The authWall classification decideBlockedPage gives a selector match once a marker has held, or null when the signal ended the watch first.
+ */
+export async function watchForLoginPage(page: Page, options: WatchForLoginPageOptions): Promise<Nullable<BlockedPageClassification>> {
+
+  const { clock, indicators, requestedUrl, signal } = options;
+  const selectors = indicators.selectors ?? [];
+
+  // When the current run of reads first found a marker shown, or null while the last read found none.
+  let heldSince: Nullable<number> = null;
+
+  const read = async (): Promise<boolean> => {
+
+    // A read that fails, as one on a page navigating mid-read does, says nothing about a login page, so it counts as no marker.
+    const rendered = await isDeclaredMarkerRendered(page, selectors, clock).catch((): boolean => false);
+
+    if(!rendered) {
+
+      heldSince = null;
+
+      return false;
+    }
+
+    heldSince ??= clock.now();
+
+    return (clock.now() - heldSince) >= LOGIN_WATCH_HOLD_MS;
+  };
+
+  const watch = await pollUntil({ cadenceMs: LOGIN_WATCH_INTERVAL_MS, ceilingMs: Number.POSITIVE_INFINITY, clock, read, signal,
+    until: (held: boolean): boolean => held });
+
+  if(watch.status !== "satisfied") {
+
+    return null;
+  }
+
+  return decideBlockedPage({ consentOverlayPresent: false, containers: [], indicatorHostMatched: false, indicatorSelectorMatched: true, landedUrl: page.url(),
+    requestedUrl });
 }

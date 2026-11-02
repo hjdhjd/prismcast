@@ -9,11 +9,13 @@
  * the same setupHdhrEndpoints function on a dedicated test instance here so the route handlers run with the same wiring they have in production, the provider
  * of the instance's own bound port included.
  */
-import type { AddressInfo, Server } from "node:net";
 import { CONFIG, initializeConfiguration } from "../../../src/config/index.ts";
 import { createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../../../src/testing.helpers.ts";
 import express from "express";
 import { mutateChannels } from "../../../src/config/userChannels.ts";
 import { setupHdhrEndpoints } from "../../../src/hdhr/discover.ts";
@@ -44,7 +46,7 @@ async function bootHdhr(ctx: { registerCleanup: (fn: () => Promise<void>) => voi
 
   ctx.registerCleanup(async () => {
 
-    await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
+    await closeServer(server);
   });
 
   return { port: boundPort, urlFor: (subPath: string): string => "http://127.0.0.1:" + String(boundPort) + subPath };

@@ -13,17 +13,18 @@
  * and the relaunch option the upgrade hands the exit sequence on a virtual clock, and no step of the real sequence runs. The wiring itself is read by identity
  * against the exported defaultUpgradeDeps, which no injected row can see.
  */
-import type { AddressInfo, Server } from "node:net";
 import { LOG, isRunningAsService } from "../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, mock, test } from "node:test";
+import { closeServer, firstOf } from "../testing.helpers.ts";
 import { defaultUpgradeDeps, scheduleShutdownAfterUpgrade, setupUpgradeEndpoint } from "./upgrade.ts";
+import type { AddressInfo } from "node:net";
 import type { InstallInfo } from "../upgrade/detection.ts";
 import { RESPONSE_FLUSH_DELAY_MS } from "./responseExit.ts";
+import type { Server } from "node:http";
 import type { UpgradeDeps } from "./upgrade.ts";
 import type { UpgradeStep } from "../upgrade/lifecycle.ts";
 import assert from "node:assert/strict";
 import express from "express";
-import { firstOf } from "../testing.helpers.ts";
 import { makeExitRig } from "./responseExit.helpers.ts";
 import { settle } from "homebridge-plugin-utils/testing";
 
@@ -53,17 +54,6 @@ function makeServer(deps?: UpgradeDeps): Promise<{ port: number; server: Server 
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

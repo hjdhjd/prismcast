@@ -86,10 +86,11 @@ export function generateSharedUtilitiesScript(): string {
     "  }",
 
     // Show a toast notification. Auto-dismiss durations: success/info = 5s, warning = 8s, error = no auto-dismiss. Optional action: { label, onclick } appends an
-    // inline button between the message text and the close button.
+    // inline button between the message text and the close button. Returns the toast it shows, or null with no toast container, so a caller that holds a toast
+    // open dismisses it through dismissToast when it is done with it.
     "  function showToast(message, type, duration, action) {",
     "    const container = document.getElementById('toast-container');",
-    "    if(!container) return;",
+    "    if(!container) return null;",
     "    const toast = document.createElement('div');",
     "    toast.className = 'toast ' + (type || 'info');",
     "    toast.textContent = message;",
@@ -112,9 +113,11 @@ export function generateSharedUtilitiesScript(): string {
     "    container.appendChild(toast);",
     "    const ms = (duration !== undefined) ? duration : ((type === 'error') ? 0 : ((type === 'warning') ? 8000 : 5000));",
     "    if(ms > 0) { setTimeout(() => { dismissToast(toast); }, ms); }",
+    "    return toast;",
     "  }",
 
     "  window.showToast = showToast;",
+    "  window.dismissToast = dismissToast;",
 
     /* Single source of truth for extracting a user-facing error message from a server error response. The envelope emits either a top-level message,
      * carried as { error: string } or { message: string } for failures (validation, not-found, conflict, server error), or { errors: Record<field,
@@ -133,7 +136,8 @@ export function generateSharedUtilitiesScript(): string {
     "    return (response && (response.error || response.message)) || fallback;",
     "  };",
 
-    // Dismiss a toast with slide-out animation.
+    // Dismiss a toast with slide-out animation. A toast already leaving, by its close button or its timer, is left as it is, so a caller holding a toast the
+    // user has closed can still dismiss it.
     "  function dismissToast(toast) {",
     "    if(toast.classList.contains('toast-exit')) return;",
     "    toast.classList.add('toast-exit');",

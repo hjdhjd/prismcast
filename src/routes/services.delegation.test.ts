@@ -25,7 +25,8 @@
  * A fourth run drives the join through the same sequencing deps, whose background-read lookup answers a promise the row stands in for a background read of its
  * service: a request with nothing cached answers that read, sorted, without a walk of its own; a stopped read sends it to a walk of its own; a failed read is its
  * answer; a refresh answers the read in progress as a read with nothing cached does; and a refresh that aborts a joined request's entry joins the same read and
- * answers each request from it.
+ * answers each request from it. The same deps carry the login flag a row sets for its service: a joined read the recorder judged logged out carries the login
+ * header, and a request for a flagged service joins or coalesces onto a read already running and answers that read's verdict.
  *
  * A fifth run drives the wait for another page of the service through the same sequencing deps. A row holds a real page of its service open through the shared
  * page helper, or stands in the held state and the notice itself where it needs an order no real page gives, and the wait's bound runs on a virtual clock: a
@@ -37,7 +38,7 @@ import type { Browser, Page } from "puppeteer-core";
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
 import { DiscoveryWalkStoppedError, awaitProviderPageNotice, heldPageWaitMs, isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome,
   withProviderGuidePage, withProviderPage } from "../browser/precaching.ts";
-import type { PrecachingDeps, ProviderPageNoticeOptions } from "../browser/precaching.ts";
+import type { GuideRead, PrecachingDeps, ProviderPageNoticeOptions } from "../browser/precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AddressInfo } from "node:net";
@@ -49,6 +50,7 @@ import type { Server } from "node:http";
 import type { ServiceDiscoveryDeps } from "./services.ts";
 import type { StartOverlayHandlingOptions } from "../browser/consent.ts";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import { createProviderChannelCache } from "../browser/tuning/cache.ts";
 import express from "express";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -153,7 +155,7 @@ const stubBrowser = { newPage: async (): Promise<Page> => makeStubPage() } as un
  * recording page, createDiscoveryPage delegates straight to that newPage so the real creator's tab opening stays out of a route test, startOverlayHandling
  * records each poll's phase and abort signal in place of a live poll, emulateLayoutSurface answers with a fixed surface in place of a device-metrics override,
  * and the clock arms the walk deadline and the overlay poll's timers. The browser accessor, page creation, layout declaration, overlay poll and clock are
- * exercised; every other member exists because PrecachingDeps requires it and is inert, since the discovery success path never revalidates a domain, persists a
+ * exercised; every other member exists because PrecachingDeps requires it and is inert, since the discovery success path never checks a login, persists a
  * lineup, or drives a real window.
  */
 const stubPrecachingDeps: PrecachingDeps = {
@@ -197,6 +199,7 @@ const delegatingDeps: ServiceDiscoveryDeps = {
   isProviderPageHeld,
   joinBackgroundRead,
   precachingDeps: stubPrecachingDeps,
+  providerNeedsLogin: (): boolean => false,
   recordDiscoveryOutcome,
   withProviderGuidePage: (provider, options): Promise<DiscoveredChannel[]> => withProviderGuidePage(provider, options, stubPrecachingDeps)
 };
@@ -213,6 +216,7 @@ const bareDeps: ServiceDiscoveryDeps = {
   isProviderPageHeld,
   joinBackgroundRead,
   precachingDeps: stubPrecachingDeps,
+  providerNeedsLogin: (): boolean => false,
   recordDiscoveryOutcome,
   withProviderGuidePage: async (): Promise<DiscoveredChannel[]> => UNSORTED_CHANNELS
 };
@@ -264,6 +268,9 @@ interface SequencedService {
   // The wait on this service's notice a row stands in, in place of the real one, or null to wait on the real notice.
   noticeOverride: Nullable<(options: ProviderPageNoticeOptions) => Promise<boolean>>;
 
+  // Whether the service reads as needing a login, which the injected login flag answers for its provider. A row that flags its service sets it.
+  flagged: boolean;
+
   // The stub provider the injected registry lookup resolves for this service's slug.
   provider: ProviderModule;
 
@@ -285,7 +292,7 @@ const DOOMED_CHANNELS = [{ channelSelector: "Doomed", name: "Doomed" }] as unkno
 
 // The background reads the sequencing deps' lookup answers, by slug: the promise a row stands in for a background read of its service, which a request with
 // nothing cached joins. A slug with none has no background read in progress.
-const backgroundReads = new Map<string, Promise<DiscoveredChannel[]>>();
+const backgroundReads = new Map<string, Promise<GuideRead>>();
 
 // The registry the sequencing deps resolve against. Registration is per assertion, so the route's module-level in-flight map - shared by every request in this process -
 // is partitioned by slug and no assertion can inherit another's in-flight residue.
@@ -367,8 +374,8 @@ function registerSequencedService(slug: string): SequencedService {
     return provider;
   };
 
-  const service: SequencedService = { cache, cacheCheck, claim: (): number => starts++, events, heldOverride: null, looked, lookup, noticeOverride: null, provider,
-    started: (): number => starts, waits: [], walk };
+  const service: SequencedService = { cache, cacheCheck, claim: (): number => starts++, events, flagged: false, heldOverride: null, looked, lookup,
+    noticeOverride: null, provider, started: (): number => starts, waits: [], walk };
 
   sequencedServices.set(slug, service);
 
@@ -408,8 +415,9 @@ const sequencedDeps: ServiceDiscoveryDeps = {
   },
   getProviderBySlug: (slug: string): ProviderModule | undefined => sequencedServices.get(slug)?.looked(),
   isProviderPageHeld: (slug: string): boolean => sequencedServices.get(slug)?.heldOverride?.() ?? isProviderPageHeld(slug),
-  joinBackgroundRead: (slug: string): Nullable<Promise<DiscoveredChannel[]>> => backgroundReads.get(slug) ?? joinBackgroundRead(slug),
+  joinBackgroundRead: (slug: string): Nullable<Promise<GuideRead>> => backgroundReads.get(slug) ?? joinBackgroundRead(slug),
   precachingDeps: sequencedPrecachingDeps,
+  providerNeedsLogin: (provider: ProviderModule): boolean => sequencedServices.get(provider.slug)?.flagged ?? false,
   recordDiscoveryOutcome,
   withProviderGuidePage: async (provider, options): Promise<DiscoveredChannel[]> => {
 
@@ -454,9 +462,9 @@ const SETTLE_TURNS = 10;
  * @param slug - The service's slug.
  * @returns The deferred the row settles.
  */
-function standInBackgroundRead(slug: string): PromiseWithResolvers<DiscoveredChannel[]> {
+function standInBackgroundRead(slug: string): PromiseWithResolvers<GuideRead> {
 
-  const read = Promise.withResolvers<DiscoveredChannel[]>();
+  const read = Promise.withResolvers<GuideRead>();
   const clear = (): void => {
 
     backgroundReads.delete(slug);
@@ -506,19 +514,6 @@ function startServer(deps: ServiceDiscoveryDeps): Promise<{ port: number; server
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    // Every connection still open is closed first, so a row that fails with its request outstanding cannot hold the close, or the hook awaiting it, open.
-    server.closeAllConnections();
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 
@@ -788,7 +783,7 @@ describe("setupServicesEndpoint - a request that would walk the guide joins the 
     // The cached-check proves the request reached its join before the background read lands.
     await service.cacheCheck(0).promise;
 
-    background.resolve(read);
+    background.resolve({ channels: read, verdict: "confirmed" });
 
     const res = await response;
     const body = await res.json() as DiscoveredChannel[];
@@ -863,7 +858,7 @@ describe("setupServicesEndpoint - a request that would walk the guide joins the 
 
     assert.equal(service.started(), 0, "the refresh opened no page beside the read in progress");
 
-    background.resolve(UNSORTED_CHANNELS);
+    background.resolve({ channels: UNSORTED_CHANNELS, verdict: "confirmed" });
 
     const res = await response;
     const body = await res.json() as DiscoveredChannel[];
@@ -897,7 +892,7 @@ describe("setupServicesEndpoint - a request that would walk the guide joins the 
 
     assert.equal(service.started(), 0, "neither request opened a page beside the read in progress");
 
-    background.resolve(UNSORTED_CHANNELS);
+    background.resolve({ channels: UNSORTED_CHANNELS, verdict: "confirmed" });
 
     const [ joinedRes, refreshRes ] = await Promise.all([ joinedResponse, refreshResponse ]);
     const [ joinedBody, refreshBody ] = await Promise.all([ joinedRes.json() as Promise<DiscoveredChannel[]>, refreshRes.json() as Promise<DiscoveredChannel[]> ]);
@@ -907,6 +902,88 @@ describe("setupServicesEndpoint - a request that would walk the guide joins the 
     assert.deepEqual(refreshBody.map((c) => c.name), [ "AMC", "Bravo" ], "as the refresh is");
     assert.equal(service.started(), 0, "with no walk of any request's own");
     assert.deepEqual(reattempts, [], "and the abort of the joined entry is no read failure, so it arms nothing");
+  });
+});
+
+/* A read the recorder judged logged out carries the login header, and the flag that a service needs a login answers a request only while no read of the
+ * service runs. Each row flags its service or stands a background read in for it, and reads what the request is answered with and whether it walked.
+ */
+describe("setupServicesEndpoint - the login answer never pre-empts a read already running", () => {
+
+  test("a joined background read the recorder judged logged out answers its channels with the login header", async () => {
+
+    const slug = "stub-login-joined";
+    const service = registerSequencedService(slug);
+    const background = standInBackgroundRead(slug);
+
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    background.resolve({ channels: [], verdict: "loggedOut" });
+
+    const res = await response;
+
+    assert.equal(res.status, 200, "the joined request succeeds");
+    assert.deepEqual(await res.json(), [], "answered with the read's own empty list");
+    assert.equal(res.headers.get("x-prismcast-login"), "needed", "marked as needing a login, from the read's own verdict");
+    assert.equal(service.started(), 0, "without a walk of its own");
+  });
+
+  test("a request for a flagged service while a background read of it runs joins that read and answers the read's verdict", async () => {
+
+    const slug = "stub-login-flagged-join";
+    const service = registerSequencedService(slug);
+    const background = standInBackgroundRead(slug);
+
+    service.flagged = true;
+    service.walk(0).result.resolve(SEQUENCED_CHANNELS);
+
+    const response = fetch(sequencedUrl(slug));
+
+    await service.cacheCheck(0).promise;
+
+    // The read finds the login completed, which is the answer a request the flag pre-empted would never see.
+    background.resolve({ channels: UNSORTED_CHANNELS, verdict: "confirmed" });
+
+    const res = await response;
+    const body = await res.json() as DiscoveredChannel[];
+
+    assert.equal(res.status, 200, "the request succeeds");
+    assert.deepEqual(body.map((c) => c.name), [ "AMC", "Bravo" ], "answered with the read's channels rather than the flag's empty list");
+    assert.equal(res.headers.get("x-prismcast-login"), null, "and unmarked, since the read confirmed the login");
+    assert.equal(service.started(), 0, "without a walk of its own");
+  });
+
+  test("a request for a flagged service while a refresh's own walk of it runs coalesces onto that walk and answers its read", async () => {
+
+    const slug = "stub-login-flagged-coalesce";
+    const service = registerSequencedService(slug);
+    const walk = service.walk(0);
+
+    service.flagged = true;
+
+    // A refresh reads the guide whatever the flag says, so the refresh's walk is the read in flight when the second request arrives.
+    const refreshResponse = fetch(sequencedUrl(slug, "?refresh=true"));
+
+    await walk.started.promise;
+
+    const response = fetch(sequencedUrl(slug));
+
+    // The cached-check proves the second request reached the coalesce block, where it finds the refresh's entry.
+    await service.cacheCheck(0).promise;
+
+    walk.result.resolve(SEQUENCED_CHANNELS);
+
+    const [ refreshRes, res ] = await Promise.all([ refreshResponse, response ]);
+    const [ refreshBody, body ] = await Promise.all([ refreshRes.json() as Promise<DiscoveredChannel[]>, res.json() as Promise<DiscoveredChannel[]> ]);
+
+    assert.deepEqual(refreshBody.map((c) => c.name), ["TNT"], "the refresh is answered by its walk");
+    assert.deepEqual(body.map((c) => c.name), ["TNT"], "and so is the flagged request coalesced onto it, rather than by the flag's empty list");
+    assert.equal(res.headers.get("x-prismcast-login"), null, "unmarked, since the walk's read was not judged logged out");
+    assert.equal(service.started(), 1, "one walk answered the refresh and the coalesced request");
   });
 });
 

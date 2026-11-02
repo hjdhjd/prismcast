@@ -32,6 +32,7 @@ import type { SessionRenewalProvider } from "./channelSelection.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { format } from "node:util";
 import { getAllStreams } from "../streaming/registry.ts";
 import { isLoginModeActive } from "./login.ts";
 import { isProviderPageHeld } from "./precaching.ts";
@@ -508,10 +509,12 @@ describe("session renewal - the lifecycle table", () => {
     assert.equal(getDomainAuthState(DOMAIN)?.status, "needsLogin", "the provider's domain reads as needing sign-in");
     assert.equal(warn.mock.calls.length, 1, "one warning");
 
-    const warning = warn.mock.calls[0]?.arguments ?? [];
+    // The line is read as the logger renders it, so a format argument missing for any mention of the service shows as a raw specifier.
+    const [ message, ...args ] = warn.mock.calls[0]?.arguments ?? [];
+    const expected = "Stub Renewal is logged out (its page held no session on www.stub-renewal.test), so PrismCast has stopped keeping its session alive. Log " +
+      "in to Stub Renewal from the alert at the top of PrismCast's web page, or from any Stub Renewal channel's login icon in the channel table.";
 
-    assert.equal(warning[1], "Stub Renewal", "naming the provider");
-    assert.match(String(warning[0]), /Sign in from the channel table's login icon\./, "and pointing to the login icon");
+    assert.equal(format(message, ...args), expected, "naming the provider and the evidence, and pointing to the login alert and the login icon");
     assert.equal(clock.pending, 0, "the slot stopped, so nothing is armed");
 
     armSessionRenewal(deps);
@@ -544,7 +547,7 @@ describe("session renewal - the lifecycle table", () => {
     await launchAndFire([null]);
 
     assert.equal(warn.mock.calls.length, 0, "no second warning for a domain already flagged");
-    assert.ok(debug.mock.calls.some((call) => (call.arguments[0] === "browser:session") && String(call.arguments[1]).includes("already reads as needing sign-in")),
+    assert.ok(debug.mock.calls.some((call) => (call.arguments[0] === "browser:session") && String(call.arguments[1]).includes("already reads as needing login")),
       "the finding is logged at debug instead");
     assert.equal(clock.pending, 0, "and the slot stopped all the same");
   });

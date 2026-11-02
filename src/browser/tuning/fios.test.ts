@@ -8,9 +8,10 @@
  * and a synthetic document, and resolve the session renewal's page to the hook. The reader rows run the exported in-page reader against a synthetic root
  * carrying the real store finder, and the session expiry rows run the exported expiry reader against a stub window's local storage. The fold and resolution rows
  * read discovery's output and the guide row a tune resolves to, which the strategy names in its row wait, over a fixture lineup whose call letters and local
- * numbers are invented for these rows and name no market. The discovery rows read the guide a second time over a held lineup, once with a read that replaces it
- * and once with a read whose entitlements keep nothing. The tune-flow rows walk the guide click from the row wait to the player and run the strategy's in-page
- * dialog close against a synthetic document.
+ * numbers are invented for these rows and name no market. The discovery rows read the guide a second time over a held lineup, once with a read that replaces it,
+ * once with a read whose entitlements keep nothing, and once each with a walk whose page closes while its guide wait or its lineup read is out. The tune-flow rows
+ * walk the guide click from the row wait to the player, tune again over a later read that lacks a channel, and run the strategy's in-page dialog close against a
+ * synthetic document.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, PendingPageCall } from "../../testing.helpers.ts";
@@ -83,6 +84,9 @@ const FIXTURE_ROWS: FiosLineupRow[] = [
 // The fixture read: every station entitled except CNN ESP's.
 const FIXTURE: FiosLineupRead = { entitled: Array.from(new Set(FIXTURE_ROWS.map((row) => row.tsId))).filter((tsId) => tsId !== "90611"), rows: FIXTURE_ROWS };
 
+// A later read over the same account, entitled to HLN and to CNN ESP alone: CNN ESP joins the fixture lineup, and every other channel leaves it.
+const LATE_READ: FiosLineupRead = { entitled: [ "90101", "90611" ], rows: FIXTURE_ROWS };
+
 /* The dialogs a guide can show, each open with its own close button: the site's default-channel prompt, its notification prompt, and a program card whose
  * title is the program's name, offering Watch now. The preparation's watcher closes the site's prompts alone, and the strategy's close takes every dialog.
  */
@@ -126,12 +130,14 @@ function withGuideDialogs(body: (closed: string[]) => void, added = ""): void {
 }
 
 // The answers a guide page double gives: the program card's state after the cell click, how many dialogs the close step clicks, the lineup read when a row
-// reads one other than the fixture's, whether the wait for the guide's first rows fails, and, for a row that answers them itself, every selector wait.
+// reads one other than the fixture's, whether the wait for the guide's first rows fails, and, for a row that answers them itself, the lineup read and every
+// selector wait.
 interface GuideAnswers {
 
   card?: unknown;
   closed?: number;
   lineup?: FiosLineupRead;
+  onLineupRead?: (call: PendingPageCall<unknown>) => void;
   onWaitForSelector?: (call: PendingPageCall<unknown>, index: number) => void;
   rowWaitFails?: boolean;
 }
@@ -162,7 +168,13 @@ function makeGuidePage(answers: GuideAnswers = {}): FakePage {
 
         case "readFiosLineup":
 
-          call.resolve(answers.lineup ?? FIXTURE);
+          if(answers.onLineupRead) {
+
+            answers.onLineupRead(call);
+          } else {
+
+            call.resolve(answers.lineup ?? FIXTURE);
+          }
 
           break;
 
@@ -819,6 +831,39 @@ describe("Fios TV channel discovery", () => {
     assert.deepEqual(second, [], "the empty fold answers an empty list");
     assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the lineup the first read cached stands, entry for entry");
   });
+
+  test("a walk its caller stops keeps the held lineup, even with the read it completed", async () => {
+
+    // The page closes while the lineup read is out, so the walk finishes that read and fills its draft before it returns: the only rule standing between the
+    // draft and the live cache is the closed page.
+    const held = await discoverFixture();
+    const read = Promise.withResolvers<PendingPageCall<unknown>>();
+    const fake = makeGuidePage({ onLineupRead: read.resolve });
+    const walk = fiosProvider.discoverChannels(fake.page);
+    const heldRead = await read.promise;
+
+    fake.setClosed(true);
+    heldRead.resolve(LATE_READ);
+
+    assert.deepEqual((await walk).map((channel) => channel.channelSelector), [ "CNN ESP", "HLN" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the lineup the first read cached stands, entry for entry");
+  });
+
+  test("a walk whose deadline closes its page keeps the held lineup, even when its read lands after the close", async () => {
+
+    // The page closes while the guide wait is out, so the lineup read runs on a closed page and lands in the draft after the close.
+    const held = await discoverFixture();
+    const wait = Promise.withResolvers<PendingPageCall<unknown>>();
+    const fake = makeGuidePage({ lineup: LATE_READ, onWaitForSelector: wait.resolve });
+    const walk = fiosProvider.discoverChannels(fake.page);
+    const heldWait = await wait.promise;
+
+    fake.setClosed(true);
+    heldWait.resolve({});
+
+    assert.deepEqual((await walk).map((channel) => channel.channelSelector), [ "CNN ESP", "HLN" ], "the walk answers the read it made after the close");
+    assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the lineup the first read cached stands, entry for entry");
+  });
 });
 
 describe("Fios TV resolution", () => {
@@ -994,6 +1039,20 @@ describe("Fios TV tune flow", () => {
     assert.deepEqual(result, { success: true }, "the tune succeeds from the held lineup");
     assert.match(String(fake.evaluations[3]?.args[1]), /data-attr="s0600"/, "on the CNN group's HD row the held lineup names");
     assert.deepEqual(fiosProvider.getCachedChannels(), held, "and the held lineup stands, entry for entry");
+  });
+
+  test("a tune's read replaces the cached lineup, dropping a channel the read lacks", async () => {
+
+    await fiosProvider.strategy.execute(makeGuidePage().page, fiosProfile("CNN"));
+
+    assert.ok(channelBySelector(fiosProvider.getCachedChannels() ?? [], "FOXNEWS"), "precondition: the first tune cached the fixture lineup, FOXNEWS with it");
+
+    // The second read keeps the CNN group's stations and HLN's entitled, so the tune still finds CNN while FOXNEWS leaves the lineup.
+    const second = makeGuidePage({ lineup: { entitled: [ "10142", "58646", "90101" ], rows: FIXTURE_ROWS } });
+
+    assert.deepEqual(await fiosProvider.strategy.execute(second.page, fiosProfile("CNN")), { success: true }, "the second tune succeeds");
+    assert.deepEqual(fiosProvider.getCachedChannels()?.map((channel) => channel.channelSelector), [ "CNN", "HLN" ],
+      "and its read replaced the cached lineup, dropping FOXNEWS");
   });
 
   test("reports an unavailable guide when its rows never render", async () => {

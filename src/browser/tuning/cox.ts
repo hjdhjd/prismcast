@@ -7,6 +7,9 @@ import { createComcastPolymerProvider } from "./comcastPolymer.ts";
 
 export const coxProvider: ProviderModule = createComcastPolymerProvider({
 
+  // The selector marks the password field of the sign-in form the signed-out guide address redirects to at login.cox.com, a page a signed-in visitor never
+  // reaches.
+  authWallIndicators: { selectors: ["#okta-signin-password"] },
   debugCategory: "tuning:cox",
   guideUrl: "https://watchtv.cox.com/listings",
   label: "Cox Contour TV",

@@ -33,6 +33,7 @@ export const ACTIONS = {
   bulkToggleTag: "bulk-toggle-tag",
   cancelPendingRestart: "cancel-pending-restart",
   channelTableSort: "channel-table-sort",
+  checkBrowseAgain: "check-browse-again",
   checkForUpdates: "check-for-updates",
   checkSelectors: "check-selectors",
   closeChangelogModal: "close-changelog-modal",

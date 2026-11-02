@@ -24,6 +24,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { applyLogSizeChanges, createRequestLogger, defaultBootServicesDeps, defaultGracefulShutdownDeps, defaultStartupFailureDeps, elapsedMillis, handleStartupFailure,
   setupGracefulShutdown, skipInErrorsMode, skipInFilteredMode, skipRequestLog, stampRequestStart, startBootServices } from "./app.ts";
 import { closeMainServer, disposeBackgroundServices, runExitSequence } from "./exitSequence.ts";
+import { closeServer, withTempDir } from "./testing.helpers.ts";
 import { initializeFileLogger, shutdownFileLogger } from "./utils/fileLogger.ts";
 import { isGracefulShutdown, setGracefulShutdown } from "./browser/index.ts";
 import { promises, statSync, writeFileSync } from "node:fs";
@@ -45,7 +46,6 @@ import { hasConfigChangeHandler } from "./config/reactivity.ts";
 import { initDebugFilter } from "./utils/debugFilter.ts";
 import { join } from "node:path";
 import { startHdhrServer } from "./hdhr/index.ts";
-import { withTempDir } from "./testing.helpers.ts";
 
 /* startServer is not run here. It launches Chrome via puppeteer-core, binds the configured port, registers process-level signal handlers, spawns ffmpeg
  * children, and may call process.exit on failure - any of which is incompatible with a unit-test context - and no automated suite exercises it, because it
@@ -583,11 +583,7 @@ describe("createRequestLogger", () => {
 
   after(async () => {
 
-    const closed = Promise.withResolvers<null>();
-
-    server.closeAllConnections();
-    server.close(() => { closed.resolve(null); });
-    await closed.promise;
+    await closeServer(server);
   });
 
   test("a request under none writes no line", async () => {

@@ -6,20 +6,28 @@
  * unknown-channel and unknown-service 404s, the channel taken ahead of a service posted beside it, the login-when-disconnected 409 by URL and by service, the noop
  * endLoginMode (a no-op when login mode is already inactive), the dismissal of a service's login alert against a health store on a test clock, and the always-on
  * getLoginStatus. resolveServiceLoginUrl is covered directly: the page each kind of tag resolves to, and every provider's page against the domain its service list
- * page is on.
+ * page is on. The last describe stands a stub browser in for Chrome, so a login starts, and reads the service each kind of login carries into its session
+ * through the login-end observer.
  */
-import type { AddressInfo, Server } from "node:net";
+import type { Browser, Page } from "puppeteer-core";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { buildServiceGroups, getAllServiceTags } from "../config/services.ts";
+import { clearLoginState, setLoginDeps, setLoginModeEndObserver } from "../browser/login.ts";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
 import { resolveServiceLoginUrl, setupAuthEndpoint } from "./auth.ts";
+import type { AddressInfo } from "node:net";
+import type { EndedLoginSession } from "../browser/login.ts";
 import type { HealthEvent } from "../config/health.ts";
+import type { Nullable } from "../types/index.ts";
+import type { Server } from "node:http";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { extractDomain } from "../utils/index.ts";
-import { getAllServiceTags } from "../config/services.ts";
 import { getDomainConfig } from "../config/profiles.ts";
 import { getProviderSlugs } from "../browser/channelSelection.ts";
+import { installRequestPipeline } from "./requestPipeline.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 
 interface AuthResponse {
@@ -36,9 +44,8 @@ function makeServer(): Promise<{ port: number; server: Server }> {
 
   const app = express();
 
-  // Express ships builtin JSON parser support via app.use; the auth handler reads req.body so we wire it here.
-  app.use(express.json());
-  setupAuthEndpoint(app);
+  // The auth handlers read req.body, so the routes take requests through the production request pipeline: its body parsers, the routes, then its error handling.
+  installRequestPipeline(app, setupAuthEndpoint);
 
   return new Promise((resolve, reject) => {
 
@@ -50,17 +57,6 @@ function makeServer(): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 
@@ -208,8 +204,9 @@ describe("resolveServiceLoginUrl", () => {
 
   test("every provider's page, after the login page override, is on the registrable domain of the page its service list domain opens", () => {
 
-    /* The login-end observer revalidates and resumes session renewal by the registrable domain of the page a login opened, so a provider whose chosen page
-     * moved to another domain would check the wrong one. The override mirrors the route's step: a domain's login page override replaces the page.
+    /* The login-end observer resumes session renewal by the registrable domain of the page a login opened, and checks the login by that domain when the login
+     * named no service, so a provider whose chosen page moved to another domain would resume the wrong one. The override mirrors the route's step: a domain's
+     * login page override replaces the page.
      */
     const override = (url: string): string => getDomainConfig(url)?.loginUrl ?? url;
     const slugs = getProviderSlugs();
@@ -405,5 +402,95 @@ describe("setupAuthEndpoint - GET /auth/status", () => {
 
     assert.match(res.headers.get("content-type") ?? "", /application\/json/);
     await res.json();
+  });
+});
+
+/* The login route carries the tag of a login by service into the session, which the login-end observer hands the check after the login, and a login by channel
+ * or by URL carries none. The rows drive the real login module behind the route: a stub browser stands in for Chrome so the start succeeds, POST /auth/done
+ * ends the session, and the observer records what each end handed over. The describe runs last and leaves a browser that reads as gone, as the rows above
+ * expect, and an empty channel map behind it.
+ */
+describe("setupAuthEndpoint - POST /auth/login (the service the session carries)", () => {
+
+  // A channel the channel branch resolves, on a page of its own.
+  const CHANNEL_KEY = "session-channel";
+
+  let sessions: EndedLoginSession[] = [];
+
+  // A login tab with the surface the login module touches.
+  const makeLoginPage = (): Page => ({
+
+    close: async (): Promise<void> => { /* Nothing to close on a stub. */ },
+    goto: async (): Promise<void> => { /* Nothing to load on a stub. */ },
+    isClosed: (): boolean => false,
+    on: (): void => { /* The tab never closes on its own here. */ }
+  }) as unknown as Page;
+
+  // The login dependencies with the browser the row needs: a connected stub, or none.
+  const installBrowser = (browser: Nullable<Browser>): void => {
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Nullable<Browser> => browser,
+      prepareLoginPage: async (): Promise<void> => { /* No site on a stub page needs preparing. */ },
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
+      syncWindowVisibility: async (): Promise<void> => { /* No window to settle. */ }
+    });
+  };
+
+  before(() => {
+
+    buildServiceGroups({ [CHANNEL_KEY]: { name: "Session Channel", url: "https://www.session-channel.test/watch" } });
+    installBrowser({ connected: true, newPage: async (): Promise<Page> => makeLoginPage() } as unknown as Browser);
+    setLoginModeEndObserver((session) => {
+
+      sessions.push({ ...session });
+    });
+  });
+
+  after(() => {
+
+    setLoginModeEndObserver(() => { /* No observer once the rows end. */ });
+    installBrowser(null);
+    clearLoginState();
+    buildServiceGroups({});
+  });
+
+  beforeEach(() => {
+
+    sessions = [];
+  });
+
+  /**
+   * Starts a login through the route with the body given, then ends it through POST /auth/done.
+   * @param body - The login request's body.
+   */
+  async function loginThenDone(body: Readonly<Record<string, string>>): Promise<void> {
+
+    const res = await fetch(urlFor("/auth/login"), { body: JSON.stringify(body), headers: { "content-type": "application/json" }, method: "POST" });
+
+    assert.equal(res.status, 200, "the login started");
+
+    const started = await res.json() as AuthResponse;
+
+    assert.equal(started.message, "Login mode started. Finish logging in through the browser window.", "the start's message asks the user to finish logging in");
+
+    await (await fetch(urlFor("/auth/done"), { method: "POST" })).json();
+  }
+
+  test("a login by service carries its tag into the session the login-end observer hears of", async () => {
+
+    await loginThenDone({ service: "fios" });
+
+    assert.deepEqual(sessions.map(({ service }) => service), ["fios"], "the session named the service the login was started for");
+  });
+
+  test("a login by channel and a login by URL carry no tag", async () => {
+
+    await loginThenDone({ channel: CHANNEL_KEY });
+    await loginThenDone({ url: "https://www.session-url.test/login" });
+
+    assert.deepEqual(sessions, [ { service: null, url: "https://www.session-channel.test/watch" }, { service: null, url: "https://www.session-url.test/login" } ],
+      "each session named no service, and the check falls back to its page's domain");
   });
 });

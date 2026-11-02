@@ -5,9 +5,11 @@
  * spin up an ephemeral-port Express server, make real HTTP requests, and verify the response shape - status, content-type, cache-control, and body. The actual
  * file presence depends on the project root containing the prismcast.svg/png assets, which are committed to the repository.
  */
-import type { AddressInfo, Server } from "node:net";
 import { after, before, describe, test } from "node:test";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { setupAssetEndpoints } from "./assets.ts";
 
@@ -28,18 +30,6 @@ function makeServer(): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-// closeServer wraps server.close in a promise so the after hook waits for socket teardown.
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

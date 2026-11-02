@@ -19,7 +19,7 @@ import { systemClock } from "homebridge-plugin-utils";
  *
  * The workflow:
  *
- * 1. User starts a login from the web UI, through a channel's "Login" or any other login entry point
+ * 1. User starts a login from the web UI, through a channel's "Log in" or any other login entry point
  * 2. startLoginMode() claims login mode, opens a new tab, prepares it for the site the way a tune's page is prepared, loads the login URL in it, and brings the
  *    browser window on screen
  * 3. User completes authentication in the visible browser window
@@ -39,8 +39,8 @@ import { systemClock } from "homebridge-plugin-utils";
  * opening - A start holds its claim while it opens, prepares and loads its tab. The page is null until the browser hands the tab over, and from then on it is the
  *   tab an end closes when it lands in this stretch. The readers answer inactive, because no session has begun for them to report, and a second start is refused.
  *   An end or a browser-loss clear withdraws the claim, and the start reads the withdrawal once its await settles.
- * active - The tab has loaded and the session is the user's: its page, the instant it began, the fifteen-minute countdown that ends it, and its URL. Every reader
- *   of the session answers from this state.
+ * active - The tab has loaded and the session is the user's: its page, the service it was opened for when a login by service opened it, the instant it began,
+ *   the fifteen-minute countdown that ends it, and its URL. Every reader of the session answers from this state.
  * closing - An end has taken the session down and is closing its tab and settling the window. The readers of the session answer inactive and a start is refused,
  *   while the login still counts as on screen, so nothing takes the shared window's selection until the window is put away. Every way out of it reaches idle:
  *   the end's own return, or a browser-loss clear, after which the end finds the state is another's and leaves it.
@@ -50,7 +50,7 @@ import { systemClock } from "homebridge-plugin-utils";
 type LoginState =
   { readonly kind: "idle" } |
   { readonly kind: "opening"; readonly page: Nullable<Page> } |
-  { readonly kind: "active"; readonly page: Page; readonly startTime: number; readonly timeout: Disposable; readonly url: string } |
+  { readonly kind: "active"; readonly page: Page; readonly service: Nullable<string>; readonly startTime: number; readonly timeout: Disposable; readonly url: string } |
   { readonly kind: "closing" };
 
 // Where login mode is in its lifecycle. Only transition() assigns it, which is what gives the countdown a single owner.
@@ -110,17 +110,31 @@ function loginClock(): Clock {
   return loginDeps?.clock ?? systemClock;
 }
 
+/**
+ * The login session an end hands the login-end observer.
+ */
+export interface EndedLoginSession {
+
+  // The service tag the session was opened for, or null for a login started by channel or by URL.
+  readonly service: Nullable<string>;
+
+  // The URL the session's tab loaded.
+  readonly url: string;
+}
+
 // Login-end observer injected by the composition root (app.ts) via setLoginModeEndObserver(). Follows the same injected-accessor pattern as setLoginDeps
 // above so this module stays free of discovery knowledge. Null until wired.
-let loginModeEndObserver: Nullable<(url: string) => void> = null;
+let loginModeEndObserver: Nullable<(session: EndedLoginSession) => void> = null;
 
 /**
- * Registers the observer invoked when login mode ends. The observer fires at most once per login session - from the endLoginMode call that ends it, carrying the
- * session's login URL - and never for a start withdrawn before its tab finished opening, nor from clearLoginState (a browser crash leaves nothing to observe
- * against). The contract is fire-and-forget: the observer owns its own async failures, and a synchronous throw is contained here so it cannot break login teardown.
- * @param observer - Function to call with the session's login URL when login mode ends.
+ * Registers the observer invoked when login mode ends. The observer fires at most once per login session - from the endLoginMode call that ends it, once the
+ * end's closing state has given way, to idle or to a state set meanwhile, carrying the session's service tag and login URL - and never for a start withdrawn
+ * before its tab finished opening, for an end whose close or window settling failed, nor from clearLoginState (a browser crash leaves nothing to observe
+ * against). The contract is fire-and-forget: the observer owns its own async failures, and a synchronous throw is contained here so it cannot break login
+ * teardown.
+ * @param observer - Function to call with the ended session when login mode ends.
  */
-export function setLoginModeEndObserver(observer: (url: string) => void): void {
+export function setLoginModeEndObserver(observer: (session: EndedLoginSession) => void): void {
 
   loginModeEndObserver = observer;
 }
@@ -208,11 +222,13 @@ async function withdrawnStart(page: Nullable<Page>): Promise<{ error: string; su
  *
  * The start claims login mode before its first await and reads that claim after each one, so a second start is refused while this one opens, and an end or a
  * browser-loss clear that lands meanwhile withdraws this start, which closes its tab and fails. Once the tab has loaded, login mode is active and blocks new
- * stream requests until it ends (via endLoginMode, tab close detection, or timeout).
+ * stream requests until it ends (via endLoginMode, tab close detection, or timeout). The session remembers the service it was opened for, which its end hands the
+ * login-end observer.
  * @param url - The URL to navigate to for authentication.
+ * @param service - The service tag a login by service is opened for, or null for a login by channel or by URL.
  * @returns Object indicating success or failure with optional error message.
  */
-export async function startLoginMode(url: string): Promise<{ error?: string; success: boolean }> {
+export async function startLoginMode(url: string, service: Nullable<string> = null): Promise<{ error?: string; success: boolean }> {
 
   // A start already opening its tab holds login mode as surely as an active session does, so any state but idle refuses this one.
   if(state.kind !== "idle") {
@@ -308,6 +324,7 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
 
     kind: "active",
     page,
+    service,
     startTime: clock.now(),
     timeout: clock.schedule(() => {
 
@@ -334,9 +351,10 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
  * Ends login mode. An end that lands while a start is still opening its tab returns login mode to idle at once and closes that tab, withdrawing the start. An
  * end of an active session moves it to closing, so the readers of the session answer inactive at once while the login still counts as on screen, closes the
  * login tab (if still open) under LOGIN_CLOSE_BOUND_MS, settles the browser window against the visibility policy, which minimizes it, and only then returns to
- * idle; a browser still marked unable to start captures, its mark not yet cleared by a re-check, is then handed to its idle relaunch, which the session held
- * off. A failing step's error reaches the caller once login mode is idle, the observer and the relaunch skipped. This function is safe to call multiple times
- * or when login mode is not active, and an end that finds another end closing returns at once.
+ * idle, unless a browser-loss clear, or a start made after it, moved the state on meanwhile, which the end leaves standing. The login-end observer runs once
+ * the closing state has given way, to idle or to a state set meanwhile, and a browser still marked unable to start captures, its mark not yet cleared by a
+ * re-check, is then handed to its idle relaunch, which the session held off. A failing step's error reaches the caller at that same point, the observer and the
+ * relaunch skipped. This function is safe to call multiple times or when login mode is not active, and an end that finds another end closing returns at once.
  *
  * Called by:
  * - User clicking "Done" in the web UI (POST /auth/done)
@@ -394,21 +412,22 @@ export async function endLoginMode(): Promise<void> {
 
   LOG.info("Login mode ended.");
 
-  // Notify the login-end observer with the ended session's URL. Fire-and-forget: a throwing observer is contained so it cannot break login teardown.
+  // Notify the login-end observer with the ended session's service and URL, read from the active session this end captured before it entered closing, since
+  // the closing state carries neither. Fire-and-forget: a throwing observer is contained so it cannot break login teardown.
   if(loginModeEndObserver) {
 
     try {
 
-      loginModeEndObserver(ended.url);
+      loginModeEndObserver({ service: ended.service, url: ended.url });
     } catch(error) {
 
       LOG.warn("The login-end observer failed: %s.", formatError(error));
     }
   }
 
-  /* A marked browser's idle relaunch skips while a login session is active, so the session's end is the earliest moment it can run. It runs after the return to
-   * idle above, so the relaunch's own login guard reads the session as over. clearLoginState, the disconnect path, has no browser left to relaunch, so it asks
-   * for nothing.
+  /* A marked browser's idle relaunch skips while a login session is active, so the session's end is the earliest moment it can run. It runs once the end's
+   * closing state has given way, to idle or to a state set meanwhile, as the observer does, so the relaunch's own login guard never meets this session.
+   * clearLoginState, the disconnect path, has no browser left to relaunch, so it asks for nothing.
    */
   void loginDeps?.restartBrowserIfImpairedAndIdle();
 }
@@ -426,7 +445,8 @@ export function isLoginModeActive(): boolean {
 /**
  * Returns whether a login is on screen: from a start's claim, through the session, until its end has closed the tab and settled the window. Every taker of the
  * shared window's selection reads it through the tab-selection executor (tabSelection.ts), at each hold's and each open's turn, so nothing PrismCast does takes
- * the selection from the user while a login is on screen. The readers of the session itself answer from the active state alone.
+ * the selection from the user while a login is on screen. The browser restart's tick and its final guard (index.ts) read it too, so no relaunch closes the
+ * browser under a login that is still opening its tab or closing it. The readers of the session itself answer from the active state alone.
  * @returns True while login mode is opening, active or closing.
  */
 export function isLoginOnScreen(): boolean {

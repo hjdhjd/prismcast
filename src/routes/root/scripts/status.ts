@@ -40,12 +40,12 @@ export function generateStatusScript(): string {
 
   // Section 3: the IIFE. Wires the runtime side - constructs the state and externals, opens the EventSource, dispatches events, attaches window.* trampolines,
   // starts the timers. The handler-side state mutations all go through the ctx that is built here. The shared sibling-script collaborators (channelDisplayHtml,
-  // channelTable, copyToClipboard, dropdowns) are wired into ctx.externals via bare identifiers, matching the existing client-side idiom - shared.ts assigns them via
-  // window.X = ... before this script loads, and bare identifiers in non-strict script-tag scope resolve through the global object. The shared escapeHtml SSOT is NOT
-  // wired through externals: the handler bodies reference it directly as a bare global (like Date or requestAnimationFrame), resolving to the window.escapeHtml that
-  // shared.ts installs, so it needs no entry here. config.ts's script is emitted before status.ts's script on the page, so updateRestartDialogStatus is already
-  // registered on window by the time this IIFE runs; the typeof guard inside the getter is defensive in case that emission order ever changes, so a
-  // streamRemoved event still cannot throw if the callback is not yet registered.
+  // channelTable, copyToClipboard, dismissToast, dropdowns, processServiceDisplays, showToast) are wired into ctx.externals via bare identifiers, matching the
+  // existing client-side idiom - shared.ts assigns them via window.X = ... before this script loads, and bare identifiers in non-strict script-tag scope resolve
+  // through the global object. The shared escapeHtml SSOT is NOT wired through externals: the handler bodies reference it directly as a bare global (like Date or
+  // requestAnimationFrame), resolving to the window.escapeHtml that shared.ts installs, so it needs no entry here. config.ts's script is emitted before
+  // status.ts's script on the page, so updateRestartDialogStatus is already registered on window by the time this IIFE runs; the typeof guard inside the getter
+  // is defensive in case that emission order ever changes, so a streamRemoved event still cannot throw if the callback is not yet registered.
   //
   // Trampoline capture: the handlers toggleStreamPopover, toggleLoginAlert, toggleStreamDetails, and copyOverviewPlaylistUrl share names with the window.*
   // properties we bind them to. In classic-script scope, function declarations live as properties of the global object, so assigning
@@ -59,6 +59,7 @@ export function generateStatusScript(): string {
     "    expandedStreams: {},",
     "    hiddenSince: 0,",
     "    lastStatusEventTime: Date.now(),",
+    "    loginCheckToasts: new Map(),",
     "    popoverRenderPending: false,",
     "    streamData: {},",
     "    systemData: null,",
@@ -73,7 +74,10 @@ export function generateStatusScript(): string {
     "    channelDisplayHtml: channelDisplayHtml,",
     "    channelTable: channelTable,",
     "    copyToClipboard: copyToClipboard,",
+    "    dismissToast: dismissToast,",
     "    dropdowns: dropdowns,",
+    "    processServiceDisplays: processServiceDisplays,",
+    "    showToast: showToast,",
     "    get updateRestartDialogStatus() { return (typeof updateRestartDialogStatus !== 'undefined') ? updateRestartDialogStatus : undefined; }",
     "  };",
     "  const ctx = { document: document, externals: externals, state: state };",
@@ -96,6 +100,7 @@ export function generateStatusScript(): string {
     "    on('systemStatusChanged', (e) => handleSystemStatusChanged(JSON.parse(e.data), ctx));",
     "    on('channelUpdate', (e) => handleChannelUpdate(JSON.parse(e.data), ctx));",
     "    on('loginAlert', (e) => handleLoginAlert(JSON.parse(e.data), ctx));",
+    "    on('loginCheck', (e) => handleLoginCheck(JSON.parse(e.data), ctx));",
     "    statusEventSource.onerror = () => handleSseError(ctx);",
     "  }",
     "  const togglePopoverImpl = toggleStreamPopover;",

@@ -4,9 +4,11 @@
  * and delegates to handleMpegTsStream in streaming/mpegts.ts. The handler requires a real Chrome browser, FFmpeg subprocess, and channel registry to exercise
  * the success path - that coverage lives in the e2e suite. Here we lock the route registration and confirm an unknown channel does not crash the server.
  */
-import type { AddressInfo, Server } from "node:net";
 import { after, before, describe, test } from "node:test";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { setupMpegTsRoutes } from "./mpegts.ts";
 
@@ -26,17 +28,6 @@ function makeServer(): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

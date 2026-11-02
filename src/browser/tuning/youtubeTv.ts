@@ -2,13 +2,14 @@
  *
  * youtubeTv.ts: YouTube TV EPG grid channel selection strategy.
  */
-import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels } from "./shared.ts";
+import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
+import type { ProviderChannelCacheTarget } from "./cache.ts";
 
 // Base URL for YouTube TV watch page navigation.
 const YOUTUBE_TV_BASE_URL = "https://tv.youtube.com";
@@ -229,18 +230,19 @@ async function discoverGuideChannels(page: Page): Promise<YttvLineupRow[]> {
 const YTTV_AFFILIATE_PATTERN = /^(.+?) \d/;
 
 /**
- * Populates the unified channel cache from raw guide channel data. For each channel, builds a DiscoveredChannel with affiliate detection and pairs it with the
- * full watch URL. Detects affiliates via the following mechanisms: a prefix+digit pattern constrained to known broadcast networks (a network name followed by its
- * channel number, tagged as that network's affiliate), and CHANNEL_ALTERNATES entries for affiliates that use different names entirely (e.g., "KQED" -> affiliate
- * of "PBS"). Shared by youtubeGridStrategy (tuning-time population) and discoverYttvChannels (discovery endpoint).
+ * Fills a draft of the unified channel cache from raw guide channel data. For each channel, builds a DiscoveredChannel with affiliate detection and pairs it with
+ * the full watch URL. Detects affiliates via the following mechanisms: a prefix+digit pattern constrained to known broadcast networks (a network name followed by
+ * its channel number, tagged as that network's affiliate), and CHANNEL_ALTERNATES entries for affiliates that use different names entirely (e.g., "KQED" ->
+ * affiliate of "PBS"). Shared by youtubeGridStrategy (tuning-time population) and discoverYttvChannels (discovery endpoint).
+ *
+ * The caller commits the draft, which replaces the lineup whole. Every caller hands over a complete read of the guide's lineup from its section data, so the cache
+ * mirrors that read rather than accumulating the union of every lineup a browser session has seen: a channel the provider has dropped is absent from the next
+ * read, and so from the cache once that read commits. The tiered alias keys go with the lineup they were filed in and are re-derived by the next lookup that
+ * needs one.
  * @param rawChannels - Array of channel names and watch paths from discoverGuideChannels().
+ * @param target - The draft the guide read fills and marks complete.
  */
-function populateYttvChannelCache(rawChannels: YttvLineupRow[]): void {
-
-  // Every caller hands us a complete read of the guide's lineup from its section data, so the cache mirrors that read rather than accumulating the union of every
-  // lineup a browser session has seen. A channel the provider has dropped is absent from the next read, and starting from an empty cache is what keeps it out. The
-  // tiered alias keys go with it and are re-derived by the next lookup that needs one.
-  yttvCache.clear();
+function populateYttvChannelCache(rawChannels: YttvLineupRow[], target: ProviderChannelCacheTarget<YttvChannelEntry>): void {
 
   // Build a reverse lookup from alternate names to their parent network for affiliate detection.
   const alternateToNetwork = new Map<string, string>();
@@ -278,12 +280,12 @@ function populateYttvChannelCache(rawChannels: YttvLineupRow[]): void {
       }
     }
 
-    yttvCache.map.set(ch.name.toLowerCase(), { discovered: entry, watchUrl: YOUTUBE_TV_BASE_URL + "/" + ch.watchPath });
+    target.map.set(ch.name.toLowerCase(), { discovered: entry, watchUrl: YOUTUBE_TV_BASE_URL + "/" + ch.watchPath });
   }
 
-  // The read this pass was built from covered every row the guide's sections hold, so what sits in the cache at this point is the complete lineup and warm reads
-  // can be served from it.
-  yttvCache.markComplete();
+  // The read this pass was built from covered every row the guide's sections hold, so what sits in the draft at this point is the complete lineup and warm reads
+  // can be served from it once it commits.
+  target.markComplete();
 }
 
 /**
@@ -315,7 +317,9 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
     return { guideUnavailable: true, reason: "YouTube TV guide grid did not load.", success: false };
   }
 
-  // Read every channel from the guide sections' data.
+  // Read every channel from the guide sections' data. The read fills a draft taken as it begins, and its commit replaces the lineup the cache holds.
+  const draft = yttvCache.refresh();
+
   let allChannels = await discoverGuideChannels(page);
 
   // If the guide loaded but no channels were discovered, the guide is in a degraded state - the grid container rendered but channel entries were not populated.
@@ -347,7 +351,8 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
   // Successful discovery - reset the consecutive empty counter and repopulate the unified channel cache. Always repopulate rather than skipping when the cache has
   // entries, because an entry the invalidate hook dropped needs restoring with a fresh watch URL from the guide.
   emptyDiscoveryGuard.reset();
-  populateYttvChannelCache(allChannels);
+  populateYttvChannelCache(allChannels, draft);
+  draft.commit();
 
   LOG.debug("tuning:yttv", "Discovered %s YouTube TV channels.", allChannels.length);
 
@@ -407,37 +412,47 @@ async function resolveYttvDirectUrl(channelSelector: string, _page: Page): Promi
 }
 
 /**
- * Discovers all channels from the YouTube TV guide, reading the guide on every call: waits for the first grid row to confirm the guide has rendered (the route
- * handler's networkidle2 navigation ensures all API data has arrived before this function is called), then reads every channel via discoverGuideChannels() and
- * populates the cache. An empty read writes nothing, so the lineup the cache holds stands.
+ * Discovers all channels from the YouTube TV guide, reading the guide on every call: waits for the first grid row under the video timeout, the wait that confirms
+ * the guide's data has arrived and rendered before anything is read, then reads every channel via discoverGuideChannels() into a draft of the cache, which the
+ * walk commits only while its page is still open. A walk its caller stopped leaves the lineup the cache holds in place, and so does an empty read.
  * @param page - The Puppeteer page object.
  * @returns Array of discovered channels with affiliate tagging.
  */
 async function discoverYttvChannels(page: Page): Promise<DiscoveredChannel[]> {
 
-  // Wait for at least one EPG row to confirm the guide grid has rendered. The route handler navigates with networkidle2, which ensures all API data has arrived
-  // before this function is called - no additional network idle wait is needed here.
-  try {
+  return walkIntoDraft({
 
-    await page.waitForSelector("ytu-epg-row", { timeout: CONFIG.streaming.videoTimeout });
-  } catch {
+    cache: yttvCache,
+    listeners: () => ({}),
+    page,
+    walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-    return [];
-  }
+      // Wait for at least one EPG row. The page arrives at its load event, which says nothing about the grid, so this wait is the walk's guarantee that the
+      // guide's data has arrived and rendered before the read below, as it is on the tune path.
+      try {
 
-  const allChannels = await discoverGuideChannels(page);
+        await page.waitForSelector("ytu-epg-row", { timeout: CONFIG.streaming.videoTimeout });
+      } catch {
 
-  // An empty read is never written over the held lineup. Empty results can indicate no subscription or transient failures.
-  if(allChannels.length === 0) {
+        return [];
+      }
 
-    return [];
-  }
+      const allChannels = await discoverGuideChannels(page);
 
-  // A non-empty read ends any streak of empty guide loads, the same reset the tune strategy makes on its own successful read.
-  emptyDiscoveryGuard.reset();
-  populateYttvChannelCache(allChannels);
+      // An empty read is never written over the held lineup. Empty results can indicate no subscription or transient failures.
+      if(allChannels.length === 0) {
 
-  return yttvCache.discovered();
+        return [];
+      }
+
+      // A non-empty read ends any streak of empty guide loads, the same reset the tune strategy makes on its own successful read, whether or not the walk's page
+      // is still open for its commit.
+      emptyDiscoveryGuard.reset();
+      populateYttvChannelCache(allChannels, draft);
+
+      return draft.discovered();
+    }
+  });
 }
 
 export const yttvProvider: ProviderModule = {

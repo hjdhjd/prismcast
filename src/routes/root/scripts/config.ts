@@ -1698,15 +1698,15 @@ export function generateConfigSubtabScript(): string {
     "      });",
     "      const result = await res.json();",
     "      if(result.success) {",
-    "        showToast('Browser window opened. Complete authentication.', 'info');",
+    "        showToast('Browser window opened. Finish logging in.', 'info');",
     "        showLoginModal();",
     "        startLoginStatusPolling();",
     "      } else {",
-    "        showToast(extractErrorMessage(result, 'Failed to start login.'), 'error');",
+    "        showToast(extractErrorMessage(result, 'Could not start login.'), 'error');",
     "      }",
     "    } catch(err) {",
     "      console.error('Login request failed.', err);",
-    "      showToast('Failed to start login: ' + err.message, 'error');",
+    "      showToast('Could not start login: ' + err.message, 'error');",
     "    }",
     "  }",
 
@@ -1735,13 +1735,13 @@ export function generateConfigSubtabScript(): string {
     "    }",
     "  };",
 
-    // End login mode. Closes browser tab and hides modal.
+    // End login mode, from the login box's Done: closes the login tab and hides the box. A Done that lands shows no message of its own, because the end of the
+    // session starts a check of the login whose pop-ups, Checking and then its result, every open page shows over the status stream; only a failure toasts.
     "  window.endLogin = async () => {",
     "    stopLoginStatusPolling();",
     "    try {",
     "      await fetch('/auth/done', { method: 'POST' });",
     "      hideLoginModal();",
-    "      showToast('Authentication complete.', 'success');",
     "    } catch(err) {",
     "      console.error('Login end request failed.', err);",
     "      showToast('Error ending login: ' + err.message, 'error');",
@@ -1764,6 +1764,9 @@ export function generateConfigSubtabScript(): string {
     // Start polling login status to detect when tab is closed externally. Errors are logged only on the first failure of each run of consecutive failures - a
     // dead endpoint would otherwise spam the console at 1Hz. Both a successful poll and a new startLoginStatusPolling() call reset the flag, so the next failure
     // after either is logged again.
+    //
+    // A session the poll finds ended, by a closed tab or the timeout, hides the box with no message, as Done does, since that end starts the same check of the
+    // login.
     "  function startLoginStatusPolling() {",
     "    stopLoginStatusPolling();",
     "    let errorLogged = false;",
@@ -1775,7 +1778,6 @@ export function generateConfigSubtabScript(): string {
     "        if(!status.active) {",
     "          stopLoginStatusPolling();",
     "          hideLoginModal();",
-    "          showToast('Login session ended.', 'info');",
     "        }",
     "      } catch(err) {",
     "        if(!errorLogged) { console.warn('Login status poll failed; suppressing further logs until next success.', err); errorLogged = true; }",

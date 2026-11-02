@@ -183,7 +183,7 @@ describe("sendValidationError", () => {
 
     // Login-mode rejection bodies are objects. They must go through res.json so Channels DVR clients can parse the structured error.
     const { json, res, status } = makeReqRes();
-    const body = { error: "Login in progress", message: "Please complete authentication before starting new streams." };
+    const body = { error: "Login in progress", message: "Please finish logging in before starting new streams." };
 
     sendValidationError({ body, statusCode: 503 }, res);
 

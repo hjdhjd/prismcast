@@ -5,9 +5,10 @@
 import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, pollUntil, runOutsideStreamContext } from "../utils/index.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
-import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
-import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse } from "./channelSelection.ts";
+import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse, providerNeedsLogin, resolveProviderAuthDomain } from "./channelSelection.ts";
 import { isProviderPageHeld, withProviderPage } from "./precaching.ts";
+import { markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
+import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
 import type { ProviderPageDeps } from "./precaching.ts";
@@ -242,7 +243,7 @@ export function armSessionRenewal(deps: SessionRenewalDeps = defaultSessionRenew
 
         case "stopped": {
 
-          LOG.debug("browser:session", "The %s session renewal stays stopped after the browser launch until a sign-in on its site (%s).", provider.label,
+          LOG.debug("browser:session", "The %s session renewal stays stopped after the browser launch until a login on its site (%s).", provider.label,
             slot.state.cause);
 
           break;
@@ -401,8 +402,8 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
     return;
   }
 
-  // A precache walk, a post-login revalidation or an on-demand discovery of the provider holds a page of its site, and a second page loaded beside it could renew
-  // the session twice with one refresh token.
+  // A precache walk, a login check's among them, or an on-demand discovery of the provider holds a page of its site, and a second page loaded beside it could
+  // renew the session twice with one refresh token.
   if(deps.isProviderPageHeld(slug)) {
 
     LOG.debug("browser:session", "Skipping the %s session renewal: another page of its site is open. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
@@ -440,7 +441,7 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
  * @param page - The renewal page, loaded.
  * @param provider - The declaring provider.
  * @param signal - The stop controller's signal, which ends the poll.
- * @param deps - The injected dependencies; the poll and each read's bound run on their clock.
+ * @param deps - The injected dependencies; the poll, each read's bound and the signed-out page's classification run on their clock.
  * @returns How the hold ended.
  */
 async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, signal: AbortSignal, deps: SessionRenewalDeps): Promise<CycleOutcome> {
@@ -452,7 +453,7 @@ async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, sig
 
   if(baseline === null) {
 
-    return confirmSignedOut(page, provider, "noSession");
+    return confirmSignedOut(page, provider, "noSession", deps.clock);
   }
 
   // A session further from its expiry than the lead is one something else already renewed, and the site would not renew it from this page yet, so the page closes
@@ -472,7 +473,7 @@ async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, sig
 
   if(poll.value === null) {
 
-    return confirmSignedOut(page, provider, "noSession");
+    return confirmSignedOut(page, provider, "noSession", deps.clock);
   }
 
   if(poll.value > baseline) {
@@ -484,7 +485,7 @@ async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, sig
   // short of it, the site simply did not renew in time.
   if(poll.value <= deps.clock.now()) {
 
-    return confirmSignedOut(page, provider, "expired");
+    return confirmSignedOut(page, provider, "expired", deps.clock);
   }
 
   return { kind: "transient", reason: "the stored expiry did not move within " + String(holdMs / 1000) + "s" };
@@ -499,32 +500,34 @@ async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, sig
  * @param page - The renewal page.
  * @param provider - The declaring provider.
  * @param cause - How the session was found signed out.
+ * @param clock - The clock the page's classification runs on.
  * @returns The signed-out outcome, or a transient one when the page landed on an unrelated host.
  */
-async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, cause: StopCause): Promise<CycleOutcome> {
+async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, cause: StopCause, clock: Clock): Promise<CycleOutcome> {
 
-  const { authWallIndicators, guideUrl, sessionRenewal: renewal } = provider;
+  const { authWallIndicators, sessionRenewal: renewal } = provider;
   const landedHost = URL.parse(page.url())?.hostname ?? "";
 
   // A moved home page or an outage page on another host would otherwise stop the renewal and tell a signed-in user to sign in again.
   if((landedHost !== URL.parse(renewal.url)?.hostname) &&
-    ((await classifyBlockedPage(page, { indicators: authWallIndicators, requestedUrl: renewal.url })).kind !== "authWall")) {
+    ((await classifyBlockedPage(page, { clock, indicators: authWallIndicators, requestedUrl: renewal.url })).kind !== "authWall")) {
 
-    return { kind: "transient", reason: "the renewal page landed on " + landedHost + ", away from the provider's site and its sign-in wall" };
+    return { kind: "transient", reason: "the renewal page landed on " + landedHost + ", away from the provider's site and its login form" };
   }
 
-  const domain = extractDomain(guideUrl);
+  const domain = resolveProviderAuthDomain(provider);
   const evidence = ((cause === "expired") ? "its stored session expired without a renewal" : "its page held no session") + " on " + landedHost;
-  const flagged = getDomainAuthState(domain)?.status === "needsLogin";
+  const flagged = providerNeedsLogin(provider);
 
   markDomainAuthRequired(domain);
 
   if(flagged) {
 
-    LOG.debug("browser:session", "The %s session renewal stops: %s, and the site already reads as needing sign-in.", provider.label, evidence);
+    LOG.debug("browser:session", "The %s session renewal stops: %s, and the site already reads as needing login.", provider.label, evidence);
   } else {
 
-    LOG.warn("%s is signed out (%s), so PrismCast has stopped keeping its session alive. Sign in from the channel table's login icon.", provider.label, evidence);
+    LOG.warn("%s is logged out (%s), so PrismCast has stopped keeping its session alive. Log in to %s from the alert at the top of PrismCast's web page, or from " +
+      "any %s channel's login icon in the channel table.", provider.label, evidence, provider.label, provider.label);
   }
 
   return { cause, kind: "signedOut" };
@@ -543,7 +546,7 @@ async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, ca
  */
 function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, signal: AbortSignal, deps: SessionRenewalDeps): void {
 
-  const { guideUrl, label, sessionRenewal: renewal, slug } = provider;
+  const { label, sessionRenewal: renewal, slug } = provider;
   const slot = slots.get(slug);
 
   if(signal.aborted || (slot?.state.kind !== "running")) {
@@ -581,14 +584,14 @@ function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, si
    */
   if((outcome.kind === "current") || (outcome.kind === "renewed")) {
 
-    markDomainAuth(extractDomain(guideUrl));
+    markDomainAuth(resolveProviderAuthDomain(provider));
   }
 
   const lastExpiry = (outcome.kind === "transient") ? slot.lastExpiry : outcome.expiry;
 
   if(rearm !== null) {
 
-    LOG.debug("browser:session", "A %s during the %s session renewal re-arms it in %ds.", (rearm === "launch") ? "browser launch" : "sign-in", label,
+    LOG.debug("browser:session", "A %s during the %s session renewal re-arms it in %ds.", (rearm === "launch") ? "browser launch" : "login", label,
       REARM_DELAY_MS / 1000);
     armSlot(provider, REARM_DELAY_MS, { failures: 0, lastExpiry }, deps);
 

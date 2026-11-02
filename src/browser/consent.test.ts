@@ -1,14 +1,16 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * consent.test.ts: Unit tests for the Node-side orchestration in consent.ts - the unified auto-dismiss logging (logAutoDismiss), the phase-scoped overlay-handling
- * poll (startOverlayHandling), and the detect-and-guide probe (consentOverlayPresent). The in-page heuristics themselves (the embed-gate selector/keyword matching
- * inside page.evaluate) are asserted against a synthetic happy-dom document in the co-located consent.heuristics.test.ts, and the coordinate resolution the poll's
- * clicks take in pointerClick.test.ts; here a page stub returns scripted page.evaluate results so the poll's decision flow - phase masking, reject-then-accept
- * ordering, the embed-gate signal, the probe/act split, malformed-selector fault isolation, the tick-error taxonomy, and abort handling - is locked without spinning
- * up Chrome. Time is driven by an injected TestClock, so a multi-tick row parks on the poll's cadence until it advances and its tick count is exact rather than
- * merely eventual; the rows whose poll ends inside its first tick supply no clock at all and run on the system clock. Every page call a tick makes waits under
- * the evaluate bound, which arms its 15000 ms default on the poll's clock, so a ledger carries one 15000 per page call, in call order, beside the settles and the
- * cadences. LOG is spied via the test-context mock so the logging contract is asserted directly on the production LOG object.
+ * poll (startOverlayHandling), and the detect-and-guide probe (consentOverlayPresent). The in-page functions themselves (the embed-gate scanner's selector/keyword
+ * matching and the shown-marker check, each run inside page.evaluate) are asserted against a synthetic happy-dom document in the co-located consent.heuristics.test.ts,
+ * and the coordinate resolution the poll's clicks take in pointerClick.test.ts; here a page stub returns scripted page.evaluate results so the poll's decision flow -
+ * phase masking, reject-then-accept ordering, the embed-gate signal, the probe/act split, malformed-selector fault isolation, the tick-error taxonomy, and abort
+ * handling - is locked without spinning up Chrome. Time is driven by an injected TestClock, so a multi-tick row parks on the poll's cadence until it advances and its
+ * tick count is exact rather than merely eventual; the rows whose poll ends inside its first tick supply no clock at all and run on the system clock. Every page call
+ * a tick makes waits under the evaluate bound, which arms its default timeout on the poll's clock, so a ledger carries that timeout once per page call, in call order,
+ * beside the settles and the cadences. The detect-and-guide probe takes the clock its reads' bounds arm on, so each of its rows hands it a TestClock, and the
+ * rows that drive a read past its bound advance that clock. LOG is spied via the test-context mock so the logging contract is asserted directly on the production
+ * LOG object.
  */
 import { EMBED_GATE_TARGET, consentOverlayPresent, logAutoDismiss, startOverlayHandling } from "./consent.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
@@ -17,6 +19,7 @@ import { describe, test } from "node:test";
 import { LOG } from "../utils/index.ts";
 import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
+import { setImmediate as immediate } from "node:timers/promises";
 import { makeProfile } from "../config/profiles.helpers.ts";
 
 // The Didomi reject selector seeded in the CMP registry. The poll passes it to page.evaluate when probing for a cookie banner, so the stub routes on it to simulate
@@ -342,8 +345,10 @@ describe("startOverlayHandling", () => {
 
     const clock = new TestClock();
 
+    let gateSignals = 0;
+
     const running = startOverlayHandling(page, makeProfile({ dismissSelector: DISMISS_SELECTOR }),
-      { clock, onEmbedGateAccepted: () => { /* Terminates the poll. */ }, phase: "videoWait" });
+      { clock, onEmbedGateAccepted: () => { gateSignals++; }, phase: "videoWait" });
 
     await settle();
     assert.equal(clock.pending, 1, "the first tick found no gate, so its cadence is parked on the clock");
@@ -355,6 +360,7 @@ describe("startOverlayHandling", () => {
 
     assert.equal(modalProbes.length, 1, "the dismissSelector is probed once on tick one and deduped thereafter");
     assert.ok(info.mock.calls.some((call) => String(call.arguments[0]).includes("interstitial modal")), "the modal dismissal was logged");
+    assert.equal(gateSignals, 1, "the second tick's gate accept signaled once, which is what ended the poll");
   });
 
   test("an armed dismissSelector whose valid selector matches nothing stays armed and is re-probed on the next tick", async (t) => {
@@ -661,7 +667,7 @@ describe("startOverlayHandling", () => {
 
         if(isGateProbe(arg)) {
 
-          return { label: "Accept", x: 9, y: 9 };
+          return { label: "Accept" };
         }
 
         if(arg === DIDOMI_REJECT) {
@@ -712,7 +718,7 @@ describe("startOverlayHandling", () => {
       return isGateProbe(arg) ? { label: "Accept" } : null;
     });
 
-    assert.equal(await consentOverlayPresent(probe.page), true);
+    assert.equal(await consentOverlayPresent(probe.page, new TestClock()), true);
 
     const probeGateArg = probe.stub.evaluateArgs.find(isGateProbe);
 
@@ -789,8 +795,9 @@ describe("startOverlayHandling", () => {
     await drainClock(firstClock);
     await firstPoll;
 
-    // The ledger reads one 200 for the reject's settle on the first tick and one 500 for the cadence between the two ticks the abort allowed. The second tick
-    // locates nothing - its vendor is already handled - and the malformed selector is dispatched in-page, so neither registers a settle of its own.
+    // The ledger reads one 200 for the reject's settle on the first tick, one 500 for the cadence between the two ticks the abort allowed, and the evaluate
+    // bound's entry for each page call around them. The second tick locates nothing - its vendor is already handled - and the malformed selector is dispatched
+    // in-page, so neither registers a settle of its own.
     assert.deepEqual(firstClock.requested, [ 15000, 200, 15000, 15000, 15000, 15000, 500, 15000 ], "the reject's settle, then the one cadence between the two ticks");
     assert.equal(firstClock.pending, 0, "nothing stayed registered on the first poll's clock");
 
@@ -1048,8 +1055,9 @@ describe("consentOverlayPresent", () => {
     // The CMP-detect probe (array argument) reports a banner; the embed-gate probe is never consulted.
     const { page, stub } = makePageStub((arg) => Array.isArray(arg));
 
-    assert.equal(await consentOverlayPresent(page), true);
+    assert.equal(await consentOverlayPresent(page, new TestClock()), true);
     assert.equal(stub.evaluateArgs.length, 1, "short-circuits on the CMP-detect probe");
+    assert.ok(Array.isArray(stub.evaluateArgs[0]), "that read was the CMP-detect probe, whose argument is the registry's marker list");
   });
 
   test("returns true when no CMP banner but an embed gate is located", async () => {
@@ -1064,20 +1072,60 @@ describe("consentOverlayPresent", () => {
       return isGateProbe(arg) ? { label: "Accept" } : null;
     });
 
-    assert.equal(await consentOverlayPresent(page), true);
+    assert.equal(await consentOverlayPresent(page, new TestClock()), true);
   });
 
   test("returns false when neither a CMP banner nor an embed gate is present", async () => {
 
     const { page } = makePageStub((arg) => (Array.isArray(arg) ? false : null));
 
-    assert.equal(await consentOverlayPresent(page), false);
+    assert.equal(await consentOverlayPresent(page, new TestClock()), false);
   });
 
   test("returns false when probing throws (page navigated or closed)", async () => {
 
     const { page } = makePageStub(() => { throw new Error("Target closed."); });
 
-    assert.equal(await consentOverlayPresent(page), false);
+    assert.equal(await consentOverlayPresent(page, new TestClock()), false);
+  });
+});
+
+describe("consentOverlayPresent - each page read is bounded", () => {
+
+  // An advance past the evaluate bound's default timeout, which each ledger above carries once per page call.
+  const PAST_THE_BOUND = 16000;
+
+  /* Starts the probe on a clock of its own, waits one real turn so the read that never settles has armed its bound on that clock, advances the clock past the
+   * bound, and races the probe against a sentinel on the next real turn. A bound that lapses settles the probe within the microtasks the lapse queues, ahead of
+   * the sentinel; a read with no bound, or one bounded on another clock, leaves the probe pending, so the sentinel wins and the row fails by its assertion rather
+   * than ending as a cancelled test.
+   */
+  const settleAfterBound = async (page: Page): Promise<boolean | string> => {
+
+    const probeClock = new TestClock();
+    const pending = consentOverlayPresent(page, probeClock);
+
+    await immediate();
+    probeClock.advance(PAST_THE_BOUND);
+
+    return Promise.race([ pending, immediate("still pending") ]);
+  };
+
+  test("answers false once the bound lapses on a CMP read that never settles", async () => {
+
+    const { page, stub } = makePageStub(() => Promise.withResolvers<never>().promise);
+
+    assert.equal(await settleAfterBound(page), false, "the CMP read's bound ended the probe, and its catch answered false");
+    assert.equal(stub.evaluateArgs.length, 1, "the probe made one page read");
+    assert.ok(Array.isArray(stub.evaluateArgs[0]), "that read was the CMP read, whose argument is the registry's marker list, so the probe never reached the gate scan");
+  });
+
+  test("answers false once the bound lapses on a gate scan that never settles after the CMP read finds no banner", async () => {
+
+    const { page, stub } = makePageStub((arg) => (Array.isArray(arg) ? false : Promise.withResolvers<never>().promise));
+
+    assert.equal(await settleAfterBound(page), false, "the gate scan's bound ended the probe, and its catch answered false");
+    assert.ok(Array.isArray(stub.evaluateArgs[0]), "the probe's first read was the CMP read, whose argument is the registry's marker list");
+    assert.equal(stub.evaluateArgs.filter(isGateProbe).length, 1, "the probe passed the CMP read and reached the gate scan");
   });
 });

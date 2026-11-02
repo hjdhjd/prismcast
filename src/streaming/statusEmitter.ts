@@ -121,8 +121,8 @@ export interface RenderedSystemStatus {
 }
 
 /**
- * Initial snapshot sent when an SSE client connects. The channel table catch-up patch and the login alert's view are composed beside it at the route layer
- * (routes/streams.ts) - this snapshot covers only the stream and system state that statusEmitter owns.
+ * Initial snapshot sent when an SSE client connects. The channel table catch-up patch, the login alert's view and the Checking views of the login checks in
+ * progress are composed beside it at the route layer (routes/streams.ts) - this snapshot covers only the stream and system state that statusEmitter owns.
  */
 export interface StatusSnapshot {
 
@@ -134,18 +134,20 @@ export interface StatusSnapshot {
  * The full set of SSE wire event types. This is broader than the events this emitter dispatches... "snapshot" originates from the route layer (routes/streams.ts)
  * rather than from the in-process status emitter, so it appears in the union but is absent from StatusEmitterEventMap.
  */
-export type StatusEventType = "channelUpdate" | "loginAlert" | "snapshot" | "streamAdded" | "streamHealthChanged" | "streamRemoved" | "systemStatusChanged";
+export type StatusEventType = "channelUpdate" | "loginAlert" | "loginCheck" | "snapshot" | "streamAdded" | "streamHealthChanged" | "streamRemoved" |
+  "systemStatusChanged";
 
 /**
  * Typed event map for status notifications. Ensures event names and argument types are checked at compile time. The channelUpdate payload is intentionally
  * opaque - statusEmitter is a transport, and the patch shape is ChannelTablePatch in routes/config/channels/table.ts, built by its senders (the health bridge
- * and the logo population) and applied by channelTable.applyPatch. The loginAlert payload is opaque for the same reason: its shape is LoginAlertView in
- * routes/root/loginAlert.ts, which renders it and decides when it changed.
+ * and the logo population) and applied by channelTable.applyPatch. The loginAlert and loginCheck payloads are opaque for the same reason: their shapes are
+ * LoginAlertView and LoginCheckView in routes/root/loginAlert.ts, which renders each and decides when the alert changed.
  */
 interface StatusEmitterEventMap {
 
   channelUpdate: [patch: unknown];
   loginAlert: [view: unknown];
+  loginCheck: [view: unknown];
   streamAdded: [status: StreamStatus];
   streamHealthChanged: [status: StreamStatus];
   streamRemoved: [info: { id: number }];
@@ -378,6 +380,16 @@ export function emitLoginAlert(view: unknown): void {
 }
 
 /**
+ * Emits a login check's view, the pop-up every open page shows for where the check stands. A bare transport: every check that starts and every check's result
+ * is emitted once.
+ * @param view - The login check's view.
+ */
+export function emitLoginCheck(view: unknown): void {
+
+  statusEmitter.emit("loginCheck", view);
+}
+
+/**
  * Subscribes a callback to receive all status events. Returns an unsubscribe function.
  * @param callback - Function to call when a status event is emitted.
  * @returns A function to unsubscribe the callback.
@@ -388,6 +400,7 @@ export function subscribeToStatus(
 
   const channelUpdateHandler = (data: unknown): void => { callback("channelUpdate", data); };
   const loginAlertHandler = (data: unknown): void => { callback("loginAlert", data); };
+  const loginCheckHandler = (data: unknown): void => { callback("loginCheck", data); };
   const streamAddedHandler = (data: StreamStatus): void => { callback("streamAdded", data); };
   const streamRemovedHandler = (data: { id: number }): void => { callback("streamRemoved", data); };
   const streamHealthChangedHandler = (data: StreamStatus): void => { callback("streamHealthChanged", data); };
@@ -395,6 +408,7 @@ export function subscribeToStatus(
 
   statusEmitter.on("channelUpdate", channelUpdateHandler);
   statusEmitter.on("loginAlert", loginAlertHandler);
+  statusEmitter.on("loginCheck", loginCheckHandler);
   statusEmitter.on("streamAdded", streamAddedHandler);
   statusEmitter.on("streamRemoved", streamRemovedHandler);
   statusEmitter.on("streamHealthChanged", streamHealthChangedHandler);
@@ -404,6 +418,7 @@ export function subscribeToStatus(
 
     statusEmitter.off("channelUpdate", channelUpdateHandler);
     statusEmitter.off("loginAlert", loginAlertHandler);
+    statusEmitter.off("loginCheck", loginCheckHandler);
     statusEmitter.off("streamAdded", streamAddedHandler);
     statusEmitter.off("streamRemoved", streamRemovedHandler);
     statusEmitter.off("streamHealthChanged", streamHealthChangedHandler);

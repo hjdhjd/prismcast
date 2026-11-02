@@ -9,9 +9,11 @@
  * setupStream, so the observable that distinguishes them is whether an outbound request was ever attempted on the URL's behalf - which is why that test spies on
  * the global fetch rather than reading the response alone.
  */
-import type { AddressInfo, Server } from "node:net";
 import { after, before, describe, mock, test } from "node:test";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { setupPlayEndpoint } from "./play.ts";
 
@@ -34,17 +36,6 @@ function makeServer(): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

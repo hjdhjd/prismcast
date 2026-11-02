@@ -185,7 +185,8 @@ function resolveWindow(window: PhasePolicy["window"], profile: ResolvedSiteProfi
  */
 interface CmpVendor {
 
-  // CSS selector that identifies the vendor's banner container. Informational - used by consentOverlayPresent to recognize a banner that has no actionable reject.
+  // CSS selector for the vendor's banner markers. They count only when one shows: consentOverlayPresent reads them through isAnySelectorRendered to recognize a
+  // banner that has no actionable reject, so the container a vendor leaves on a page after consent, empty and taking no space, reads as no banner.
   readonly detect: string;
 
   // CSS selector for the vendor's "reject"/"deny" button. Clicking this dismisses the banner without granting tracking consent.
@@ -300,8 +301,8 @@ interface LocateEmbedGateOptions {
   // True to tag the matched control for the pointer click; false to report presence and label only.
   readonly act: boolean;
 
-  // The clock the scan's bound arms on: the tick's clock where a tick scans, so the bound comes due on the poll's timeline. Defaults to the system clock.
-  readonly clock?: Clock;
+  // The clock the scan's bound arms on, the caller's own: the tick's clock where a tick scans, so the bound comes due on the poll's timeline.
+  readonly clock: Clock;
 }
 
 /**
@@ -357,6 +358,43 @@ export function logAutoDismiss(kind: AutoDismissKind, detail: AutoDismissDetail 
 
   LOG.debug("browser:consent", "Auto-dismiss detail: kind=%s, vendor=%s, selector=%s, label=%s.", kind, detail.vendor ?? "-", detail.selector ?? "-",
     detail.label ?? "-");
+}
+
+/**
+ * In-page check for whether the page shows an element matching any of the given selectors. An element counts when it, or an element inside it, has a non-empty
+ * box and checkVisibility finds it shown, which rules out display: none (the display the browser's own stylesheet gives the hidden attribute) or zero opacity on
+ * the element or any ancestor, and a computed visibility of hidden. So a container a page keeps after its content is gone, empty and taking no space, reads as not
+ * shown, while a banner inside it, which has a box of its own, reads as shown. The boxes read are those of elements in the light DOM: shown content inside a
+ * shadow root, or bare text under an element with no box of its own, reads as not shown, so a vendor or provider marker added later is checked against that.
+ * Each selector is queried on its own, so one the page rejects as invalid matches nothing without voiding the others.
+ *
+ * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document
+ * global. It is the one in-page check of a shown marker: consentOverlayPresent reads the CMP registry's banner markers through it, and the blocked-page classifier
+ * and the guide read's login watch in blockedPage.ts read a provider's declared sign-in markers through it. Exported for that module and so unit tests can run
+ * it against a synthetic DOM.
+ * @param selectors - The CSS selectors whose matches to check.
+ * @returns True when an element matching any of the selectors is shown.
+ */
+export function isAnySelectorRendered(selectors: readonly string[]): boolean {
+
+  const shown = (element: Element): boolean => {
+
+    const box = element.getBoundingClientRect();
+
+    return (box.width > 0) && (box.height > 0) && element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  };
+
+  return selectors.some((selector) => {
+
+    try {
+
+      return Array.from(document.querySelectorAll(selector)).some((element) => shown(element) || Array.from(element.querySelectorAll("*")).some(shown));
+    } catch {
+
+      // The page rejected the selector as invalid, so it matches nothing.
+      return false;
+    }
+  });
 }
 
 /**
@@ -470,7 +508,7 @@ export function scanForEmbedGate(args: { accept: string; act: boolean; exclude: 
  */
 async function locateEmbedGate(page: Page, options: LocateEmbedGateOptions): Promise<{ label: string } | null> {
 
-  const { act, clock = systemClock } = options;
+  const { act, clock } = options;
 
   return evaluateWithAbort(page, scanForEmbedGate, [{ accept: ACCEPT_AFFORDANCE_SOURCE, act, exclude: EXCLUDE_SOURCE, gate: EMBED_GATE_SOURCE, tag: EMBED_GATE_TAG }],
     { clock });
@@ -478,26 +516,26 @@ async function locateEmbedGate(page: Page, options: LocateEmbedGateOptions): Pro
 
 /**
  * Reports whether a consent or cookie prompt is currently present on the page. Used on the failure path to decide whether to replace a cryptic video-selector
- * timeout with actionable detect-and-guide messaging. A prompt is "present" when a known CMP banner is detected or an embedded-player consent gate is located. The
- * gate probe runs in read-only mode, so this detection never scrolls or clicks the page it is classifying.
+ * timeout with actionable detect-and-guide messaging. A prompt is "present" when one of a known CMP banner's markers shows, read through isAnySelectorRendered, or
+ * an embedded-player consent gate is located. A banner container a page keeps after consent, empty and taking no space, is therefore no prompt, so a lapse on such
+ * a page keeps its own error rather than reading as a consent prompt. The gate probe runs in read-only mode, so this detection never scrolls or clicks the page it
+ * is classifying.
  * @param page - The Puppeteer page.
+ * @param clock - The clock each probe's bound arms on.
  * @returns True if a consent overlay is present.
  */
-export async function consentOverlayPresent(page: Page): Promise<boolean> {
+export async function consentOverlayPresent(page: Page, clock: Clock): Promise<boolean> {
 
   try {
 
-    const cmpPresent = await evaluateWithAbort(page, (selectors: readonly string[]): boolean => {
-
-      return selectors.some((sel) => document.querySelector(sel) !== null);
-    }, [CMP_REGISTRY.map((vendor) => vendor.detect)]);
+    const cmpPresent = await evaluateWithAbort(page, isAnySelectorRendered, [CMP_REGISTRY.map((vendor) => vendor.detect)], { clock });
 
     if(cmpPresent) {
 
       return true;
     }
 
-    return (await locateEmbedGate(page, { act: false })) !== null;
+    return (await locateEmbedGate(page, { act: false, clock })) !== null;
   } catch {
 
     // The page navigated, closed or stopped answering while probing, or its stream ended; treat as no detectable overlay.

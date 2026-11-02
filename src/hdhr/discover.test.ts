@@ -7,16 +7,17 @@
  * mutate a CONFIG field restore it in a finally block, and the rows that hold the configured port apart from the bound one re-initialize CONFIG from an
  * in-memory store at their start.
  */
-import type { AddressInfo, Server } from "node:net";
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import { after, before, describe, test } from "node:test";
+import { closeServer, firstOf } from "../testing.helpers.ts";
 import { makeNativeIdentity, makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
+import type { AddressInfo } from "node:net";
 import type { ConfigStore } from "../config/index.ts";
 import { SEEDED_DEVICE_ID } from "../config/index.helpers.ts";
+import type { Server } from "node:http";
 import assert from "node:assert/strict";
 import express from "express";
-import { firstOf } from "../testing.helpers.ts";
 import { setupHdhrEndpoints } from "./discover.ts";
 
 // makeServer spins up an Express app on an OS-assigned port (0 = let the kernel pick), wires the HDHR endpoints, and returns the server with its bound port.
@@ -59,18 +60,6 @@ function storeNamingHdhrPort(port: number): ConfigStore {
     },
     readConfig: async () => ({ config: { hdhr: { deviceId: SEEDED_DEVICE_ID, port } }, parseError: false, readError: false })
   };
-}
-
-// closeServer wraps server.close in a promise so the after hook awaits actual socket teardown.
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
-  });
 }
 
 // Shared server reference. Set in the suite-wide before hook so individual tests can compose URLs against the same port.

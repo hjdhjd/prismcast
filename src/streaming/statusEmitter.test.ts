@@ -7,7 +7,7 @@
  * declares - so a status that differs only in what no client renders stays off the wire.
  */
 import type { StatusEventType, StreamStatus, SystemStatus } from "./statusEmitter.ts";
-import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitStreamAdded, emitStreamHealthChanged,
+import { createInitialStreamStatus, emitChannelUpdate, emitLoginAlert, emitLoginCheck, emitStreamAdded, emitStreamHealthChanged,
   emitStreamRemoved, emitSystemStatusChanged, getStatusSnapshot, getStreamStatus, removeStreamStatus, subscribeToStatus } from "./statusEmitter.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -601,6 +601,27 @@ describe("emitLoginAlert", () => {
   });
 });
 
+describe("emitLoginCheck", () => {
+
+  test("notifies subscribers with a loginCheck event carrying the view", () => {
+
+    const events: { event: StatusEventType; data: unknown }[] = [];
+    const unsubscribe = subscribeToStatus((event, data) => {
+
+      events.push({ data, event });
+    });
+
+    const view = { message: "Checking your Fios TV login...", service: "fios", state: "checking", type: "info" };
+
+    emitLoginCheck(view);
+
+    assert.deepEqual(events, [{ data: view, event: "loginCheck" }], "one loginCheck event carrying the view");
+    assert.equal(events[0]?.data, view, "subscriber received the view payload itself");
+
+    unsubscribe();
+  });
+});
+
 describe("subscribeToStatus", () => {
 
   test("returns an unsubscribe function that detaches every internal listener", () => {
@@ -616,6 +637,7 @@ describe("subscribeToStatus", () => {
     // After unsubscribe, no emitted event should reach the callback.
     emitChannelUpdate({ logos: {} });
     emitLoginAlert({ badge: "", lines: "", menu: "" });
+    emitLoginCheck({ message: "", service: "fios", state: "checking", type: "info" });
     emitStreamAdded(makeStreamStatus({ id: 8001 }));
     emitStreamRemoved(8001);
 

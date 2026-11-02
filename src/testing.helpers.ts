@@ -22,6 +22,7 @@
  *   - page.helpers.ts         FakePage, FakePageOptions, PendingPageCall, makeDocumentResponse, makeFakePage (general Page surface double)
  *   - parity.helpers.ts       assertSameShape, declareKeysOf (factory parity checks)
  *   - process.helpers.ts      assertNoUnhandledRejections, expectAt
+ *   - server.helpers.ts       closeServer (a test server's close, every open connection ended first)
  *
  * Tests can import from this barrel for the common case, or from a specific submodule when they want to advertise the narrower dependency. Both styles work
  * because the barrel re-exports verbatim.
@@ -43,6 +44,7 @@ export { capturingLog, silentLog } from "./testing/loggers.helpers.ts";
 export { firstOf, nthOf } from "./testing/narrowing.helpers.ts";
 export { flushMicrotasks, noop } from "./testing/fn.helpers.ts";
 export { makeDocumentResponse, makeFakePage } from "./testing/page.helpers.ts";
+export { closeServer } from "./testing/server.helpers.ts";
 export { listConfigLeafPaths } from "./testing/configLeaves.helpers.ts";
 export { makeBox } from "./testing/mp4.helpers.ts";
 export { driveProtocolTimeout, makeFakeCdpPage } from "./testing/cdp.helpers.ts";

@@ -749,14 +749,14 @@ describe("initializePlayback - a first tune's reload", () => {
 
     t.mock.method(LOG, "debug", () => undefined);
 
-    classifyResult = { evidence: "a sign-in form is present at stub-first-tune.test/signin", kind: "authWall" };
+    classifyResult = { evidence: "a login form is present at stub-first-tune.test/signin", kind: "authWall" };
 
     const clock = new TestClock();
     const { firstTune } = makeFirstTune();
     const { page } = makeTunePage([lapseAfterTimeout(clock, makeTimeoutError("Waiting for selector `video` failed"))]);
 
     await assert.rejects(initializePlayback(page, makeTuneProfile(), { firstTune, requestedUrl: "https://www.stub-first-tune.test/watch" }, makeDeps(clock)),
-      (error: unknown) => (error instanceof Error) && error.message.includes("is presenting an authentication wall"), "the wall's actionable error is thrown");
+      (error: unknown) => (error instanceof Error) && error.message.includes("needs you to log in"), "the wall's actionable error is thrown");
 
     assert.deepEqual(events, [ "classify", "readiness" ], "the page is classified, never reloaded, and the readiness warning follows the classification");
     assert.deepEqual(readinessLines(warn.mock.calls), [[ READINESS_WARNING, VIDEO_TIMEOUT, ELEMENT_PHRASE ]], "written once");

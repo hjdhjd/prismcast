@@ -2,8 +2,9 @@
  *
  * comcastPolymer.ts: Shared Comcast Polymer SPA factory for providers built on the TV-APP platform (Xfinity Stream, Cox Contour TV).
  */
+import type { AuthWallIndicators, ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, Nullable,
+  ProviderModule } from "../../types/index.ts";
 import type { CDPSession, HTTPResponse, Page } from "puppeteer-core";
-import type { ChannelSelectionProfile, ChannelSelectionStrategy, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, delay, evaluateWithAbort, formatError, pollUntil, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { installOncePerPage, logAvailableChannels, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -146,6 +147,10 @@ interface PausedRequest {
  * and Cox Contour TV while sharing all underlying Polymer SPA logic.
  */
 export interface ComcastPolymerProviderConfig {
+
+  // The element the provider's logged-out page renders for signing in, which the blocked-page classifier reads as the provider's login page. Each provider on
+  // this platform signs a visitor in through a page of its own, so each declares its own marker.
+  authWallIndicators?: AuthWallIndicators;
 
   // Debug log category (e.g., "tuning:xfinity", "tuning:cox"). Must have a corresponding entry in DEBUG_CATEGORIES in debugFilter.ts.
   debugCategory: string;
@@ -1009,6 +1014,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
   return {
 
+    authWallIndicators: config.authWallIndicators,
     discoverChannels,
     getCachedChannels: channelCache.cached,
     guideUrl: config.guideUrl,

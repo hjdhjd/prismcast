@@ -14,7 +14,7 @@ import { LOG, boundedWait, evaluateWithAbort, formatError, formatErrorChain, get
   timeoutSignal, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearChannelSelectionCaches, getStrategyPreparer } from "./channelSelection.ts";
-import { clearLoginState, isLoginModeActive, setLoginDeps } from "./login.ts";
+import { clearLoginState, isLoginModeActive, isLoginOnScreen, setLoginDeps } from "./login.ts";
 import { getAllStreams, getStreamCount, hasEstablishedStreams, isCaptureIdentity } from "../streaming/registry.ts";
 import { getCachedTabId, installStrayOpenTabReaper, onTabActivation, openSharedWindowTab } from "./tabSelection.ts";
 import { getCaptureCodecString, getEffectiveCaptureCodec, resolveVideoBitrateMode } from "../streaming/codec.ts";
@@ -436,11 +436,11 @@ export async function confirmSharedWindowPlacement(page: Page): Promise<boolean>
 export const SHARED_WINDOW_TOPOLOGY: SharedWindowTabDeps = { confirmPlacement: confirmSharedWindowPlacement, resolveCarrier: resolveSharedWindowCarrier };
 
 // Login mode management. State and functions live in login.ts, which the browser layer's own modules import directly, while the rest of the application reaches
-// login mode through these re-exports. clearLoginState, isLoginModeActive, and setLoginDeps are imported above; the first two for internal use, setLoginDeps for
-// one-time initialization below.
-export { clearLoginState, isLoginModeActive };
+// login mode through these re-exports. clearLoginState, isLoginModeActive and isLoginOnScreen are imported above for internal use and re-exported here, and
+// setLoginDeps is imported for the one-time initialization below.
+export { clearLoginState, isLoginModeActive, isLoginOnScreen };
 export type { LoginStatus } from "./login.ts";
-export { endLoginMode, getLoginPage, getLoginStatus, isLoginOnScreen, setLoginModeEndObserver, startLoginMode } from "./login.ts";
+export { endLoginMode, getLoginPage, getLoginStatus, setLoginModeEndObserver, startLoginMode } from "./login.ts";
 
 // Re-export the supervisor's acquire() rejection classes through the browser surface so the stream-setup layer can map them to a 503 back-off without reaching into
 // the supervisor module directly. Each signals a transient "retry me" condition: BrowserUnavailableError while the relaunch governor is cooling or once shutdown
@@ -2523,7 +2523,7 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
 
   /**
    * Checks whether the browser qualifies for a restart. Called periodically by the restart check interval. The check skips when any of these conditions hold:
-   * graceful shutdown in progress, login mode active, browser not ready. A marked browser is handed to the impairment path, which relaunches it once nothing
+   * graceful shutdown in progress, a login on screen, browser not ready. A marked browser is handed to the impairment path, which relaunches it once nothing
    * depends on it and otherwise re-checks whether it can start a capture again. Otherwise the tick drives the supervisor's health-gated governor reset and
    * carries out what decideRestartQuietPeriod decides about the maintenance quiet period.
    * @param timers - The restart owner's registry, whose quiet period this check arms and reads. Handed in by the interval closure, so the check never reads the
@@ -2532,8 +2532,8 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
    */
   function checkBrowserRestart(timers: TimerRegistry, clock: Clock): void {
 
-    // Skip if the server is shutting down or login mode is active.
-    if(gracefulShutdownInProgress || isLoginModeActive()) {
+    // Skip if the server is shutting down or a login is on screen, from a start still opening its tab until an end has closed it.
+    if(gracefulShutdownInProgress || isLoginOnScreen()) {
 
       return;
     }
@@ -2617,14 +2617,14 @@ export function createBrowserAdapter(ports: BrowserAdapterPorts): BrowserAdapter
     // restart the fresh instance a second time.
     cancelRestartQuietTimer();
 
-    // Final guard: re-check all preconditions. Conditions may have changed during the quiet period (e.g., a stream started just before the timer fired, login mode
-    // was activated, or the browser disconnected on its own). Reading current()/currentLaunchTime() together keeps the ready-state check and the age source
+    // Final guard: re-check all preconditions. Conditions may have changed during the quiet period (e.g., a stream started just before the timer fired, a login
+    // came on screen, or the browser disconnected on its own). Reading current()/currentLaunchTime() together keeps the ready-state check and the age source
     // consistent. The idleness question is asked for this restart's own cause, because what a maintenance sweep must defer to and what a repair must defer to are
     // not the same set of streams.
     const browser = browserSupervisor.current();
     const launchTime = browserSupervisor.currentLaunchTime();
 
-    if(gracefulShutdownInProgress || isLoginModeActive() || !isBrowserIdleForRestart(cause, readRestartFacts()) || !browser?.connected || (launchTime === null)) {
+    if(gracefulShutdownInProgress || isLoginOnScreen() || !isBrowserIdleForRestart(cause, readRestartFacts()) || !browser?.connected || (launchTime === null)) {
 
       LOG.debug("browser:lifecycle", "Browser restart aborted - preconditions no longer met.");
 

@@ -194,16 +194,25 @@ function clickWizardNext(ctx: DisposableDomTestContext, modalId: string): void {
  * short-circuit, or by clicking the first .wizard-provider-card in the rendered step-1 grid (which invokes the closure-scoped selectBrowseService).
  *
  * Side effect: assigns window.__harnessClickedSlug to the slug that was clicked (or empty string if openBrowseModal short-circuited). Tests that need to
- * predict the entry's serviceSlug field can read this value via ctx.evaluate("window.__harnessClickedSlug").
+ * predict the entry's serviceSlug field can read this value via ctx.evaluate("window.__harnessClickedSlug"). Every discovery URL the stub answers is recorded
+ * in window.harnessBrowseUrls, in order, and every answer carries the response headers the caller supplies, read by name as a real response's are.
  * @param ctx - The DOM context.
  * @param discovered - The channels the discovery stub answers with.
+ * @param headers - The response headers every answer carries, none by default.
  */
-async function openBrowseAndSelectFirstService(ctx: DisposableDomTestContext, discovered: readonly Readonly<Record<string, unknown>>[] = []): Promise<void> {
+async function openBrowseAndSelectFirstService(ctx: DisposableDomTestContext, discovered: readonly Readonly<Record<string, unknown>>[] = [],
+  headers: Readonly<Record<string, string>> = {}): Promise<void> {
+
+  const named = Object.fromEntries(Object.entries(headers).map(([ name, value ]) => [ name.toLowerCase(), value ]));
 
   ctx.evaluate(
-    "window.fetch = (url) => Promise.resolve({ ok: true, json: () => Promise.resolve(" +
-    "  url.indexOf('/services/') === 0 ? " + JSON.stringify(discovered) + " : { success: true }" +
-    ") });"
+    "window.harnessBrowseUrls = []; " +
+    "window.fetch = (url) => { " +
+    "  if(url.indexOf('/services/') === 0) { window.harnessBrowseUrls.push(url); } " +
+    "  const named = " + JSON.stringify(named) + "; " +
+    "  return Promise.resolve({ headers: { get: (name) => named[name.toLowerCase()] ?? null }, json: () => Promise.resolve(" +
+    "    url.indexOf('/services/') === 0 ? " + JSON.stringify(discovered) + " : { success: true }), ok: true }); " +
+    "};"
   );
 
   ctx.evaluate("window.openBrowseModal()");
@@ -1063,6 +1072,128 @@ describe("channels.ts: openBrowseModal", () => {
   });
 });
 
+/* The services route marks an answer for a service that needs a login with the X-PrismCast-Login header, and the browse view renders an empty answer carrying it
+ * as a login card: the service's name with "needs a login.", a Log in button carrying the login alert's own action and the service, and a Check again button
+ * that reads the guide anyway. An empty answer without the header keeps the "No channels found." text. Each row reads the service the stub was asked for off
+ * the URL it recorded, and the service's label off the browse view's embedded service data.
+ */
+describe("channels.ts: the browse view's login card", () => {
+
+  /**
+   * Reads the service the first discovery request asked for, and that service's label as the browse view's embedded data names it.
+   * @param ctx - The DOM context, after openBrowseAndSelectFirstService.
+   * @returns The service's slug and label.
+   */
+  function browsedService(ctx: DisposableDomTestContext): { label: string; slug: string } {
+
+    const urls = ctx.evaluateJson("window.harnessBrowseUrls") as string[];
+    const slug = decodeURIComponent((urls[0] ?? "").split("/")[2] ?? "");
+    const services = ctx.evaluateJson("JSON.parse(document.getElementById('browse-services-data').textContent)") as { label: string; slug: string }[];
+
+    return { label: services.find((service) => service.slug === slug)?.label ?? "", slug };
+  }
+
+  test("an empty answer carrying the login header renders the service's login card with Log in and Check again", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openBrowseAndSelectFirstService(ctx, [], { "X-PrismCast-Login": "needed" });
+
+    const { label, slug } = browsedService(ctx);
+    const title = ctx.evaluate("document.querySelector('#browse-content .wizard-empty-title').textContent") as string;
+    const logIn = ctx.evaluateJson("(() => { const b = document.querySelector('#browse-content .btn-primary'); return { action: b.getAttribute('data-click-action'), " +
+      "service: b.getAttribute('data-service'), text: b.textContent }; })()") as { action: string; service: string; text: string };
+    const checkAgain = ctx.evaluateJson("(() => { const b = document.querySelector('#browse-content .btn-secondary'); " +
+      "return { action: b.getAttribute('data-click-action'), text: b.textContent }; })()") as { action: string; text: string };
+
+    assert.ok(label.length > 0, "precondition: the browsed service has a label");
+    assert.equal(title, label + " needs a login.", "the card names the service that needs a login");
+    assert.deepEqual(logIn, { action: ACTIONS.startServiceLogin, service: slug, text: "Log in" }, "Log in opens the login alert's own login for the service");
+    assert.deepEqual(checkAgain, { action: ACTIONS.checkBrowseAgain, text: "Check again" }, "Check again carries its registered action");
+    assert.ok(!(ctx.document.getElementById("browse-content")?.innerHTML ?? "").includes("No channels found."), "and the empty-list text is not shown");
+  });
+
+  test("Check again reads the guide again with refresh=true and renders what that read answers", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openBrowseAndSelectFirstService(ctx, [], { "X-PrismCast-Login": "needed" });
+
+    // The read Check again makes finds the login completed: it answers a channel and no login header.
+    ctx.evaluate("window.fetch = (url) => { window.harnessBrowseUrls.push(url); return Promise.resolve({ headers: { get: () => null }, " +
+      "json: () => Promise.resolve([{ channelSelector: 'AGAIN1', name: 'Again One' }]), ok: true }); };");
+    ctx.evaluate("document.querySelector('#browse-content [data-click-action=\"" + ACTIONS.checkBrowseAgain + "\"]').click();");
+    await ctx.flushAsync();
+
+    const { slug } = browsedService(ctx);
+    const urls = ctx.evaluateJson("window.harnessBrowseUrls") as string[];
+
+    assert.deepEqual(urls, [ "/services/" + encodeURIComponent(slug) + "/channels?lineup=true",
+      "/services/" + encodeURIComponent(slug) + "/channels?lineup=true&refresh=true" ], "Check again asked for the same service's channels with refresh=true");
+    assert.ok(ctx.document.querySelector(".browse-channel-cb[data-selector=\"AGAIN1\"]"), "and the channel list renders the channels the read answered");
+  });
+
+  test("an empty answer without the login header renders No channels found.", async () => {
+
+    await using ctx = await setupChannelsRuntime();
+
+    await openBrowseAndSelectFirstService(ctx);
+
+    const content = ctx.document.getElementById("browse-content")?.innerHTML ?? "";
+
+    assert.ok(content.includes("No channels found."), "the empty-list text is shown");
+    assert.ok(!content.includes("needs a login."), "and no login card");
+    assert.equal(ctx.document.querySelector("#browse-content [data-click-action=\"" + ACTIONS.checkBrowseAgain + "\"]"), null, "with no Check again button");
+  });
+});
+
+describe("channels.ts: the browse view's service switch", () => {
+
+  test("an answer that lands after another service was picked is dropped, so the view shows the answer for the service picked last", async () => {
+
+    /* The first service's discovery is held while the user goes back and picks a second service, whose answer lands at once and renders its list. The first
+     * answer is released only then, so the view reads the service picked last only when loadBrowseChannels drops an answer whose service is not the one
+     * selected. Each service answers a channel whose selector names the service.
+     */
+    await using ctx = await setupChannelsRuntime();
+
+    ctx.evaluate(
+      "window.harnessBrowseUrls = []; " +
+      "window.fetch = (url) => { " +
+      "  window.harnessBrowseUrls.push(url); " +
+      "  const slug = decodeURIComponent(url.split('/')[2]); " +
+      "  const answer = { headers: { get: () => null }, json: () => Promise.resolve([{ channelSelector: 'CH-' + slug, name: slug + ' channel' }]), ok: true }; " +
+      "  if(window.harnessBrowseUrls.length > 1) { return Promise.resolve(answer); } " +
+      "  const held = Promise.withResolvers(); " +
+      "  window.harnessReleaseFirst = () => held.resolve(answer); " +
+      "  return held.promise; " +
+      "};"
+    );
+    ctx.evaluate("window.openBrowseModal()");
+
+    const [ first, second ] = ctx.evaluateJson("Array.from(document.querySelectorAll('#browse-content .wizard-provider-card'), " +
+      "(card) => card.getAttribute('data-slug'))") as string[];
+
+    assert.ok(first && second && (first !== second), "precondition: the service picker offers a second service to switch to");
+
+    ctx.evaluate("document.querySelector('#browse-content .wizard-provider-card[data-slug=\"" + first + "\"]').click();");
+    await ctx.flushAsync();
+    ctx.evaluate("document.querySelector('#browse-modal [data-wizard-role=\"back\"]').click();");
+    ctx.evaluate("document.querySelector('#browse-content .wizard-provider-card[data-slug=\"" + second + "\"]').click();");
+    await ctx.flushAsync();
+
+    assert.ok(ctx.document.querySelector(".browse-channel-cb[data-selector=\"CH-" + second + "\"]"), "precondition: the second service's answer renders its list");
+
+    ctx.evaluate("window.harnessReleaseFirst();");
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessBrowseUrls"), [ "/services/" + encodeURIComponent(first) + "/channels?lineup=true",
+      "/services/" + encodeURIComponent(second) + "/channels?lineup=true" ], "each pick asked for its own service's channels");
+    assert.ok(ctx.document.querySelector(".browse-channel-cb[data-selector=\"CH-" + second + "\"]"), "the view still shows the second service's channels");
+    assert.equal(ctx.document.querySelector(".browse-channel-cb[data-selector=\"CH-" + first + "\"]"), null, "and the first service's late answer is dropped");
+  });
+});
+
 describe("channels.ts: submitBrowseChannels", () => {
 
   test("collects 'add' entries from new+checked checkboxes and POSTs to /config/channels/modify with the right serviceSlug", async () => {
@@ -1769,7 +1900,7 @@ describe("channels.ts: setup wizard handlers", () => {
 
 describe("channels.ts: the Setup Wizard's login step", () => {
 
-  test("Sign In posts /auth/login with the service tag alone and renders the waiting state on success", async () => {
+  test("Log in posts /auth/login with the service tag alone and renders the waiting state on success", async () => {
 
     await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
 
@@ -1787,7 +1918,10 @@ describe("channels.ts: the Setup Wizard's login step", () => {
     assert.equal(call.method, "POST");
     assert.equal(call.contentType, "application/json");
     assert.deepEqual(JSON.parse(call.body ?? "null"), { service: "fios" }, "the request should name only the service, the server choosing its page");
-    assert.match(ctx.document.querySelector("#setup-content .wizard-spinner")?.textContent ?? "", /Complete authentication for Fios TV/);
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-spinner")?.textContent, "Finish logging in to Fios TV in the Chrome browser window...",
+      "the waiting state should ask the user to finish logging in to the service");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-hint")?.textContent,
+      "PrismCast starts no new streams, recordings included, until you click Done or Skip.", "and warn that new streams wait for the step's Done or Skip");
     assert.ok(ctx.document.querySelector("#setup-content [data-click-action=\"" + ACTIONS.authDone + "\"]"), "the waiting state should offer Done");
   });
 
@@ -1802,10 +1936,10 @@ describe("channels.ts: the Setup Wizard's login step", () => {
     const toast = ctx.document.querySelector("#toast-container .toast");
 
     assert.ok(toast, "a failed start should toast");
-    assert.match(toast.textContent, /Failed to start login: Browser is not connected\./);
+    assert.match(toast.textContent, /Could not start login: Browser is not connected\./);
     assert.equal(ctx.document.querySelector("#setup-content .wizard-spinner"), null, "a failed start should not render the waiting state");
     assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Fios TV", "the step should stay on the same service");
-    assert.ok(ctx.document.querySelector("#setup-content [data-click-action=\"" + ACTIONS.authStart + "\"]"), "the step should still offer Sign In");
+    assert.ok(ctx.document.querySelector("#setup-content [data-click-action=\"" + ACTIONS.authStart + "\"]"), "the step should still offer Log in");
   });
 
   test("Done posts /auth/done and advances to the next service", async () => {

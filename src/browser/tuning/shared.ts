@@ -251,11 +251,12 @@ export interface DraftWalkOptions<Entry> {
 }
 
 /**
- * Runs one discovery walk of a provider whose guide read arrives in pieces through page events, into a draft of the provider's cache, and commits the draft once
- * the walk returns. This is the one statement of that lifecycle every such provider shares. The listeners are bound to this walk's draft and removed in the
- * finally, while a tune's own listeners, registered once per page, go on filling the live cache. The commit runs only when the walk returned at least one channel
- * and its page is still open. The walk's result is the one success signal its commit, the precache settlement and the discovery-outcome recorder share, so a walk
- * that throws or returns nothing never commits, whatever its listeners filed in the draft, and nor does a walk whose page has closed by the time it returns.
+ * Runs one discovery walk into a draft of the provider's cache, and commits the draft once the walk returns. This is the one statement of that lifecycle every
+ * provider's discovery walk shares, whether its read arrives in pieces through page events its listeners file in the draft or is one read the walk itself fills
+ * the draft from at once. The listeners are bound to this walk's draft and removed in the finally, while a tune's own listeners, registered once per page, go on
+ * filling the live cache. The commit runs only when the walk returned at least one channel and its page is still open. The walk's result is the one success
+ * signal its commit, the precache settlement and the discovery-outcome recorder share, so a walk that throws or returns nothing never commits, whatever its
+ * listeners filed in the draft, and nor does a walk whose page has closed by the time it returns.
  *
  * A response body the walk's listener began reading before its removal can still land in the draft after the walk returns. For a draft that committed, that body
  * updates entry objects the live cache holds after the commit, which is a fresh read from the same page and stops when the page closes.

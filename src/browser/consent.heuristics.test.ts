@@ -1,10 +1,10 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * consent.heuristics.test.ts: DOM-fixture unit tests for the in-page heuristic consent.ts serializes across the page.evaluate boundary - the embed-gate scanner
- * (scanForEmbedGate) - and for the CMP registry's Didomi markers, which the pointer-click module's coordinate resolver (locateSelectorCoordinate) resolves. The
- * Node-side orchestration (the poll, the phase masking, the unified auto-dismiss logging) is covered by consent.test.ts and the pointer-click module's in-page
- * functions by pointerClick.test.ts; this file asserts the pure in-page decision logic the scanner embodies, running it directly in the test process against a
- * synthetic happy-dom document exactly as the collector tests in blockedPage.test.ts do.
+ * consent.heuristics.test.ts: DOM-fixture unit tests for the in-page functions consent.ts serializes across the page.evaluate boundary - the embed-gate scanner
+ * (scanForEmbedGate) and the shown-marker check (isAnySelectorRendered) - and for the CMP registry's Didomi markers, which the pointer-click module's coordinate
+ * resolver (locateSelectorCoordinate) resolves. The Node-side orchestration (the poll, the phase masking, the unified auto-dismiss logging) is covered by
+ * consent.test.ts and the pointer-click module's in-page functions by pointerClick.test.ts; this file asserts the pure in-page decision logic the scanner and the
+ * check embody, running each directly in the test process against a synthetic happy-dom document exactly as the collector tests in blockedPage.test.ts do.
  *
  * Home: co-located unit tier, mirroring blockedPage.test.ts's treatment of collectSignInContainers - the established precedent for exercising consent.ts's sibling
  * in-page functions against a synthetic DOM. This is deliberately NOT the test/e2e/dom-runtime/ tier, whose harness (createDomTestContext) boots the app and executes
@@ -12,10 +12,15 @@
  * the smallest, most faithful fit for their behavior class.
  *
  * Geometry note: happy-dom implements no layout, so getBoundingClientRect returns zero-size rects, and the scanner's zero-size guard would otherwise skip every
- * candidate. The fixtures stub rects on the candidate controls (per element) so the heuristics' DECISION logic - the accept/exclude/gate phrasing, the readyState
- * short-circuit, the probe/act split, the ancestor depth bound - is what the assertions check; real viewport geometry remains live-smoke territory for a browser tier.
+ * candidate while the shown-marker check would read every element as not shown. The fixtures stub rects per element - on the scanner's candidate controls, and on
+ * the elements a shown-marker row lays out - so the DECISION logic - the accept/exclude/gate phrasing, the readyState short-circuit, the probe/act split, the
+ * ancestor depth bound, and the shown-marker check's box and visibility tests - is what the assertions check; real viewport geometry remains live-smoke territory
+ * for a browser tier. happy-dom's checkVisibility also departs from Chrome's where a row could meet it: it reads visibility: hidden on every ancestor, where Chrome
+ * reads only the element's own computed visibility, so a visibility: visible child under a hidden container reads as not shown here and as shown live; and it
+ * passes a display: contents element whose children show, where Chrome answers false for an element with no box.
  */
-import { ACCEPT_AFFORDANCE_SOURCE, CMP_REGISTRY, EMBED_GATE_SOURCE, EMBED_GATE_TAG, EMBED_GATE_TARGET, EXCLUDE_SOURCE, scanForEmbedGate } from "./consent.ts";
+import { ACCEPT_AFFORDANCE_SOURCE, CMP_REGISTRY, EMBED_GATE_SOURCE, EMBED_GATE_TAG, EMBED_GATE_TARGET, EXCLUDE_SOURCE, isAnySelectorRendered,
+  scanForEmbedGate } from "./consent.ts";
 import { describe, test } from "node:test";
 import { requireElement, stubRect, withDocument } from "../testing.helpers.ts";
 import assert from "node:assert/strict";
@@ -221,13 +226,96 @@ describe("scanForEmbedGate - embed-gate heuristic", () => {
   });
 });
 
+describe("isAnySelectorRendered - shown-marker check", () => {
+
+  // The box a row lays an element out with: any non-empty size reads as taking space.
+  const LAID_OUT = { height: 40, width: 120, x: 10, y: 10 };
+
+  test("a matched element with no box reads as not shown", () => {
+
+    // happy-dom's checkVisibility passes this unstyled element, so the box test alone refuses it: the empty container a page keeps once its banner is gone takes
+    // no space and is no banner.
+    withDocument("<div class=\"marker\"></div>", () => {
+
+      assert.equal(isAnySelectorRendered([".marker"]), false, "a matched element with no box is not shown");
+    });
+  });
+
+  test("a matched element with no box reads as shown when an element inside it has one", () => {
+
+    // The same box-less match holding a laid-out element nested below its child: a banner inside a container that takes no space shows at any depth, so the
+    // container's match counts through it.
+    withDocument("<div class=\"marker\"><div class=\"notice\"><button>Disagree</button></div></div>", () => {
+
+      stubRect(requireElement("button"), LAID_OUT);
+
+      assert.equal(isAnySelectorRendered([".marker"]), true, "a box-less match holding a shown element is shown");
+    });
+  });
+
+  test("a matched element as wide as the page but with no height reads as not shown", () => {
+
+    // The shape an empty block container takes in the page flow: it spans the page but has no height, so it takes no space and is no banner.
+    withDocument("<div class=\"marker\"></div>", () => {
+
+      stubRect(requireElement(".marker"), { height: 0, width: 1280, x: 0, y: 0 });
+
+      assert.equal(isAnySelectorRendered([".marker"]), false, "a full-width match with no height is not shown");
+    });
+  });
+
+  test("a matched element as tall as a banner but with no width reads as not shown", () => {
+
+    // The other side of the box test: a match that collapses to no width takes no space whatever its height, so it is no banner.
+    withDocument("<div class=\"marker\"></div>", () => {
+
+      stubRect(requireElement(".marker"), { height: 40, width: 0, x: 0, y: 0 });
+
+      assert.equal(isAnySelectorRendered([".marker"]), false, "a match with height and no width is not shown");
+    });
+  });
+
+  test("a matched element with a box reads as shown", () => {
+
+    withDocument("<div class=\"marker\"></div>", () => {
+
+      stubRect(requireElement(".marker"), LAID_OUT);
+
+      assert.equal(isAnySelectorRendered([".marker"]), true, "a laid-out, unstyled match is shown");
+    });
+  });
+
+  test("a matched element with a box under a display: none ancestor reads as not shown", () => {
+
+    // The box test passes, so the refusal is checkVisibility's: an ancestor's display: none hides the match whatever box it reports.
+    withDocument("<div style=\"display: none\"><div class=\"marker\"></div></div>", () => {
+
+      stubRect(requireElement(".marker"), LAID_OUT);
+
+      assert.equal(isAnySelectorRendered([".marker"]), false, "a laid-out match under a display: none ancestor is not shown");
+    });
+  });
+
+  test("an invalid selector beside a shown match still reads as shown", () => {
+
+    // The page rejects the first selector as invalid, which counts as no match for that selector alone; one query for every selector, or one without the
+    // per-selector catch, would throw here instead.
+    withDocument("<div class=\"marker\"></div>", () => {
+
+      stubRect(requireElement(".marker"), LAID_OUT);
+
+      assert.equal(isAnySelectorRendered([ "[[invalid", ".marker" ]), true, "the invalid selector voids only itself");
+    });
+  });
+});
+
 describe("locateSelectorCoordinate - coordinate resolver", () => {
 
   test("a Didomi banner is detected and its reject control resolves to viewport-center coordinates", () => {
 
     // Case (a): build the banner fixture around the CMP registry's own detect and reject selectors so the test asserts the same markers the poll uses. The detect
-    // selector must match the banner container (the poll's CMP presence probe), and locateSelectorCoordinate must resolve the reject button's viewport-center
-    // coordinates for the real coordinate click the poll dispatches.
+    // selector must match the banner container (the markers consentOverlayPresent's shown read checks), and locateSelectorCoordinate must resolve the reject
+    // button's viewport-center coordinates for the real coordinate click the poll dispatches.
     const didomi = CMP_REGISTRY.find((vendor) => vendor.vendor === "Didomi");
 
     assert.ok(didomi, "the CMP registry seeds the Didomi vendor");

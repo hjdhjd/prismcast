@@ -2,7 +2,9 @@
  *
  * channels.ts: Client-side JavaScript generator for the PrismCast channels subtab.
  */
+import { LOGIN_NEEDED, LOGIN_STATUS_HEADER } from "../../services.ts";
 import { ACTIONS } from "../../clientActions.ts";
+import { formatNewStreamsWarning } from "../loginVocabulary.ts";
 import { generateBadge } from "../../components.ts";
 
 /**
@@ -19,6 +21,15 @@ export function generateChannelsSubtabScript(): string {
     // The free-tier badge the browse view draws, rendered by the server's own badge builder and carried here as markup, so it is the same badge every other
     // surface draws.
     "  const FREE_TIER_BADGE = " + JSON.stringify(generateBadge("Free", { variant: "flag" })) + ";",
+
+    // The warning Service Setup's login step shows while it waits, the login box's sentence composed for this step's buttons that end login mode, carried here
+    // as text so this step and the login box state the same rule in the same words.
+    "  const LOGIN_STEP_WARNING = " + JSON.stringify(formatNewStreamsWarning([ "Done", "Skip" ])) + ";",
+
+    // The response header the services route marks an answer with when the service needs a login, and the value it carries, taken from the route's own
+    // constants so the browse view reads the marker the server writes.
+    "  const LOGIN_STATUS_HEADER = " + JSON.stringify(LOGIN_STATUS_HEADER) + ";",
+    "  const LOGIN_NEEDED = " + JSON.stringify(LOGIN_NEEDED) + ";",
 
     // Channels subtab switching via the shared factory.
     "  const switchChannelsSubtab = createSubtabSwitcher({",
@@ -805,27 +816,44 @@ export function generateChannelsSubtabScript(): string {
     "    }",
 
     // Step 2: Fetch discovered channels and render the channel list.
-    "    const slug = browseWizard.state.slug;",
-    "    const label = browseWizard.state.label;",
+    "    loadBrowseChannels(browseWizard.state.slug, browseWizard.state.label, false);",
+    "  }",
 
-    // Show a spinner while fetching channels.
+    // Read a service's channels from the service endpoint into step 2, under a spinner. A refresh reads the guide whatever the server holds, which is how Check
+    // again reads a service the server answered as needing a login. An answer that lands after the user picked another service is dropped, an empty answer
+    // carrying the login header renders the login card, and every other answer renders the channel list.
+    "  function loadBrowseChannels(slug, label, refresh) {",
+    "    const content = document.getElementById('browse-content');",
     "    content.innerHTML = '<div class=\"wizard-spinner\">Discovering channels from ' + escapeHtml(label) + '...</div>';",
-
-    // Fetch discovered channels from the service endpoint.
     "    (async () => {",
     "      try {",
-    "        const r = await fetch('/services/' + encodeURIComponent(slug) + '/channels?lineup=true');",
+    "        const r = await fetch('/services/' + encodeURIComponent(slug) + '/channels?lineup=true' + (refresh ? '&refresh=true' : ''));",
     "        if(!r.ok) { const d = await r.json(); throw new Error(extractErrorMessage(d, 'Discovery failed.')); }",
     "        const channels = await r.json();",
     "        if(browseWizard.state.slug !== slug) return;",
+    "        if((r.headers.get(LOGIN_STATUS_HEADER) === LOGIN_NEEDED) && (channels.length === 0)) {",
+    "          renderBrowseLoginNeeded(slug, label);",
+    "          return;",
+    "        }",
     "        renderBrowseChannelList(channels, slug, label);",
     "      } catch(err) {",
     "        console.error('Channel discovery request failed.', err);",
     "        if(browseWizard.state.slug !== slug) return;",
     "        content.innerHTML = '<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">Could not discover channels.</div>' +",
-    "          escapeHtml(err.message || 'Check that the browser is running and you are signed in to ' + label + '.') + '</div>';",
+    "          escapeHtml(err.message || 'Check that the browser is running and you are logged in to ' + label + '.') + '</div>';",
     "      }",
     "    })();",
+    "  }",
+
+    // Render the login card for a service the server answered as needing a login. Log in carries the login alert's own action and the service's slug, so the
+    // project-wide dispatcher opens the same login window the alert does, and Check again reads the guide anyway through a refresh.
+    "  function renderBrowseLoginNeeded(slug, label) {",
+    "    document.getElementById('browse-content').innerHTML =",
+    "      '<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">' + escapeHtml(label) + ' needs a login.</div>' +",
+    "      '<div class=\"wizard-step-centered-compact\">' +",
+    "      '<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.startServiceLogin + "\" data-service=\"' + escapeHtml(slug) + '\">' +",
+    "      'Log in</button> ' +",
+    "      '<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.checkBrowseAgain + "\">Check again</button></div></div>';",
     "  }",
 
     // Render the channel list with three-state checkboxes. Each discovered channel carries an optional lineup field from the server's annotation layer.
@@ -836,7 +864,7 @@ export function generateChannelsSubtabScript(): string {
     "    if(!channels || channels.length === 0) {",
     "      document.getElementById('browse-content').innerHTML =",
     "        '<div class=\"wizard-empty\"><div class=\"wizard-empty-title\">No channels found.</div>' +",
-    "        'Make sure you are signed in to ' + escapeHtml(label) + ' in the browser.</div>';",
+    "        'Make sure you are logged in to ' + escapeHtml(label) + ' in the browser.</div>';",
     "      return;",
     "    }",
 
@@ -1160,8 +1188,8 @@ export function generateChannelsSubtabScript(): string {
     "      });",
     "      const data = await res.json();",
     "      if(data.success) renderSetupAuthWaiting();",
-    "      else showToast('Failed to start login: ' + extractErrorMessage(data, 'Unknown error.'), 'error');",
-    "    } catch(e) { console.error('Login start request failed.', e); showToast('Failed to start login.', 'error'); }",
+    "      else showToast('Could not start login: ' + extractErrorMessage(data, 'Unknown error.'), 'error');",
+    "    } catch(e) { console.error('Login start request failed.', e); showToast('Could not start login.', 'error'); }",
     "  }",
 
     // Mark the current service auth as done and advance to the next.
@@ -1204,9 +1232,10 @@ export function generateChannelsSubtabScript(): string {
     "    const svc = setupServices.find((p) => p.tag === slug);",
     "    const label = svc ? svc.displayName : slug;",
     "    const content = document.getElementById('setup-content');",
-    "    content.innerHTML = '<div class=\"wizard-spinner\">Complete authentication for ' + escapeHtml(label) +",
+    "    content.innerHTML = '<div class=\"wizard-spinner\">Finish logging in to ' + escapeHtml(label) +",
     "      ' in the Chrome browser window...</div>' +",
     "      '<div class=\"wizard-step-centered-compact\">' +",
+    "      '<p class=\"wizard-hint\">' + LOGIN_STEP_WARNING + '</p>' +",
     "      '<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.authDone + "\">Done</button> ' +",
     "      '<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.authSkip + "\">Skip</button></div>';",
     "  }",
@@ -1246,12 +1275,12 @@ export function generateChannelsSubtabScript(): string {
     "      const label = svc ? svc.displayName : slug;",
     "      const total = setupWizard.state.selectedServices.length;",
     "      const current = setupWizard.state.authIndex + 1;",
-    "      html += '<p class=\"wizard-hint\">Sign in to each service in the Chrome browser window. " +
+    "      html += '<p class=\"wizard-hint\">Log in to each service in the Chrome browser window. " +
       "PrismCast uses your login session to access live streams.</p>';",
     "      html += '<div class=\"wizard-step-centered\">';",
     "      html += '<p class=\"wizard-step-provider-name\">' + escapeHtml(label) + '</p>';",
     "      html += '<p class=\"wizard-step-provider-count\">Service ' + current + ' of ' + total + '</p>';",
-    "      html += '<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.authStart + "\">Sign In</button> ';",
+    "      html += '<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.authStart + "\">Log in</button> ';",
     "      html += '<button type=\"button\" class=\"btn btn-secondary\" data-click-action=\"" + ACTIONS.authSkip + "\">Skip</button>';",
     "      html += '</div>';",
     "    }",
@@ -1506,6 +1535,7 @@ export function generateChannelsSubtabScript(): string {
     "  window.registerAction('" + ACTIONS.authDone + "', () => setupAuthDone());",
     "  window.registerAction('" + ACTIONS.authSkip + "', () => setupAuthSkip());",
     "  window.registerAction('" + ACTIONS.authStart + "', () => setupAuthService());",
+    "  window.registerAction('" + ACTIONS.checkBrowseAgain + "', () => loadBrowseChannels(browseWizard.state.slug, browseWizard.state.label, true));",
     "  window.registerAction('" + ACTIONS.checkSelectors + "', () => checkSelectors());",
     "  window.registerAction('" + ACTIONS.copyPlaylistHintUrl + "', () => copyPlaylistHintUrl());",
     "  window.registerAction('" + ACTIONS.closeExportModal + "', () => closeExportModal());",

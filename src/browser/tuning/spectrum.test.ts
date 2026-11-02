@@ -1,8 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * spectrum.test.ts: Unit tests for the Spectrum TV provider's watch-address construction, its durable lineup export, and its discovery read, which reads the guide
- * on every call. The guide is non-virtualized, so the whole lineup arrives in one evaluate round-trip - which is what makes the provider drivable from a page stub
- * handing back a canned guide read, with no browser behind it, the same shape youtubeTv.test.ts uses.
+ * on every call. The guide is non-virtualized, so the whole lineup arrives in one evaluate round-trip - which is what makes the provider drivable from the general
+ * page double answering that one read with a canned guide read, with no browser behind it, as youtubeTv.test.ts drives its provider. A row that stops a walk holds
+ * the double's guide wait or its read open and closes the page before answering it.
  *
  * What these rows exist to assert is a single-source-of-truth property rather than a behavior: the watch address has exactly one construction site, and all three of
  * its consumers - the strategy's direct navigation, the cached-URL resolver, and the durable-lineup export - produce the identical string for the same channel. A
@@ -13,10 +14,11 @@
  * five.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { afterEach, describe, test } from "node:test";
 import { LOG } from "../../utils/index.ts";
-import type { Page } from "puppeteer-core";
 import assert from "node:assert/strict";
+import { makeFakePage } from "../../testing.helpers.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { spectrumProvider } from "./spectrum.ts";
 
@@ -29,48 +31,43 @@ interface GuideRow {
   readonly tmsid: string;
 }
 
-interface GuidePage {
+/**
+ * Builds a page double answering the calls the provider makes - the grid-render wait, the evaluate that reads the lineup, and the navigation to a watch URL -
+ * each at once, the read with the rows given and the navigation with a null response. evaluateWithAbort only ever calls evaluate() on the context it is
+ * handed, so a double whose evaluate ignores the page function and answers the canned rows is a faithful stand-in for the whole read.
+ * @param rows - The guide rows the read answers with.
+ * @param handlers - The handlers a row answers the guide wait or the read with itself, in place of the double's own.
+ * @returns The page double.
+ */
+function makeGuidePage(rows: GuideRow[], handlers: Pick<FakePageOptions, "onEvaluate" | "onWaitForSelector"> = {}): FakePage {
 
-  // Every URL the strategy navigated to, in order.
-  readonly navigations: string[];
+  return makeFakePage({
 
-  // The Page-shaped stub to hand the provider.
-  readonly page: Page;
+    onEvaluate: (call) => { call.resolve(rows); },
+    onGoto: (call) => { call.resolve(null); },
+    onWaitForSelector: (call) => { call.resolve(null); },
+    ...handlers
+  });
 }
 
-/* Builds a Page-shaped stub carrying the three surfaces the provider touches - the grid-render wait, the evaluate that reads the lineup, and the navigation to a
- * watch URL - plus a record of where it navigated. evaluateWithAbort only ever calls .evaluate() on the context it is handed, so a stub whose evaluate ignores the
- * page function and returns the canned rows is a faithful stand-in for the whole read.
+/**
+ * Reads back the URL of every navigation a page double received.
+ * @param fake - The page double.
+ * @returns The URLs, in issue order.
  */
-function makeGuidePage(rows: GuideRow[]): GuidePage {
+function navigatedUrls(fake: FakePage): string[] {
 
-  const navigations: string[] = [];
+  return fake.navigations.map((call) => String(call.args[0]));
+}
 
-  const page = {
+/**
+ * Reads the running length of the empty-guide streak each empty tune warned with, from a mocked warning logger's calls.
+ * @param calls - The calls the mock recorded.
+ * @returns Each warning's streak length, in order.
+ */
+function emptyStreakOf(calls: readonly { readonly arguments: readonly unknown[] }[]): unknown[] {
 
-    evaluate: async (): Promise<GuideRow[]> => {
-
-      await Promise.resolve();
-
-      return rows;
-    },
-    goto: async (url: string): Promise<null> => {
-
-      navigations.push(url);
-
-      await Promise.resolve();
-
-      return null;
-    },
-    waitForSelector: async (): Promise<null> => {
-
-      await Promise.resolve();
-
-      return null;
-    }
-  } as unknown as Page;
-
-  return { navigations, page };
+  return calls.filter((call) => String(call.arguments[0]).includes("no channels were discovered")).map((call) => call.arguments[2]);
 }
 
 // Narrows a neutral profile to what the strategy requires: the Spectrum selection strategy and a non-null channel selector.
@@ -87,10 +84,23 @@ const LINEUP: GuideRow[] = [
   { callsign: "WQQCDT", channelNumber: "8", displayName: "NBC (WQQC) HD", tmsid: "12345" }
 ];
 
+// A later guide read over the same account: a channel the lineup above lacks joins it, and the affiliate leaves.
+const LATE_LINEUP: GuideRow[] = [
+  { callsign: "CNNHD", channelNumber: "20", displayName: "CNN HD", tmsid: "10002" },
+  { callsign: "ESPNHD", channelNumber: "30", displayName: "ESPN HD", tmsid: "10001" }
+];
+
+// A guide read where one channel's stripped name is another channel's callsign: "Travel HD" strips to "travel", the callsign key of Travel Channel.
+const COLLIDING_LINEUP: GuideRow[] = [
+  { callsign: "TRAVEL", channelNumber: "40", displayName: "Travel Channel", tmsid: "10040" },
+  { callsign: "TRVLHD", channelNumber: "41", displayName: "Travel HD", tmsid: "10041" }
+];
+
 // The address each channel's Gracenote station ID builds, written out here rather than composed, so a row asserting it cannot agree with the production helper by
 // sharing its mistake.
 const ESPN_WATCH_URL = "https://watch.spectrum.net/livetv?tmsid=10001";
 const NBC_WATCH_URL = "https://watch.spectrum.net/livetv?tmsid=12345";
+const TRAVEL_WATCH_URL = "https://watch.spectrum.net/livetv?tmsid=10040";
 
 afterEach(() => {
 
@@ -108,7 +118,7 @@ describe("watch address construction", () => {
     const result = await spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("ESPN"));
 
     assert.equal(result.success, true, "a channel present in the guide tunes successfully");
-    assert.deepEqual(guide.navigations, [ESPN_WATCH_URL], "the strategy navigated to the address built from the matched channel's station ID");
+    assert.deepEqual(navigatedUrls(guide), [ESPN_WATCH_URL], "the strategy navigated to the address built from the matched channel's station ID");
   });
 
   test("all three consumers produce the identical address for one channel", async () => {
@@ -123,7 +133,7 @@ describe("watch address construction", () => {
     const resolved = await spectrumProvider.strategy.resolveDirectUrl?.("ESPN", guide.page);
     const exported = spectrumProvider.exportDurableLineup?.()?.find((channel) => channel.channelSelector === "ESPN");
 
-    assert.equal(guide.navigations[0], ESPN_WATCH_URL, "the strategy navigation");
+    assert.equal(navigatedUrls(guide)[0], ESPN_WATCH_URL, "the strategy navigation");
     assert.equal(resolved, ESPN_WATCH_URL, "the cached-URL resolver");
     assert.equal(exported?.watchUrl, ESPN_WATCH_URL, "the durable-lineup export");
   });
@@ -206,8 +216,83 @@ describe("channel discovery", () => {
     await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
     await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
 
-    const streak = warn.mock.calls.filter((call) => String(call.arguments[0]).includes("no channels were discovered")).map((call) => call.arguments[2]);
+    assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 2, 1 ], "the empty tune after the read counts from one");
+  });
 
-    assert.deepEqual(streak, [ 1, 2, 1 ], "the empty tune after the read counts from one");
+  test("a walk its caller stops keeps the held lineup, even with the read it completed", async (t) => {
+
+    // The page closes while the read is out, so the walk finishes that read and fills its draft before it returns: the only rule standing between the draft and
+    // the live cache is the closed page. The read saw channels, so it still ends the streak the empty tune before it began.
+    const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
+    const profile = makeSpectrumProfile("ESPN");
+
+    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
+    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    const read = Promise.withResolvers<PendingPageCall<unknown>>();
+    const fake = makeGuidePage(LATE_LINEUP, { onEvaluate: read.resolve });
+    const walk = spectrumProvider.discoverChannels(fake.page);
+    const heldRead = await read.promise;
+
+    fake.setClosed(true);
+    heldRead.resolve(LATE_LINEUP);
+
+    assert.deepEqual((await walk).map((channel) => channel.name), [ "CNN", "ESPN" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ], "and the held lineup stands");
+
+    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 1 ], "the empty tune after the stopped walk counts from one");
+  });
+
+  test("a walk whose deadline closes its page keeps the held lineup, even when its read lands after the close", async (t) => {
+
+    // The page closes while the guide wait is out, so the read runs on a closed page and lands in the draft after the close. It saw channels, so it still ends
+    // the streak the empty tune before it began.
+    const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
+    const profile = makeSpectrumProfile("ESPN");
+
+    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
+    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    const wait = Promise.withResolvers<PendingPageCall<unknown>>();
+    const fake = makeGuidePage(LATE_LINEUP, { onWaitForSelector: wait.resolve });
+    const walk = spectrumProvider.discoverChannels(fake.page);
+    const heldWait = await wait.promise;
+
+    fake.setClosed(true);
+    heldWait.resolve(null);
+
+    assert.deepEqual((await walk).map((channel) => channel.name), [ "CNN", "ESPN" ], "the walk answers the read it made after the close");
+    assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ], "and the held lineup stands");
+
+    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 1 ], "the empty tune after the stopped walk counts from one");
+  });
+});
+
+describe("channel cache across reads", () => {
+
+  test("a tune's read replaces the cached lineup, dropping a channel the read lacks", async () => {
+
+    await spectrumProvider.strategy.execute(makeGuidePage(LINEUP).page, makeSpectrumProfile("ESPN"));
+
+    assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ], "precondition: the first tune cached its read");
+
+    await spectrumProvider.strategy.execute(makeGuidePage(LINEUP.slice(0, 1)).page, makeSpectrumProfile("ESPN"));
+
+    assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), ["ESPN"], "the second tune's read replaced it, dropping the affiliate");
+  });
+
+  test("a second read where one channel's stripped name is another's callsign keeps that key with the callsign's channel", async () => {
+
+    // The held lineup lacks the colliding key, so the first-wins check that settles the collision has only the second read's own keys to consult: the
+    // callsign, filed in the first pass, keeps its key over the stripped name the second pass would file under it.
+    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
+    await spectrumProvider.discoverChannels(makeGuidePage(COLLIDING_LINEUP).page);
+
+    assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Travel", makeGuidePage([]).page), TRAVEL_WATCH_URL,
+      "the colliding key resolves to the channel whose callsign it is");
   });
 });

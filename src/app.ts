@@ -7,9 +7,9 @@ import type { ChangeRejection, ConfigChange } from "./config/reactivity.ts";
 import type { Config, LoggingConfig, Nullable } from "./types/index.ts";
 import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
-import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, handleRequestError, isDebugLogging,
-  resolveFFmpegPath, setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
-import { applyServiceFilterPicks, resumeRequestedReads, revalidateDomainAuth, startPrecaching } from "./browser/precaching.ts";
+import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, isDebugLogging, resolveFFmpegPath,
+  setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
+import { applyServiceFilterPicks, requestLoginCheck, resumeRequestedReads, setLoginCheckObserver, startPrecaching } from "./browser/precaching.ts";
 import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
 import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown, killStaleChrome,
   setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
@@ -19,7 +19,7 @@ import { ensureLearnedPrerollVariants, generatePreroll } from "./streaming/prero
 import { getDebugEnv, getLogFilePath } from "./config/paths.ts";
 import { getDefinedChannelKeys, initializeUserChannels } from "./config/userChannels.ts";
 import { initializeFileLogger, setMaxLogSize } from "./utils/fileLogger.ts";
-import { installLoginAlertBridge, refreshLoginAlert } from "./routes/root/loginAlert.ts";
+import { installLoginAlertBridge, refreshLoginAlert, reportLoginCheck } from "./routes/root/loginAlert.ts";
 import { recheckCaptureCapability, verifyCaptureSystem } from "./streaming/setup.ts";
 import { runExitSequence, setBackgroundServices, setMainServer } from "./exitSequence.ts";
 import { startPretunePolling, stopPretunePolling } from "./streaming/pretune.ts";
@@ -35,6 +35,7 @@ import compression from "compression";
 import express from "express";
 import { initializeUserProfiles } from "./config/userProfiles.ts";
 import { installHealthBridge } from "./routes/config/channels/healthBridge.ts";
+import { installRequestPipeline } from "./routes/requestPipeline.ts";
 import { loadHealthState } from "./config/health.ts";
 import { loadProviderLineups } from "./config/providerLineups.ts";
 import { loadResumeState } from "./streaming/hlsResume.ts";
@@ -375,19 +376,13 @@ function buildApp(): Express {
     }
   }));
 
-  // Add body parsing middleware for form submissions (configuration page).
-  app.use(express.urlencoded({ extended: true }));
-  app.use(express.json());
-
   // Log HTTP requests at the configured level, which the logger reads per request. Its output goes through the morgan stream adapter, which formats timestamps
-  // the same way in console and file logging modes.
+  // the same way in console and file logging modes. The logger runs ahead of the request pipeline, so a request the body parsers refuse is logged at its status,
+  // and a logged request's time includes reading its body.
   app.use(createRequestLogger(createMorganStream()));
 
-  // Set up all HTTP endpoints.
-  setupRoutes(app);
-
-  // The request error handler goes last, so it receives what every route above raises.
-  app.use(handleRequestError);
+  // The body parsers, every HTTP endpoint and the error handling, in the one order the e2e harness and the unit apps share.
+  installRequestPipeline(app, setupRoutes);
 
   return app;
 }
@@ -475,7 +470,7 @@ function startBackgroundServices(backgroundServices: AsyncDisposableStack): void
   // future service cannot be started without also being torn down. These are order-independent background loops/timers, so LIFO disposal order is immaterial.
   // HDHR is intentionally not a member (the exit sequence tears it down first so its sockets release before the rest), and the precache scheduler stays off the
   // stack as well: browser launches and its own periodic tick request its cycles, a service a filter change adds, in Service Setup or from the Channels tab,
-  // requests its read, the end of a login requests its revalidation and resumes the requested reads, and the exit sequence stops it separately.
+  // requests its read, the end of a login requests its login check, which resumes the requested reads, and the exit sequence stops it separately.
   startStalePageCleanup();
   backgroundServices.defer(stopStalePageCleanup);
 
@@ -781,18 +776,24 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   installLoginAlertBridge();
   setServiceFilterObserver((change): void => { refreshLoginAlert(); applyServiceFilterPicks(change); });
 
-  /* Wire the login-end observer: when login mode ends, a domain currently marked needs-sign-in gets an automatic revalidation discovery so fresh success evidence
-   * can clear the flag without waiting for the next precache cycle, and the session renewal resumes for every provider on the domain, the one way a renewal a
-   * signed-out session stopped is armed again. The requested reads a login session held back resume last: when no read holds the guard as the login ends, the
-   * revalidation runs first and takes the read guard, so the read that confirms the login is never deferred behind the queue, and its release runs the queue.
-   * Composition-root wiring - login.ts stays free of discovery and renewal knowledge, and revalidateDomainAuth never rejects, so voiding the promise is safe.
+  /* Wire the login-end observer: when login mode ends, the precache scheduler checks the login with a fresh read of the guide of the service the session was
+   * opened for, or of every provider on the domain of its page when it named none, whatever that domain's login state, and the session renewal resumes for every
+   * provider on the domain, the one way a renewal a signed-out session stopped is armed again. The check goes on the requested-read queue ahead of the picks
+   * waiting there and behind any read holding the guard, and its request starts the run, which also runs the picks the login session held back. Composition-root
+   * wiring - login.ts stays free of discovery and renewal knowledge.
    */
-  setLoginModeEndObserver((url): void => {
+  setLoginModeEndObserver(({ service, url }): void => {
 
-    void revalidateDomainAuth(url);
+    requestLoginCheck({ service, url });
     resumeSessionRenewal(url);
-    resumeRequestedReads();
   });
+
+  /* Wire the login check observer: each login check reaches every open page as pop-ups, Checking when the check starts and then its result, and the snapshot a
+   * page receives as it connects carries a Checking for each check still running. The login alert module renders them and keeps the checks in progress from
+   * the same reports, since it owns every login text and names each service as the alert does, and the status stream carries them. Composition-root wiring -
+   * the precache scheduler stays free of the page.
+   */
+  setLoginCheckObserver(reportLoginCheck);
 
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
    * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams

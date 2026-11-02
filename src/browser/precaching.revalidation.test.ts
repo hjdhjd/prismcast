@@ -1,18 +1,20 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * precaching.revalidation.test.ts: Unit tests for the post-login revalidation flow (revalidateDomainAuth), the window syncs around a discovery walk, and the
- * guarded guide-page session (withProviderGuidePage) in precaching.ts. Running a revalidation or a guide-page walk drives getCurrentBrowser/newPage, which would
+ * precaching.revalidation.test.ts: Unit tests for the check after a login window closes (requestLoginCheck), the window syncs around a discovery walk, and the
+ * guarded guide-page session (withProviderGuidePage) in precaching.ts. Running a login check or a guide-page walk drives getCurrentBrowser/newPage, which would
  * launch a real Chrome; precaching.ts accepts its browser accessors, provider-registry lookups, and the discovery-phase overlay-poll launcher as an injected
  * PrecachingDeps parameter, so we substitute stubs at that PrecachingDeps injection point and never drive a browser. The injected startOverlayHandling stub records
  * each poll's options, so the guide-page tests observe the discovery phase and its abort timing without a live poll. The health and login modules are real - state
- * assertions go through getDomainAuthState, and login mode is driven through the real startLoginMode/clearLoginState with stub accessors.
+ * assertions go through getDomainAuthState, and login mode is driven through the real startLoginMode/clearLoginState with stub accessors. A login check tells
+ * the login check observer where it stands, and the rows that read a check install an observer that records each report.
  *
  * The same injection point carries two further surfaces: the lineup write the discovery-outcome recorder performs, observed rather than executed, and the
  * empty-walk retry the guarded session owns, whose rows drive a stub page that records what it was asked to do and a provider whose successive walks are scripted.
  *
  * It carries the clock as well. Every timer the scheduler arms - the settle delay before a cycle, the deferred re-attempt, and each walk's deadline - runs on
- * deps.clock, so a row drives the whole schedule by advancing one TestClock and reads what was armed off that clock's ledger. The health store's debounced flush
- * runs on a clock of its own, established in each describe, so it arms nothing on the platform and nothing on the ledger these rows read.
+ * deps.clock, so a row drives the whole schedule by advancing one TestClock and reads what was armed off that clock's ledger. An empty walk's page
+ * classification and a walk's login watch arm their timers on the same clock, so a row reading the schedule reads it by value through scheduleOf. The health
+ * store's debounced flush runs on a clock of its own, established in each describe, so it arms nothing on the platform and nothing on the ledger these rows read.
  *
  * The same port carries the browser-connected check, which the rows set to stand a browser up or take it away, and a browser acquisition the rows count, so a row
  * proves that the walk a request asks for happens and that no walk ever acquires a browser the check found gone. It carries the busy gates as well - the stream
@@ -22,18 +24,19 @@
  *
  * The reads a user asks for run through the same port. Their rows queue reads directly, and drive the service filter's own observer with saves of the list
  * written to a temporary data directory; the one row that reads a channel browser request joined to a requested read stands the discovery route up on the same
- * stubs.
+ * stubs, as a row of the read order does to read a walk a refresh aborts.
  */
 import type { Browser, Page } from "puppeteer-core";
 import { CONFIG, initializeConfiguration } from "../config/index.ts";
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
-import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceFilterPicks, armDeferredRetry, awaitProviderPageNotice, isProviderPageHeld,
-  joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestServiceReads, resumeRequestedReads, revalidateDomainAuth, startPrecaching, stopPrecaching,
-  withProviderGuidePage, withProviderPage, withdrawServiceReads } from "./precaching.ts";
+import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceFilterPicks, armDeferredRetry, awaitProviderPageNotice, heldPageWaitMs,
+  isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestLoginCheck, requestServiceReads, resumeRequestedReads,
+  setLoginCheckObserver, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage, withdrawServiceReads } from "./precaching.ts";
 import { LOG, extractDomain, getStreamId, runWithStreamContext } from "../utils/index.ts";
+import type { LoginCheck, PrecachingDeps } from "./precaching.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { clearLoginState, setLoginDeps, startLoginMode } from "./login.ts";
+import { clearLoginState, endLoginMode, setLoginDeps, setLoginModeEndObserver, startLoginMode } from "./login.ts";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { getEnabledServices, mutateEnabledServices, setEnabledServices, setServiceFilterObserver } from "../config/services.ts";
 import type { AddressInfo } from "node:net";
@@ -42,13 +45,13 @@ import type { CaptureImpairment } from "./index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { ConfigStore } from "../config/index.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
-import type { PrecachingDeps } from "./precaching.ts";
 import type { StartOverlayHandlingOptions } from "./consent.ts";
 import assert from "node:assert/strict";
 import express from "express";
 import { setImmediate as immediate } from "node:timers/promises";
 import { initializeDataDir } from "../config/paths.ts";
 import os from "node:os";
+import { providerNeedsLogin } from "./channelSelection.ts";
 import { setupServicesEndpoint } from "../routes/services.ts";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
 import { withTempDir } from "../testing.helpers.ts";
@@ -95,6 +98,22 @@ const IMPAIRED: CaptureImpairment = { reason: "The capture probe did not answer.
 // The stream-registration subscribers the stub records, which startStream tells exactly as registerStream tells its own.
 const registrationListeners = new Set<() => void>();
 
+// The reports the login check observer heard, in order, recorded once a describe installs the recorder through recordLoginChecks.
+let checks: LoginCheck[] = [];
+
+/**
+ * Installs an observer of the login checks that records each report into checks, cleared. A describe that installs it puts a no-op observer back once each row
+ * ends, so no recorder outlives its rows.
+ */
+function recordLoginChecks(): void {
+
+  checks = [];
+  setLoginCheckObserver((check) => {
+
+    checks.push(check);
+  });
+}
+
 /**
  * Registers a stream the way the registry does: the count includes it before any subscriber is told, so a subscriber reading the busy gate from its listener
  * finds the stream that started.
@@ -111,7 +130,7 @@ function startStream(): void {
 
 /* The injected precaching dependencies: the browser accessors, the discovery-page creator, the page bookkeeping, the layout-surface declaration, the
  * window-visibility sync, the provider-registry lookups and slugs, the busy gates and the registration subscription, and the discovery-phase overlay-poll
- * launcher, substituted at precaching's PrecachingDeps boundary so revalidation and discovery run against stubs with no real Chrome. Each field reads the mutable
+ * launcher, substituted at precaching's PrecachingDeps boundary so login checks and discovery run against stubs with no real Chrome. Each field reads the mutable
  * module state above at call time, so a test shapes the registry and browser behavior by reassigning those lets. createDiscoveryPage records the browser it was
  * handed and then delegates to that browser's own newPage, so every per-row browser double keeps handing back the page double its row wrote, and what the
  * creator itself asks the tab opener for is asserted where the creator lives, in index.test.ts. startOverlayHandling stands in for the real poll, recording each
@@ -194,24 +213,24 @@ let deps: PrecachingDeps = makeDeps(clock);
 // The teardown for the health store establishment each describe below holds, assigned by that describe's setup.
 let disposeHealthStore: () => Promise<void>;
 
-// Builds a stub Page satisfying the surface the guarded guide-page session touches. The evaluate stub answers false to every probe, and the embed-gate probe reads
-// any answer other than null as a located gate, so an empty walk against this page classifies as a consent overlay and the session never retries it. The
-// revalidation happy paths return non-empty discoveries and never reach classification. Every page operation pushes to pageEvents so the withProviderGuidePage
-// tests can assert the order of the mute injection, the navigation, and the close.
-function makeStubPage(): Page {
+// Builds a stub Page satisfying the surface the guarded guide-page session touches. The evaluate stub answers false to every probe unless a row hands one of its
+// own, and the embed-gate probe reads any answer other than null as a located gate, so an empty walk against this page classifies as a consent overlay and the
+// session never retries it. The login checks' happy paths return non-empty discoveries and never reach classification. Every page operation pushes to
+// pageEvents so the withProviderGuidePage tests can assert the order of the mute injection, the navigation, and the close.
+function makeStubPage(evaluate = async (): Promise<unknown> => false): Page {
 
   return {
 
     close: async (): Promise<void> => { pageEvents.push("close"); },
-    evaluate: async (): Promise<unknown> => false,
+    evaluate,
     evaluateOnNewDocument: async (): Promise<void> => { pageEvents.push("mute"); },
     goto: async (): Promise<void> => { pageEvents.push("goto"); },
     isClosed: (): boolean => false,
-    url: (): string => "https://www.stub-revalidate.test/guide"
+    url: (): string => "https://www.stub-check.test/guide"
   } as unknown as Page;
 }
 
-/* Builds a stub ProviderModule for the revalidation flow. handlesOwnNavigation skips page.goto (a stub page has nothing to navigate), and strategy is present
+/* Builds a stub ProviderModule for the login check's rows. handlesOwnNavigation skips page.goto (a stub page has nothing to navigate), and strategy is present
  * because the provider shape requires one. The double-cast documents that the flow touches this subset, not the full provider surface.
  */
 function makeStubProvider(discoverChannels: (page: Page) => Promise<DiscoveredChannel[]>): ProviderModule {
@@ -219,10 +238,10 @@ function makeStubProvider(discoverChannels: (page: Page) => Promise<DiscoveredCh
   return {
 
     discoverChannels,
-    guideUrl: "https://www.stub-revalidate.test/guide",
+    guideUrl: "https://www.stub-check.test/guide",
     handlesOwnNavigation: true,
-    label: "Stub Revalidate",
-    slug: "stub-revalidate",
+    label: "Stub Check",
+    slug: "stub-check",
     strategy: {}
   } as unknown as ProviderModule;
 }
@@ -255,6 +274,27 @@ const PRECACHE_RETRY_DELAY = 300000;
  */
 const WALK_BUDGET = 60000;
 
+/* The login watch's cadence and hold, mirroring LOGIN_WATCH_INTERVAL_MS and LOGIN_WATCH_HOLD_MS in blockedPage.ts. The module keeps each to itself, so the rows
+ * here name the same values and go red against a watch that moves without them.
+ */
+const LOGIN_WATCH_INTERVAL = 500;
+const LOGIN_WATCH_HOLD = 2000;
+
+/* The ledger values the scheduler and each walk's deadline arm. An empty walk's page classification arms its own read bounds on the same clock, so a row that
+ * reads the schedule off the ledger reads it by these values among everything the clock was asked for.
+ */
+const SCHEDULE_TIMERS: ReadonlySet<number> = new Set([ PRECACHE_BUSY_RECHECK, PRECACHE_DELAY, PRECACHE_INTERVAL, PRECACHE_RETRY_DELAY, WALK_BUDGET ]);
+
+/**
+ * Reads the schedule off a clock's ledger: the timers the scheduler and the walks' deadlines asked it for, in the order they asked.
+ * @param rowClock - The clock whose ledger to read.
+ * @returns The schedule's requests, in call order.
+ */
+function scheduleOf(rowClock: TestClock): number[] {
+
+  return rowClock.requested.filter((ms) => SCHEDULE_TIMERS.has(ms));
+}
+
 /* The macrotask boundaries a row crosses before it reads settled state, so every continuation the module queued has run rather than a schedule still
  * unwinding. setImmediate is untouched by every timer stand-in this file installs, so each turn is a real macrotask boundary taken after the microtask
  * queue has drained.
@@ -265,7 +305,7 @@ const SETTLE_TURNS = 10;
 let originalEnabled: string[] = [];
 
 /* Every row starts with the browser free and no service filter set, and gives the filter back when it ends, so a pass a row drives reads only the busy state and
- * the enabled set that row states.
+ * the services in use that row states.
  */
 beforeEach(() => {
 
@@ -281,7 +321,17 @@ afterEach(() => {
   setEnabledServices(originalEnabled);
 });
 
-describe("revalidateDomainAuth", () => {
+/* The check after a login window closes: the end of a login session requests a check of the service it was opened for, or of every provider on its page's
+ * domain when it named none, and the requested run reads that provider's guide on the guard every read shares, telling the login check observer when the check
+ * starts and then its verdict. The rows drive the stub provider's guide on this file's harness, and each reads the reports the observer heard.
+ */
+describe("requestLoginCheck", () => {
+
+  // The session URL every row's login ends on, a page on the stub provider's domain.
+  const LOGIN_URL = "https://www.stub-check.test/login";
+
+  // The confirmed result's line, read off the info mock by its format.
+  const CONFIRMED = "%s is logged in: its guide read after the login window closed found its channels.";
 
   beforeEach(async () => {
 
@@ -289,11 +339,12 @@ describe("revalidateDomainAuth", () => {
     clock = new TestClock();
     deps = makeDeps(clock);
     windowSyncCalls = 0;
-    mockGuideUrls = { "stub-revalidate": "https://www.stub-revalidate.test/guide" };
-    mockProviders = { "stub-revalidate": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL) };
+    mockGuideUrls = { "stub-check": "https://www.stub-check.test/guide" };
+    mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL) };
     stubBrowser = { newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser;
 
     clearLoginState();
+    recordLoginChecks();
 
     // The health store's flush debounce arms on the clock this establishment supplies, so the one global timer these rows would otherwise leave to the platform
     // is virtual and nothing writes to a real data directory after the test ends. The clock is separate from the scheduler's so this arm never colors that ledger.
@@ -304,27 +355,34 @@ describe("revalidateDomainAuth", () => {
 
     stopPrecaching();
     clearLoginState();
+    setLoginCheckObserver(() => { /* No observer between rows. */ });
     await disposeHealthStore();
   });
 
-  test("is a no-op when the domain is not flagged needs-sign-in", async (t) => {
+  test("checks a domain with no login state as well: the check reads its guide and confirms the login", async (t) => {
 
-    /* Traced path: the getDomainAuthState status guard at the top of revalidateDomainAuth. With no entry for the domain, the function must return before the
-     * discovery INFO line and before any provider work - a mutation dropping the guard would run a discovery for every login session.
+    /* Every end of a login checks its service, whatever the domain's state, so a login to a service PrismCast never recorded a state for is read too. The check
+     * named no service here, so it falls back to the providers on the session page's domain, as the end of a login by channel, by URL or of a profile test does.
      */
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
-    await revalidateDomainAuth("https://www.stub-revalidate.test/somewhere", deps);
+    requestLoginCheck({ service: null, url: "https://www.stub-check.test/somewhere" }, deps);
 
-    assert.equal(getDomainAuthState("stub-revalidate.test"), null, "no state appears from nowhere");
-    assert.equal(info.mock.calls.length, 0, "no discovery is announced for an unflagged domain");
+    await settle(SETTLE_TURNS);
+
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the check's read confirmed the login on a domain with no state");
+    assert.deepEqual(checks, [ { service: "stub-check", state: "checking" }, { service: "stub-check", state: "confirmed" } ],
+      "the observer heard the check start and then confirm");
+    assert.ok(info.mock.calls.some((call) => (call.arguments[0] === CONFIRMED) && (call.arguments[1] === "Stub Check")), "and the result is logged");
   });
 
-  test("skips with a debug line when login mode is active again (the sequential sign-in flow)", async () => {
+  test("a check requested while a login session is on screen waits in the queue, tells nothing, and reads once the session ends", async (t) => {
 
-    /* Traced path: the isLoginModeActive() guard. The wizard's sequential sign-in flow re-enters login mode immediately after ending it; revalidating mid-wizard
-     * would open a discovery page under the user. The final Done fires the observer with login mode inactive, so deferring loses nothing.
+    /* A sequential sign-in flow starts the next login as the last one ends, and a walk's tab would appear in the tab strip the user is logging in through, so the
+     * check holds in the queue. It has not started, so the observer hears nothing until its turn.
      */
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+
     setLoginDeps({
 
       getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
@@ -333,135 +391,175 @@ describe("revalidateDomainAuth", () => {
       syncWindowVisibility: async (): Promise<void> => { /* Not measured here. */ }
     });
 
-    markDomainAuthRequired("stub-revalidate.test");
+    markDomainAuthRequired("stub-check.test");
 
-    await startLoginMode("https://www.stub-revalidate.test/login");
-    await revalidateDomainAuth("https://www.stub-revalidate.test/login", deps);
+    await startLoginMode(LOGIN_URL);
 
-    assert.equal(getDomainAuthState("stub-revalidate.test")?.status, "needsLogin", "the flag stays set while login mode is active");
-  });
-
-  test("defers at INFO to a cycle whose read is running, without touching the flag", async (t) => {
-
-    /* Traced path: the precacheInProgress guard, which a cycle holds from the moment its fire takes it until its loop ends. The cycle's walk pends on a gate, so
-     * the revalidation arrives while that read runs and must take the deferral branch - log at INFO and leave the flag for the cycle's own discovery to clear.
-     */
-    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
-    const gate = Promise.withResolvers<DiscoveredChannel[]>();
-
-    mockProviders = { "stub-revalidate": makeStubProvider(async (): Promise<DiscoveredChannel[]> => gate.promise) };
-    setEnabledServices(["stub-revalidate"]);
-    startPrecaching(deps);
-    clock.advance(PRECACHE_DELAY);
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
     await settle(SETTLE_TURNS);
 
-    markDomainAuthRequired("stub-revalidate.test");
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "needsLogin", "the flag stays set while the session is on screen");
+    assert.deepEqual(checks, [], "a check waiting its turn has not started, so the observer heard nothing");
+    assert.ok(debug.mock.calls.some((call) => call.arguments[1] === "Holding the requested guide reads: a login session is on screen."), "the hold is logged");
 
-    await revalidateDomainAuth("https://www.stub-revalidate.test/login", deps);
-
-    assert.equal(getDomainAuthState("stub-revalidate.test")?.status, "needsLogin", "the flag is left for the cycle's read");
-
-    const deferralLine = info.mock.calls.find((call) => String(call.arguments[0]).includes("Deferring the post-login revalidation"));
-
-    assert.ok(deferralLine, "the deferral is reported at INFO");
-
-    gate.resolve(ONE_CHANNEL);
+    clearLoginState();
+    resumeRequestedReads(deps);
 
     await settle(SETTLE_TURNS);
+
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the check read the guide once the session ended");
+    assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ], "and started then");
   });
 
-  test("skips quietly when no provider guide matches the domain", async () => {
+  test("a check requested while a cycle's walk runs waits for that walk, tells nothing until its turn, and reads at the cycle's release", async () => {
 
-    // Traced path: the empty-providers early return after registry matching - a flagged domain with no registered provider has nothing to revalidate against.
-    mockGuideUrls = {};
-
-    markDomainAuthRequired("orphan-flag.test");
-
-    await revalidateDomainAuth("https://www.orphan-flag.test/login", deps);
-
-    assert.equal(getDomainAuthState("orphan-flag.test")?.status, "needsLogin", "the flag stays; only discovery evidence clears it");
-  });
-
-  test("runs discovery for the matching provider and clears the flag to verified on success (the happy path)", async () => {
-
-    /* Traced path: the full flow - flag present, no guards trip, the provider matches by extracted guide domain, precacheService discovers a non-empty lineup, and
-     * recordDiscoveryOutcome's non-empty arm marks the domain verified through markDomainAuth, the single mutation point. This is the needsLogin -> verified round
-     * trip the login-end observer exists to produce.
+    /* The cycle holds the guard from the moment its fire takes it until its loop ends, so the check waits behind the walk in flight and runs at the cycle's
+     * release. The cycle's walk comes back empty on a page the recorder reads as a consent overlay, which confirms nothing, so the check still reads the guide.
      */
-    markDomainAuthRequired("stub-revalidate.test");
-
-    await revalidateDomainAuth("https://www.stub-revalidate.test/login", deps);
-
-    assert.equal(getDomainAuthState("stub-revalidate.test")?.status, "verified", "success evidence overwrites the flag to verified");
-  });
-
-  test("holds the guard while it reads: a launch arms its cycle beside it, and the cycle that fires during it waits for its release and then walks", async (t) => {
-
-    /* Traced path: the guard acquisition (precacheInProgress = true) happens synchronously before the first await in the revalidation flow. A launch arriving
-     * mid-revalidation never reads that guard - it arms its cycle at once - and the cycle's fire reads it: held, the fire takes its scope into the waiting slot,
-     * logs its already-in-progress line and writes nothing else, so a second revalidation still finds the first one's guard and defers. Once the first
-     * revalidation's finally releases the guard, the waiting scope is handed on as a fresh request whose cycle walks. This closes the
-     * crash-relaunch-cycle-overlap race the guard exists for.
-     */
-    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
-    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const gate = Promise.withResolvers<DiscoveredChannel[]>();
 
     let walksSeen = 0;
 
-    mockProviders = { "stub-revalidate": makeStubProvider(async (): Promise<DiscoveredChannel[]> => {
-
-      walksSeen++;
-
-      return (walksSeen === 1) ? gate.promise : ONE_CHANNEL;
-    }) };
-
-    setEnabledServices(["stub-revalidate"]);
-    markDomainAuthRequired("stub-revalidate.test");
-
-    const inFlight = revalidateDomainAuth("https://www.stub-revalidate.test/login", deps);
-
-    await settle(SETTLE_TURNS);
-
-    assert.equal(walksSeen, 1, "precondition: the revalidation is reading the guide");
-
+    mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL)) };
+    setEnabledServices(["stub-check"]);
     startPrecaching(deps);
-
-    assert.deepEqual(clock.requested.slice(-2), [ PRECACHE_DELAY, PRECACHE_INTERVAL ], "the launch armed its cycle and its tick at once, held guard or not");
-
     clock.advance(PRECACHE_DELAY);
 
     await settle(SETTLE_TURNS);
 
-    assert.ok(debug.mock.calls.some((call) => call.arguments[1] === "Precache deferred: already in progress."), "the cycle's fire found the guard held");
-    assert.equal(walksSeen, 1, "and walked nothing beside the revalidation");
-
-    await revalidateDomainAuth("https://www.stub-revalidate.test/login", deps);
-
-    assert.equal(info.mock.calls.filter((call) => String(call.arguments[0]).includes("Deferring the post-login revalidation")).length, 1,
-      "a second revalidation still found the first one's guard held, so the fire's exit freed nothing");
-
-    // Release the discovery; the revalidation completes, clears the flag, and its release hands the waiting scope on.
-    gate.resolve(ONE_CHANNEL);
-    await inFlight;
-
-    assert.equal(getDomainAuthState("stub-revalidate.test")?.status, "verified", "the gated discovery still cleared the flag");
-
-    clock.advance(PRECACHE_DELAY);
+    markDomainAuthRequired("stub-check.test");
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
     await settle(SETTLE_TURNS);
 
-    assert.equal(walksSeen, 2, "the cycle the release handed on walked the service once");
+    assert.equal(walksSeen, 1, "the check walked nothing beside the cycle's walk in flight");
+    assert.deepEqual(checks, [], "and had not started");
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "needsLogin", "the flag is left for the check's read");
+
+    gate.resolve([]);
+
+    await settle(SETTLE_TURNS);
+
+    assert.equal(walksSeen, 2, "the cycle's release ran the check, which walked the guide");
+    assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ], "and confirmed the login");
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "clearing the flag");
   });
 
-  test("a cycle that fires during a shutdown writes nothing, so a read holding the guard keeps it", async (t) => {
+  test("a login with no provider to check queues nothing and tells nothing, and the run starts for the picks the session held", async () => {
 
-    /* Traced path: the cycle fire's shutdown exit, the one exit ahead of the guard check. The cycle is armed on dependencies whose shutdown flag the row turns on
-     * before the fire, while a revalidation on dependencies with no shutdown holds the guard; a fire that wrote the guard on its way out would let a second
-     * revalidation run beside the first instead of deferring.
+    // A flagged domain no registered provider's guide lives on has nothing to check against, but the end of the session still runs the picks it held.
+    mockGuideUrls = {};
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+      prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
+      syncWindowVisibility: async (): Promise<void> => { /* Not measured here. */ }
+    });
+
+    markDomainAuthRequired("orphan-flag.test");
+
+    await startLoginMode("https://www.orphan-flag.test/login");
+
+    requestServiceReads(new Set(["stub-check"]), deps);
+    clearLoginState();
+    requestLoginCheck({ service: null, url: "https://www.orphan-flag.test/login" }, deps);
+
+    await settle(SETTLE_TURNS);
+
+    assert.deepEqual(checks, [], "nothing was checked, so the observer heard nothing");
+    assert.equal(getDomainAuthState("orphan-flag.test")?.status, "needsLogin", "the flag stays; only a confirmed read, a validated tune or a dismissal clears it");
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "and the pick the session held was read");
+  });
+
+  test("a check of a flagged domain reads its guide and clears the flag on a confirmed read, and a tag no provider has falls back to the domain", async () => {
+
+    /* The happy path: the end of a login by service checks the provider the tag names, and the recorder's accepted walk marks the domain verified through
+     * markDomainAuth, the single mutation point, and confirms the check. A tag no provider has as its slug, a service the service list knows only by domain,
+     * checks the providers on the session page's domain instead.
      */
-    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+    markDomainAuthRequired("stub-check.test");
+
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
+
+    await settle(SETTLE_TURNS);
+
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "success evidence overwrites the flag to verified");
+    assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ], "the observer heard the check start and confirm");
+
+    requestLoginCheck({ service: "disneyplus", url: LOGIN_URL }, deps);
+
+    await settle(SETTLE_TURNS);
+
+    assert.deepEqual(checks.slice(2), [ { service: "stub-check", state: "checking" }, { service: "stub-check", state: "confirmed" } ],
+      "the tag no provider has checked the provider on the session page's domain");
+  });
+
+  test("a check holds the guard while it reads: a launch arms its cycle beside it, and the cycle that fires during it waits for the run's release and then walks",
+    async (t) => {
+
+      /* The run takes the guard in the same turn as the request that starts it. A launch arriving mid-check never reads that guard - it arms its cycle at once -
+       * and the cycle's fire reads it: held, the fire takes its scope into the waiting slot and logs its already-in-progress line, so a second check queues
+       * behind the first rather than walking beside it. Once the run's release frees the guard, the waiting scope is handed on as a fresh request whose cycle
+       * walks.
+       */
+      const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+      const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+      let walksSeen = 0;
+
+      mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL)) };
+
+      setEnabledServices(["stub-check"]);
+      markDomainAuthRequired("stub-check.test");
+
+      requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
+
+      await settle(SETTLE_TURNS);
+
+      assert.equal(walksSeen, 1, "precondition: the check is reading the guide");
+
+      startPrecaching(deps);
+
+      assert.deepEqual(clock.requested.slice(-2), [ PRECACHE_DELAY, PRECACHE_INTERVAL ], "the launch armed its cycle and its tick at once, held guard or not");
+
+      clock.advance(PRECACHE_DELAY);
+
+      await settle(SETTLE_TURNS);
+
+      assert.ok(debug.mock.calls.some((call) => call.arguments[1] === "Precache deferred: already in progress."), "the cycle's fire found the guard held");
+      assert.equal(walksSeen, 1, "and walked nothing beside the check");
+
+      requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
+
+      await settle(SETTLE_TURNS);
+
+      assert.equal(walksSeen, 1, "a second check queued behind the first one's guard, so the fire's exit freed nothing");
+
+      // Release the walk; the check confirms, clears the flag, and the run's release hands the waiting scope on.
+      gate.resolve(ONE_CHANNEL);
+
+      await settle(SETTLE_TURNS);
+
+      assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the gated walk cleared the flag");
+      assert.deepEqual(checks.map(({ state }) => state), [ "checking", "confirmed" ],
+        "the first check's walk confirmed, its own answer withheld for the second check requested during it, which that read answered without a walk of its own");
+
+      clock.advance(PRECACHE_DELAY);
+
+      await settle(SETTLE_TURNS);
+
+      assert.equal(walksSeen, 2, "the cycle the release handed on walked the service once");
+    });
+
+  test("a cycle that fires during a shutdown writes nothing, so a check holding the guard keeps it", async () => {
+
+    /* Traced path: the cycle fire's shutdown exit, the one exit ahead of the run start and the guard check. The cycle is armed on dependencies whose shutdown
+     * flag the row turns on before the fire, while a check on dependencies with no shutdown holds the guard; a fire that wrote the guard on its way out would let
+     * a second check's run walk beside the first instead of queueing.
+     */
     const gate = Promise.withResolvers<DiscoveredChannel[]>();
 
     let shuttingDown = false;
@@ -469,20 +567,12 @@ describe("revalidateDomainAuth", () => {
 
     const cycleDeps: PrecachingDeps = { ...deps, isGracefulShutdown: (): boolean => shuttingDown };
 
-    // Only the first walk pends, so a second revalidation that wrongly ran beside it would finish rather than hang the row.
-    mockProviders = { "stub-revalidate": makeStubProvider(async (): Promise<DiscoveredChannel[]> => {
+    // Only the first walk pends, so a second walk that wrongly ran beside it would finish rather than hang the row.
+    mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL)) };
 
-      walksSeen++;
-
-      return (walksSeen === 1) ? gate.promise : ONE_CHANNEL;
-    }) };
-
-    setEnabledServices(["stub-revalidate"]);
-    markDomainAuthRequired("stub-revalidate.test");
-
+    setEnabledServices(["stub-check"]);
     startPrecaching(cycleDeps);
-
-    const inFlight = revalidateDomainAuth("https://www.stub-revalidate.test/login", deps);
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
     await settle(SETTLE_TURNS);
 
@@ -490,46 +580,60 @@ describe("revalidateDomainAuth", () => {
     clock.advance(PRECACHE_DELAY);
 
     await settle(SETTLE_TURNS);
-    await revalidateDomainAuth("https://www.stub-revalidate.test/login", deps);
 
-    assert.equal(info.mock.calls.filter((call) => String(call.arguments[0]).includes("Deferring the post-login revalidation")).length, 1,
-      "the second revalidation deferred to the first, whose guard the shutdown fire left alone");
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
+
+    await settle(SETTLE_TURNS);
+
+    assert.equal(walksSeen, 1, "the second check queued behind the first, whose guard the shutdown fire left alone");
 
     gate.resolve(ONE_CHANNEL);
-    await inFlight;
+
+    await settle(SETTLE_TURNS);
   });
 
-  test("contains a failing provider (still behind the wall), leaves the flag set, earns the re-attempt, and never rejects", async (t) => {
+  test("a check whose walk fails answers unconfirmed, leaves the flag set, and earns the re-attempt marked as a check's", async (t) => {
 
-    /* Traced path: the per-provider try/catch inside the revalidation loop. A provider still behind its wall commonly times out the guide navigation; the failure
-     * is contained at WARN, the flag stays for the next evidence source, the read earns the deferred re-attempt as every failed read does, and the promise
-     * resolves (the observer wiring voids it, so a rejection would surface as an unhandled rejection in production).
+    /* A provider still behind its wall commonly times out the guide navigation. The failure is contained at WARN with the cycle's own failure line, the flag
+     * stays for the next evidence source, the check answers unconfirmed, and the read earns the deferred re-attempt.
      */
+    const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
-    mockProviders = { "stub-revalidate": makeStubProvider(async (): Promise<DiscoveredChannel[]> => {
+    mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => {
 
       throw new Error("Navigation timeout of 30000 ms exceeded");
     }) };
 
-    markDomainAuthRequired("stub-revalidate.test");
+    markDomainAuthRequired("stub-check.test");
 
-    await assert.doesNotReject(() => revalidateDomainAuth("https://www.stub-revalidate.test/login", deps), "revalidateDomainAuth never rejects");
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, deps);
 
-    assert.equal(getDomainAuthState("stub-revalidate.test")?.status, "needsLogin", "the flag stays set when the wall is still up");
-    assert.ok(warn.mock.calls.length >= 1, "the per-provider failure is reported at WARN");
-    assert.equal(clock.requested.filter((requested) => requested === PRECACHE_RETRY_DELAY).length, 1, "the failed read armed the deferred re-attempt");
+    await settle(SETTLE_TURNS);
+
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "needsLogin", "the flag stays set when the wall is still up");
+    assert.deepEqual(checks.map(({ state }) => state), [ "checking", "unconfirmed" ], "the check started and could not confirm the login");
+    assert.ok(warn.mock.calls.some((call) => call.arguments[0] === "Failed to precache %s: %s."), "the failure is reported at WARN");
+    assert.ok(info.mock.calls.some((call) => (call.arguments[0] === "PrismCast could not confirm the %s login after the login window closed.") &&
+      (call.arguments[1] === "Stub Check")), "and the result is logged");
+    assert.equal(clock.requested.filter((requested) => requested === PRECACHE_RETRY_DELAY).length, 1, "the unconfirmed check armed the deferred re-attempt");
   });
 
-  test("returns without running discovery during graceful shutdown", async () => {
+  test("a check requested during a shutdown queues nothing, reads nothing and tells nothing", async () => {
 
-    /* Traced path: the isGracefulShutdown() guard in revalidateDomainAuth, reached only after the flagged-domain and login-inactive guards pass. Discovery opens
-     * browser pages via getCurrentBrowser(), which would relaunch Chrome after teardown closed it, so the shutdown guard must return before the provider lookup.
+    /* Traced path: the isGracefulShutdown() guard requestLoginCheck reads first. Discovery opens browser pages via getCurrentBrowser(), which would relaunch
+     * Chrome after teardown closed it, so the guard returns before any provider lookup.
      */
     let providerLookups = 0;
     const shutdownDeps: PrecachingDeps = {
 
       ...deps,
+      getProviderBySlug: (slug: string): ProviderModule | undefined => {
+
+        providerLookups++;
+
+        return deps.getProviderBySlug(slug);
+      },
       getProvidersForDomain: (domain: string): ProviderModule[] => {
 
         providerLookups++;
@@ -539,12 +643,15 @@ describe("revalidateDomainAuth", () => {
       isGracefulShutdown: (): boolean => true
     };
 
-    markDomainAuthRequired("stub-revalidate.test");
+    markDomainAuthRequired("stub-check.test");
 
-    await revalidateDomainAuth("https://www.stub-revalidate.test/login", shutdownDeps);
+    requestLoginCheck({ service: "stub-check", url: LOGIN_URL }, shutdownDeps);
 
-    assert.equal(providerLookups, 0, "the provider lookup is never reached during shutdown");
-    assert.equal(getDomainAuthState("stub-revalidate.test")?.status, "needsLogin", "the flag stays set when discovery is skipped");
+    await settle(SETTLE_TURNS);
+
+    assert.equal(providerLookups, 0, "no provider lookup is reached during shutdown");
+    assert.deepEqual(checks, [], "nothing is told");
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "needsLogin", "the flag stays set when nothing is read");
   });
 });
 
@@ -585,7 +692,7 @@ describe("precacheService - window sync after the discovery page opens and at it
       syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test. */ }
     });
 
-    await startLoginMode("https://www.stub-revalidate.test/login");
+    await startLoginMode("https://www.stub-check.test/login");
 
     await precacheService(makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), {}, deps);
 
@@ -636,7 +743,7 @@ describe("startPrecaching - graceful-shutdown guard", () => {
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const shutdownDeps: PrecachingDeps = { ...deps, isGracefulShutdown: (): boolean => true };
 
-    setEnabledServices(["stub-revalidate"]);
+    setEnabledServices(["stub-check"]);
 
     startPrecaching(shutdownDeps);
 
@@ -755,7 +862,7 @@ describe("the deferred discovery re-attempt", () => {
   }
 
   /**
-   * Registers the row's providers in the order given, which is the order getProviderSlugs reports them in, and makes every one of them an enabled service
+   * Registers the row's providers in the order given, which is the order getProviderSlugs reports them in, and puts every one of them in use
    * through the running service filter, so a pass reads exactly these.
    * @param providers - The row's providers.
    */
@@ -867,6 +974,22 @@ describe("the deferred discovery re-attempt", () => {
     return { release: (): void => held.resolve(), session };
   }
 
+  /**
+   * Reads a provider's guide the way an on-demand discovery does: through the shared walk, its outcome recorded by the recorder, which gives a read it accepts
+   * its place in the read order.
+   * @param provider - The provider whose guide to read.
+   */
+  async function readGuide(provider: ProviderModule): Promise<void> {
+
+    await withProviderGuidePage(provider, {
+
+      afterWalk: async (page, channels, classification): Promise<void> => {
+
+        await recordDiscoveryOutcome(provider, channels, page, deps, classification);
+      }
+    }, deps);
+  }
+
   test("re-attempts only the services the cycle left empty, armed the moment each read failed", async () => {
 
     /* The feature in one row: a boot where one provider's lazy content never appeared inside its walk. The service that came back with a lineup is not touched
@@ -881,7 +1004,7 @@ describe("the deferred discovery re-attempt", () => {
 
     assert.deepEqual(attempts, { "deferred-empty": 1, "deferred-full": 1 }, "the cycle attempted both services once");
     assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "the empty service earned a re-attempt, armed on the injected clock");
-    assert.deepEqual(clock.requested, [ PRECACHE_DELAY, PRECACHE_INTERVAL, WALK_BUDGET, PRECACHE_RETRY_DELAY, WALK_BUDGET ],
+    assert.deepEqual(scheduleOf(clock), [ PRECACHE_DELAY, PRECACHE_INTERVAL, WALK_BUDGET, PRECACHE_RETRY_DELAY, WALK_BUDGET ],
       "the settle delay and the tick, then a walk deadline per service, with the re-attempt armed at the empty service's failure, before the next walk");
 
     // The empty service's lineup shows up on the re-attempt, which is the outcome the delay is betting on.
@@ -909,7 +1032,7 @@ describe("the deferred discovery re-attempt", () => {
     // An on-demand discovery reads the service in the interval and finds its lineup.
     walkResults = { "deferred-empty": ONE_CHANNEL };
 
-    await withProviderGuidePage(provider, {}, deps);
+    await readGuide(provider);
 
     assert.deepEqual(attempts, { "deferred-empty": 2 }, "precondition: the discovery read the guide");
 
@@ -941,7 +1064,7 @@ describe("the deferred discovery re-attempt", () => {
 
   test("a fresh cycle supersedes the pending pass", async () => {
 
-    // A launch requests a cycle over every enabled service, the empty ones included. Letting the deferred pass survive alongside it would set that pass against
+    // A launch requests a cycle over every service in use, the empty ones included. Letting the deferred pass survive alongside it would set that pass against
     // the cycle over the same guides, in contention for one browser.
     enable(deferredProvider("deferred-empty"));
 
@@ -1100,8 +1223,9 @@ describe("the deferred discovery re-attempt", () => {
 
     /* A guide page still loading when the navigation timeout ended it says no more about the guide than a walk stopped at its budget does, so the service goes
      * to the same deferred pass. The row drives the session's own guide load: the provider leaves its navigation to the session, and the page's goto rejects as
-     * Puppeteer's does when it runs past its timeout.
+     * Puppeteer's does when it runs past its timeout. A background cycle's timeout usually heals at that pass, so its line is debug under precache.
      */
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
@@ -1115,16 +1239,18 @@ describe("the deferred discovery re-attempt", () => {
     assert.equal(browserAcquisitions, 1, "the cycle attempted the service, acquiring a browser for its page");
     assert.deepEqual(walks, {}, "and its walk never began, because the guide page never finished loading");
 
-    const naming = warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow"));
+    const naming = debug.mock.calls.filter((call) => (call.arguments[0] === "precache") &&
+      call.arguments.map((argument) => String(argument)).includes("deferred-slow") && String(call.arguments[1]).includes("did not finish loading"));
 
-    assert.equal(naming.length, 1, "one warning names the service");
+    assert.equal(naming.length, 1, "one debug line under precache names the service's timeout");
 
     const timeoutCall = naming[0];
 
     assert.ok(timeoutCall, "the cycle reported the timeout");
-    assert.ok(String(timeoutCall.arguments[0]).includes("did not finish loading"), "as its own line rather than as a general precache failure");
-    assert.ok(String(timeoutCall.arguments[0]).includes("will be re-attempted"), "promising the re-attempt the service is queued for");
-    assert.deepEqual(timeoutCall.arguments.slice(1), [ "deferred-slow", CONFIG.streaming.navigationTimeout / 1000 ], "and names the service and the timeout in seconds");
+    assert.ok(String(timeoutCall.arguments[1]).includes("will be re-attempted"), "promising the re-attempt the service is queued for");
+    assert.deepEqual(timeoutCall.arguments.slice(2), [ "deferred-slow", CONFIG.streaming.navigationTimeout / 1000 ], "and names the service and the timeout in seconds");
+    assert.equal(warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow")).length, 0,
+      "and no warning names the service, the general precache failure's included");
     assert.ok(completionLine(info.mock.calls)?.includes("1 failed and will be re-attempted"),
       "the completion line counts the timed-out walk among the services the re-attempt will read");
 
@@ -1141,8 +1267,10 @@ describe("the deferred discovery re-attempt", () => {
   test("a guide navigation that times out again in the deferred pass is reported and not re-armed", async (t) => {
 
     /* The pass is the one more attempt the timeout earned. A guide that still does not load on a settled system has a standing problem another walk will not
-     * solve, so the pass reports it in a line of its own and stops there rather than queuing it again.
+     * solve, so the pass reports it in a line of its own and stops there rather than queuing it again. The cycle's own timeout line is debug, so the pass's
+     * warning is the one warning the service's timeouts write.
      */
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
     const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
 
     enable({ ...deferredProvider("deferred-slow"), handlesOwnNavigation: false });
@@ -1159,11 +1287,16 @@ describe("the deferred discovery re-attempt", () => {
 
     assert.equal(browserAcquisitions, 2, "the pass attempted the service once more");
 
+    const cycleLines = debug.mock.calls.filter((call) => (call.arguments[0] === "precache") &&
+      call.arguments.map((argument) => String(argument)).includes("deferred-slow") && String(call.arguments[1]).includes("did not finish loading"));
+
+    assert.equal(cycleLines.length, 1, "the cycle names the service's timeout once at debug");
+
     const naming = warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow"));
 
-    assert.equal(naming.length, 2, "the cycle and the pass each name the service once");
+    assert.equal(naming.length, 1, "and the pass names the service once at warn");
 
-    const passCall = naming[1];
+    const passCall = naming[0];
 
     assert.ok(passCall, "the pass reports the timeout");
     assert.ok(String(passCall.arguments[0]).includes("did not finish loading"), "as the timeout's own line rather than the general re-attempt failure line");
@@ -1241,14 +1374,14 @@ describe("the deferred discovery re-attempt", () => {
   test("a read that found nothing on a service its own outcome flagged as needing login earns no re-attempt", async (t) => {
 
     /* The login wall. The walled provider's page lands on its own wall host, so its empty read classifies as an authentication wall and the recorder flags the
-     * domain; another walk cannot get past that wall until the user logs in, and that login's revalidation reads the service then. The provider beside it comes
+     * domain; another walk cannot get past that wall until the user logs in, and that login's check reads the service then. The provider beside it comes
      * back empty with nothing to explain it, which is the case the re-attempt exists for, so the row reads both arms of the rule in one cycle.
      */
     const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
     t.mock.method(LOG, "warn", () => { /* The wall's warning is not under test here. */ });
 
-    enable({ ...deferredProvider("wall-flagged"), authWallIndicators: { hosts: ["stub-revalidate.test"] } }, deferredProvider("wall-unexplained"));
+    enable({ ...deferredProvider("wall-flagged"), authWallIndicators: { hosts: ["stub-check.test"] } }, deferredProvider("wall-unexplained"));
 
     startPrecaching(deps);
 
@@ -1263,10 +1396,9 @@ describe("the deferred discovery re-attempt", () => {
     assert.deepEqual(attempts, { "wall-flagged": 1, "wall-unexplained": 2 }, "the re-attempt read the unexplained service alone");
   });
 
-  /* A walk opens its tab in the shared window, which during a login session is the window the user is logging in through - and the open takes that window's
-   * selection for a moment before handing it back, a moment that lands under the user's clicks. So the automatic walks stand aside while a session is on screen
-   * and come back for the services afterwards, on the same deferred schedule the rows above drive. The user-initiated browse endpoint is deliberately not gated:
-   * the user asked for that walk.
+  /* A walk's tab would appear in the tab strip of the shared window the user is logging in through, and a walk of the service being logged into would meet its
+   * login wall and flag the service mid-login. So the automatic walks stand aside while a session is on screen and come back for the services afterwards, on the
+   * same deferred schedule the rows above drive. The user-initiated browse endpoint is deliberately not gated: the user asked for that walk.
    *
    * These rows drive the real login module through startLoginMode and clearLoginState, because the guard production reads is that module's own flag. The stub
    * login dependencies supply no clock, so the session's fifteen-minute timeout arms on the system clock rather than on the row's TestClock, which the scheduler
@@ -1360,7 +1492,7 @@ describe("the deferred discovery re-attempt", () => {
       assert.deepEqual(walks, { "deferred-login": 1 }, "and walked the service");
     });
 
-    test("a service outside the enabled set is neither read nor deferred, even with a login session on screen", async (t) => {
+    test("a service not in use is neither read nor deferred, even with a login session on screen", async (t) => {
 
       /* A service the pass does not read is not one it owes a read at all, so it must never be deferred - deferring it would put a service the user switched
        * off onto a schedule that walks it minutes later. The row runs both sides in one cycle: the service the filter leaves out and, beside it, one the session
@@ -1379,7 +1511,7 @@ describe("the deferred discovery re-attempt", () => {
 
       assert.deepEqual(discoveryPageCreations, [], "neither service opened a discovery tab");
       assert.ok(info.mock.calls.some((call) => (String(call.arguments[0]).startsWith("Starting channel lineup precaching")) && (call.arguments[1] === 1)),
-        "the cycle counted only the enabled service as one to read");
+        "the cycle counted only the service in use as one to read");
       assert.ok(completionLine(info.mock.calls)?.includes("1 deferred for a login session"), "and only it is counted as deferred");
 
       // The re-attempt is the proof the outside service was never queued: once the session ends, the pass walks the kept service and nothing else.
@@ -1389,7 +1521,7 @@ describe("the deferred discovery re-attempt", () => {
 
       await fire(PRECACHE_RETRY_DELAY);
 
-      assert.deepEqual(walks, { "login-kept": 1 }, "the re-attempt walked only the enabled service");
+      assert.deepEqual(walks, { "login-kept": 1 }, "the re-attempt walked only the service in use");
     });
 
     test("a re-attempt skips a service read successfully since its failure and re-arms only what the session interrupted", async (t) => {
@@ -1418,8 +1550,8 @@ describe("the deferred discovery re-attempt", () => {
       // walk, so the pass meets the session with one settled service already behind it and one still ahead.
       walkResults = { "pass-late-settled": ONE_CHANNEL, "pass-settled": ONE_CHANNEL };
 
-      await withProviderGuidePage(settled, {}, deps);
-      await withProviderGuidePage(lateSettled, {}, deps);
+      await readGuide(settled);
+      await readGuide(lateSettled);
 
       walks = {};
 
@@ -1496,7 +1628,7 @@ describe("the deferred discovery re-attempt", () => {
   });
 
   /* Which services a pass reads is isProviderInUse's answer over the provider registry, in the registry's order: with a service filter set, the providers it
-   * names, and with none, the providers whose guide domain has a recorded login state. The rows read the order the walks ran in and the skips the enabled set
+   * names, and with none, the providers whose guide domain has a recorded login state. The rows read the order the walks ran in and the skips the in-use rule
    * produces at fire time, at a service's turn and at a re-attempt's.
    */
   describe("which services a pass reads", () => {
@@ -1538,7 +1670,7 @@ describe("the deferred discovery re-attempt", () => {
       assert.deepEqual(attempts, { "set-flagged": 1, "set-verified": 1 }, "the verified and the flagged provider were read, and the unknown one was not");
     });
 
-    test("a service that leaves the enabled set while the cycle walks an earlier one is skipped at its turn, and the service after it is walked", async (t) => {
+    test("a service that falls out of use while the cycle walks an earlier one is skipped at its turn, and the service after it is walked", async (t) => {
 
       const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
 
@@ -1559,13 +1691,13 @@ describe("the deferred discovery re-attempt", () => {
       assert.deepEqual(attempts, { "turn-first": 1, "turn-third": 1 }, "the service that left was skipped at its turn and the one after it was walked");
 
       const skipLine = debug.mock.calls.find((call) => (call.arguments[0] === "precache") &&
-        (call.arguments[1] === "Skipping precache for %s: it left the enabled services."));
+        (call.arguments[1] === "Skipping precache for %s: PrismCast no longer counts it as in use."));
 
       assert.ok(skipLine, "the skip is logged in the precache category");
       assert.equal(skipLine.arguments[2], "turn-second", "and names the service that left");
     });
 
-    test("a scope that admits no enabled service fires without a start line, and a later request arms a cycle", async (t) => {
+    test("a scope that admits no service in use fires without a start line, and a later request arms a cycle", async (t) => {
 
       const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
 
@@ -1574,12 +1706,12 @@ describe("the deferred discovery re-attempt", () => {
 
       startPrecaching(deps);
 
-      // The filter comes to name only a service with no guide inside the settle delay, which leaves the enabled set empty.
+      // The filter comes to name only a service with no guide inside the settle delay, which leaves no service in use.
       setEnabledServices(["disneyplus"]);
 
       await fire(PRECACHE_DELAY);
 
-      assert.equal(startLines(info.mock.calls), 0, "the cycle that admitted no enabled service logged no start line");
+      assert.equal(startLines(info.mock.calls), 0, "the cycle that admitted no service in use logged no start line");
       assert.deepEqual(attempts, {}, "and walked nothing");
 
       // A later request arms. Its cycle is the positive control: the harness captures the start line a walking cycle logs.
@@ -1592,10 +1724,10 @@ describe("the deferred discovery re-attempt", () => {
       await fire(PRECACHE_DELAY);
 
       assert.equal(startLines(info.mock.calls), 1, "the later cycle logged its start line");
-      assert.deepEqual(attempts, { "empty-listed": 1 }, "and walked the enabled service");
+      assert.deepEqual(attempts, { "empty-listed": 1 }, "and walked the service in use");
     });
 
-    test("a deferred pass skips a service that left the enabled set, and stops when no browser is connected", async (t) => {
+    test("a deferred pass skips a service that fell out of use, and stops when no browser is connected", async (t) => {
 
       const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
 
@@ -1612,12 +1744,12 @@ describe("the deferred discovery re-attempt", () => {
 
       await fire(PRECACHE_RETRY_DELAY);
 
-      assert.deepEqual(attempts, { "pass-kept": 2, "pass-removed": 1 }, "the pass walked only the service still enabled");
+      assert.deepEqual(attempts, { "pass-kept": 2, "pass-removed": 1 }, "the pass walked only the service still in use");
 
       const skipLines = debug.mock.calls.filter((call) => (call.arguments[0] === "precache") &&
         String(call.arguments[1]).startsWith("Skipping the deferred re-attempt for %s")).map((call) => [ call.arguments[1], call.arguments[2] ]);
 
-      assert.deepEqual(skipLines, [[ "Skipping the deferred re-attempt for %s: it left the enabled services.", "pass-removed" ]],
+      assert.deepEqual(skipLines, [[ "Skipping the deferred re-attempt for %s: PrismCast no longer counts it as in use.", "pass-removed" ]],
         "the skip is logged in the precache category and names its service");
 
       // A launch's cycle leaves the kept service unread again, and the browser is gone by the time its re-attempt fires.
@@ -1640,7 +1772,7 @@ describe("the deferred discovery re-attempt", () => {
     });
   });
 
-  /* A launch requests a pass over every enabled service and restarts the periodic tick, and the tick makes the launch's request again on its own. The rows read
+  /* A launch requests a pass over every service in use and restarts the periodic tick, and the tick makes the launch's request again on its own. The rows read
    * the passes the schedule runs against the virtual clock, so the interval each pass waits is the one the module declares.
    */
   describe("the launch and the periodic tick", () => {
@@ -1695,7 +1827,7 @@ describe("the deferred discovery re-attempt", () => {
 
       const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
 
-      t.mock.method(LOG, "info", () => { /* The revalidation's lines are not under test here. */ });
+      t.mock.method(LOG, "info", () => { /* The check's lines are not under test here. */ });
 
       enable(deferredProvider("busy-svc"));
       walkResults = { "busy-svc": ONE_CHANNEL };
@@ -1709,13 +1841,15 @@ describe("the deferred discovery re-attempt", () => {
       assert.ok(debug.mock.calls.some((call) => (call.arguments[1] === "Deferring the precache cycle: %s. Re-checking in %ds.") &&
         (call.arguments[2] === "a stream is active") && (call.arguments[3] === PRECACHE_BUSY_RECHECK / 1000)), "and said why and when it looks again");
 
-      // The waiting cycle holds no guard, so a login that ends meanwhile revalidates its domain at once.
-      mockGuideUrls = { "busy-svc": "https://www.busy-svc.test/guide" };
+      // The waiting cycle holds no guard, so a login that ends meanwhile has its check read at once, whatever is streaming.
       markDomainAuthRequired("busy-svc.test");
 
-      await revalidateDomainAuth("https://www.busy-svc.test/login", deps);
+      requestLoginCheck({ service: "busy-svc", url: "https://www.busy-svc.test/login" }, deps);
 
-      assert.deepEqual(attempts, { "busy-svc": 1 }, "the revalidation read the service while the cycle waited");
+      await settle(SETTLE_TURNS);
+
+      assert.deepEqual(attempts, { "busy-svc": 1 }, "the check read the service while the cycle waited");
+      assert.equal(getDomainAuthState("busy-svc.test")?.status, "verified", "and confirmed the login");
 
       await fire(PRECACHE_BUSY_RECHECK);
 
@@ -2119,7 +2253,8 @@ describe("the deferred discovery re-attempt", () => {
   });
 
   /* A failure takes its place in one read order with every successful read, and the re-attempt reads a service only when its latest failure is ordered after its
-   * last successful read. The rows place a success before the pass, during it, between two failures, and on a walk that was stopped.
+   * last successful read. The rows place a success before the pass, during it and between two failures, and read a walk a refresh aborted, which the route's own
+   * guard keeps from the recorder, so it marks nothing and writes no lineup.
    */
   describe("the read order the re-attempt reads", () => {
 
@@ -2139,7 +2274,7 @@ describe("the deferred discovery re-attempt", () => {
 
         walkResults = { "order-later": ONE_CHANNEL };
 
-        await withProviderGuidePage(laterProvider, {}, deps);
+        await readGuide(laterProvider);
 
         return ONE_CHANNEL;
       }) };
@@ -2163,7 +2298,7 @@ describe("the deferred discovery re-attempt", () => {
 
       walkResults = { "order-again": ONE_CHANNEL };
 
-      await withProviderGuidePage(provider, {}, deps);
+      await readGuide(provider);
 
       walkResults = {};
 
@@ -2174,32 +2309,86 @@ describe("the deferred discovery re-attempt", () => {
       assert.deepEqual(attempts, { "order-again": 3 }, "the re-attempt read the service its latest failure owed");
     });
 
-    test("a stopped walk's partial read settles nothing: the re-attempt still reads the service", async () => {
+    test("a walk a refresh aborts records nothing, though it hands back a partial read: its domain stays unverified and no lineup is written", async (t) => {
 
-      const provider = deferredProvider("order-stopped");
+      /* The route's afterWalk skips the recorder once its walk's signal has aborted, and that guard alone keeps a refresh-aborted walk out of the read order, the
+       * domain's mark and the lineup store. The row stands the route up on this file's stubs, starts a read whose walk hands back a partial read once its page
+       * closes, and aborts it with a refresh, whose own walk comes back empty and so marks nothing and writes nothing. With no saved lineup on file, an aborted
+       * walk the recorder took would mark the domain verified and write its lineup.
+       */
+      t.mock.method(LOG, "warn", () => { /* The replacement's empty read is not under test here. */ });
 
-      enable(provider);
+      const closing = closingPages("partial");
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const listening = Promise.withResolvers<void>();
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const walking = Promise.withResolvers<void>();
 
-      startPrecaching(deps);
+      let walksSeen = 0;
 
-      await fire(PRECACHE_DELAY);
+      // The first walk is the read the refresh aborts, and the second is the refresh's own.
+      const provider = Object.assign(deferredProvider("order-aborted", async (): Promise<DiscoveredChannel[]> => {
 
-      // An on-demand discovery a refresh aborts mid-walk returns the partial read its walk had gathered.
-      const controller = new AbortController();
-      const stopping = deferredProvider("order-stopped", async (): Promise<DiscoveredChannel[]> => {
+        if(++walksSeen > 1) {
 
-        controller.abort();
+          return [];
+        }
 
-        return ONE_CHANNEL;
+        walking.resolve();
+
+        return closing.walk();
+      }), { getCachedChannels: (): null => null });
+
+      const app = express();
+
+      stubBrowser = closing.browser;
+      mockProviders = { "order-aborted": provider };
+      setupServicesEndpoint(app, {
+
+        armDeferredRetry,
+        awaitProviderPageNotice,
+        getProviderBySlug: (slug: string): ProviderModule | undefined => mockProviders[slug],
+        isProviderPageHeld,
+        joinBackgroundRead,
+        precachingDeps: deps,
+        providerNeedsLogin,
+        recordDiscoveryOutcome,
+        withProviderGuidePage: (walked, options): Promise<DiscoveredChannel[]> => withProviderGuidePage(walked, options, deps)
       });
 
-      await withProviderGuidePage(stopping, { signal: controller.signal }, deps);
+      const server = app.listen(0, "127.0.0.1", () => listening.resolve());
 
-      walkResults = { "order-stopped": ONE_CHANNEL };
+      server.on("error", listening.reject);
 
-      await fire(PRECACHE_RETRY_DELAY);
+      await listening.promise;
 
-      assert.deepEqual(attempts, { "order-stopped": 3 }, "the re-attempt read the service the aborted walk never settled");
+      const url = "http://127.0.0.1:" + String((server.address() as AddressInfo).port) + "/services/order-aborted/channels";
+
+      try {
+
+        const browse = fetch(url);
+
+        await walking.promise;
+
+        const refresh = fetch(url + "?refresh=true");
+        const responses = await Promise.all([ browse, refresh ]);
+
+        await Promise.all(responses.map(async (response): Promise<string> => response.text()));
+        await settle(SETTLE_TURNS);
+
+        assert.equal(walksSeen, 2, "precondition: the refresh aborted the first walk and walked the guide in its place");
+        assert.notEqual(getDomainAuthState("order-aborted.test")?.status, "verified", "the aborted walk's partial read marked nothing");
+        assert.deepEqual(persistedLineups.filter(({ slug }) => slug === "order-aborted"), [], "and wrote no lineup");
+      } finally {
+
+        // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+        const closed = Promise.withResolvers<void>();
+
+        server.closeAllConnections();
+        server.close(() => closed.resolve());
+
+        await closed.promise;
+      }
     });
   });
 
@@ -2225,7 +2414,7 @@ describe("the deferred discovery re-attempt", () => {
 
       gate.resolve(ONE_CHANNEL);
 
-      assert.deepEqual(await joined, ONE_CHANNEL, "a joiner meets the read's own channels");
+      assert.deepEqual(await joined, { channels: ONE_CHANNEL, verdict: "confirmed" }, "a joiner meets the read's own channels beside the verdict the recorder gave them");
 
       await settle(SETTLE_TURNS);
 
@@ -2311,7 +2500,7 @@ describe("the deferred discovery re-attempt", () => {
    * whatever is streaming, and holds for a login session, a lost browser or an impaired one. The rows queue reads directly through requestServiceReads and drive
    * each line of the queue's lifecycle: the run, the hand-off from a background read's release, a background pass yielding, the resume at a login's end and at
    * the first cycle's fire after a launch, a withdrawal, a shutdown, and the service filter's observer saving the list. Each requested service is registered as
-   * a provider outside the enabled set unless the row says otherwise, so no cycle reads it.
+   * a provider not in use unless the row says otherwise, so no cycle reads it.
    */
   describe("reads a user asks for", () => {
 
@@ -2359,7 +2548,7 @@ describe("the deferred discovery re-attempt", () => {
       return calls.some((call) => (call.arguments[1] === format) && ((label === undefined) || (call.arguments[2] === label)));
     }
 
-    test("a request with no browser connected queues nothing, since the next launch reads every enabled service", async () => {
+    test("a request with no browser connected queues nothing, since the next launch reads every service in use", async () => {
 
       mockProviders = { "req-none": deferredProvider("req-none") };
       walkResults = { "req-none": ONE_CHANNEL };
@@ -2735,53 +2924,47 @@ describe("the deferred discovery re-attempt", () => {
       assert.deepEqual(attempts, { "hold-first": 1, "hold-second": 1 }, "the login's end ran the rest");
     });
 
-    test("the end of a login revalidates first and runs the held reads at the revalidation's release", async (t) => {
+    test("the end of a login queues its check ahead of the picks the session held, and the run reads the check first and the picks after it", async () => {
 
-      const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
       const gate = Promise.withResolvers<DiscoveredChannel[]>();
       const sequence: string[] = [];
 
-      mockGuideUrls = { "reval-first": "https://www.reval-first.test/guide" };
       mockProviders = {
 
+        "check-first": deferredProvider("check-first", async (): Promise<DiscoveredChannel[]> => {
+
+          sequence.push("check-first");
+
+          return gate.promise;
+        }),
         "req-after": deferredProvider("req-after", async (): Promise<DiscoveredChannel[]> => {
 
           sequence.push("req-after");
 
           return ONE_CHANNEL;
-        }),
-        "reval-first": deferredProvider("reval-first", async (): Promise<DiscoveredChannel[]> => {
-
-          sequence.push("reval-first");
-
-          return gate.promise;
         })
       };
 
-      markDomainAuthRequired("reval-first.test");
+      markDomainAuthRequired("check-first.test");
 
       await startStubLogin();
 
       requestServiceReads(new Set(["req-after"]), deps);
       clearLoginState();
 
-      // The login-end observer's order: the revalidation first, then the resume.
-      const revalidation = revalidateDomainAuth("https://www.reval-first.test/login", deps);
-
-      resumeRequestedReads(deps);
+      // The login-end observer's request: the check is queued behind the held pick and taken ahead of it, and the request starts the run.
+      requestLoginCheck({ service: "check-first", url: "https://www.check-first.test/login" }, deps);
 
       await settle(SETTLE_TURNS);
 
-      assert.deepEqual(sequence, ["reval-first"], "the revalidation took the guard and walked first, the held read waiting behind it");
-      assert.ok(!info.mock.calls.some((call) => String(call.arguments[0]).includes("Deferring the post-login revalidation")), "and the revalidation deferred to nothing");
+      assert.deepEqual(sequence, ["check-first"], "the run took the check first, the held pick waiting behind it");
 
       gate.resolve(ONE_CHANNEL);
 
-      await revalidation;
       await settle(SETTLE_TURNS);
 
-      assert.deepEqual(sequence, [ "reval-first", "req-after" ], "the revalidation's release ran the held read");
-      assert.equal(getDomainAuthState("reval-first.test")?.status, "verified", "and the read that confirmed the login cleared the flag");
+      assert.deepEqual(sequence, [ "check-first", "req-after" ], "the same run read the held pick after the check");
+      assert.equal(getDomainAuthState("check-first.test")?.status, "verified", "and the read that confirmed the login cleared the flag");
     });
 
     test("a background read released during a shutdown, before the scheduler's stop, runs no requested read, and the stop clears the queue", async () => {
@@ -2904,6 +3087,30 @@ describe("the deferred discovery re-attempt", () => {
       assert.equal(armed(PRECACHE_RETRY_DELAY), 2, "each failed read armed the re-attempt");
     });
 
+    test("a requested read whose guide page times out warns with the service and the timeout in seconds, writes no debug copy, and earns the re-attempt",
+      async (t) => {
+
+        // A read the user started is one the user is waiting on, so its guide timeout warns where a background cycle's is debug. The provider leaves its
+        // navigation to the session, whose guide load rejects as Puppeteer's does when it runs past its timeout.
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+        const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+        mockProviders = { "req-slow": { ...deferredProvider("req-slow"), handlesOwnNavigation: false } };
+        stubBrowser = timingOutBrowser();
+
+        requestServiceReads(new Set(["req-slow"]), deps);
+
+        await settle(SETTLE_TURNS);
+
+        const timeouts = warn.mock.calls.filter((call) => String(call.arguments[0]).includes("did not finish loading"));
+
+        assert.equal(timeouts.length, 1, "one warning reports the timeout");
+        assert.ok(String(timeouts[0]?.arguments[0]).includes("will be re-attempted"), "promising the re-attempt the service is queued for");
+        assert.deepEqual(timeouts[0]?.arguments.slice(1), [ "req-slow", CONFIG.streaming.navigationTimeout / 1000 ], "naming the service and the timeout in seconds");
+        assert.equal(debug.mock.calls.filter((call) => String(call.arguments[1]).includes("did not finish loading")).length, 0, "with no debug copy of the line");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and the failed read armed the re-attempt");
+      });
+
     test("a service unpicked before its turn is not read, and one whose walk has begun finishes it", async () => {
 
       const gate = Promise.withResolvers<DiscoveredChannel[]>();
@@ -3020,6 +3227,7 @@ describe("the deferred discovery re-attempt", () => {
           isProviderPageHeld,
           joinBackgroundRead,
           precachingDeps: deps,
+          providerNeedsLogin,
           recordDiscoveryOutcome,
           withProviderGuidePage: (walked, options): Promise<DiscoveredChannel[]> => withProviderGuidePage(walked, options, deps)
         });
@@ -3143,6 +3351,1592 @@ describe("the deferred discovery re-attempt", () => {
 
       assert.deepEqual(attempts, {}, "the withdrawn read never ran, and no service the cleared filter admits was requested");
     });
+
+    /* The check after a login window closes runs on the requested-read queue: ahead of the picks waiting there and behind any read holding the guard, waiting
+     * for another page of its service to close rather than standing aside, and telling the login check observer when it starts and then its verdict. A check
+     * stays queued until its walk starts or it answers, so the rows end a run at every gate a check can meet and read the check answered once, by the run that
+     * reads it, and started once, at the turn it first got past its gates.
+     */
+    describe("the check after a login window closes", () => {
+
+      beforeEach(() => {
+
+        recordLoginChecks();
+      });
+
+      afterEach(() => {
+
+        setLoginCheckObserver(() => { /* No observer between rows. */ });
+        setLoginModeEndObserver(() => { /* No observer between rows. */ });
+      });
+
+      /**
+       * Builds the URL a row's login ends on, a page on the service's domain.
+       * @param slug - The service's slug.
+       * @returns The login URL.
+       */
+      function loginUrl(slug: string): string {
+
+        return "https://www." + slug + ".test/login";
+      }
+
+      /**
+       * Reads the states the login check observer heard for one service, in order.
+       * @param slug - The service's slug.
+       * @returns The states.
+       */
+      function statesOf(slug: string): string[] {
+
+        return checks.filter(({ service }) => service === slug).map(({ state }) => state);
+      }
+
+      /**
+       * Requests the check a login on the service's domain ends with, naming the service as a login by service does.
+       * @param slug - The service's slug.
+       */
+      function checkLogin(slug: string): void {
+
+        requestLoginCheck({ service: slug, url: loginUrl(slug) }, deps);
+      }
+
+      /**
+       * Builds a provider whose first walk fails, so the check's own walk answers unconfirmed and earns the check's re-attempt, and whose every later walk finds
+       * what the row gives.
+       * @param slug - The service's slug.
+       * @param later - What every walk after the first finds.
+       * @returns The provider.
+       */
+      function failingOnce(slug: string, later: DiscoveredChannel[]): ProviderModule {
+
+        let walksSeen = 0;
+
+        return deferredProvider(slug, async (): Promise<DiscoveredChannel[]> => {
+
+          if(++walksSeen === 1) {
+
+            throw new Error("The guide failed to render.");
+          }
+
+          return later;
+        });
+      }
+
+      test("a check requested while a requested walk runs is read after it in that run, and starts only at its turn", async () => {
+
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+        const sequence: string[] = [];
+
+        mockProviders = {
+
+          "run-check": deferredProvider("run-check", async (): Promise<DiscoveredChannel[]> => {
+
+            sequence.push("run-check");
+
+            return ONE_CHANNEL;
+          }),
+          "run-pick": deferredProvider("run-pick", async (): Promise<DiscoveredChannel[]> => {
+
+            sequence.push("run-pick");
+
+            return gate.promise;
+          })
+        };
+
+        requestServiceReads(new Set(["run-pick"]), deps);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("run-check");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(sequence, ["run-pick"], "the check waited behind the requested walk in flight");
+        assert.deepEqual(checks, [], "and told nothing while it waited its turn");
+
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(sequence, [ "run-pick", "run-check" ], "the same run read the check once the walk landed");
+        assert.deepEqual(statesOf("run-check"), [ "checking", "confirmed" ], "starting it at its turn and answering it");
+      });
+
+      test("a read started inside the login end's await window reads the check the end then requests, in the same run", async () => {
+
+        /* The end of a login leaves the active state before it closes the tab and settles the window, and tells its observer only once its closing state has
+         * given way, to idle or to a state set meanwhile, so a pick saved in between starts a run, which holds the guard. The row holds the login tab's close to
+         * open that window, wires the observer to the check as the composition root does, and reads the check the end requests walked in the run the pick started.
+         */
+        const closeGate = Promise.withResolvers<undefined>();
+        const pickGate = Promise.withResolvers<DiscoveredChannel[]>();
+        const sequence: string[] = [];
+        const loginPage = Object.assign(makeLoginPageStub(), { close: async (): Promise<void> => {
+
+          await closeGate.promise;
+        } });
+
+        mockProviders = {
+
+          "window-check": deferredProvider("window-check", async (): Promise<DiscoveredChannel[]> => {
+
+            sequence.push("window-check");
+
+            return ONE_CHANNEL;
+          }),
+          "window-pick": deferredProvider("window-pick", async (): Promise<DiscoveredChannel[]> => {
+
+            sequence.push("window-pick");
+
+            return pickGate.promise;
+          })
+        };
+
+        setLoginDeps({
+
+          clock,
+          getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => loginPage } as unknown as Browser),
+          prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
+          restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
+          syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test here. */ }
+        });
+        setLoginModeEndObserver((session): void => {
+
+          requestLoginCheck(session, deps);
+        });
+
+        await startLoginMode(loginUrl("window-check"), "window-check");
+
+        const ending = endLoginMode();
+
+        requestServiceReads(new Set(["window-pick"]), deps);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(sequence, ["window-pick"], "precondition: the pick saved inside the window started a run, which walks with the guard held");
+
+        closeGate.resolve(undefined);
+
+        await ending;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(checks, [], "the check the end requested waits behind that walk, not yet started");
+
+        pickGate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(sequence, [ "window-pick", "window-check" ], "the run the pick started read the check");
+        assert.deepEqual(statesOf("window-check"), [ "checking", "confirmed" ], "and the check answered");
+      });
+
+      test("a check goes ahead of the picks waiting, behind the walk in flight", async () => {
+
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+        const sequence: string[] = [];
+        const reader = (slug: string, answer: () => Promise<DiscoveredChannel[]> = async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL): ProviderModule => {
+
+          return deferredProvider(slug, async (): Promise<DiscoveredChannel[]> => {
+
+            sequence.push(slug);
+
+            return answer();
+          });
+        };
+
+        mockProviders = {
+
+          "ahead-a": reader("ahead-a"),
+          "ahead-b": reader("ahead-b"),
+          "ahead-check": reader("ahead-check"),
+          "ahead-first": reader("ahead-first", async (): Promise<DiscoveredChannel[]> => gate.promise)
+        };
+
+        requestServiceReads(new Set(["ahead-first"]), deps);
+
+        await settle(SETTLE_TURNS);
+
+        requestServiceReads(new Set([ "ahead-a", "ahead-b" ]), deps);
+        checkLogin("ahead-check");
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(sequence, [ "ahead-first", "ahead-check", "ahead-a", "ahead-b" ], "the check was read ahead of the picks queued before it");
+      });
+
+      test("a check whose service has another page open waits for that page to close and then walks once, its wait logged and nothing handed on", async (t) => {
+
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+        const provider = deferredProvider("wait-close");
+
+        mockProviders = { "wait-close": provider };
+        walkResults = { "wait-close": ONE_CHANNEL };
+
+        const holding = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("wait-close");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, {}, "the check opened no page beside the one open");
+        assert.deepEqual(statesOf("wait-close"), ["checking"], "it started, past its gates, and waits");
+        assert.ok(debugLogged(debug.mock.calls, "The %s login check is waiting for another page of its site to close.", "wait-close"), "and the wait is logged");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "nothing was handed to the re-attempt");
+
+        holding.release();
+        await holding.session;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "wait-close": 1 }, "the page's close woke the check, which walked once");
+        assert.deepEqual(statesOf("wait-close"), [ "checking", "confirmed" ], "and answered");
+      });
+
+      test("a wait that runs out answers unconfirmed and earns a check's re-attempt", async (t) => {
+
+        const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+        const provider = deferredProvider("wait-lapse");
+
+        mockProviders = { "wait-lapse": provider };
+
+        const holding = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("wait-lapse");
+
+        await settle(SETTLE_TURNS);
+
+        clock.advance(heldPageWaitMs());
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("wait-lapse"), [ "checking", "unconfirmed" ], "the bound ran out with the page still open, and the check could not confirm");
+        assert.deepEqual(attempts, {}, "having walked nothing");
+        assert.ok(info.mock.calls.some((call) => (call.arguments[0] === "PrismCast could not confirm the %s login after the login window closed.") &&
+          (call.arguments[1] === "wait-lapse")), "the result is logged");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and the check earned its re-attempt");
+
+        holding.release();
+        await holding.session;
+      });
+
+      test("an older wait's lapse answers nothing for a check queued after the waited one was answered, which starts at its own turn and waits its own bound",
+        async () => {
+
+          /* A login end that finds the browser impaired answers the waiting check unconfirmed outside the run, which stays in that check's wait, and a later login
+           * end once the impairment clears queues a fresh check of the service with no mark. The waited check's lapse answers only an entry still marked, so the
+           * fresh check is left for its own turn, where it is announced and waits its own bound.
+           */
+          const provider = deferredProvider("lapse-fresh");
+
+          mockProviders = { "lapse-fresh": provider };
+          walkResults = { "lapse-fresh": ONE_CHANNEL };
+
+          const holding = holdPage(provider);
+
+          await settle(SETTLE_TURNS);
+
+          checkLogin("lapse-fresh");
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("lapse-fresh"), ["checking"], "precondition: the first check started and waits for the other page");
+
+          captureImpairment = IMPAIRED;
+          checkLogin("lapse-fresh");
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("lapse-fresh"), [ "checking", "unconfirmed" ], "precondition: a login end with the browser impaired answered the first check");
+
+          captureImpairment = null;
+          clock.advance(heldPageWaitMs() / 2);
+
+          await settle(SETTLE_TURNS);
+
+          checkLogin("lapse-fresh");
+
+          await settle(SETTLE_TURNS);
+
+          clock.advance(heldPageWaitMs() / 2);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("lapse-fresh"), [ "checking", "unconfirmed", "checking" ],
+            "the first wait's lapse answered nothing, and the fresh check started at its own turn");
+
+          clock.advance(heldPageWaitMs() - 1);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("lapse-fresh"), [ "checking", "unconfirmed", "checking" ], "the fresh check waits out its own bound");
+
+          clock.advance(1);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf("lapse-fresh"), [ "checking", "unconfirmed", "checking", "unconfirmed" ], "and its own lapse answers it");
+
+          holding.release();
+          await holding.session;
+          await settle(SETTLE_TURNS);
+        });
+
+      test("a check announced after another check of its service was answered outside the run waits its own bound, never what is left of the other's", async () => {
+
+        /* The first check's wait ends at the close of its service's other page, and its deadline stays in the run, while a login end with the browser impaired has
+         * answered it. A gated check of another service, queued ahead of the fresh check of the first service, walks next, and while it walks the first service's
+         * page is held again and the first deadline passes. The fresh check's turn then meets the held page with a deadline of its own.
+         */
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+        const provider = deferredProvider("bound-own");
+
+        mockProviders = { "bound-other": deferredProvider("bound-other", async (): Promise<DiscoveredChannel[]> => gate.promise), "bound-own": provider };
+        walkResults = { "bound-own": ONE_CHANNEL };
+
+        const first = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("bound-own");
+
+        await settle(SETTLE_TURNS);
+
+        captureImpairment = IMPAIRED;
+        checkLogin("bound-own");
+        captureImpairment = null;
+
+        assert.deepEqual(statesOf("bound-own"), [ "checking", "unconfirmed" ], "precondition: the first check started and a login end answered it outside the run");
+
+        clock.advance(heldPageWaitMs() / 2);
+        checkLogin("bound-other");
+        checkLogin("bound-own");
+
+        first.release();
+        await first.session;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("bound-other"), ["checking"], "precondition: the other service's check, queued first, walks after the page's close");
+
+        const second = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        clock.advance((heldPageWaitMs() / 2) + 1);
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("bound-own"), [ "checking", "unconfirmed", "checking" ], "precondition: the fresh check started past the first check's deadline");
+
+        clock.advance(heldPageWaitMs() - 1);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("bound-own"), [ "checking", "unconfirmed", "checking" ], "the fresh check waits on the held page for its own bound");
+
+        clock.advance(1);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("bound-own"), [ "checking", "unconfirmed", "checking", "unconfirmed" ], "and answers once that bound runs out");
+
+        second.release();
+        await second.session;
+        await settle(SETTLE_TURNS);
+      });
+
+      test("a pick and an unpick of the service leave a queued check as it stands", async () => {
+
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+        const sequence: string[] = [];
+
+        mockProviders = {
+
+          "pu-check": deferredProvider("pu-check", async (): Promise<DiscoveredChannel[]> => {
+
+            sequence.push("pu-check");
+
+            return ONE_CHANNEL;
+          }),
+          "pu-first": deferredProvider("pu-first", async (): Promise<DiscoveredChannel[]> => {
+
+            sequence.push("pu-first");
+
+            return gate.promise;
+          })
+        };
+
+        requestServiceReads(new Set(["pu-first"]), deps);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("pu-check");
+        requestServiceReads(new Set(["pu-check"]), deps);
+        withdrawServiceReads(new Set(["pu-check"]));
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(sequence, [ "pu-first", "pu-check" ], "the unpick left the check queued, and the run read it");
+        assert.deepEqual(statesOf("pu-check"), [ "checking", "confirmed" ], "as a check, its mark kept through the pick");
+      });
+
+      test("a login that ends the run during a check's wait leaves the check queued and started, its end's check merges into it, and the next run walks it " +
+        "without starting it again", async () => {
+
+        /* The login is one by the service, ended through endLoginMode with the observer wired to the check as the composition root wires it, so the end's request
+         * meets the check still queued and announced and merges into it, keeping its announcement, rather than queueing a check that would start again.
+         */
+        const provider = deferredProvider("wait-login");
+
+        mockProviders = { "wait-login": provider };
+        walkResults = { "wait-login": ONE_CHANNEL };
+
+        const holding = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("wait-login");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("wait-login"), ["checking"], "precondition: the check started and waits for the other page");
+
+        setLoginDeps({
+
+          clock,
+          getBrowserInstance: (): Nullable<Browser> => ({ connected: true, newPage: async (): Promise<Page> => makeLoginPageStub() } as unknown as Browser),
+          prepareLoginPage: async (): Promise<void> => { /* No site on the stub login page needs preparing. */ },
+          restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
+          syncWindowVisibility: async (): Promise<void> => { /* login.ts's own sync path is not under test here. */ }
+        });
+        setLoginModeEndObserver((session): void => {
+
+          requestLoginCheck(session, deps);
+        });
+
+        await startLoginMode(loginUrl("wait-login"), "wait-login");
+
+        holding.release();
+        await holding.session;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, {}, "the turn the notice ran again met the session and walked nothing");
+        assert.deepEqual(statesOf("wait-login"), ["checking"], "and the check, still queued, answered nothing");
+
+        await endLoginMode();
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "wait-login": 1 }, "the run the login's end started walked the check");
+        assert.deepEqual(statesOf("wait-login"), [ "checking", "confirmed" ], "starting it once and answering it");
+      });
+
+      test("a check observer that throws is contained at warn, and the run goes on to the check's verdict", async (t) => {
+
+        const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+        mockProviders = { "throw-check": deferredProvider("throw-check") };
+        walkResults = { "throw-check": ONE_CHANNEL };
+
+        // The observer records each report before it throws, so the row reads every report the run made whether or not the throw was contained.
+        setLoginCheckObserver((check): void => {
+
+          checks.push(check);
+
+          throw new Error("The observer failed.");
+        });
+
+        checkLogin("throw-check");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("throw-check"), [ "checking", "confirmed" ], "the throw at the check's start ended nothing, and the check answered");
+        assert.equal(warn.mock.calls.filter((call) => call.arguments[0] === "The login check observer failed: %s.").length, 2, "each throw is contained at warn");
+      });
+
+      test("a browser lost during a check's wait answers the check unconfirmed at the turn the page's close runs again", async () => {
+
+        const provider = deferredProvider("wait-lost");
+
+        mockProviders = { "wait-lost": provider };
+
+        const holding = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("wait-lost");
+
+        await settle(SETTLE_TURNS);
+
+        browserConnected = false;
+
+        holding.release();
+        await holding.session;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("wait-lost"), [ "checking", "unconfirmed" ],
+          "the check stayed queued through its wait, and the turn that found no browser answered it");
+        assert.deepEqual(attempts, {}, "with no walk");
+      });
+
+      test("an impairment during a check's wait answers the check unconfirmed at the turn the page's close runs again", async () => {
+
+        const provider = deferredProvider("wait-impaired");
+
+        mockProviders = { "wait-impaired": provider };
+
+        const holding = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("wait-impaired");
+
+        await settle(SETTLE_TURNS);
+
+        captureImpairment = IMPAIRED;
+
+        holding.release();
+        await holding.session;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("wait-impaired"), [ "checking", "unconfirmed" ], "the turn that found the browser impaired answered the check");
+        assert.deepEqual(attempts, {}, "with no walk");
+      });
+
+      test("a check requested with no browser answers unconfirmed at once, and an impairment at a check's turn answers it while the picks stay queued", async () => {
+
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+        mockProviders = {
+
+          "imp-check": deferredProvider("imp-check"),
+          "imp-first": deferredProvider("imp-first", async (): Promise<DiscoveredChannel[]> => gate.promise),
+          "imp-later": deferredProvider("imp-later"),
+          "nb-check": deferredProvider("nb-check")
+        };
+        walkResults = { "imp-check": ONE_CHANNEL, "imp-later": ONE_CHANNEL };
+        browserConnected = false;
+
+        checkLogin("nb-check");
+
+        assert.deepEqual(statesOf("nb-check"), ["unconfirmed"], "a request with no browser answered at once, never started");
+
+        browserConnected = true;
+
+        requestServiceReads(new Set(["imp-first"]), deps);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("imp-check");
+        requestServiceReads(new Set(["imp-later"]), deps);
+        captureImpairment = IMPAIRED;
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("imp-check"), ["unconfirmed"], "the turn that found the browser impaired answered the check");
+        assert.deepEqual(attempts, { "imp-first": 1 }, "and walked nothing more");
+
+        captureImpairment = null;
+        resumeRequestedReads(deps);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "imp-first": 1, "imp-later": 1 }, "the pick stayed queued for the next run");
+        assert.deepEqual(statesOf("imp-check"), ["unconfirmed"], "and the answered check was not read again");
+      });
+
+      test("a check a confirmed read answered since its request answers confirmed without a walk and without starting", async (t) => {
+
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+        enable(deferredProvider("ans-svc", async (): Promise<DiscoveredChannel[]> => gate.promise));
+
+        startPrecaching(deps);
+
+        await fire(PRECACHE_DELAY);
+
+        checkLogin("ans-svc");
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "ans-svc": 1 }, "the cycle's read, landing after the request, answered the check");
+        assert.deepEqual(statesOf("ans-svc"), ["confirmed"], "which answered confirmed and never started");
+        assert.ok(debugLogged(debug.mock.calls, "The %s login check was answered by a guide read made after the login window closed.", "ans-svc"),
+          "and the answer is logged");
+      });
+
+      test("a check whose wait ends at the close of a page that confirmed the login answers confirmed without a walk of its own", async () => {
+
+        // An on-demand discovery of the service holds the page the check waits on, and its read confirms the login before the page closes.
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+        const provider = deferredProvider("notice-ans", async (): Promise<DiscoveredChannel[]> => gate.promise);
+
+        mockProviders = { "notice-ans": provider };
+
+        const reading = readGuide(provider);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("notice-ans");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("notice-ans"), ["checking"], "precondition: the check started and waits for the discovery's page");
+
+        gate.resolve(ONE_CHANNEL);
+
+        await reading;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "notice-ans": 1 }, "the turn the close ran again read the discovery's confirmed read, and walked nothing");
+        assert.deepEqual(statesOf("notice-ans"), [ "checking", "confirmed" ], "answering the check confirmed");
+      });
+
+      test("a walk the validator rejects after the request leaves the check to walk for itself", async () => {
+
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+        let walksSeen = 0;
+
+        enable(Object.assign(deferredProvider("rej-svc", async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL)),
+          { validatePrecache: (): boolean => false }));
+
+        startPrecaching(deps);
+
+        await fire(PRECACHE_DELAY);
+
+        checkLogin("rej-svc");
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "rej-svc": 2 }, "the rejected read settled nothing, so the check walked the guide");
+        assert.deepEqual(statesOf("rej-svc"), [ "checking", "unconfirmed" ], "and its own rejected read could not confirm the login");
+      });
+
+      test("a check answers logged out at the login wall, earning no re-attempt, and unconfirmed at a consent overlay, earning one", async (t) => {
+
+        const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+        t.mock.method(LOG, "warn", () => { /* The recorder's lines are not under test here. */ });
+
+        // The wall provider names the stub page's host as its login wall, so its empty walk classifies as the wall; the other's empty walk reads as an overlay.
+        mockProviders = {
+
+          "consent-svc": deferredProvider("consent-svc"),
+          "wall-svc": Object.assign(deferredProvider("wall-svc"), { authWallIndicators: { hosts: ["www.stub-check.test"] } })
+        };
+
+        checkLogin("wall-svc");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("wall-svc"), [ "checking", "loggedOut" ], "the wall answers logged out");
+        assert.equal(getDomainAuthState("wall-svc.test")?.status, "needsLogin", "and flags the domain");
+        assert.ok(info.mock.calls.some((call) => String(call.arguments[0]).startsWith("%s still needs you to log in: its guide read after the login window closed") &&
+          (call.arguments.slice(1).join(",") === "wall-svc,wall-svc,wall-svc")), "the result is logged naming the service");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "and no re-attempt is armed for the wall");
+
+        checkLogin("consent-svc");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("consent-svc"), [ "checking", "unconfirmed" ], "an overlay answers unconfirmed");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and earns the check's re-attempt");
+      });
+
+      test("a check whose guide read times out warns the timeout's line once, writes no debug copy of it, and answers unconfirmed with its re-attempt armed",
+        async (t) => {
+
+          /* A login check is a read the user is waiting on, so its guide page's timeout is reported in the timeout's own line at warn, and the check answers
+           * unconfirmed, which earns its re-attempt. The provider leaves its navigation to the session, and the page's goto rejects as Puppeteer's does past
+           * its timeout, so the walk never begins.
+           */
+          const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+          const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+          const TIMEOUT_LINE = "%s's guide page did not finish loading within the %d second navigation timeout; the service will be re-attempted.";
+          const timeoutCalls = (calls: readonly { readonly arguments: readonly unknown[] }[]): (readonly unknown[])[] => {
+
+            return calls.filter((call) => call.arguments.includes(TIMEOUT_LINE)).map((call) => call.arguments);
+          };
+
+          t.mock.method(LOG, "info", () => { /* The check's result line is not under test here. */ });
+          mockProviders = { "slow-check": { ...deferredProvider("slow-check"), handlesOwnNavigation: false } };
+          stubBrowser = timingOutBrowser();
+
+          checkLogin("slow-check");
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(timeoutCalls(warn.mock.calls), [[ TIMEOUT_LINE, "slow-check", CONFIG.streaming.navigationTimeout / 1000 ]],
+            "the timeout warns once in its own line, naming the service and the timeout in seconds");
+          assert.deepEqual(timeoutCalls(debug.mock.calls), [], "and writes no debug copy of it");
+          assert.deepEqual(attempts, {}, "the walk never began");
+          assert.deepEqual(statesOf("slow-check"), [ "checking", "unconfirmed" ], "the check could not confirm the login");
+          assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and earned its re-attempt");
+        });
+
+      test("a check whose walk or wait the shutdown's stop ends answers nothing", async () => {
+
+        const closing = closingPages("partial");
+        const waited = deferredProvider("stop-wait");
+
+        stubBrowser = closing.browser;
+        mockProviders = { "stop-wait": waited, "stop-walk": deferredProvider("stop-walk", closing.walk) };
+
+        checkLogin("stop-walk");
+
+        await settle(SETTLE_TURNS);
+
+        stopPrecaching();
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("stop-walk"), ["checking"], "the stopped walk answered nothing");
+
+        stubBrowser = { newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser;
+
+        const holding = holdPage(waited);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("stop-wait");
+
+        await settle(SETTLE_TURNS);
+
+        stopPrecaching();
+
+        await settle(SETTLE_TURNS);
+
+        holding.release();
+        await holding.session;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("stop-wait"), ["checking"], "and neither did the stopped wait");
+        assert.deepEqual(attempts, { "stop-walk": 1 }, "nor did the stopped wait walk once the page closed");
+      });
+
+      test("a check's re-attempt reads its service though the service is not in use", async (t) => {
+
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        // No filter names the service and no login state is recorded for it, so it is not in use.
+        mockProviders = { "re-check": failingOnce("re-check", ONE_CHANNEL) };
+
+        checkLogin("re-check");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("re-check"), [ "checking", "unconfirmed" ], "precondition: the failed walk answered unconfirmed");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "re-check": 2 }, "the check's re-attempt read the service out of use");
+      });
+
+      test("a launch leaves a check's re-attempt in place, which reads its service on its own timer", async (t) => {
+
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        mockProviders = { "re-launch": failingOnce("re-launch", ONE_CHANNEL) };
+
+        checkLogin("re-launch");
+
+        await settle(SETTLE_TURNS);
+
+        startPrecaching(deps);
+
+        await fire(PRECACHE_DELAY);
+
+        assert.deepEqual(attempts, { "re-launch": 1 }, "the launch's cycle read nothing, the service being out of use");
+
+        await fire(PRECACHE_RETRY_DELAY - PRECACHE_DELAY);
+
+        assert.deepEqual(attempts, { "re-launch": 2 }, "and the check's re-attempt, kept through the launch, read it");
+      });
+
+      test("a pause re-arms a check's re-attempt with its mark, so the next pass reads the service out of use", async (t) => {
+
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        mockProviders = { "re-pause": failingOnce("re-pause", ONE_CHANNEL) };
+
+        checkLogin("re-pause");
+
+        await settle(SETTLE_TURNS);
+        await startStubLogin();
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "re-pause": 1 }, "the session paused the pass, which re-armed what it owed");
+
+        clearLoginState();
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "re-pause": 2 }, "and the re-armed pass read the service out of use");
+      });
+
+      test("a check's re-attempt that fires with no browser is kept with no timer, and the next launch arms it on a fresh delay", async (t) => {
+
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        // No filter names the service and no login state is recorded for it, so it is not in use, and the launch's cycle does not read it.
+        mockProviders = { "re-kept": failingOnce("re-kept", ONE_CHANNEL) };
+
+        checkLogin("re-kept");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("re-kept"), [ "checking", "unconfirmed" ], "precondition: the failed walk answered unconfirmed");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "precondition: and earned the check's re-attempt");
+
+        browserConnected = false;
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "re-kept": 1 }, "the re-attempt's fire found no browser and walked nothing");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and armed nothing, the check's entry kept with no timer");
+
+        // The launch makes its request before its browser is published, as the ready observer does, so the arm must not lean on a connected browser.
+        startPrecaching(deps);
+        browserConnected = true;
+
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 2, "the launch's request armed the kept entry on a fresh delay");
+
+        await fire(PRECACHE_DELAY);
+
+        assert.deepEqual(attempts, { "re-kept": 1 }, "the launch's cycle read nothing, the service being out of use");
+
+        await fire(PRECACHE_RETRY_DELAY - PRECACHE_DELAY);
+
+        assert.deepEqual(attempts, { "re-kept": 2 }, "and the kept re-attempt read the service once, a full delay after the launch");
+      });
+
+      test("a re-attempt whose browser goes between its services keeps the check's entry it had not reached for the next launch", async (t) => {
+
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        let firstWalks = 0;
+
+        // The first service is in use and owed first, and its walk in the pass takes the browser away; the check's service, out of use, is owed second.
+        const first = deferredProvider("mid-first", async (): Promise<DiscoveredChannel[]> => {
+
+          if(++firstWalks === 1) {
+
+            browserConnected = false;
+          }
+
+          return ONE_CHANNEL;
+        });
+
+        enable(first);
+        mockProviders = { ...mockProviders, "mid-check": failingOnce("mid-check", ONE_CHANNEL) };
+
+        armDeferredRetry(first, "rejected", deps);
+        checkLogin("mid-check");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("mid-check"), [ "checking", "unconfirmed" ], "precondition: the check's failed walk earned its re-attempt behind the failure");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "mid-check": 1, "mid-first": 1 }, "the pass walked the first service, and its browser went before the check's turn");
+
+        // The launch makes its request before its browser is published, as the ready observer does, so the arm must not lean on a connected browser.
+        startPrecaching(deps);
+        browserConnected = true;
+
+        await fire(PRECACHE_DELAY);
+
+        assert.deepEqual(attempts, { "mid-check": 1, "mid-first": 2 }, "the launch's cycle read the service in use alone");
+
+        await fire(PRECACHE_RETRY_DELAY - PRECACHE_DELAY);
+
+        assert.deepEqual(attempts, { "mid-check": 2, "mid-first": 2 }, "and the check's entry, kept at the break, was read a full delay after the launch");
+      });
+
+      test("a pick's re-attempt that fires with no browser is dropped, so a later failure's pass leaves its service unread", async (t) => {
+
+        t.mock.method(LOG, "warn", () => { /* The empty read's line is not under test here. */ });
+
+        const other = deferredProvider("drop-other");
+
+        // Each service is in use, so a pass that carried the pick's entry would read its service.
+        enable(other, deferredProvider("drop-pick"));
+        requestServiceReads(new Set(["drop-pick"]), deps);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(attempts, { "drop-pick": 1 }, "precondition: the pick's read found nothing");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "precondition: and earned its re-attempt");
+
+        browserConnected = false;
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        browserConnected = true;
+
+        assert.equal(armDeferredRetry(other, "rejected", deps), true, "a later failure arms a pass of its own");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "drop-other": 1, "drop-pick": 1 }, "the later pass read the failure's service alone, the pick's entry gone with the fire");
+      });
+
+      test("a failure armed while a check's entry is held with no timer carries the entry on its pass", async (t) => {
+
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        const other = deferredProvider("carry-other");
+
+        // The failure's service is in use and the check's is not.
+        enable(other);
+        mockProviders = { ...mockProviders, "carry-check": failingOnce("carry-check", ONE_CHANNEL) };
+
+        checkLogin("carry-check");
+
+        await settle(SETTLE_TURNS);
+
+        browserConnected = false;
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        browserConnected = true;
+
+        assert.deepEqual(attempts, { "carry-check": 1 }, "precondition: the check's re-attempt fired with no browser and walked nothing");
+
+        armDeferredRetry(other, "rejected", deps);
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "carry-check": 2, "carry-other": 1 }, "the failure's pass read the check's service beside its own");
+      });
+
+      test("a check's re-attempt answers the check with the recorder's verdict: confirmed, logged out at the login wall, and unconfirmed for channels the " +
+        "validator rejects", async (t) => {
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        // The wall provider names the stub page's host as its login wall, so its empty walk classifies as the wall, and the rejecting provider's validator turns
+        // away the channels its walk finds, so only the recorder's verdict tells that walk apart from a confirmed one.
+        mockProviders = {
+
+          "ans-confirmed": failingOnce("ans-confirmed", ONE_CHANNEL),
+          "ans-rejected": Object.assign(failingOnce("ans-rejected", ONE_CHANNEL), { validatePrecache: (): boolean => false }),
+          "ans-wall": Object.assign(failingOnce("ans-wall", []), { authWallIndicators: { hosts: ["www.stub-check.test"] } })
+        };
+
+        checkLogin("ans-confirmed");
+        checkLogin("ans-rejected");
+        checkLogin("ans-wall");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual([ "ans-confirmed", "ans-rejected", "ans-wall" ].map(statesOf), [ [ "checking", "unconfirmed" ], [ "checking", "unconfirmed" ],
+          [ "checking", "unconfirmed" ] ], "precondition: each check's failed walk answered unconfirmed and earned the check's re-attempt");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "ans-confirmed": 2, "ans-rejected": 2, "ans-wall": 2 }, "the re-attempt read each service once more");
+        assert.deepEqual(statesOf("ans-confirmed"), [ "checking", "unconfirmed", "confirmed" ], "a read that confirms the login answers confirmed");
+        assert.deepEqual(statesOf("ans-wall"), [ "checking", "unconfirmed", "loggedOut" ], "a read at the login wall answers logged out");
+        assert.deepEqual(statesOf("ans-rejected"), [ "checking", "unconfirmed", "unconfirmed" ], "and a read whose channels the validator rejects answers unconfirmed");
+      });
+
+      test("a check's re-attempt that answers unconfirmed, for a failed walk or for channels the validator rejects, arms nothing, so no later pass reads the " +
+        "service", async (t) => {
+
+        const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+
+        t.mock.method(LOG, "warn", () => { /* The failures' lines are not under test here. */ });
+        mockProviders = {
+
+          "none-failed": deferredProvider("none-failed", async (): Promise<DiscoveredChannel[]> => {
+
+            throw new Error("The guide failed to render.");
+          }),
+          "none-rejected": Object.assign(failingOnce("none-rejected", ONE_CHANNEL), { validatePrecache: (): boolean => false })
+        };
+
+        checkLogin("none-failed");
+        checkLogin("none-rejected");
+
+        await settle(SETTLE_TURNS);
+
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 2, "precondition: each check's failed walk earned its re-attempt");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(statesOf("none-failed"), [ "checking", "unconfirmed", "unconfirmed" ], "the re-attempt's failed walk answered unconfirmed");
+        assert.deepEqual(statesOf("none-rejected"), [ "checking", "unconfirmed", "unconfirmed" ], "and so did its read the validator rejected");
+        assert.equal(info.mock.calls.filter((call) => call.arguments[0] === "PrismCast could not confirm the %s login after the login window closed.").length, 4,
+          "each answer is logged");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 2, "and neither answer armed a pass of its own");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "none-failed": 2, "none-rejected": 2 }, "so no later pass read the services");
+      });
+
+      test("a check's re-attempt answers nothing while the browser is busy, and re-arms with the check's mark for the pass that answers", async (t) => {
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        // No filter names the service, so only the check's mark has the re-armed pass read it.
+        mockProviders = { "re-busy": failingOnce("re-busy", ONE_CHANNEL) };
+
+        checkLogin("re-busy");
+
+        await settle(SETTLE_TURNS);
+
+        streamCount = 1;
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "re-busy": 1 }, "the busy browser held the pass back");
+        assert.deepEqual(statesOf("re-busy"), [ "checking", "unconfirmed" ], "and the held pass answered nothing");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 2, "re-arming itself instead");
+
+        streamCount = 0;
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "re-busy": 2 }, "the re-armed pass read the service out of use, its mark kept");
+        assert.deepEqual(statesOf("re-busy"), [ "checking", "unconfirmed", "confirmed" ], "and answered the check");
+      });
+
+      test("a check's re-attempt that a confirmed read settled answers confirmed as it is skipped, walking nothing", async (t) => {
+
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        const info = t.mock.method(LOG, "info", () => { /* Captured via the mock. */ });
+        const provider = failingOnce("re-settled", ONE_CHANNEL);
+
+        mockProviders = { "re-settled": provider };
+
+        checkLogin("re-settled");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("re-settled"), [ "checking", "unconfirmed" ], "precondition: the check's failed walk answered unconfirmed");
+
+        // An on-demand discovery of the service confirms the login before the re-attempt fires.
+        await readGuide(provider);
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "re-settled": 2 }, "the re-attempt walked nothing beside the check's walk and the discovery's");
+        assert.deepEqual(statesOf("re-settled"), [ "checking", "unconfirmed", "confirmed" ], "and the skip answered the check with the discovery's confirmed read");
+        assert.ok(info.mock.calls.some((call) => (call.arguments[0] === "%s is logged in: its guide read after the login window closed found its channels.") &&
+          (call.arguments[1] === "re-settled")), "the answer is logged");
+      });
+
+      test("a check answered unconfirmed for want of a browser earns the check's re-attempt, which reads its service and answers once a browser runs", async (t) => {
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+
+        // No filter names the service, so only the check's mark has the pass read it.
+        mockProviders = { "nb-arm": deferredProvider("nb-arm") };
+        walkResults = { "nb-arm": ONE_CHANNEL };
+        browserConnected = false;
+
+        checkLogin("nb-arm");
+
+        assert.deepEqual(statesOf("nb-arm"), ["unconfirmed"], "precondition: the request found no browser and answered at once");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and that answer earned the check's re-attempt");
+
+        browserConnected = true;
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "nb-arm": 1 }, "the re-attempt read the service out of use");
+        assert.deepEqual(statesOf("nb-arm"), [ "unconfirmed", "confirmed" ], "and answered the check");
+      });
+
+      /* Only a service's newest check answers: once a newer check of the service is requested, an older one answers nothing more, its first answer and its
+       * re-attempt's alike, and arms no re-attempt. The rows request the newer check at each point the older one could still answer and read the observer's
+       * notices in order, so a silenced check's Checking stays held until the newer check's own notices follow it.
+       */
+      test("an older check's settled re-attempt that fires while a newer check of the service waits out a login session answers nothing, and the newer check " +
+        "answers once the session ends", async (t) => {
+
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        // The older check's walk fails and earns its re-attempt, which an on-demand discovery's confirmed read then settles. That read verifies the domain, so the
+        // service counts as in use and the pass reaches its skip rather than the in-use exception.
+        const provider = failingOnce("sup-race", ONE_CHANNEL);
+
+        mockProviders = { "sup-race": provider };
+
+        checkLogin("sup-race");
+
+        await settle(SETTLE_TURNS);
+        await readGuide(provider);
+
+        const held = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("sup-race");
+
+        await settle(SETTLE_TURNS);
+        await startStubLogin();
+
+        held.release();
+        await held.session;
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("sup-race"), [ "checking", "unconfirmed", "checking" ], "precondition: the newer check started, and the login session holds it");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(statesOf("sup-race"), [ "checking", "unconfirmed", "checking" ],
+          "the older check's settled re-attempt answered nothing, leaving the newer check's Checking held");
+        assert.ok(debugLogged(debug.mock.calls, "The earlier %s login check's answer is withheld, because a newer check of the service answers it.", "sup-race"),
+          "and the withheld answer is logged");
+
+        clearLoginState();
+        resumeRequestedReads(deps);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("sup-race"), [ "checking", "unconfirmed", "checking", "confirmed" ], "the newer check walked once the session ended and answered");
+        assert.deepEqual(attempts, { "sup-race": 3 }, "the skip walked nothing beside the older check's walk, the discovery's and the newer check's");
+      });
+
+      test("an older check's settled re-attempt answers nothing once a newer check of the service confirmed the login", async (t) => {
+
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        // The newer check's confirmed read settles the older check's re-attempt and verifies the domain, so the service counts as in use and the pass reaches
+        // its skip.
+        mockProviders = { "sup-dup": failingOnce("sup-dup", ONE_CHANNEL) };
+
+        checkLogin("sup-dup");
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("sup-dup");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("sup-dup"), [ "checking", "unconfirmed", "checking", "confirmed" ],
+          "precondition: the older check could not confirm the login, and the newer check confirmed it");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(statesOf("sup-dup"), [ "checking", "unconfirmed", "checking", "confirmed" ], "the older check's settled re-attempt answered nothing");
+        assert.ok(debugLogged(debug.mock.calls, "The earlier %s login check's answer is withheld, because a newer check of the service answers it.", "sup-dup"),
+          "and the withheld answer is logged");
+        assert.deepEqual(attempts, { "sup-dup": 2 }, "with no walk of its own");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and nothing armed beside the older check's own re-attempt");
+      });
+
+      for(const { ending, rejected, slug } of [ { ending: "fails", rejected: false, slug: "mid-failed" },
+        { ending: "is rejected by the validator", rejected: true, slug: "mid-rejected" } ]) {
+
+        test("a check requested while an earlier check of its service walks silences that walk when its read " + ending + ", arming nothing, and the newer " +
+          "check that fails earns the re-attempt that answers it", async (t) => {
+
+          const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+          const gate = Promise.withResolvers<undefined>();
+
+          t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+          t.mock.method(LOG, "warn", () => { /* The failures' lines are not under test here. */ });
+
+          // The older check's walk waits on the gate and then ends unconfirmed, by a failure or by channels the validator turns away; the newer check's walk
+          // fails; and the re-attempt's walk finds channels the validator accepts.
+          let walksSeen = 0;
+
+          mockProviders = {
+
+            [slug]: Object.assign(deferredProvider(slug, async (): Promise<DiscoveredChannel[]> => {
+
+              walksSeen++;
+
+              if(walksSeen === 1) {
+
+                await gate.promise;
+
+                if(rejected) {
+
+                  return ONE_CHANNEL;
+                }
+              }
+
+              if(walksSeen <= 2) {
+
+                throw new Error("The guide failed to render.");
+              }
+
+              return ONE_CHANNEL;
+            }), { validatePrecache: (): boolean => walksSeen !== 1 })
+          };
+
+          checkLogin(slug);
+
+          await settle(SETTLE_TURNS);
+
+          checkLogin(slug);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf(slug), ["checking"], "precondition: the older check walks, and the newer check waits its turn");
+
+          gate.resolve(undefined);
+
+          await settle(SETTLE_TURNS);
+
+          assert.deepEqual(statesOf(slug), [ "checking", "checking", "unconfirmed" ],
+            "the older walk answered nothing, leaving its Checking held until the newer check started and could not confirm the login");
+          assert.ok(debugLogged(debug.mock.calls, "The earlier %s login check's answer is withheld, because a newer check of the service answers it.", slug),
+            "the withheld answer is logged");
+          assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and only the newer check's answer armed a re-attempt");
+
+          await fire(PRECACHE_RETRY_DELAY);
+
+          assert.deepEqual(attempts, { [slug]: 3 }, "the re-attempt read the service out of use");
+          assert.deepEqual(statesOf(slug), [ "checking", "checking", "unconfirmed", "confirmed" ], "and answered the newer check");
+          assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "arming nothing further");
+        });
+      }
+
+      test("a check requested while an earlier check of its service walks answers confirmed from that walk's confirmed read with no walk of its own, the earlier " +
+        "check's answer withheld", async (t) => {
+
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+        let walksSeen = 0;
+
+        mockProviders = {
+
+          "mid-confirmed": deferredProvider("mid-confirmed", async (): Promise<DiscoveredChannel[]> => ((++walksSeen === 1) ? gate.promise : ONE_CHANNEL))
+        };
+
+        checkLogin("mid-confirmed");
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("mid-confirmed");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("mid-confirmed"), ["checking"], "precondition: the older check walks, and the newer check waits its turn");
+
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("mid-confirmed"), [ "checking", "confirmed" ], "the newer check answered confirmed from the older walk's read, which answered nothing");
+        assert.ok(debugLogged(debug.mock.calls, "The earlier %s login check's answer is withheld, because a newer check of the service answers it.", "mid-confirmed"),
+          "the withheld answer is logged");
+        assert.ok(debugLogged(debug.mock.calls, "The %s login check was answered by a guide read made after the login window closed.", "mid-confirmed"),
+          "and so is the newer check's answer from that read");
+        assert.deepEqual(attempts, { "mid-confirmed": 1 }, "with no second walk");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 0, "and no re-attempt armed");
+      });
+
+      test("a superseded check's re-attempt for a service out of use is skipped without a walk", async (t) => {
+
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        /* The filter names another service, so this one is out of use whatever its login state. Its first walk fails and earns the older check's re-attempt,
+         * and the newer check meets the login wall, which answers logged out and arms nothing, so the older entry stays unsettled and keeps its own mark.
+         */
+        enable(deferredProvider("sup-other"));
+        mockProviders = { ...mockProviders, "sup-wall": Object.assign(failingOnce("sup-wall", []), { authWallIndicators: { hosts: ["www.stub-check.test"] } }) };
+
+        checkLogin("sup-wall");
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("sup-wall");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("sup-wall"), [ "checking", "unconfirmed", "checking", "loggedOut" ],
+          "precondition: the older check could not confirm the login, and the newer check met the login wall");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "precondition: and only the older check's answer armed a re-attempt");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "sup-wall": 2 }, "the superseded entry was skipped without a walk");
+        assert.ok(debugLogged(debug.mock.calls, "Skipping the deferred re-attempt for %s: PrismCast no longer counts it as in use.", "sup-wall"),
+          "as a plain re-attempt for a service out of use is");
+        assert.deepEqual(statesOf("sup-wall"), [ "checking", "unconfirmed", "checking", "loggedOut" ], "and answered nothing");
+      });
+
+      test("a service's checks that each could not confirm the login earn one re-attempt between them, which answers the newest check alone", async (t) => {
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failures' lines are not under test here. */ });
+
+        let walksSeen = 0;
+
+        // The checks' walks fail and the re-attempt's finds channels, and no filter names the service, so only a mark that is still the newest reads it.
+        mockProviders = { "merge-marks": deferredProvider("merge-marks", async (): Promise<DiscoveredChannel[]> => {
+
+          if(++walksSeen <= 2) {
+
+            throw new Error("The guide failed to render.");
+          }
+
+          return ONE_CHANNEL;
+        }) };
+
+        checkLogin("merge-marks");
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("merge-marks");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("merge-marks"), [ "checking", "unconfirmed", "checking", "unconfirmed" ], "precondition: neither check could confirm the login");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 2, "precondition: each answer armed the re-attempt, the second merging into the first's entry");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "merge-marks": 3 }, "the merged entry read the service once, out of use, under the newest check's mark");
+        assert.deepEqual(statesOf("merge-marks"), [ "checking", "unconfirmed", "checking", "unconfirmed", "confirmed" ], "and answered once, for the newest check");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "merge-marks": 3 }, "and no later pass read the service");
+      });
+
+      test("the newest check's re-attempt answers its verdict though an earlier check of the service answered before it", async (t) => {
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        let walksSeen = 0;
+
+        // The earlier check's walk confirms, the newest check's fails, and its re-attempt's walk confirms again.
+        mockProviders = { "newest-re": deferredProvider("newest-re", async (): Promise<DiscoveredChannel[]> => {
+
+          if(++walksSeen === 2) {
+
+            throw new Error("The guide failed to render.");
+          }
+
+          return ONE_CHANNEL;
+        }) };
+
+        checkLogin("newest-re");
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("newest-re");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("newest-re"), [ "checking", "confirmed", "checking", "unconfirmed" ],
+          "precondition: the earlier check confirmed the login, and the newest check could not");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "newest-re": 3 }, "the newest check's re-attempt read the service");
+        assert.deepEqual(statesOf("newest-re"), [ "checking", "confirmed", "checking", "unconfirmed", "confirmed" ], "and answered it with the read's verdict");
+      });
+
+      test("a login end merged into a check waiting for another page of its service is the check the lapse answers unconfirmed, and that check's re-attempt " +
+        "answers it", async (t) => {
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+
+        // The merge gives the waited check a newer identity than the one the waiting turn read, so the lapse answers the queue's live entry.
+        const provider = deferredProvider("merge-lapse");
+
+        mockProviders = { "merge-lapse": provider };
+        walkResults = { "merge-lapse": ONE_CHANNEL };
+
+        const holding = holdPage(provider);
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("merge-lapse");
+
+        await settle(SETTLE_TURNS);
+
+        checkLogin("merge-lapse");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("merge-lapse"), ["checking"], "precondition: the check started and waits, the merged request keeping its announcement");
+
+        clock.advance(heldPageWaitMs());
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("merge-lapse"), [ "checking", "unconfirmed" ], "the lapse answered the merged check unconfirmed");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and that answer earned the check's re-attempt");
+
+        holding.release();
+        await holding.session;
+        await settle(SETTLE_TURNS);
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "merge-lapse": 1 }, "the re-attempt read the service out of use");
+        assert.deepEqual(statesOf("merge-lapse"), [ "checking", "unconfirmed", "confirmed" ], "and answered the merged check");
+      });
+
+      test("a check requested while an earlier check's re-attempt walks silences that walk's confirmed answer and answers confirmed from the walk's read, with " +
+        "no walk of its own", async (t) => {
+
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+        const gate = Promise.withResolvers<DiscoveredChannel[]>();
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        // The older check's walk fails and earns its re-attempt, whose walk waits on the gate and then confirms the login. No filter names the service, so only
+        // the older check's mark has the pass read it.
+        let walksSeen = 0;
+
+        mockProviders = { "retry-read": deferredProvider("retry-read", async (): Promise<DiscoveredChannel[]> => {
+
+          if(++walksSeen === 1) {
+
+            throw new Error("The guide failed to render.");
+          }
+
+          return gate.promise;
+        }) };
+
+        checkLogin("retry-read");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("retry-read"), [ "checking", "unconfirmed" ], "precondition: the older check could not confirm the login");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "retry-read": 2 }, "precondition: the older check's re-attempt walks");
+
+        checkLogin("retry-read");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("retry-read"), [ "checking", "unconfirmed" ], "precondition: the newer check waits its turn");
+
+        gate.resolve(ONE_CHANNEL);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("retry-read"), [ "checking", "unconfirmed", "confirmed" ],
+          "the re-attempt's read answered nothing, and the newer check answered confirmed from it");
+        assert.ok(debugLogged(debug.mock.calls, "The earlier %s login check's answer is withheld, because a newer check of the service answers it.", "retry-read"),
+          "the withheld answer is logged");
+        assert.ok(debugLogged(debug.mock.calls, "The %s login check was answered by a guide read made after the login window closed.", "retry-read"),
+          "and so is the newer check's answer from that read");
+        assert.deepEqual(attempts, { "retry-read": 2 }, "with no walk of the newer check's own");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and nothing armed beside the older check's own re-attempt");
+      });
+
+      test("a check requested while an earlier check's re-attempt walks silences that walk's failure answer, and confirms the login with a walk of its own at " +
+        "its turn", async (t) => {
+
+        const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+        const gate = Promise.withResolvers<undefined>();
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failures' lines are not under test here. */ });
+
+        // The older check's walk fails and earns its re-attempt, whose walk waits on the gate and then fails as well, and the newer check's walk confirms the
+        // login. No filter names the service, so only the older check's mark has the pass read it.
+        let walksSeen = 0;
+
+        mockProviders = { "retry-failed": deferredProvider("retry-failed", async (): Promise<DiscoveredChannel[]> => {
+
+          walksSeen++;
+
+          if(walksSeen === 2) {
+
+            await gate.promise;
+          }
+
+          if(walksSeen <= 2) {
+
+            throw new Error("The guide failed to render.");
+          }
+
+          return ONE_CHANNEL;
+        }) };
+
+        checkLogin("retry-failed");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("retry-failed"), [ "checking", "unconfirmed" ], "precondition: the older check could not confirm the login");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "retry-failed": 2 }, "precondition: the older check's re-attempt walks");
+
+        checkLogin("retry-failed");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("retry-failed"), [ "checking", "unconfirmed" ], "precondition: the newer check waits its turn");
+
+        gate.resolve(undefined);
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("retry-failed"), [ "checking", "unconfirmed", "checking", "confirmed" ],
+          "the re-attempt's failure answered nothing, and the newer check started at its turn and confirmed the login");
+        assert.ok(debugLogged(debug.mock.calls, "The earlier %s login check's answer is withheld, because a newer check of the service answers it.", "retry-failed"),
+          "the withheld answer is logged");
+        assert.deepEqual(attempts, { "retry-failed": 3 }, "the newer check walked once");
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and nothing armed beside the older check's own re-attempt");
+      });
+
+      test("a plain failure merged into a check's re-attempt entry keeps the check's mark, and the re-attempt answers the check", async (t) => {
+
+        t.mock.method(LOG, "info", () => { /* The check's result lines are not under test here. */ });
+        t.mock.method(LOG, "warn", () => { /* The failure's line is not under test here. */ });
+
+        // The plain failure is the arm an on-demand discovery's failed read makes while the check's re-attempt waits, and it merges into the check's entry. No
+        // filter names the service, so only the check's mark has the pass read it.
+        const provider = failingOnce("merge-plain", ONE_CHANNEL);
+
+        mockProviders = { "merge-plain": provider };
+
+        checkLogin("merge-plain");
+
+        await settle(SETTLE_TURNS);
+
+        assert.deepEqual(statesOf("merge-plain"), [ "checking", "unconfirmed" ], "precondition: the check could not confirm the login");
+
+        armDeferredRetry(provider, "rejected", deps);
+
+        assert.equal(armed(PRECACHE_RETRY_DELAY), 2, "precondition: the failure merged into the check's entry and re-armed its pass");
+
+        await fire(PRECACHE_RETRY_DELAY);
+
+        assert.deepEqual(attempts, { "merge-plain": 2 }, "the merged entry read the service out of use");
+        assert.deepEqual(statesOf("merge-plain"), [ "checking", "unconfirmed", "confirmed" ], "and answered the check");
+      });
+    });
   });
 });
 
@@ -3155,8 +4949,8 @@ describe("runPrecacheCycle - deps threading through the internal precacheService
     deps = makeDeps(clock);
 
     windowSyncCalls = 0;
-    mockGuideUrls = { "stub-revalidate": "https://www.stub-revalidate.test/guide" };
-    mockProviders = { "stub-revalidate": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL) };
+    mockGuideUrls = { "stub-check": "https://www.stub-check.test/guide" };
+    mockProviders = { "stub-check": makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL) };
     stubBrowser = { newPage: async (): Promise<Page> => makeStubPage() } as unknown as Browser;
 
     stopPrecaching();
@@ -3201,7 +4995,7 @@ describe("runPrecacheCycle - deps threading through the internal precacheService
       }
     };
 
-    setEnabledServices(["stub-revalidate"]);
+    setEnabledServices(["stub-check"]);
 
     startPrecaching(fakeDeps);
 
@@ -3216,7 +5010,7 @@ describe("runPrecacheCycle - deps threading through the internal precacheService
     await immediate();
 
     assert.equal(getCurrentBrowserCalls, 1, "the cycle's internal precacheService call received the injected deps rather than defaultPrecachingDeps");
-    assert.equal(getDomainAuthState("stub-revalidate.test")?.status, "verified", "the walk ran to completion against the stub browser, not a real launch");
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the walk ran to completion against the stub browser, not a real launch");
   });
 });
 
@@ -3258,7 +5052,7 @@ describe("precacheService - navigation and cleanup", () => {
         gotoCalls.push({ options, url });
       },
       isClosed: (): boolean => false,
-      url: (): string => "https://www.stub-revalidate.test/guide"
+      url: (): string => "https://www.stub-check.test/guide"
     } as unknown as Page;
 
     stubBrowser = { newPage: async (): Promise<Page> => page } as unknown as Browser;
@@ -3266,7 +5060,7 @@ describe("precacheService - navigation and cleanup", () => {
     const provider = {
 
       discoverChannels: async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL,
-      guideUrl: "https://www.stub-revalidate.test/guide",
+      guideUrl: "https://www.stub-check.test/guide",
       handlesOwnNavigation: false,
       label: "Stub Navigate",
       slug: "stub-navigate",
@@ -3280,7 +5074,22 @@ describe("precacheService - navigation and cleanup", () => {
     const firstGoto = gotoCalls[0];
 
     assert.ok(firstGoto, "the navigating provider recorded a goto call");
-    assert.equal(firstGoto.url, "https://www.stub-revalidate.test/guide", "the goto targets the provider guide URL");
+    assert.equal(firstGoto.url, "https://www.stub-check.test/guide", "the goto targets the provider guide URL");
+  });
+
+  test("loads the guide at the load event under the navigation timeout, the way the provider's tune loads it", async () => {
+
+    // A guide whose network never goes quiet still fires its load event, so its read goes on to the walk, which waits for its own first row.
+    const gotoOptions: unknown[] = [];
+
+    stubBrowser = { newPage: async (): Promise<Page> => Object.assign(makeStubPage(), { goto: async (_url: string, options: unknown): Promise<void> => {
+
+      gotoOptions.push(options);
+    } }) } as unknown as Browser;
+
+    await precacheService({ ...makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), handlesOwnNavigation: false }, {}, deps);
+
+    assert.deepEqual(gotoOptions, [{ timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" }], "the guide loaded once, at the load event under the timeout");
   });
 
   test("skips navigation when the provider handles its own navigation", async () => {
@@ -3297,7 +5106,7 @@ describe("precacheService - navigation and cleanup", () => {
         gotoCalls++;
       },
       isClosed: (): boolean => false,
-      url: (): string => "https://www.stub-revalidate.test/guide"
+      url: (): string => "https://www.stub-check.test/guide"
     } as unknown as Page;
 
     stubBrowser = { newPage: async (): Promise<Page> => page } as unknown as Browser;
@@ -3321,7 +5130,7 @@ describe("precacheService - navigation and cleanup", () => {
       evaluate: async (): Promise<unknown> => false,
       evaluateOnNewDocument: async (): Promise<void> => { /* The mute injection is a no-op on a stub. */ },
       isClosed: (): boolean => false,
-      url: (): string => "https://www.stub-revalidate.test/guide"
+      url: (): string => "https://www.stub-check.test/guide"
     } as unknown as Page;
 
     stubBrowser = { newPage: async (): Promise<Page> => page } as unknown as Browser;
@@ -3361,14 +5170,14 @@ describe("precacheService - the lineup write through the injection port", () => 
   test("a completed walk hands the provider's durable lineup to the injected write", async () => {
 
     // The provider states its own durable shape, so what the store receives is the provider's answer rather than a projection the recorder invented for it.
-    const durable = [{ channelSelector: "Stub", name: "Stub", watchUrl: "https://www.stub-revalidate.test/watch/stub" }];
+    const durable = [{ channelSelector: "Stub", name: "Stub", watchUrl: "https://www.stub-check.test/watch/stub" }];
     const provider = makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL);
 
     (provider as { exportDurableLineup?: () => PersistedLineupChannel[] }).exportDurableLineup = (): PersistedLineupChannel[] => durable;
 
     await precacheService(provider, {}, deps);
 
-    assert.deepEqual(persistedLineups, [{ channels: durable, slug: "stub-revalidate" }], "the walk's durable lineup reached the injected write");
+    assert.deepEqual(persistedLineups, [{ channels: durable, slug: "stub-check" }], "the walk's durable lineup reached the injected write");
   });
 
   test("a write that rejects leaves the walk's result and its outcome recording untouched", async (t) => {
@@ -3387,16 +5196,16 @@ describe("precacheService - the lineup write through the injection port", () => 
     process.on("unhandledRejection", onRejection);
     t.after(() => process.off("unhandledRejection", onRejection));
 
-    markDomainAuthRequired("stub-revalidate.test");
+    markDomainAuthRequired("stub-check.test");
 
-    const channels = await precacheService(makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), {}, rejectingDeps);
+    const { channels } = await precacheService(makeStubProvider(async (): Promise<DiscoveredChannel[]> => ONE_CHANNEL), {}, rejectingDeps);
 
     // Let any rejection the call site failed to guard reach the process handler before the assertions read it.
     await immediate();
     await immediate();
 
     assert.deepEqual(channels, ONE_CHANNEL, "the walk returns its channels regardless of the write's fate");
-    assert.equal(getDomainAuthState("stub-revalidate.test")?.status, "verified", "the outcome recording completed and marked the domain verified");
+    assert.equal(getDomainAuthState("stub-check.test")?.status, "verified", "the outcome recording completed and marked the domain verified");
     assert.deepEqual(captured, [], "the fire-and-forget write never escapes as an unhandled rejection");
   });
 });
@@ -3655,6 +5464,65 @@ describe("withProviderGuidePage", () => {
 
     hang.resolve([]);
   });
+
+  /* Opens a watched walk: a provider declaring a login marker selector, whose walk answers when the row releases it, on a page whose every read answers that no
+   * marker shows and is counted.
+   */
+  function startWatchedWalk(): { pending: Promise<DiscoveredChannel[]>; reads: () => number; release: (channels: DiscoveredChannel[]) => void } {
+
+    const gate = Promise.withResolvers<DiscoveredChannel[]>();
+    let reads = 0;
+
+    stubBrowser = {
+
+      newPage: async (): Promise<Page> => makeStubPage(async (): Promise<unknown> => {
+
+        reads++;
+
+        return false;
+      })
+    } as unknown as Browser;
+
+    const provider = { ...guideProvider(true, async (): Promise<DiscoveredChannel[]> => gate.promise), authWallIndicators: { selectors: [".stub-login"] } };
+
+    return { pending: withProviderGuidePage(provider, {}, deps), reads: (): number => reads, release: (channels): void => gate.resolve(channels) };
+  }
+
+  test("answers a watched walk's channels when no login marker shows", async () => {
+
+    const walk = startWatchedWalk();
+
+    await settle(SETTLE_TURNS);
+    clock.advance(LOGIN_WATCH_HOLD);
+    await settle(SETTLE_TURNS);
+
+    assert.ok(walk.reads() > 0, "the watch read the page while the walk ran");
+
+    walk.release(ONE_CHANNEL);
+
+    assert.deepEqual(await walk.pending, ONE_CHANNEL, "the walk's channels are the session's answer");
+    assert.equal(pageEvents.filter((event) => event === "close").length, 1, "the page closed once, at the session's own cleanup");
+  });
+
+  test("ends the login watch when the walk settles", async () => {
+
+    // The watch's own stop comes in the walk's finally, so a walk that answers leaves no read of the watch's behind and nothing on the clock.
+    const walk = startWatchedWalk();
+
+    await settle(SETTLE_TURNS);
+
+    walk.release(ONE_CHANNEL);
+    await walk.pending;
+
+    const readsAtSettle = walk.reads();
+
+    assert.equal(clock.pending, 0, "neither the walk's deadline nor the watch's cadence outlived the walk");
+
+    clock.advance(4 * LOGIN_WATCH_HOLD);
+    await settle(SETTLE_TURNS);
+
+    assert.equal(walk.reads(), readsAtSettle, "no read of the page followed the walk's settlement");
+  });
 });
 
 /* An empty discovery walk is the failure this retry exists to answer: a rail or grid whose lazy content never populated inside the walk's budget leaves the provider
@@ -3700,10 +5568,12 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
 
   /* Builds the stub page the retry rows run against. Its evaluate routes on the argument shape, mirroring the precaching.test.ts convention: a string array is the
    * CMP-detect probe, an object carrying maxDepth is the sign-in container collector, and anything else is the embed-gate probe, which reports a located gate by
-   * returning a record rather than null. consentPresent flips the CMP probe so a page can be made to classify as a consent overlay; reloadFails makes the reload
-   * throw the way a navigation timeout would. Every operation is recorded, which is how the rows below tell "reloaded once" apart from "never reloaded".
+   * returning a record rather than null. A string array holding the row's declared login marker is the declared-marker read instead, which answers the marker
+   * shown. consentPresent flips the CMP probe so a page can be made to classify as a consent overlay; reloadFails makes the reload throw the way a navigation
+   * timeout would. Every operation is recorded, every read included, which is how the rows below tell "reloaded once" apart from "never reloaded". The page
+   * reads as open after its close is called, as Puppeteer's does until the close's round trip completes.
    */
-  function makeRetryPage(options: { consentPresent?: boolean; reloadFails?: boolean } = {}): Page {
+  function makeRetryPage(options: { consentPresent?: boolean; marker?: string; reloadFails?: boolean } = {}): Page {
 
     return {
 
@@ -3711,9 +5581,11 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
       close: async (): Promise<void> => { retryEvents.push("close"); },
       evaluate: async (_fn: unknown, arg?: unknown): Promise<unknown> => {
 
+        retryEvents.push("evaluate");
+
         if(Array.isArray(arg)) {
 
-          return options.consentPresent ?? false;
+          return ((options.marker !== undefined) && arg.includes(options.marker)) || (options.consentPresent ?? false);
         }
 
         return ((typeof arg === "object") && (arg !== null) && ("maxDepth" in arg)) ? [] : null;
@@ -3734,14 +5606,16 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
     } as unknown as Page;
   }
 
-  /* Builds a provider whose successive walks hand back walkResults in order, counting each one. authWallIndicators, when set, makes the classifier report an
-   * authentication wall off the stub page's own hostname without any DOM to probe.
+  /* Builds a provider whose successive walks hand back walkResults in order, counting each one. wallIndicators, when set, makes the classifier report an
+   * authentication wall off the stub page's own hostname without any DOM to probe; marker declares a login marker selector instead, which the walk's login
+   * watch reads.
    */
-  function retryProvider(options: { handlesOwnNavigation?: boolean; wallIndicators?: boolean } = {}): ProviderModule {
+  function retryProvider(options: { handlesOwnNavigation?: boolean; marker?: string; wallIndicators?: boolean } = {}): ProviderModule {
 
     return {
 
       ...(options.wallIndicators === true ? { authWallIndicators: { hosts: ["stub-guide.test"] } } : {}),
+      ...(options.marker !== undefined ? { authWallIndicators: { selectors: [options.marker] } } : {}),
       discoverChannels: async (): Promise<DiscoveredChannel[]> => {
 
         const result = walkResults[walks] ?? [];
@@ -3781,6 +5655,22 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
     assert.deepEqual(channels, ONE_CHANNEL, "the retry's result is what the session returns");
     assert.deepEqual(recorded, [{ channels: ONE_CHANNEL, classification: undefined }], "the outcome was recorded once, with the retry's result and no threaded " +
       "classification");
+  });
+
+  test("reloads at the load event under the navigation timeout, the wait the guide's first load takes", async () => {
+
+    const reloadOptions: unknown[] = [];
+
+    walkResults = [ [], ONE_CHANNEL ];
+    stubBrowser = { newPage: async (): Promise<Page> => Object.assign(makeRetryPage(), { reload: async (options: unknown): Promise<void> => {
+
+      reloadOptions.push(options);
+    } }) } as unknown as Browser;
+
+    await withProviderGuidePage(retryProvider(), { afterWalk }, deps);
+
+    assert.deepEqual(reloadOptions, [{ timeout: CONFIG.streaming.navigationTimeout, waitUntil: "load" }], "the page reloaded once, at the load event under the timeout");
+    assert.equal(walks, 2, "and the second walk ran on the reloaded page");
   });
 
   test("runs a fresh overlay poll for the second walk", async () => {
@@ -3918,8 +5808,9 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
 
     /* Each walk arms its own deadline, which is what keeps the retry bounded exactly like the first attempt: a retry sharing one budget with the walk before it
      * would inherit whatever that walk had already spent, and on a slow guide it would be cut off before it began. The row reads the deadlines the session armed
-     * off the clock's ledger - one per walk, each at the full budget - and then fires the retry's own, which is the deadline that has to be the live one: the
-     * first walk's was disposed when that walk settled, so the next deadline the clock holds is the retry's.
+     * off the clock's ledger by value - one per walk, each at the full budget, among the read bounds the empty walk's classification armed on the same clock -
+     * and then fires the retry's own, which is the deadline that has to be the live one: the first walk's was disposed when that walk settled, and the
+     * classification's bounds as its reads settled, so the next deadline the clock holds is the retry's.
      */
     const hang = Promise.withResolvers<DiscoveredChannel[]>();
 
@@ -3942,7 +5833,7 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
     await settle(SETTLE_TURNS);
 
     assert.equal(walks, 2, "the empty first walk earned its retry");
-    assert.deepEqual(clock.requested, [ WALK_BUDGET, WALK_BUDGET ], "each walk armed a deadline of its own, both at the full budget");
+    assert.deepEqual(scheduleOf(clock), [ WALK_BUDGET, WALK_BUDGET ], "each walk armed a deadline of its own, both at the full budget");
     assert.equal(clock.pending, 1, "only the retry's deadline is still live - the first walk's was disposed when that walk settled");
 
     assert.ok(clock.advanceToNext(), "the clock stepped to the retry's deadline");
@@ -3951,5 +5842,62 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
     await assert.rejects(pending, DiscoveryWalkTimeoutError, "and the retry's lapse is what the session rejects with");
 
     hang.resolve([]);
+  });
+
+  test("stops a walk whose login page holds, closing its page and handing afterWalk the login page's classification with no retry and no read after", async () => {
+
+    /* The walk never returns and the page shows the provider's declared login marker on every read, so the watch's hold is the only way the walk ends. The stub
+     * page reads as open after its close is called, as Puppeteer's does until the close's round trip completes, so a retry gate resting on the closed page alone
+     * would run the retry here, and its classification would read the page after the stop. Everything is read before the session is awaited, because a walk the
+     * watch never stops never lets the session settle, and the walk is released only after.
+     */
+    const hang = Promise.withResolvers<DiscoveredChannel[]>();
+    const marker = ".stub-login";
+
+    stubBrowser = { newPage: async (): Promise<Page> => makeRetryPage({ marker }) } as unknown as Browser;
+
+    const provider = {
+
+      ...retryProvider({ marker }),
+      discoverChannels: async (): Promise<DiscoveredChannel[]> => {
+
+        walks++;
+
+        return hang.promise;
+      }
+    } as unknown as ProviderModule;
+
+    const pending = withProviderGuidePage(provider, {
+
+      afterWalk: async (page, channels, classification): Promise<void> => {
+
+        retryEvents.push("afterWalk");
+
+        await afterWalk(page, channels, classification);
+      }
+    }, deps);
+
+    await settle(SETTLE_TURNS);
+
+    for(let elapsed = 0; elapsed < LOGIN_WATCH_HOLD; elapsed += LOGIN_WATCH_INTERVAL) {
+
+      clock.advance(LOGIN_WATCH_INTERVAL);
+
+      // eslint-disable-next-line no-await-in-loop -- Each read settles before the clock releases the next.
+      await settle(SETTLE_TURNS);
+    }
+
+    const stoppedAt = retryEvents.indexOf("close");
+
+    assert.equal(walks, 1, "the walk ran once");
+    assert.deepEqual(recorded, [{ channels: [], classification: { evidence: "a provider login page selector matched at www.stub-guide.test/guide", kind: "authWall" } }],
+      "afterWalk was handed no channels and the login page's classification, once");
+    assert.ok((stoppedAt >= 0) && (stoppedAt < retryEvents.indexOf("afterWalk")), "the watch's stop closed the page before afterWalk was handed it");
+    assert.equal(retryEvents.slice(stoppedAt).filter((event) => event === "evaluate").length, 0, "no read of the page followed the stop, so no retry classified it");
+    assert.ok(!retryEvents.includes("reload"), "the page was never reloaded");
+
+    hang.resolve([]);
+
+    assert.deepEqual(await pending, [], "the session answers the stopped walk's empty result");
   });
 });

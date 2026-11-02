@@ -27,17 +27,19 @@
  *      preserved verbatim from the prior fixture. Their assertions still hold against the mocked dependencies because mockState defaults reproduce the
  *      "browser disconnected, no streams" environment those tests previously assumed.
  */
-import type { AddressInfo, Server } from "node:net";
 import type { ClientSummary, ClientType } from "../streaming/clients.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { deriveHealthStatus, setupHealthEndpoint } from "./health.ts";
+import type { AddressInfo } from "node:net";
 import type { CaptureImpairment } from "../browser/index.ts";
 import type { Express } from "express";
 import type { HealthDeps } from "./health.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
+import type { Server } from "node:http";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 
 // Module-level mock-state injection point. Each handler invocation reads through this object via the closures captured by the deps object below; tests mutate
@@ -104,17 +106,6 @@ function makeServer(install: (app: Express) => void): Promise<{ port: number; se
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

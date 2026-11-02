@@ -12,6 +12,7 @@ import { generateChannelsSubtabScript, generateConfigSubtabScript, generateShare
 import { ACTIONS } from "../clientActions.ts";
 import type { LoginAlertView } from "./loginAlert.ts";
 import type { VersionInfo } from "../../utils/index.ts";
+import { formatNewStreamsWarning } from "./loginVocabulary.ts";
 import { generateLandingPageStyles } from "./styles.ts";
 import { resolveBaseUrl } from "../playlist.ts";
 import { sendSuccess } from "../config/http/envelope.ts";
@@ -244,13 +245,13 @@ export function setupRootEndpoint(app: Express): void {
     const loginModal = [
       "<div id=\"login-modal\" class=\"login-modal\" style=\"display: none;\">",
       "<div class=\"login-modal-content\">",
-      "<h3>Channel Authentication</h3>",
-      "<p id=\"login-modal-message\">Complete authentication in the Chrome window on the PrismCast server, then click Done.</p>",
+      "<h3>Channel Login</h3>",
+      "<p id=\"login-modal-message\">Finish logging in through the Chrome window on the PrismCast server, then click Done.</p>",
       "<p>A Chrome window has been opened on the machine running PrismCast. ",
       "If PrismCast is running on a remote server or headless system, you'll need screen sharing ",
-      "(VNC, Screen Sharing, etc.) to access it. Sign in with your TV provider credentials in that window. ",
+      "(VNC, Screen Sharing, etc.) to access it. Log in with your TV provider credentials in that window. ",
       "This login session will automatically close after 15 minutes.</p>",
-      "<p>PrismCast starts no new streams, recordings included, until you click Done.</p>",
+      "<p>" + formatNewStreamsWarning(["Done"]) + "</p>",
       "<div class=\"login-modal-buttons\">",
       "<button type=\"button\" class=\"btn btn-primary\" data-click-action=\"" + ACTIONS.endLogin + "\">Done</button>",
       "</div>",

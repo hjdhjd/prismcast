@@ -1,27 +1,41 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * loginAlert.test.ts: Unit tests for the login alert in loginAlert.ts. collectLoginAlerts is read against a health store on a test clock and the running service
- * filter: who it names, by which name, and in what order. renderLoginAlert is read for the view's strings: the badge's words, the escaping of each name, and
- * the buttons each line and menu row carries. refreshLoginAlert and installLoginAlertBridge are read through the status stream: one emit per change, a seeded
- * install that sends nothing the page already shows, a health event refreshing the alert, and the unsubscribe ending that.
+ * filter: who it names, by which name, with which domain and icon URL, and in what order. renderLoginAlert is read for the view's strings: the badge's words,
+ * the service display span and the escaping of each name, and the buttons each line and menu row carries. refreshLoginAlert and installLoginAlertBridge are
+ * read through the status stream: one emit per change, a seeded install that sends nothing the page already shows, a health event refreshing the alert, and
+ * the unsubscribe ending that. renderLoginCheck is read for each state's text, kind and state, and for naming a service as the alert does, and reportLoginCheck
+ * through the status stream, one loginCheck event per report. collectLoginChecks is read for the checks in progress the reports keep: a checking report listing
+ * its service and a verdict removing it, one entry per service, the order the checks started, the names read at the collect, and none during a graceful shutdown.
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { collectLoginAlerts, installLoginAlertBridge, refreshLoginAlert, renderLoginAlert } from "./loginAlert.ts";
+import { collectLoginAlerts, collectLoginChecks, installLoginAlertBridge, refreshLoginAlert, renderLoginAlert, renderLoginCheck,
+  reportLoginCheck } from "./loginAlert.ts";
+import { getAllServiceTags, setEnabledServices } from "../../config/services.ts";
 import { markDomainAuth, markDomainAuthRequired } from "../../config/health.ts";
 import { ACTIONS } from "../clientActions.ts";
 import type { LoginAlertView } from "./loginAlert.ts";
+import { PREDEFINED_CHANNELS } from "../../channels/index.ts";
+import type { StatusEventType } from "../../streaming/statusEmitter.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
-import { setEnabledServices } from "../../config/services.ts";
+import { setGracefulShutdown } from "../../browser/index.ts";
 import { subscribeToStatus } from "../../streaming/statusEmitter.ts";
 import { useHealthStoreOnClock } from "../../config/health.helpers.ts";
 
 // The reference instant the store's clock starts at.
 const BASE_TIME_MS = 1700000000000;
 
-// The registrable domains of the Fios TV and Hulu guide pages, the keys their needs-login flags are recorded under.
+// The registrable domains of the Fios TV, Fox One and Hulu guide pages, the keys their needs-login flags are recorded under.
 const FIOS_DOMAIN = "verizon.com";
+const FOX_DOMAIN = "fox.com";
 const HULU_DOMAIN = "hulu.com";
+
+// The domains and icon URLs the service list carries for Fios TV and Hulu, the ones the service filter's chips draw each service's icon from.
+const FIOS_ICON_URL = "https://tv.verizon.com/favicon.ico";
+const FIOS_SERVICE_DOMAIN = "tv.verizon.com";
+const HULU_ICON_URL = "https://www.hulu.com/static/icons/apple-touch-icon.png";
+const HULU_SERVICE_DOMAIN = "hulu.com";
 
 // The warning sign the badge and each line open with.
 const WARNING_SIGN = "\u26A0";
@@ -52,16 +66,17 @@ function buttonsOf(html: string): { attrs: string; label: string }[] {
 }
 
 /**
- * Collects the views the status stream carries as loginAlert events while a body runs.
+ * Collects the views the status stream carries as events of one type while a body runs.
  * @param body - The body to run.
+ * @param type - The event type to collect, the login alert's by default.
  * @returns The views emitted, in order.
  */
-function loginAlertEmits(body: () => void): unknown[] {
+function statusEmits(body: () => void, type: StatusEventType = "loginAlert"): unknown[] {
 
   const views: unknown[] = [];
   const unsubscribe = subscribeToStatus((event, data) => {
 
-    if(event === "loginAlert") {
+    if(event === type) {
 
       views.push(data);
     }
@@ -84,7 +99,7 @@ describe("collectLoginAlerts", () => {
 
     markDomainAuthRequired(FIOS_DOMAIN);
 
-    assert.deepEqual(collectLoginAlerts(), [{ name: "Fios TV", tag: "fios" }]);
+    assert.deepEqual(collectLoginAlerts(), [{ domain: FIOS_SERVICE_DOMAIN, iconUrl: FIOS_ICON_URL, name: "Fios TV", tag: "fios" }]);
   });
 
   test("omits a provider whose service the running filter turns off", () => {
@@ -93,7 +108,21 @@ describe("collectLoginAlerts", () => {
     markDomainAuthRequired(HULU_DOMAIN);
     setEnabledServices(["hulu"]);
 
-    assert.deepEqual(collectLoginAlerts(), [{ name: "Hulu", tag: "hulu" }], "only the enabled service is named");
+    assert.deepEqual(collectLoginAlerts(), [{ domain: HULU_SERVICE_DOMAIN, iconUrl: HULU_ICON_URL, name: "Hulu", tag: "hulu" }], "only the enabled service is named");
+  });
+
+  test("carries the domain and icon URL the service list gives the service, the ones the service filter's chips draw from, rather than its login domain", () => {
+
+    // Fios TV's login is recorded under its registrable domain, which differs from the service's own, so an entry carrying the login domain reads apart here.
+    markDomainAuthRequired(FIOS_DOMAIN);
+
+    const chip = getAllServiceTags().find(({ tag }) => tag === "fios");
+    const [entry] = collectLoginAlerts();
+
+    assert.ok(chip?.domain && (chip.domain !== FIOS_DOMAIN), "precondition: the service's own domain differs from its login domain");
+    assert.ok(entry, "the alert names the service");
+    assert.equal(entry.domain, chip.domain, "the entry carries the service's own domain");
+    assert.equal(entry.iconUrl, chip.iconUrl, "and the icon URL the chips read");
   });
 
   test("omits a provider whose domain is verified or unknown", () => {
@@ -140,7 +169,23 @@ describe("renderLoginAlert", () => {
     const { lines } = renderLoginAlert([{ name: "Fios TV", tag: "fios" }]);
 
     assert.match(lines, /class="alert alert-warning"/, "the line is a warning alert");
-    assert.ok(lines.includes(WARNING_SIGN + " Fios TV needs you to log in."), "the line names the service");
+    assert.ok(lines.replaceAll(/<[^>]*>/g, "").includes(WARNING_SIGN + " Fios TV needs you to log in."), "the line names the service");
+  });
+
+  test("names the service in each menu row and line through its small service display span, with its domain and icon URL and its name escaped once", () => {
+
+    // The page's service-display pass reads the span's attributes and text to draw the icon, so the span carries the entry's domain and icon URL as given.
+    const { lines, menu } = renderLoginAlert([{ domain: "tv.example.test", iconUrl: "https://tv.example.test/icon.png", name: "A&B", tag: "fios" }]);
+    const span = "<span class=\"provider-display\" data-domain=\"tv.example.test\" data-icon-url=\"https://tv.example.test/icon.png\" data-sm>A&amp;B</span>";
+
+    assert.ok(menu.includes("<span class=\"login-alert-service\">" + span + "</span>"), "the menu row names the service through its span");
+    assert.ok(lines.includes("<div class=\"alert-title\">" + WARNING_SIGN + " " + span + " needs you to log in.</div>"),
+      "the line's title names it through its span, between the warning sign and the sentence's own words");
+
+    for(const [ place, html ] of Object.entries({ lines, menu })) {
+
+      assert.ok(!html.includes("&amp;amp;"), "the " + place + " escape the name once");
+    }
   });
 
   test("escapes each service name in the lines and the menu", () => {
@@ -197,7 +242,7 @@ describe("refreshLoginAlert", () => {
     // A refresh over the empty store first sets the last view to the empty one, whatever an earlier row left, so the statements below start from a known view.
     refreshLoginAlert();
 
-    const views = loginAlertEmits(() => {
+    const views = statusEmits(() => {
 
       markDomainAuthRequired(FIOS_DOMAIN);
       refreshLoginAlert();
@@ -224,7 +269,7 @@ describe("installLoginAlertBridge", () => {
 
     try {
 
-      assert.deepEqual(loginAlertEmits(() => { refreshLoginAlert(); }), [], "the page already renders the seeded view");
+      assert.deepEqual(statusEmits(() => { refreshLoginAlert(); }), [], "the page already renders the seeded view");
     } finally {
 
       unsubscribe();
@@ -237,10 +282,10 @@ describe("installLoginAlertBridge", () => {
 
     try {
 
-      const views = loginAlertEmits(() => { markDomainAuthRequired(FIOS_DOMAIN); });
+      const views = statusEmits(() => { markDomainAuthRequired(FIOS_DOMAIN); });
 
       assert.equal(views.length, 1, "one emit for the flag");
-      assert.deepEqual(views[0], renderLoginAlert([{ name: "Fios TV", tag: "fios" }]));
+      assert.deepEqual(views[0], renderLoginAlert([{ domain: FIOS_SERVICE_DOMAIN, iconUrl: FIOS_ICON_URL, name: "Fios TV", tag: "fios" }]));
     } finally {
 
       unsubscribe();
@@ -253,6 +298,135 @@ describe("installLoginAlertBridge", () => {
 
     unsubscribe();
 
-    assert.deepEqual(loginAlertEmits(() => { markDomainAuthRequired(FIOS_DOMAIN); }), [], "a health event after the unsubscribe emits nothing");
+    assert.deepEqual(statusEmits(() => { markDomainAuthRequired(FIOS_DOMAIN); }), [], "a health event after the unsubscribe emits nothing");
+  });
+});
+
+describe("renderLoginCheck", () => {
+
+  test("renders each state's text and kind, with the check's service and state beside them", () => {
+
+    assert.deepEqual(([ "checking", "confirmed", "loggedOut", "unconfirmed" ] as const).map((state) => renderLoginCheck({ service: "fios", state })), [
+      { message: "Checking your Fios TV login...", service: "fios", state: "checking", type: "info" },
+      { message: "You're logged in to Fios TV.", service: "fios", state: "confirmed", type: "success" },
+      { message: "Fios TV still needs you to log in.", service: "fios", state: "loggedOut", type: "warning" },
+      { message: "PrismCast couldn't confirm your Fios TV login.", service: "fios", state: "unconfirmed", type: "warning" }
+    ]);
+  });
+
+  test("names a service as the login alert names it, by its Service Setup name rather than its provider's label", () => {
+
+    // Fox One's provider is labeled Fox, so a pop-up naming it by the label would read apart from the alert's line for the same service.
+    markDomainAuthRequired(FOX_DOMAIN);
+
+    assert.deepEqual(collectLoginAlerts().map(({ name, tag }) => ({ name, tag })), [{ name: "Fox One", tag: "foxone" }],
+      "the alert names the service by its Service Setup name");
+    assert.equal(renderLoginCheck({ service: "foxone", state: "checking" }).message, "Checking your Fox One login...", "the pop-up names it the same way");
+  });
+});
+
+describe("reportLoginCheck", () => {
+
+  test("emits the check's view on the status stream as one loginCheck event", () => {
+
+    const check = { service: "fios", state: "loggedOut" } as const;
+    const views = statusEmits(() => { reportLoginCheck(check); }, "loginCheck");
+
+    assert.deepEqual(views, [renderLoginCheck(check)], "one event carrying the rendered view");
+  });
+});
+
+/* The checks in progress are the module's own state, written by the reports alone, so each row reports a verdict for every service it started a check for once
+ * it ends, and the next row starts from an empty list with no reset made for the tests.
+ */
+describe("collectLoginChecks", () => {
+
+  // The services a row started a check for, each answered once the row ends.
+  let started: string[] = [];
+
+  /**
+   * Reports a check's start, remembering its service for the row's cleanup.
+   * @param service - The service whose check starts.
+   */
+  function startCheck(service: string): void {
+
+    started.push(service);
+    reportLoginCheck({ service, state: "checking" });
+  }
+
+  afterEach(() => {
+
+    setGracefulShutdown(false);
+
+    for(const service of started) {
+
+      reportLoginCheck({ service, state: "unconfirmed" });
+    }
+
+    started = [];
+  });
+
+  test("a checking report lists the service's Checking view, and each verdict removes it", () => {
+
+    for(const verdict of [ "confirmed", "loggedOut", "unconfirmed" ] as const) {
+
+      startCheck("fios");
+
+      assert.deepEqual(collectLoginChecks(), [renderLoginCheck({ service: "fios", state: "checking" })], "the check in progress is listed as the page shows it");
+
+      reportLoginCheck({ service: "fios", state: verdict });
+
+      assert.deepEqual(collectLoginChecks(), [], "the " + verdict + " verdict removed it");
+    }
+  });
+
+  test("a second checking report for a service keeps one entry", () => {
+
+    startCheck("fios");
+    startCheck("fios");
+
+    assert.deepEqual(collectLoginChecks().map(({ service }) => service), ["fios"], "the service is listed once");
+  });
+
+  test("lists the checks in the order they started, whatever their names", () => {
+
+    // Hulu's check starts first, so a list sorted by name would put Fios TV ahead of it.
+    startCheck("hulu");
+    startCheck("fios");
+
+    assert.deepEqual(collectLoginChecks().map(({ message }) => message), [ "Checking your Hulu login...", "Checking your Fios TV login..." ]);
+  });
+
+  test("names the services at the collect, reading the service list once for the whole list and not at all while no check is in progress", (t) => {
+
+    /* The service list read scans every channel, and its first step reads the keys of the predefined channels, which nothing else a collect runs reads, so the
+     * row counts the reads by those calls. Fox One's provider is labeled Fox, so its view also shows the collect names a service as the alert does.
+     */
+    const keys = t.mock.method(Object, "keys");
+    const reads = (): number => keys.mock.calls.filter((call) => call.arguments[0] === PREDEFINED_CHANNELS).length;
+
+    assert.deepEqual(collectLoginChecks(), [], "no check is in progress");
+    assert.equal(reads(), 0, "and the empty collect read no names");
+
+    startCheck("foxone");
+    startCheck("hulu");
+
+    const before = reads();
+    const views = collectLoginChecks();
+
+    assert.equal(reads() - before, 1, "one read of the service list named every check the collect lists");
+    assert.deepEqual(views.map(({ message }) => message), [ "Checking your Fox One login...", "Checking your Hulu login..." ], "each named as the alert names it");
+  });
+
+  test("answers none once a graceful shutdown has begun", () => {
+
+    startCheck("fios");
+    setGracefulShutdown(true);
+
+    assert.deepEqual(collectLoginChecks(), [], "a page connecting during the shutdown takes no Checking");
+
+    setGracefulShutdown(false);
+
+    assert.equal(collectLoginChecks().length, 1, "while the check stays listed, so the shutdown alone answered none");
   });
 });

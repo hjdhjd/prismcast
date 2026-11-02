@@ -37,11 +37,13 @@ import { setHdhrBindSurface, stopHdhrServer } from "../../src/hdhr/index.ts";
 import type { AddressInfo } from "node:net";
 import type { Express } from "express";
 import type { Server } from "node:http";
+import { closeServer } from "../../src/testing.helpers.ts";
 import { delay } from "../../src/utils/delay.ts";
 import { ensureAllMigrated } from "../../src/config/persistence.ts";
 import express from "express";
 import { formatError } from "../../src/utils/errors.ts";
 import { initializeUserProfiles } from "../../src/config/userProfiles.ts";
+import { installRequestPipeline } from "../../src/routes/requestPipeline.ts";
 import { loadHealthState } from "../../src/config/health.ts";
 import { loadProviderLineups } from "../../src/config/providerLineups.ts";
 import os from "node:os";
@@ -117,7 +119,8 @@ export async function createIntegrationContext(): Promise<DisposableIntegrationC
 
   // A save under test reconciles the HDHomeRun emulator, which would otherwise bind the machine's own HDHomeRun ports, the ones a running PrismCast holds, and
   // keep the process alive past its last row. The context points the process's controller at loopback and OS-assigned ports and registers its stop as the first
-  // cleanup, which the LIFO drain runs last, after a booted app's listener close has drained any save still in flight.
+  // cleanup, which the LIFO drain runs last, after a booted app's listener has closed. A save a row awaited has reconciled by then, and the close ends any
+  // request still open rather than waiting for it.
   await setHdhrBindSurface({ http: { host: "127.0.0.1", port: 0 }, udp: { bindAddress: "127.0.0.1", port: 0 } });
   cleanups.push(stopHdhrServer);
 
@@ -263,7 +266,10 @@ export async function initializePersistence(ctx: IntegrationContext): Promise<vo
  */
 export interface BootedApp {
 
-  /** The Express application after setupRoutes has been called. Useful for tests that want to mount additional helpers or inspect handlers. */
+  /**
+   * The Express application with the request pipeline installed. Useful for tests that inspect its routes. Nothing may be mounted on it, because the pipeline
+   * closes with the error handling, and anything mounted after it would hand its errors to Express's own handler rather than PrismCast's.
+   */
   app: Express;
 
   /** Bound port number (ephemeral - assigned by the OS at listen time). */
@@ -280,9 +286,9 @@ export interface BootedApp {
 }
 
 /**
- * Boots a minimal Express app on an ephemeral port and registers the production routes (setupRoutes) against it. Designed for HTTP-level integration tests
- * that exercise route handlers end-to-end without the full app.ts startup ceremony (signal handlers, intervals, browser launch). The app listens on an
- * OS-assigned port (port 0) so multiple suites can run concurrently without port collisions.
+ * Boots a minimal Express app on an ephemeral port and takes it through the production request pipeline with the production routes (setupRoutes). Designed for
+ * HTTP-level integration tests that exercise route handlers end-to-end without the full app.ts startup ceremony (signal handlers, intervals, browser launch). The
+ * app listens on an OS-assigned port (port 0) so multiple suites can run concurrently without port collisions.
  *
  * Cleanup is automatic via ctx.registerCleanup: the listener is closed at context disposal in LIFO order, before the context's HDHomeRun stop and before the
  * temp dir is removed. The "trust proxy" Express setting is enabled because the playlist endpoint and others read req.protocol via X-Forwarded-Proto in
@@ -299,12 +305,9 @@ export async function bootApp(ctx: IntegrationContext): Promise<BootedApp> {
   // Trust proxy enables X-Forwarded-* awareness used by playlist's resolveBaseUrl. Mirror app.ts's setting so tests behave identically.
   app.set("trust proxy", true);
 
-  // Body parsing middleware. Production buildApp installs both - the urlencoded parser handles HTML form posts (settings page) and the JSON parser handles
-  // API client posts (every config endpoint). Without these, req.body is undefined and route handlers throw on body access.
-  app.use(express.urlencoded({ extended: true }));
-  app.use(express.json());
-
-  setupRoutes(app);
+  // The production request pipeline buildApp installs - the body parsers, the routes and the error handling - so a request the parsers refuse, or a route that
+  // throws, is answered here exactly as PrismCast answers it.
+  installRequestPipeline(app, setupRoutes);
 
   // Listen on an ephemeral port. The OS picks an unused one, returned via server.address(). We capture the resolved port for the urlFor composer.
   const server: Server = await new Promise((resolve, reject) => {
@@ -319,11 +322,11 @@ export async function bootApp(ctx: IntegrationContext): Promise<BootedApp> {
   const address = server.address() as AddressInfo;
   const port = address.port;
 
-  // Register the listener close as a cleanup hook. server.close() is async; we promisify it so the disposer awaits it before moving on. The hook fires LIFO,
-  // so any test-registered cleanup added AFTER bootApp drains before this one - usually the right order (test-side state cleanup before the listener teardown).
+  // Register the listener close as a cleanup hook, through the shared test-server close the disposer awaits before moving on. The hook fires LIFO, so any
+  // test-registered cleanup added AFTER bootApp drains before this one - usually the right order (test-side state cleanup before the listener teardown).
   ctx.registerCleanup(async () => {
 
-    await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
+    await closeServer(server);
   });
 
   return {
@@ -349,8 +352,8 @@ export interface JsonResponse {
 
 /**
  * Posts a JSON body to a route of a booted app and answers the status beside the parsed body. The body is read as text before it is parsed, so an answer that
- * is not JSON - an Express HTML error page, a stub's plain text - fails with a sentence naming the route, the status and the body's opening rather than a bare
- * parse error that hides the status the row would have asserted.
+ * is not JSON - the request error handler's plain-text 500, the HTML page Express answers an unmatched route with, a stub's plain text - fails with a sentence
+ * naming the route, the status and the body's opening rather than a bare parse error that hides the status the row would have asserted.
  * @param app - The booted app.
  * @param route - The route to post to, starting with "/".
  * @param body - The value to send as the JSON body.
@@ -392,7 +395,7 @@ export async function waitForHealthFlush(): Promise<void> {
  * production code under test would normally reach across the network. The caller's `configure` callback installs whatever routes the stub needs; the harness
  * provides only the bind, the urlFor composer, and the LIFO cleanup hook.
  *
- * Deliberately minimal. bootApp installs production middleware (trust proxy, body parsers) because production routes assume those. bootStubServer installs
+ * Deliberately minimal. bootApp installs production middleware (trust proxy, the request pipeline) because production routes assume those. bootStubServer installs
  * NOTHING - the stub is an opaque counterparty whose behavior is entirely the test's responsibility. If a stub needs body parsing, request logging, or any
  * other middleware, the test installs it in `configure` so the dependency is visible at the test site rather than buried in the harness. This is the same
  * cohesion principle bootApp follows for production: middleware lives where the responsibility lives.
@@ -422,7 +425,7 @@ export async function bootStubServer(ctx: IntegrationContext, configure: (app: E
 
   ctx.registerCleanup(async () => {
 
-    await new Promise<void>((resolve) => { server.close(() => { resolve(); }); });
+    await closeServer(server);
   });
 
   return {

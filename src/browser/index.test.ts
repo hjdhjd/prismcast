@@ -69,6 +69,7 @@ import type { Config, Nullable, StreamingMode } from "../types/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import { clearLoginState, isLoginOnScreen, setLoginDeps, startLoginMode } from "./login.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { firstOf, makeCaptureBrowserDouble, makeFakePage, nthOf, withTempDir } from "../testing.helpers.ts";
 import { getGpuCapabilities, setGpuCapabilities } from "./display.ts";
@@ -3169,6 +3170,92 @@ describe("createBrowserAdapter", () => {
 
       setGracefulShutdown(wasShuttingDown);
       unregisterManagedPage(held);
+    }
+  });
+
+  /* Holds a login start still opening its tab: login.ts's deps are swapped for a browser whose newPage has not answered, so the start holds its claim. The
+   * release withdraws the start, hands its tab over so the start can close it, and restores the deps the module wires in, so the rows after it meet login.ts
+   * idle and wired as in production.
+   */
+  const holdLoginOpening = (): { release: () => Promise<void> } => {
+
+    const loginTab = Promise.withResolvers<Page>();
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Browser => ({ connected: true, newPage: async (): Promise<Page> => loginTab.promise } as unknown as Browser),
+      prepareLoginPage: async (): Promise<void> => undefined,
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => undefined,
+      syncWindowVisibility: async (): Promise<void> => undefined
+    });
+
+    const starting = startLoginMode("https://example.test/login");
+
+    return {
+
+      release: async (): Promise<void> => {
+
+        clearLoginState();
+        loginTab.resolve({ close: async (): Promise<void> => undefined, isClosed: (): boolean => false } as unknown as Page);
+
+        await starting;
+
+        setLoginDeps({ getBrowserInstance, prepareLoginPage, restartBrowserIfImpairedAndIdle, syncWindowVisibility });
+      }
+    };
+  };
+
+  test("a tick while a login is still opening its tab neither re-checks nor relaunches a marked browser", async () => {
+
+    // A start that has claimed login mode and not yet opened its tab is a login on screen, so the tick skips for it as it does for a session, and neither the
+    // re-check's tab nor the relaunch's teardown lands under the user's login.
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const marked = firstOf(world.doubles);
+    const held = fakePage();
+
+    await world.adapter.acquire("page");
+    registerManagedPage(held, { inFlight: true });
+
+    const login = holdLoginOpening();
+
+    try {
+
+      assert.equal(isLoginOnScreen(), true, "precondition: the start holds the screen while its tab opens");
+
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+      await tickRestartCheck(world);
+
+      assert.equal(world.recheckCalls, 0, "the tick's login skip covers the re-check");
+      assert.ok(!marked.timeline.includes("terminateChrome"), "and the relaunch");
+    } finally {
+
+      await login.release();
+      unregisterManagedPage(held);
+    }
+  });
+
+  test("the restart's final guard declines an idle marked browser's relaunch while a login is still opening its tab", async () => {
+
+    // With nothing holding the relaunch off, the mark hands the browser straight to the restart, so the final guard is the one check between the mark and a
+    // teardown that would close the browser under the login.
+    const world = makeAdapterWorld([ makeCaptureBrowserDouble(), makeCaptureBrowserDouble() ], NO_STREAMS);
+    const marked = firstOf(world.doubles);
+
+    await world.adapter.acquire("page");
+
+    const login = holdLoginOpening();
+
+    try {
+
+      assert.equal(isLoginOnScreen(), true, "precondition: the start holds the screen while its tab opens");
+
+      await world.adapter.noteCaptureImpaired(marked.browser, MARK_REASON);
+
+      assert.ok(!marked.timeline.includes("terminateChrome"), "the final guard tears no Chrome down under the login");
+      assert.equal(world.launched, 1, "and starts no relaunch");
+    } finally {
+
+      await login.release();
     }
   });
 

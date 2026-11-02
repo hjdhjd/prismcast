@@ -252,7 +252,7 @@ export function isProviderInUse(provider: ProviderModule): boolean {
     return isServiceTagEnabled(provider.slug);
   }
 
-  return getDomainAuthState(extractDomain(provider.guideUrl)) !== null;
+  return getDomainAuthState(resolveProviderAuthDomain(provider)) !== null;
 }
 
 /**
@@ -306,14 +306,38 @@ export function getProviderGuideUrls(): Record<string, string> {
 
 /**
  * Returns every registered provider module whose guide URL lives on the given registrable domain. This is the single source of truth for matching a domain-level
- * observation (a sign-in wall sighting, a post-login revalidation) to the providers it applies to. Guide URLs and login URLs on the same service extract to the
- * same registrable domain, so callers pass extractDomain() of whichever URL they hold.
+ * observation (a sign-in wall sighting, the login check after a login window closes) to the providers it applies to. Guide URLs and login URLs on the same
+ * service extract to the same registrable domain, so callers pass extractDomain() of whichever URL they hold, and each provider is matched by its own auth domain.
  * @param domain - The registrable domain to match (as produced by extractDomain(), e.g., "sling.com").
  * @returns Array of matching provider modules, empty when no registered provider's guide lives on the domain.
  */
 export function getProvidersForDomain(domain: string): ProviderModule[] {
 
-  return providerModules.filter((p) => extractDomain(p.guideUrl) === domain);
+  return providerModules.filter((p) => resolveProviderAuthDomain(p) === domain);
+}
+
+/**
+ * Returns the auth domain of a provider: the registrable domain of its guide URL. It is the provider's counterpart of resolveChannelAuthDomain (config/services.ts),
+ * which derives a channel's, and a provider's auth domain is derived here and nowhere else, because the health store's marks for a provider are filed and read
+ * under it, and a second derivation that drifted from this one would file a provider's marks under a domain its reads never ask for.
+ * @param provider - The provider module.
+ * @returns The registrable domain of the provider's guide URL.
+ */
+export function resolveProviderAuthDomain(provider: ProviderModule): string {
+
+  return extractDomain(provider.guideUrl);
+}
+
+/**
+ * Reports whether a provider needs a login: the health store's state for its auth domain is the flag that the domain needs login. This is the one rule every
+ * provider-keyed read of that flag uses - the channel browser's answer, the discovery-outcome recorder, the deferred re-attempt and the session renewal - so each
+ * reads the flag under the domain resolveProviderAuthDomain files it under.
+ * @param provider - The provider module.
+ * @returns True when the provider's auth domain is flagged as needing login.
+ */
+export function providerNeedsLogin(provider: ProviderModule): boolean {
+
+  return getDomainAuthState(resolveProviderAuthDomain(provider))?.status === "needsLogin";
 }
 
 /**

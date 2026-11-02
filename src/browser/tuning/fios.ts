@@ -2,12 +2,13 @@
  *
  * fios.ts: Verizon Fios TV guide channel selection, with the page preparation the site needs before its bundle runs and the renewal its short-lived sign-in needs.
  */
-import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels } from "./shared.ts";
+import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, pollUntil } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
+import type { ProviderChannelCacheTarget } from "./cache.ts";
 import { logAutoDismiss } from "../consent.ts";
 
 /* Fios TV's web guide is a React application whose react-redux store holds the account's whole lineup and its entitlements, so the lineup is read from the store
@@ -360,9 +361,10 @@ async function readLineup(page: Page): Promise<Nullable<FiosLineupRead>> {
 }
 
 /**
- * Populates the channel cache from one lineup read, folding the guide's rows into one channel per station group. Only rows whose station the account is entitled
- * to are kept. A fold that yields channels replaces the cache whole, because every read is the account's whole lineup; a fold that yields none writes nothing,
- * so a read that came back without the account's entitlements never wipes the lineup the cache holds. The tune path and discovery share this one rule.
+ * Fills a draft of the channel cache from one lineup read, folding the guide's rows into one channel per station group. Only rows whose station the account is
+ * entitled to are kept. The caller commits the draft, which replaces the lineup whole, because every read is the account's whole lineup; a fold that yields no
+ * channel leaves the draft empty, and an empty draft never commits, so a read that came back without the account's entitlements never wipes the lineup the
+ * cache holds. The tune path and discovery share this one rule.
  *
  * The fold: rows sharing a station id are one station, its rows in lineup order, and a station carrying an HD row is an HD station. A group is an HD station with
  * every SD station that names one of its rows through its HD-row number (by numeric value, "600" naming "0600") or shares its bare sign, the sign without its HD
@@ -376,9 +378,9 @@ async function readLineup(page: Page): Promise<Nullable<FiosLineupRead>> {
  * number, a member key already filed staying with the first entry in lineup order. Writing the selectors first is also what keeps the map's entry order the
  * groups' lineup order, which the affiliate match in findFiosEntry reads.
  * @param read - The lineup read.
- * @returns True when the fold yielded channels and replaced the cache, false when it yielded none and the cache was left as it stands.
+ * @param target - The draft the fold fills and marks complete.
  */
-function populateFiosCache(read: FiosLineupRead): boolean {
+function populateFiosCache(read: FiosLineupRead, target: ProviderChannelCacheTarget<FiosChannelEntry>): void {
 
   const entitled = new Set(read.entitled);
   const stations = new Map<string, FiosStation>();
@@ -470,33 +472,24 @@ function populateFiosCache(read: FiosLineupRead): boolean {
     return { entry, members: group.members };
   });
 
-  if(entries.length === 0) {
-
-    return false;
-  }
-
-  fiosCache.clear();
-
   for(const { entry } of entries) {
 
-    fiosCache.map.set(entry.discovered.channelSelector.toLowerCase(), entry);
+    target.map.set(entry.discovered.channelSelector.toLowerCase(), entry);
   }
 
   for(const { entry, members } of entries) {
 
     for(const key of members.flatMap((row) => [ row.sign.toLowerCase(), row.num ])) {
 
-      if((key.length > 0) && !fiosCache.map.has(key)) {
+      if((key.length > 0) && !target.map.has(key)) {
 
-        fiosCache.map.set(key, entry);
+        target.map.set(key, entry);
       }
     }
   }
 
-  // The read covered the account's whole lineup, so the cache holds it complete.
-  fiosCache.markComplete();
-
-  return true;
+  // The read covered the account's whole lineup, so the draft holds it complete.
+  target.markComplete();
 }
 
 /**
@@ -660,6 +653,8 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
     return { guideUnavailable: true, reason: "Fios TV guide did not load.", success: false };
   }
 
+  // The read fills a draft taken as it begins, and its commit replaces the lineup the cache holds.
+  const draft = fiosCache.refresh();
   const lineup = await readLineup(page);
 
   if(!lineup) {
@@ -667,7 +662,8 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
     return { guideUnavailable: true, reason: "Fios TV guide loaded but its lineup could not be read.", success: false };
   }
 
-  populateFiosCache(lineup);
+  populateFiosCache(lineup, draft);
+  draft.commit();
 
   LOG.debug("tuning:fios", "Lineup read: %s rows, %s entitled stations.", lineup.rows.length, lineup.entitled.length);
 
@@ -780,36 +776,43 @@ async function fiosGuideStrategy(page: Page, profile: ChannelSelectionProfile): 
 
 /**
  * Discovers the account's subscribed Fios TV channels, reading the guide on every call: waits for the guide's rows on the page the walk already loaded, reads
- * the lineup and populates the cache. A read that never answers, or whose entitled fold yields no channel, returns an empty list and writes nothing, so the
- * lineup the cache holds stands and the next walk tries again.
+ * the lineup and folds it into a draft of the cache, which the walk commits only while its page is still open. A walk its caller stopped leaves the lineup the
+ * cache holds in place, and so does a read that never answers or whose entitled fold yields no channel, which returns an empty list for the next walk to try
+ * again.
  * @param page - The Puppeteer page on the Fios guide.
  * @returns The discovered channels.
  */
 async function discoverFiosChannels(page: Page): Promise<DiscoveredChannel[]> {
 
-  try {
+  return walkIntoDraft({
 
-    await page.waitForSelector(ROW_SELECTOR, { timeout: CONFIG.streaming.videoTimeout });
-  } catch {
+    cache: fiosCache,
+    listeners: () => ({}),
+    page,
+    walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-    return [];
-  }
+      try {
 
-  const lineup = await readLineup(page);
+        await page.waitForSelector(ROW_SELECTOR, { timeout: CONFIG.streaming.videoTimeout });
+      } catch {
 
-  if(!lineup) {
+        return [];
+      }
 
-    return [];
-  }
+      const lineup = await readLineup(page);
 
-  LOG.debug("tuning:fios", "Discovery read: %s rows, %s entitled stations.", lineup.rows.length, lineup.entitled.length);
+      if(!lineup) {
 
-  if(!populateFiosCache(lineup)) {
+        return [];
+      }
 
-    return [];
-  }
+      LOG.debug("tuning:fios", "Discovery read: %s rows, %s entitled stations.", lineup.rows.length, lineup.entitled.length);
 
-  return fiosCache.discovered();
+      populateFiosCache(lineup, draft);
+
+      return draft.discovered();
+    }
+  });
 }
 
 export const fiosProvider: ProviderModule = {

@@ -1,12 +1,12 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * components.test.ts: Unit tests for the reusable HTML component generators in components.ts. The exports are pure string-building functions (alerts, buttons,
- * badges, status indicators, text inputs, selects, sections, panel headers). Tests focus on output structure, attribute presence/absence, HTML escaping of
- * user-provided text, and the optional-flag fork in each generator. The wizard modal generator lives in components.wizard.test.ts to keep both files under
- * the per-file LOC cap.
+ * badges, status indicators, service display spans, text inputs, selects, sections, panel headers). Tests focus on output structure, attribute presence/absence,
+ * HTML escaping of user-provided text, and the optional-flag fork in each generator. The wizard modal generator lives in components.wizard.test.ts to keep both
+ * files under the per-file LOC cap.
  */
 import { BADGE_VARIANTS, generateAlert, generateBadge, generateButton, generatePanelHeader, generateSection, generateSelect, generateSimpleAlert,
-  generateStatusIndicator, generateTextInput } from "./components.ts";
+  generateStatusIndicator, generateTextInput, serviceDisplaySpan } from "./components.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -47,6 +47,16 @@ describe("generateAlert", () => {
     assert.match(html, /<b>bold<\/b>/);
   });
 
+  test("takes the title as markup when escapeTitle=false, and escapes it otherwise", () => {
+
+    // A caller passes false only for a title it composed as markup with its text already escaped, as the login alert's line does with its service's span.
+    const title = "<span class=\"provider-display\">A&amp;B</span> needs you to log in.";
+
+    assert.ok(generateAlert("warning", title, "m", true, false).includes("<div class=\"alert-title\">" + title + "</div>"), "the title is placed as given");
+    assert.ok(generateAlert("warning", title, "m").includes("<div class=\"alert-title\">&lt;span class=&quot;provider-display&quot;&gt;A&amp;amp;B&lt;/span&gt;"),
+      "the default escapes the title");
+  });
+
   test("supports each documented alert type", () => {
 
     for(const type of [ "error", "success", "warning" ] as const) {
@@ -55,6 +65,17 @@ describe("generateAlert", () => {
 
       assert.match(html, new RegExp("alert-" + type), "should include alert-" + type);
     }
+  });
+});
+
+describe("serviceDisplaySpan", () => {
+
+  test("emits the span the client's service-display pass reads, escaping the name and each attribute and leaving out each attribute it is not given", () => {
+
+    // The pass reads data-domain, data-icon-url and data-sm to choose the icon and its size, and the span's text as the name.
+    assert.equal(serviceDisplaySpan("A&B", "tv.example.test", "https://tv.example.test/icon.png?a=1&b=2", true),
+      "<span class=\"provider-display\" data-domain=\"tv.example.test\" data-icon-url=\"https://tv.example.test/icon.png?a=1&amp;b=2\" data-sm>A&amp;B</span>");
+    assert.equal(serviceDisplaySpan("Channel Website"), "<span class=\"provider-display\">Channel Website</span>", "a service with no domain carries its name alone");
   });
 });
 

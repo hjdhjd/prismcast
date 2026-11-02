@@ -34,13 +34,13 @@
 import * as handlers from "../../../src/routes/root/scripts/status.handlers.ts";
 import type { ClientExternals, ClientState, HandlerContext, SnapshotPayload, StreamSummary } from "../../../src/routes/root/scripts/status.handlers.ts";
 import { after, before, describe, test } from "node:test";
+import { renderLoginAlert, renderLoginCheck } from "../../../src/routes/root/loginAlert.ts";
 import type { DisposableDomTestContext } from "../../helpers/dom.helpers.ts";
 import type { LoginAlertView } from "../../../src/routes/root/loginAlert.ts";
 import assert from "node:assert/strict";
 import { clientEscapeHtml } from "../../../src/routes/root/scripts/clientEscape.ts";
 import { createDomTestContext } from "../../helpers/dom.helpers.ts";
 import { generateBadge } from "../../../src/routes/components.ts";
-import { renderLoginAlert } from "../../../src/routes/root/loginAlert.ts";
 
 // The bits-per-second a native stream reports in the rows that assert how the codec detail line renders a native bitrate.
 const NATIVE_BANDWIDTH = 5000000;
@@ -57,7 +57,10 @@ interface ExternalsRecorder {
   applyPatchCalls: unknown[];
   channelDisplayCalls: { logoUrl: string | undefined; logoClass: string; name: string; textClass: string }[];
   copyToClipboardCalls: { message: string; text: string }[];
+  dismissToastCalls: HTMLElement[];
   dropdownsCloseCount: number;
+  processServiceDisplaysCalls: { lines: number; menu: number }[];
+  showToastCalls: { duration: number | undefined; message: string; toast: HTMLElement; type: string }[];
   updateRestartDialogStatusCount: number;
 }
 
@@ -86,13 +89,18 @@ function makeHandlerContext(document: Document, options?: {
     applyPatchCalls: [],
     channelDisplayCalls: [],
     copyToClipboardCalls: [],
+    dismissToastCalls: [],
     dropdownsCloseCount: 0,
+    processServiceDisplaysCalls: [],
+    showToastCalls: [],
     updateRestartDialogStatusCount: 0
   };
 
   // Production's channelDisplayHtml renders an <img> + <span> for the logo path and a bare <span> when the logo is missing. The test stub mirrors the bare-span
   // shape for both branches so assertions on rendered HTML can match against a deterministic, readable substring like "<span class=\"channel-text\">Foo</span>".
-  // Tests that need to verify logo-vs-text branching read the channelDisplayCalls log instead of inspecting the HTML.
+  // Tests that need to verify logo-vs-text branching read the channelDisplayCalls log instead of inspecting the HTML. The toast stub answers a fresh element for
+  // each pop-up, as shared.ts's showToast answers the toast it shows, so a row can read which pop-up a later dismissal names. The service-display stub records
+  // how many service display spans the login alert's menu and lines hold at each call, so a row can read that the pass ran once those places were written.
   const externals: ClientExternals = {
 
     channelDisplayHtml(logoUrl, name, logoClass, textClass): string {
@@ -103,7 +111,21 @@ function makeHandlerContext(document: Document, options?: {
     },
     channelTable: { applyPatch: (patch: unknown): void => { recorder.applyPatchCalls.push(patch); } },
     copyToClipboard: (text: string, message: string): void => { recorder.copyToClipboardCalls.push({ message, text }); },
+    dismissToast: (toast: HTMLElement): void => { recorder.dismissToastCalls.push(toast); },
     dropdowns: { close: (): void => { recorder.dropdownsCloseCount++; } },
+    processServiceDisplays(): void {
+
+      recorder.processServiceDisplaysCalls.push({ lines: document.querySelectorAll("#login-alert-lines .provider-display").length,
+        menu: document.querySelectorAll("#login-alert-menu .provider-display").length });
+    },
+    showToast(message, type, duration): HTMLElement {
+
+      const toast = document.createElement("div");
+
+      recorder.showToastCalls.push({ duration, message, toast, type });
+
+      return toast;
+    },
     updateRestartDialogStatus: (options?.updateRestartDialogStatusDefined === false) ? undefined : (): void => { recorder.updateRestartDialogStatusCount++; }
   };
 
@@ -216,6 +238,41 @@ function withClosingDropdowns(harness: HandlerContextHarness): { closes: () => n
   return { closes: (): number => count, ctx: { ...harness.ctx, externals: { ...harness.ctx.externals, dropdowns: { close } } } };
 }
 
+/**
+ * Reads the pop-ups a harness showed as their text, kind and duration, apart from the elements the stub answered.
+ * @param harness - The harness whose toast owner the handler called.
+ * @returns Each pop-up shown, in order.
+ */
+function shownToasts(harness: HandlerContextHarness): { duration: number | undefined; message: string; type: string }[] {
+
+  return harness.recorder.showToastCalls.map(({ duration, message, type }) => ({ duration, message, type }));
+}
+
+/**
+ * Reads the pop-ups a harness dismissed as their places among the pop-ups it showed rather than as the elements themselves, so an assertion compares numbers:
+ * a failing assertion renders its values, and rendering an element of the synthetic DOM walks the whole document.
+ * @param harness - The harness whose toast owner the handler called.
+ * @returns Each dismissed pop-up's place, in the order of the dismissals.
+ */
+function dismissedToasts(harness: HandlerContextHarness): number[] {
+
+  return harness.recorder.dismissToastCalls.map((toast) => harness.recorder.showToastCalls.findIndex((call) => call.toast === toast));
+}
+
+/**
+ * Reads the pop-up a harness's client state holds for a service as its place among the pop-ups the harness showed, a number for the reason dismissedToasts
+ * gives.
+ * @param harness - The harness whose client state the handler wrote.
+ * @param service - The service the pop-up is held for.
+ * @returns The held pop-up's place, or -1 when the state holds none for the service.
+ */
+function heldToast(harness: HandlerContextHarness, service: string): number {
+
+  const held = harness.ctx.state.loginCheckToasts.get(service);
+
+  return harness.recorder.showToastCalls.findIndex((call) => call.toast === held);
+}
+
 describe("status.handlers: createInitialState", () => {
 
   test("returns the canonical empty state with rAF gates open and watchdog timestamps zeroed", () => {
@@ -232,6 +289,7 @@ describe("status.handlers: createInitialState", () => {
       expandedStreams: {},
       hiddenSince: 0,
       lastStatusEventTime: 0,
+      loginCheckToasts: new Map(),
       popoverRenderPending: false,
       streamData: {},
       systemData: null,
@@ -1736,6 +1794,23 @@ describe("status.handlers: applyLoginAlert (DOM mutator)", () => {
     })();
   });
 
+  test("runs the shared service-display pass once, after the menu and the lines hold the view's service spans", () => {
+
+    /* Each service in the view is a service display span with no icon drawn yet, and the shared pass draws the icon of every span it has not drawn, so it has
+     * to run after the strings are written: a pass run before the writes would find none of the view's spans. The stub counts the spans each place holds at
+     * the call.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.applyLoginAlert(renderLoginAlert([ { name: "Fios TV", tag: "fios" }, { name: "Hulu", tag: "hulu" } ]), harness.ctx);
+
+      assert.deepEqual(harness.recorder.processServiceDisplaysCalls, [{ lines: 2, menu: 2 }], "one pass, run once the menu and the lines held each service's span");
+    })();
+  });
+
   test("an empty view empties every place and closes the open menu", () => {
 
     /* The view empties on a login, a dismissal or a filter change. The stylesheet hides the alert once its badge is empty, and a menu the user left open closes
@@ -1888,6 +1963,98 @@ describe("status.handlers: handleSnapshot (SSE handler)", () => {
       handlers.handleSnapshot({ streams: [], system }, harness.ctx);
 
       assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, view.badge, "a snapshot without the field leaves the alert as it stands");
+    })();
+  });
+
+  /* A page that reconnects reconciles the login check pop-ups it holds with the checks the snapshot lists in progress: a held pop-up the list leaves out is
+   * dismissed and its hold dropped, a listed check holding nothing shows its Checking through handleLoginCheck, and a hold the list keeps is left as it is.
+   */
+  const SYSTEM = { browser: { captureImpaired: false, connected: true }, streams: { active: 0, limit: 5 } };
+  const FIOS_CHECKING = renderLoginCheck({ service: "fios", state: "checking" });
+
+  test("drops a held login check pop-up the snapshot does not list, its hold gone, so a later snapshot listing the service shows it", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck(FIOS_CHECKING, harness.ctx);
+      handlers.handleSnapshot({ loginChecks: [], streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.deepEqual(dismissedToasts(harness), [0], "the pop-up of a check that ended while the page was away is dismissed");
+      assert.equal(harness.ctx.state.loginCheckToasts.has("fios"), false, "and its hold is dropped");
+
+      handlers.handleSnapshot({ loginChecks: [FIOS_CHECKING], streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.equal(shownToasts(harness).length, 2, "a later snapshot listing the service shows its Checking again");
+      assert.equal(heldToast(harness, "fios"), 1, "and holds it");
+    })();
+  });
+
+  test("shows a listed login check the page holds nothing for through handleLoginCheck, held open", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleSnapshot({ loginChecks: [FIOS_CHECKING], streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.deepEqual(shownToasts(harness), [{ duration: 0, message: "Checking your Fios TV login...", type: "info" }], "the Checking shows with no auto-dismiss");
+      assert.equal(heldToast(harness, "fios"), 0, "and is held for its service");
+      assert.deepEqual(dismissedToasts(harness), [], "nothing is dismissed");
+    })();
+  });
+
+  test("leaves a held login check pop-up the snapshot lists as it is", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck(FIOS_CHECKING, harness.ctx);
+      handlers.handleSnapshot({ loginChecks: [FIOS_CHECKING], streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.equal(shownToasts(harness).length, 1, "the held pop-up is not shown a second time");
+      assert.deepEqual(dismissedToasts(harness), [], "nor dismissed");
+      assert.equal(heldToast(harness, "fios"), 0, "and stays held");
+    })();
+  });
+
+  test("leaves a Checking the user closed closed while its check runs", () => {
+
+    /* The pop-up's close button dismisses it through shared.ts's dismissToast, which marks it leaving and removes it once its animation ends, and the client
+     * keeps its hold until the service's next view. The row marks the held pop-up as that dismissal does, so a reconcile that read the pop-ups on screen rather
+     * than the client's holds would show it again.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck(FIOS_CHECKING, harness.ctx);
+      harness.ctx.state.loginCheckToasts.get("fios")?.classList.add("toast-exit");
+      handlers.handleSnapshot({ loginChecks: [FIOS_CHECKING], streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.equal(shownToasts(harness).length, 1, "the closed pop-up is not shown again");
+      assert.deepEqual(dismissedToasts(harness), [], "and nothing is dismissed");
+    })();
+  });
+
+  test("leaves the login check pop-ups as they stand when the snapshot carries no login checks", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck(FIOS_CHECKING, harness.ctx);
+      handlers.handleSnapshot({ streams: [], system: SYSTEM }, harness.ctx);
+
+      assert.deepEqual(dismissedToasts(harness), [], "nothing is dismissed");
+      assert.equal(heldToast(harness, "fios"), 0, "and the hold stands");
     })();
   });
 });
@@ -2116,6 +2283,114 @@ describe("status.handlers: handleLoginAlert (SSE handler)", () => {
       assert.equal(ctx.document.getElementById("login-alert-badge")?.textContent, view.badge, "the event's view reaches the badge");
       assert.equal(ctx.document.querySelectorAll("#login-alert-menu .login-alert-row").length, 2, "the menu holds a row per service");
       assert.equal(ctx.document.querySelectorAll("#login-alert-lines .alert-warning").length, 2, "the Overview holds a line per service");
+    })();
+  });
+});
+
+describe("status.handlers: handleLoginCheck (SSE handler)", () => {
+
+  test("a checking view shows its pop-up with no auto-dismiss and holds it for its service", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+      const checking = renderLoginCheck({ service: "fios", state: "checking" });
+
+      handlers.handleLoginCheck(checking, harness.ctx);
+
+      assert.deepEqual(shownToasts(harness), [{ duration: 0, message: "Checking your Fios TV login...", type: "info" }], "the pop-up shows once, held open");
+      assert.equal(heldToast(harness, "fios"), 0, "the client state holds the pop-up for its service");
+      assert.deepEqual(dismissedToasts(harness), [], "nothing is dismissed");
+    })();
+  });
+
+  test("each result dismisses its service's held checking pop-up and shows its own at its type's duration", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+
+      for(const state of [ "confirmed", "loggedOut", "unconfirmed" ] as const) {
+
+        const harness = makeHandlerContext(asDomDocument(ctx));
+        const result = renderLoginCheck({ service: "fios", state });
+
+        handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "checking" }), harness.ctx);
+        handlers.handleLoginCheck(result, harness.ctx);
+
+        assert.deepEqual(dismissedToasts(harness), [0], "the " + state + " result dismisses the held pop-up");
+        assert.deepEqual(shownToasts(harness)[1], { duration: undefined, message: result.message, type: result.type },
+          "the " + state + " result shows at its type's own duration");
+        assert.equal(harness.ctx.state.loginCheckToasts.size, 0, "nothing stays held after the " + state + " result");
+      }
+    })();
+  });
+
+  test("a second checking view for a service replaces the first rather than showing beside it", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+      const checking = renderLoginCheck({ service: "fios", state: "checking" });
+
+      handlers.handleLoginCheck(checking, harness.ctx);
+      handlers.handleLoginCheck(checking, harness.ctx);
+
+      assert.deepEqual(dismissedToasts(harness), [0], "the second dismisses the first");
+      assert.equal(heldToast(harness, "fios"), 1, "the second is held in its place");
+    })();
+  });
+
+  test("a result with no checking pop-up held shows on its own", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "confirmed" }), harness.ctx);
+
+      assert.deepEqual(shownToasts(harness), [{ duration: undefined, message: "You're logged in to Fios TV.", type: "success" }], "the result shows alone");
+      assert.deepEqual(dismissedToasts(harness), [], "nothing is dismissed");
+      assert.equal(harness.ctx.state.loginCheckToasts.size, 0, "nothing is held");
+    })();
+  });
+
+  test("a result leaves another service's held checking pop-up in place", () => {
+
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck(renderLoginCheck({ service: "fios", state: "checking" }), harness.ctx);
+      handlers.handleLoginCheck(renderLoginCheck({ service: "hulu", state: "checking" }), harness.ctx);
+      handlers.handleLoginCheck(renderLoginCheck({ service: "hulu", state: "unconfirmed" }), harness.ctx);
+
+      assert.deepEqual(dismissedToasts(harness), [1], "only the result's own service's pop-up is dismissed");
+      assert.equal(heldToast(harness, "fios"), 0, "the other service's pop-up stays held");
+    })();
+  });
+
+  test("holds a pop-up by the view's state, whatever its type", () => {
+
+    /* The page tells a Checking pop-up apart by the check's state, never by how the pop-up looks, so a type that changes leaves the hold as it is. Views whose
+     * types are swapped show it: a checking view of another type is still held open, and a result of Checking's type is still shown at its duration and held by
+     * nothing.
+     */
+    return (async (): Promise<void> => {
+
+      await using ctx = await createDomTestContext();
+      const harness = makeHandlerContext(asDomDocument(ctx));
+
+      handlers.handleLoginCheck({ ...renderLoginCheck({ service: "fios", state: "checking" }), type: "warning" }, harness.ctx);
+      handlers.handleLoginCheck({ ...renderLoginCheck({ service: "fios", state: "confirmed" }), type: "info" }, harness.ctx);
+
+      assert.deepEqual(shownToasts(harness).map(({ duration }) => duration), [ 0, undefined ], "the checking view is held open and the result is not");
+      assert.deepEqual(dismissedToasts(harness), [0], "the result dismisses the held pop-up");
+      assert.equal(harness.ctx.state.loginCheckToasts.size, 0, "nothing stays held");
     })();
   });
 });
@@ -2636,6 +2911,7 @@ describe("status.handlers - module export inventory", () => {
     "getRecoveringLabel",
     "handleChannelUpdate",
     "handleLoginAlert",
+    "handleLoginCheck",
     "handleSnapshot",
     "handleSseError",
     "handleStreamAdded",
@@ -2644,6 +2920,7 @@ describe("status.handlers - module export inventory", () => {
     "handleSystemStatusChanged",
     "handleVisibilityChange",
     "initIPadTooltips",
+    "reconcileLoginChecks",
     "renderDetailCodec",
     "renderDetailStarted",
     "renderHealthCellContent",

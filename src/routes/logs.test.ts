@@ -6,16 +6,18 @@
  * "file"), the console-mode short-circuit (no file read), and the SSE handshake (headers, immediate flush). Live SSE event delivery is covered by the
  * logEmitter.test.ts suite; we only test the route's subscription wiring here.
  */
-import type { AddressInfo, Server } from "node:net";
 import type { Express, Request, Response } from "express";
 import { after, before, describe, test } from "node:test";
 import { emitLogEntry, setConsoleLogging, subscribeToLogs } from "../utils/index.ts";
 import { makeExpressStub, makeReqRes } from "./express.helpers.ts";
 import { mkdtemp, rm } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
 import type { Clock } from "homebridge-plugin-utils";
 import type { RouteCapture } from "./express.helpers.ts";
+import type { Server } from "node:http";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { initializeDataDir } from "../config/paths.ts";
 import os from "node:os";
@@ -61,17 +63,6 @@ function makeServer(): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 

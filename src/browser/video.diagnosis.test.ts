@@ -147,13 +147,13 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
 
     mockDomainProviders = [{ authWallIndicators: indicators, guideUrl: "https://www.stub-a.test/guide", label: "Stub Provider" } as unknown as ProviderModule];
     mockSelectResult = { reason: "Station code FBN not found.", success: false };
-    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a sign-in form is present at stub-a.test/signin", kind: "authWall" });
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at stub-a.test/signin", kind: "authWall" });
 
     await assert.rejects(initializePlayback(makeStubPage(), makeProfile(), { requestedUrl: "https://www.stub-a.test/guide" }, deps), (error: unknown) => {
 
       assert.ok(error instanceof Error, "the enriched failure is an Error");
-      assert.equal(error.message, "Tune failed: Stub Provider is presenting an authentication wall (a sign-in form is present at stub-a.test/signin). " +
-        "Sign in from the channel table's login icon.", "the error names the provider, the evidence, and the remedy");
+      assert.equal(error.message, "Tune failed: Stub Provider needs you to log in (a login form is present at stub-a.test/signin). Log in from the alert at " +
+        "the top of PrismCast's web page, or from this channel's login icon in the channel table.", "the error names the provider, the evidence, and the remedy");
 
       return true;
     });
@@ -162,12 +162,13 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
     assert.equal(classifyCalls.length, 1, "the classifier ran once");
     assert.equal(classifyCalls[0]?.indicators, indicators, "the provider's declared indicators are forwarded to the classifier");
 
-    const warnLine = warn.mock.calls.find((call) => String(call.arguments[0]).includes("authentication wall"));
+    const warnLine = warn.mock.calls.find((call) => String(call.arguments[0]).includes("needs you to log in"));
 
     assert.ok(warnLine, "the wall is reported at WARN");
-    assert.ok(String(warnLine.arguments[0]).includes("Sign in from the channel table's login icon."), "the WARN carries the remedy");
+    assert.ok(String(warnLine.arguments[0]).includes("Log in from the alert at the top of PrismCast's web page, or from this channel's login icon in the channel " +
+      "table."), "the WARN carries the remedy");
     assert.equal(warnLine.arguments[1], "Stub Provider", "the WARN names the provider label");
-    assert.equal(warnLine.arguments[2], "a sign-in form is present at stub-a.test/signin", "the WARN carries the evidence");
+    assert.equal(warnLine.arguments[2], "a login form is present at stub-a.test/signin", "the WARN carries the evidence");
   });
 
   test("reports a wall on an unregistered domain without marking and without the remedy sentence", async () => {
@@ -176,12 +177,12 @@ describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
      * the evidence only. An ad-hoc /play or custom-channel domain has no channel-table row to point at, and an unmarked entry would have no clearing path.
      */
     mockSelectResult = { reason: "Station code FBN not found.", success: false };
-    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a sign-in form is present at stub-b.test/login", kind: "authWall" });
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at stub-b.test/login", kind: "authWall" });
 
     await assert.rejects(initializePlayback(makeStubPage(), makeProfile(), { requestedUrl: "https://www.stub-b.test/play" }, deps), (error: unknown) => {
 
       assert.ok(error instanceof Error, "the enriched failure is an Error");
-      assert.equal(error.message, "Tune failed: stub-b.test is presenting an authentication wall (a sign-in form is present at stub-b.test/login).",
+      assert.equal(error.message, "Tune failed: stub-b.test needs you to log in (a login form is present at stub-b.test/login).",
         "the error names the domain and the evidence, with no remedy sentence");
 
       return true;

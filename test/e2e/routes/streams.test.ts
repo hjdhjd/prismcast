@@ -8,11 +8,13 @@
  * The projection's default-fill path is the detail this suite exists to assert: a freshly registered stream has never emitted a status, so getStreamStatus() returns
  * undefined and every status-derived field must fall back through its ?? default (health "healthy", clientCount 0, clients [], escalationLevel 0, logoUrl "",
  * recoveryAttempts 0, showName ""). The 400 (NaN id) and 404 (missing id) DELETE branches are asserted by the cross-tree envelope sweep in
- * routes/error-envelope.test.ts; this suite adds the populated GET projection and the DELETE success path those do not exercise.
+ * routes/error-envelope.test.ts; this suite adds the populated GET projection and the DELETE success path those do not exercise. GET /streams/status is read for
+ * its first frame, the snapshot, carrying the login checks in progress.
  */
 import { bootApp, createIntegrationContext, initializePersistence } from "../../helpers/integration.helpers.ts";
 import { describe, test } from "node:test";
 import { registerStream, unregisterStream } from "../../../src/streaming/registry.ts";
+import { renderLoginCheck, reportLoginCheck } from "../../../src/routes/root/loginAlert.ts";
 import assert from "node:assert/strict";
 import { makeRegistryEntry } from "../../../src/streaming/registry.helpers.ts";
 
@@ -88,6 +90,56 @@ describe("GET /streams - populated projection", () => {
     } finally {
 
       unregisterStream(entry.id);
+    }
+  });
+});
+
+describe("GET /streams/status - the snapshot", () => {
+
+  test("the snapshot a connecting client receives carries the Checking views of the login checks in progress", async () => {
+
+    await using ctx = await createIntegrationContext();
+
+    await initializePersistence(ctx);
+
+    const { urlFor } = await bootApp(ctx);
+    const controller = new AbortController();
+
+    // The check is reported through the login alert module the booted app composes its snapshot from, and answered once the row ends, so nothing after it
+    // finds the check in progress.
+    reportLoginCheck({ service: "fios", state: "checking" });
+
+    try {
+
+      const response = await fetch(urlFor("/streams/status"), { signal: controller.signal });
+      const reader = response.body?.getReader();
+
+      assert.ok(reader, "the status stream has a readable body");
+
+      // The snapshot is the first frame the stream sends, so the row reads until that frame's data line has ended.
+      const decoder = new TextDecoder();
+      const marker = "event: snapshot\ndata: ";
+
+      let buffer = "";
+
+      while(!buffer.includes(marker) || !buffer.slice(buffer.indexOf(marker)).includes("\n\n")) {
+
+        // eslint-disable-next-line no-await-in-loop
+        const chunk = await reader.read();
+
+        assert.equal(chunk.done, false, "the stream sends its snapshot before it ends");
+
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+
+      const frame = buffer.slice(buffer.indexOf(marker) + marker.length);
+      const snapshot = JSON.parse(frame.slice(0, frame.indexOf("\n\n"))) as { loginChecks?: unknown[] };
+
+      assert.deepEqual(snapshot.loginChecks, [renderLoginCheck({ service: "fios", state: "checking" })], "the snapshot carries the check's Checking view");
+    } finally {
+
+      controller.abort();
+      reportLoginCheck({ service: "fios", state: "confirmed" });
     }
   });
 });

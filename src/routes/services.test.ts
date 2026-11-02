@@ -8,9 +8,11 @@
  * data directory: the alternatives each channel reports and the lineups a user override's :predefined entry and selection annotate a discovered channel in.
  * And we cover what a refresh answers, and what it logs, when its walk, stubbed at the route's injection point, finds nothing or fails, and the deferred re-attempt
  * each such walk arms on the route's own precaching collaborators; and what it answers and logs when it never walks, because another page of the service stayed
- * open past the wait's bound or a shutdown had begun, neither of which arms a re-attempt.
+ * open past the wait's bound or a shutdown had begun, neither of which arms a re-attempt. And we cover the answer for a service that needs a login: the empty
+ * list a request with nothing cached and no read running is answered with at once, and the login header every read the recorder judges logged out carries.
  */
 import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index.ts";
+import type { GuideRead, LoginVerdict } from "../browser/precaching.ts";
 import { PREDEFINED_SUFFIX, getServiceGroup, setEnabledServices } from "../config/services.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead, recordDiscoveryOutcome,
@@ -20,14 +22,17 @@ import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { CONFIG } from "../config/index.ts";
 import { LOG } from "../utils/index.ts";
+import type { Page } from "puppeteer-core";
 import type { Server } from "node:http";
 import type { ServiceDiscoveryDeps } from "./services.ts";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import express from "express";
 import { initializeDataDir } from "../config/paths.ts";
 import os from "node:os";
 import path from "node:path";
+import { providerNeedsLogin } from "../browser/channelSelection.ts";
 import { setupServicesEndpoint } from "./services.ts";
 
 function makeServer(deps?: ServiceDiscoveryDeps): Promise<{ port: number; server: Server }> {
@@ -46,19 +51,6 @@ function makeServer(deps?: ServiceDiscoveryDeps): Promise<{ port: number; server
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    // Every connection still open is closed first, so a row that fails with its request outstanding cannot hold the close, or the hook awaiting it, open.
-    server.closeAllConnections();
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 
@@ -197,6 +189,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
       isProviderPageHeld,
       joinBackgroundRead,
       precachingDeps: defaultPrecachingDeps,
+      providerNeedsLogin: (): boolean => false,
       recordDiscoveryOutcome,
       withProviderGuidePage: walk,
       ...overrides
@@ -358,6 +351,245 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (a refresh whose 
   });
 });
 
+describe("setupServicesEndpoint - GET /services/:slug/channels (a service that needs a login)", () => {
+
+  /* A service marked as needing a login, with nothing cached and no read of it running, is answered an empty list at once with the login header, and every
+   * read the recorder judges logged out carries the same header beside the answer the existing rules give. Each row serves its requests from a server of its
+   * own: the stub provider holds the lineup the row names, the login flag answers what the row sets, the stub guide-page session runs the route's afterWalk on
+   * the walk's channels as the real session does, and the stub recorder answers the row's verdict, so the row reads which verdict reached the answer.
+   */
+  const HELD = [{ channelSelector: "Held", name: "Held" }] as unknown as DiscoveredChannel[];
+  const WALKED = [{ channelSelector: "Walked", name: "Walked" }] as unknown as DiscoveredChannel[];
+
+  // The line the flag's answer logs at debug, as the route writes it.
+  const FLAG_ANSWER_LINE = "%s needs a login and holds no channel lineup, so the request is answered without reading its guide.";
+
+  /**
+   * What a row sets: whether the service is flagged, the lineup its cache holds, the walk's channels or the deferred it waits on, and the recorder's verdict.
+   */
+  interface LoginRow {
+
+    readonly flagged: boolean;
+    readonly held: Nullable<DiscoveredChannel[]>;
+    readonly verdict: LoginVerdict;
+    readonly walk: () => Promise<DiscoveredChannel[]>;
+  }
+
+  /**
+   * The answer to one request, read whole: its status, the login and refresh headers, and its parsed body.
+   */
+  interface LoginAnswer {
+
+    readonly body: unknown;
+    readonly login: Nullable<string>;
+    readonly refresh: Nullable<string>;
+    readonly status: number;
+  }
+
+  /**
+   * Starts a server whose route reads the row's stubs, and counts what the route did with them.
+   * @param row - What the row sets.
+   * @returns The request function, the counts of walks, recordings and re-attempts, the barriers for the first walk's start and the second cache check, and the
+   *   server's close.
+   */
+  async function loginServer(row: LoginRow): Promise<{ close: () => Promise<void>; reattempted: () => number; recorded: () => number;
+    request: (query?: string) => Promise<LoginAnswer>; secondCheck: Promise<void>; walkStarted: Promise<void>; walks: () => number; }> {
+
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const secondCheck = Promise.withResolvers<void>();
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+    const walkStarted = Promise.withResolvers<void>();
+
+    let checks = 0;
+    let recorded = 0;
+    let reattempted = 0;
+    let walks = 0;
+
+    const provider = { getCachedChannels: (): Nullable<DiscoveredChannel[]> => {
+
+      if(++checks === 2) {
+
+        secondCheck.resolve();
+      }
+
+      return row.held;
+    }, label: "Stub Login", slug: "stub-login", strategy: {} } as unknown as ProviderModule;
+
+    const created = await makeServer({
+
+      armDeferredRetry: (): boolean => {
+
+        reattempted++;
+
+        return true;
+      },
+      awaitProviderPageNotice,
+      getProviderBySlug: (): ProviderModule => provider,
+      isProviderPageHeld: (): boolean => false,
+      joinBackgroundRead: (): Nullable<Promise<GuideRead>> => null,
+      precachingDeps: defaultPrecachingDeps,
+      providerNeedsLogin: (): boolean => row.flagged,
+      recordDiscoveryOutcome: async (): Promise<LoginVerdict> => {
+
+        recorded++;
+
+        return row.verdict;
+      },
+      withProviderGuidePage: async (_provider, options): Promise<DiscoveredChannel[]> => {
+
+        walks++;
+        walkStarted.resolve();
+
+        const channels = await row.walk();
+
+        await options?.afterWalk?.({} as unknown as Page, channels);
+
+        return channels;
+      }
+    });
+
+    return {
+
+      close: async (): Promise<void> => closeServer(created.server),
+      reattempted: (): number => reattempted,
+      recorded: (): number => recorded,
+      request: async (query = ""): Promise<LoginAnswer> => {
+
+        const res = await fetch("http://127.0.0.1:" + String(created.port) + "/services/stub-login/channels" + query);
+
+        return { body: await res.json(), login: res.headers.get("x-prismcast-login"), refresh: res.headers.get("x-prismcast-refresh"), status: res.status };
+      },
+      secondCheck: secondCheck.promise,
+      walkStarted: walkStarted.promise,
+      walks: (): number => walks
+    };
+  }
+
+  test("a request for a service marked as needing a login, with nothing cached and no read running, answers an empty list at once, marked, walking nothing",
+    async (t) => {
+
+      const debug = t.mock.method(LOG, "debug", () => { /* The flag's line is read from the mock's calls. */ });
+      const server = await loginServer({ flagged: true, held: null, verdict: "unconfirmed", walk: async () => WALKED });
+
+      try {
+
+        assert.deepEqual(await server.request(), { body: [], login: "needed", refresh: null, status: 200 }, "the empty list, marked as needing a login");
+        assert.equal(server.walks(), 0, "with no walk");
+        assert.equal(server.recorded(), 0, "nothing recorded");
+        assert.equal(server.reattempted(), 0, "and no re-attempt armed");
+        assert.ok(debug.mock.calls.some((call) => (call.arguments[0] === "precache") && (call.arguments[1] === FLAG_ANSWER_LINE) &&
+          (call.arguments[2] === "Stub Login")), "the answer logs its line at debug, naming the service");
+      } finally {
+
+        await server.close();
+      }
+    });
+
+  test("a request for a flagged service with a lineup cached answers that lineup, unmarked", async () => {
+
+    const server = await loginServer({ flagged: true, held: HELD, verdict: "loggedOut", walk: async () => WALKED });
+
+    try {
+
+      assert.deepEqual(await server.request(), { body: HELD, login: null, refresh: null, status: 200 }, "the cached lineup, with no login header");
+      assert.equal(server.walks(), 0, "and no walk");
+    } finally {
+
+      await server.close();
+    }
+  });
+
+  test("a refresh for a flagged service reads the guide, and its logged-out verdict marks the empty answer", async () => {
+
+    const server = await loginServer({ flagged: true, held: null, verdict: "loggedOut", walk: async () => [] });
+
+    try {
+
+      assert.deepEqual(await server.request("?refresh=true"), { body: [], login: "needed", refresh: null, status: 200 },
+        "the walk's empty list, marked from the read's verdict");
+      assert.equal(server.walks(), 1, "the flag never answers a refresh, which walked the guide once");
+      assert.equal(server.recorded(), 1, "and recorded its read");
+    } finally {
+
+      await server.close();
+    }
+  });
+
+  test("a refresh with a held lineup whose read is judged logged out answers the held lineup, marked incomplete and as needing a login", async () => {
+
+    const server = await loginServer({ flagged: false, held: HELD, verdict: "loggedOut", walk: async () => [] });
+
+    try {
+
+      assert.deepEqual(await server.request("?refresh=true"), { body: HELD, login: "needed", refresh: "incomplete", status: 200 },
+        "the held lineup, marked incomplete and as needing a login");
+    } finally {
+
+      await server.close();
+    }
+  });
+
+  test("a request's own walk the recorder judges logged out answers its channels with the login header", async () => {
+
+    const server = await loginServer({ flagged: false, held: null, verdict: "loggedOut", walk: async () => [] });
+
+    try {
+
+      assert.deepEqual(await server.request(), { body: [], login: "needed", refresh: null, status: 200 }, "the walk's empty list, marked from its verdict");
+      assert.equal(server.walks(), 1, "after the request's own walk");
+    } finally {
+
+      await server.close();
+    }
+  });
+
+  test("requests coalesced onto a walk the recorder judges logged out each carry the login header", async () => {
+
+    const gate = Promise.withResolvers<DiscoveredChannel[]>();
+    const server = await loginServer({ flagged: false, held: null, verdict: "loggedOut", walk: async () => gate.promise });
+
+    try {
+
+      const first = server.request();
+
+      // The second request is sent once the first has started its walk, and the walk is released only once the second has checked the cache, from which it runs
+      // into the coalesce block with nothing to await, so it coalesces onto the first one's entry.
+      await server.walkStarted;
+
+      const second = server.request();
+
+      await server.secondCheck;
+
+      gate.resolve([]);
+
+      const answers = await Promise.all([ first, second ]);
+
+      assert.deepEqual(answers, [ { body: [], login: "needed", refresh: null, status: 200 }, { body: [], login: "needed", refresh: null, status: 200 } ],
+        "each request is marked from the one read's verdict");
+      assert.equal(server.walks(), 1, "which one walk answered");
+    } finally {
+
+      await server.close();
+    }
+  });
+
+  for(const [ verdict, walked ] of [ [ "confirmed", WALKED ], [ "unconfirmed", [] ] ] as const) {
+
+    test("a walk the recorder judges " + verdict + " answers unmarked", async () => {
+
+      const server = await loginServer({ flagged: false, held: null, verdict, walk: async () => [...walked] });
+
+      try {
+
+        assert.deepEqual(await server.request(), { body: [...walked], login: null, refresh: null, status: 200 }, "the walk's channels, with no login header");
+      } finally {
+
+        await server.close();
+      }
+    });
+  }
+});
+
 describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotation from a warm cache)", () => {
 
   /* A provider whose cache is warm answers a lineup request through annotateWithLineupState before any browser work, and the annotation reads the real channel
@@ -396,6 +628,7 @@ describe("setupServicesEndpoint - GET /services/:slug/channels (lineup annotatio
       isProviderPageHeld,
       joinBackgroundRead,
       precachingDeps: defaultPrecachingDeps,
+      providerNeedsLogin,
       recordDiscoveryOutcome,
       withProviderGuidePage
     });

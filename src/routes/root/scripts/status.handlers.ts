@@ -32,8 +32,8 @@
  */
 import { BITRATE_MODE_LABELS, BITS_PER_MEGABIT, RESOLUTION_LABELS, formatCaptureRate, formatMegabits, serializeAttrs } from "../../../utils/index.ts";
 import { HARDWARE_ACCELERATION_GLYPH, HARDWARE_ACCELERATION_TITLE, formatCaptureCodecLabel } from "../../../streaming/codec.ts";
+import type { LoginAlertView, LoginCheckView } from "../loginAlert.ts";
 import { CAPTURE_SURFACE_REASON_LABELS } from "../../../config/captureSurface.ts";
-import type { LoginAlertView } from "../loginAlert.ts";
 import type { RenderedSystemStatus } from "../../../streaming/statusEmitter.ts";
 import { generateBadge } from "../../components.ts";
 
@@ -84,13 +84,15 @@ export type SystemSummary = RenderedSystemStatus;
 /**
  * The shape of the snapshot SSE payload. snapshot is the only event that delivers the full state in one message; subsequent events are deltas. The channel
  * table catch-up patch is opaque at this layer - the server composes it via buildSnapshotChannelPatch and the client routes it through channelTable.applyPatch
- * without inspecting its shape. The login alert's view is the server's render as well, which the client writes into its places whole. Each is optional, and
- * a snapshot without one leaves what it would have written as it stands.
+ * without inspecting its shape. The login alert's view is the server's render as well, which the client writes into its places whole, and so are the Checking
+ * views of the login checks in progress, which the client reconciles its held pop-ups against. Each is optional, and a snapshot without one leaves what it
+ * would have written as it stands.
  */
 export interface SnapshotPayload {
 
   readonly channelPatch?: unknown;
   readonly loginAlert?: LoginAlertView;
+  readonly loginChecks?: readonly LoginCheckView[];
   readonly streams: readonly StreamSummary[];
   readonly system: SystemSummary;
 }
@@ -112,6 +114,7 @@ export interface ClientState {
   expandedStreams: Record<string, boolean>;
   hiddenSince: number;
   lastStatusEventTime: number;
+  loginCheckToasts: Map<string, HTMLElement>;
   popoverRenderPending: boolean;
   streamData: Record<string, StreamSummary>;
   systemData: SystemSummary | null;
@@ -124,19 +127,23 @@ export interface ClientState {
  * behind the getter is defensive in case that load order ever changes.
  *
  * What belongs here versus a bare global: ClientExternals holds the collaborators tests need to stub or observe - the channelTable patch sink, the channelDisplayHtml
- * renderer (asserted for delegation), dropdowns.close, copyToClipboard, the optional config.ts trampoline. The shared client-escape SSOT (window.escapeHtml,
- * installed by shared.ts) is deliberately NOT here: it is a pure, stateless primitive that is always used for real, never stubbed, and it is needed by the pure
- * formatters below (renderDetailCodec, formatLastIssue, formatClients) which take only their StreamSummary - threading a context into them just to reach an escaper
- * would violate the "pure formatters, literal inputs, no externals plumbing" rule. So escapeHtml is referenced as a bare browser global, exactly like Date, Math,
- * and requestAnimationFrame; production resolves it to window.escapeHtml and the test seeds globalThis.escapeHtml. This keeps one access path for the escaper across
- * both renderers and formatters.
+ * renderer (asserted for delegation), dropdowns.close, copyToClipboard, showToast and dismissToast, through which shared.ts's one toast owner shows and dismisses
+ * every pop-up, processServiceDisplays, shared.ts's one pass that draws each service display span's icon, and the optional config.ts trampoline. The shared
+ * client-escape SSOT (window.escapeHtml, installed by shared.ts) is deliberately NOT here: it is a pure, stateless primitive that is always used for real, never
+ * stubbed, and it is needed by the pure formatters below (renderDetailCodec, formatLastIssue, formatClients) which take only their StreamSummary - threading a
+ * context into them just to reach an escaper would violate the "pure formatters, literal inputs, no externals plumbing" rule. So escapeHtml is referenced as a
+ * bare browser global, exactly like Date, Math, and requestAnimationFrame; production resolves it to window.escapeHtml and the test seeds globalThis.escapeHtml.
+ * This keeps one access path for the escaper across both renderers and formatters.
  */
 export interface ClientExternals {
 
   readonly channelDisplayHtml: (logoUrl: string | undefined, name: string, logoClass: string, textClass: string) => string;
   readonly channelTable: { readonly applyPatch: (patch: unknown) => void };
   readonly copyToClipboard: (text: string, message: string) => void;
+  readonly dismissToast: (toast: HTMLElement) => void;
   readonly dropdowns: { readonly close: () => void };
+  readonly processServiceDisplays: () => void;
+  readonly showToast: (message: string, type: "error" | "info" | "success" | "warning", duration?: number) => HTMLElement | null;
   readonly updateRestartDialogStatus: (() => void) | undefined;
 }
 
@@ -154,8 +161,9 @@ export interface HandlerContext {
 /**
  * Builds an empty client state. This is the test-fixture seed; the production IIFE in status.ts does NOT call it - it constructs the initial state as an inline
  * object literal whose shape must be kept in sync with this function by hand (the two are parallel definitions, not a shared call). Defaults to "no streams, no
- * system data, watchdog timestamps zeroed, rAF gates open." lastStatusEventTime is zeroed here; the IIFE sets it to Date.now() directly in its own literal right
- * before opening the EventSource so the staleness watchdog has a meaningful baseline. Tests that exercise the watchdog seed it explicitly.
+ * system data, no login check pop-ups held, watchdog timestamps zeroed, rAF gates open." lastStatusEventTime is zeroed here; the IIFE sets it to Date.now()
+ * directly in its own literal right before opening the EventSource so the staleness watchdog has a meaningful baseline. Tests that exercise the watchdog seed it
+ * explicitly.
  */
 export function createInitialState(): ClientState {
 
@@ -164,6 +172,7 @@ export function createInitialState(): ClientState {
     expandedStreams: {},
     hiddenSince: 0,
     lastStatusEventTime: 0,
+    loginCheckToasts: new Map(),
     popoverRenderPending: false,
     streamData: {},
     systemData: null,
@@ -855,7 +864,9 @@ function updateDurations(ctx: HandlerContext): void {
 /* Write the login alert's view into its places: the header badge's text, the badge menu's rows and the Overview's lines. Every string is the server's render,
  * so nothing here composes a row, and the badge's container hides by CSS while the badge is empty, so nothing here toggles visibility. A view that empties the
  * badge while the menu is open closes the dropdowns: the view empties on a login, a dismissal or a filter change, and an emptied view must not leave the menu
- * marked open, to reopen by itself when a later view names a service.
+ * marked open, to reopen by itself when a later view names a service. Each service in the menu and the lines arrives as a service display span with no icon
+ * drawn yet, on every snapshot and every event alike, so the shared service-display pass runs once the strings are written and draws each icon as it draws
+ * the service filter's chips.
  */
 function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
 
@@ -882,13 +893,15 @@ function applyLoginAlert(view: LoginAlertView, ctx: HandlerContext): void {
 
     lines.innerHTML = view.lines;
   }
+
+  ctx.externals.processServiceDisplays();
 }
 
 // SSE handlers. Each takes the parsed event payload and the HandlerContext. The IIFE wires JSON.parse and event-listener registration; the handlers themselves
 // are pure logic. Channel row state is owned by the server - every reactive update arrives as a channelUpdate patch and is applied via channelTable.applyPatch.
 
 // Snapshot handler. Replaces all client state with the snapshot's contents and re-renders everything, then applies the optional channel table patch and login
-// alert view.
+// alert view, and reconciles the login check pop-ups through reconcileLoginChecks.
 function handleSnapshot(data: SnapshotPayload, ctx: HandlerContext): void {
 
   ctx.state.systemData = data.system;
@@ -914,6 +927,12 @@ function handleSnapshot(data: SnapshotPayload, ctx: HandlerContext): void {
   if(data.loginAlert !== undefined) {
 
     applyLoginAlert(data.loginAlert, ctx);
+  }
+
+  // Login check catch-up. A loginCheck event sent while the page was away never reaches it, so its held pop-ups are reconciled against the checks still running.
+  if(data.loginChecks !== undefined) {
+
+    reconcileLoginChecks(data.loginChecks, ctx);
   }
 }
 
@@ -988,6 +1007,65 @@ function handleChannelUpdate(data: unknown, ctx: HandlerContext): void {
 function handleLoginAlert(data: LoginAlertView, ctx: HandlerContext): void {
 
   applyLoginAlert(data, ctx);
+}
+
+/* loginCheck handler. Shows the pop-up the server rendered for a login check, reading the check's state and never the pop-up's type. Checking shows with no
+ * auto-dismiss and is held by its service, and whatever the service's next view is, a result or a second Checking, dismisses the held pop-up before showing its
+ * own, so a check's result replaces its Checking. A result shows at its type's own duration, and alone when no Checking is held: a check answered before it
+ * started, confirmed by a read made since its request, or unconfirmed because its request or its turn found no browser or an impaired one, and the re-attempt's
+ * result for a check that could not confirm its login. Only a service's newest check answers: once a newer check of the service is requested, an older one
+ * sends nothing more, so a Checking it left stays held until the newer check's next view dismisses it.
+ */
+function handleLoginCheck(data: LoginCheckView, ctx: HandlerContext): void {
+
+  const held = ctx.state.loginCheckToasts.get(data.service);
+
+  if(held) {
+
+    ctx.externals.dismissToast(held);
+    ctx.state.loginCheckToasts.delete(data.service);
+  }
+
+  if(data.state !== "checking") {
+
+    ctx.externals.showToast(data.message, data.type);
+
+    return;
+  }
+
+  const toast = ctx.externals.showToast(data.message, data.type, 0);
+
+  if(toast) {
+
+    ctx.state.loginCheckToasts.set(data.service, toast);
+  }
+}
+
+/* Reconciles the login check pop-ups the client holds with the checks a connecting page's snapshot lists in progress. A held pop-up whose service the list
+ * leaves out belongs to a check that ended while the page was away, so it is dismissed and its hold dropped, and a listed check whose service holds nothing
+ * shows its Checking through handleLoginCheck, the one place a pop-up is shown and held. The reconcile reads the client's holds rather than the pop-ups on
+ * screen, so a Checking the user closed stays closed while its check runs.
+ */
+function reconcileLoginChecks(views: readonly LoginCheckView[], ctx: HandlerContext): void {
+
+  const listed = new Set(views.map((view) => view.service));
+
+  for(const [ service, toast ] of ctx.state.loginCheckToasts) {
+
+    if(!listed.has(service)) {
+
+      ctx.externals.dismissToast(toast);
+      ctx.state.loginCheckToasts.delete(service);
+    }
+  }
+
+  for(const view of views) {
+
+    if(!ctx.state.loginCheckToasts.has(view.service)) {
+
+      handleLoginCheck(view, ctx);
+    }
+  }
 }
 
 // onerror handler for the EventSource. Replaces the system-health badge with a stalled-color dot and "Updates paused" label so operators see the connection
@@ -1161,8 +1239,8 @@ type EmittableFn = (...args: never[]) => unknown;
  * The script-side function registry. generateStatusScript() emits each entry's .toString() output in order. Order is hoisting-irrelevant for function
  * declarations but reflects the logical groups: pure formatters, state-derived renderers, DOM mutators (updateSystemStatus / buildStreamPopoverContent /
  * updateStreamPopover), the render-scheduler pair, more DOM mutators (renderStreamsTable / updateStreamRow / toggleStreamDetails / updateDurations /
- * applyLoginAlert), SSE handlers, trampolines and lifecycle helpers, then the shipped badge builder, the attribute serializer it calls, the capture codec label's
- * composer, the megabit formatter and the capture rate formatter that calls it.
+ * applyLoginAlert), SSE handlers with reconcileLoginChecks, the login check catch-up handleSnapshot runs, trampolines and lifecycle helpers, then the shipped
+ * badge builder, the attribute serializer it calls, the capture codec label's composer, the megabit formatter and the capture rate formatter that calls it.
  * Adding a function defined in this file means appending here and using its identifier in the IIFE; nothing else changes. An imported entry ships its defining
  * module's source, so that body is bound by the same rule: it may reference only its parameters, the other shipped functions, a registered constant by the name
  * the constant registry emits, escapeHtml and browser builtins.
@@ -1202,6 +1280,8 @@ export const HANDLER_FUNCTIONS: readonly EmittableFn[] = [
   handleSystemStatusChanged,
   handleChannelUpdate,
   handleLoginAlert,
+  handleLoginCheck,
+  reconcileLoginChecks,
   handleSseError,
   toggleStreamPopover,
   toggleLoginAlert,
@@ -1236,6 +1316,7 @@ export {
   getRecoveringLabel,
   handleChannelUpdate,
   handleLoginAlert,
+  handleLoginCheck,
   handleSnapshot,
   handleSseError,
   handleStreamAdded,
@@ -1244,6 +1325,7 @@ export {
   handleSystemStatusChanged,
   handleVisibilityChange,
   initIPadTooltips,
+  reconcileLoginChecks,
   renderDetailCodec,
   renderDetailStarted,
   renderHealthCellContent,

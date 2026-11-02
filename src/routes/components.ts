@@ -16,18 +16,21 @@ export type AlertType = "error" | "success" | "warning";
 /**
  * Generates an alert box HTML with title and message.
  * @param type - The alert type (success, error, warning).
- * @param title - The alert title.
+ * @param title - The alert title (can include HTML).
  * @param message - The alert message (can include HTML).
  * @param escapeMessage - Whether to escape the message HTML (default true).
+ * @param escapeTitle - Whether to escape the title HTML (default true). A caller passes false only for a title it composed as markup, its text escaped where
+ *   that markup was built.
  * @returns HTML string for the alert box.
  */
-export function generateAlert(type: AlertType, title: string, message: string, escapeMessage = true): string {
+export function generateAlert(type: AlertType, title: string, message: string, escapeMessage = true, escapeTitle = true): string {
 
   const escapedMessage = escapeMessage ? escapeHtml(message) : message;
+  const escapedTitle = escapeTitle ? escapeHtml(title) : title;
 
   return [
     "<div class=\"alert alert-" + type + "\">",
-    "<div class=\"alert-title\">" + escapeHtml(title) + "</div>",
+    "<div class=\"alert-title\">" + escapedTitle + "</div>",
     escapedMessage,
     "</div>"
   ].join("\n");
@@ -186,6 +189,25 @@ export function generateBadge(label: string, options: BadgeOptions): string {
 export function generateStatusIndicator(status: string, label: string): string {
 
   return "<span class=\"status-indicator status-" + escapeHtml(status) + "\"><span class=\"status-dot\">&#9679;</span> " + escapeHtml(label) + "</span>";
+}
+
+/**
+ * Generates an annotated service display span. The client's processServiceDisplays pass renders each one via serviceIconHtml, as the page loads and after
+ * any write that brings in new spans, drawing the appropriate icon + text combination. The server just emits the text with data attributes - all icon
+ * rendering is client-side through the single serviceIconHtml path.
+ * @param name - The service display name.
+ * @param domain - The service's domain for icon fallback derivation. Undefined for services without a known domain.
+ * @param iconUrl - Optional explicit icon URL to try before domain-derived fallbacks.
+ * @param small - When true, uses the small icon variant for chips.
+ * @returns HTML span string with data attributes for client-side processing.
+ */
+export function serviceDisplaySpan(name: string, domain?: string, iconUrl?: string, small?: boolean): string {
+
+  const domainAttr = domain ? " data-domain=\"" + escapeHtml(domain) + "\"" : "";
+  const iconAttr = iconUrl ? " data-icon-url=\"" + escapeHtml(iconUrl) + "\"" : "";
+  const sizeAttr = small ? " data-sm" : "";
+
+  return "<span class=\"provider-display\"" + domainAttr + iconAttr + sizeAttr + ">" + escapeHtml(name) + "</span>";
 }
 
 /**

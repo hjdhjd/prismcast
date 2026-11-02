@@ -2,24 +2,35 @@
  *
  * blockedPage.test.ts: Unit tests for the blocked-page classifier. The pure decision core (decideBlockedPage) is exercised directly over constructed signals, the
  * in-page collector (collectSignInContainers) runs against synthetic happy-dom documents, and the full classifyBlockedPage pipeline runs against a DOM-backed page
- * stub whose evaluate executes the real in-page functions (the marker check, the CMP probe, the embed-gate locator, and the collector) on fixture markup - so the
- * acceptance fixtures below exercise the production decision path end to end without a browser.
+ * stub whose evaluate executes the real in-page functions (the shown-marker check, which the marker probe and the CMP probe read through, the embed-gate
+ * scanner, and the collector) on fixture markup - so the acceptance fixtures below exercise the production decision path end to end without a browser. The
+ * login watch (watchForLoginPage) reads the same DOM-backed page on a TestClock, and its rows show, hide or fail the page's marker between the watch's reads.
+ * Every timer the classification and the watch arm runs on the clock their options carry, so no row here arms a platform timer.
  */
-import type { BlockedPageSignals, SignInContainerRecord } from "./blockedPage.ts";
-import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { classifyBlockedPage, collectSignInContainers, decideBlockedPage } from "./blockedPage.ts";
-import { firstOf, withDocument } from "../testing.helpers.ts";
+import type { AuthWallIndicators, Nullable } from "../types/index.ts";
+import type { BlockedPageClassification, BlockedPageSignals, SignInContainerRecord } from "./blockedPage.ts";
+import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
+import { classifyBlockedPage, collectSignInContainers, decideBlockedPage, watchForLoginPage } from "./blockedPage.ts";
+import { describe, test } from "node:test";
+import { firstOf, stubRect, withDocument } from "../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
 import { Window } from "happy-dom";
 import assert from "node:assert/strict";
+import { coxProvider } from "./tuning/cox.ts";
+import { directvProvider } from "./tuning/directv.ts";
 import { fiosProvider } from "./tuning/fios.ts";
+import { foxProvider } from "./tuning/fox.ts";
 import { hboProvider } from "./tuning/hbo.ts";
 import { huluProvider } from "./tuning/hulu.ts";
-import { setImmediate as immediate } from "node:timers/promises";
+import { spectrumProvider } from "./tuning/spectrum.ts";
+import { xfinityProvider } from "./tuning/xfinity.ts";
 import { yttvProvider } from "./tuning/youtubeTv.ts";
 
 // The collector arguments the production adapter passes. Mirrored here so collector tests exercise the same bounds production uses.
 const COLLECTOR_ARGS = { maxDepth: 6, textLimit: 500 };
+
+// The clock the classification rows share. Their page reads settle at once, so each bound a classification arms is disposed before its row ends.
+const clock = new TestClock();
 
 // Builds the baseline signal set - every field inert - so each test overrides exactly the signals its scenario turns on.
 function makeSignals(overrides: Partial<BlockedPageSignals> = {}): BlockedPageSignals {
@@ -40,14 +51,24 @@ function makeSignals(overrides: Partial<BlockedPageSignals> = {}): BlockedPageSi
 const QUALIFYING_CONTAINER: SignInContainerRecord = { hasPasswordInput: false, hasSubmitAffordance: true, hasTextEntry: true, text: "Enter your email Continue" };
 
 /* Builds a Page stub backed by a happy-dom document: url() returns the landed URL, and evaluate executes the real serialized in-page function against the fixture
- * document, recording the function's name. This runs the production marker check, CMP probe, embed-gate locator, and container collector unmocked, so the
- * classification fixtures below exercise the same code a live page would.
+ * document, recording the function's name. This runs the production shown-marker check (the provider marker probe and the CMP probe each read through it), the
+ * embed-gate scanner, and the container collector unmocked, so the classification fixtures below exercise the same code a live page would. happy-dom lays out
+ * nothing, so every element reports an empty box and the shown-marker check reads it as not shown; each element matching one of the laid-out selectors is given a
+ * non-empty box instead, the way a page that shows the element lays it out. The fixture document is handed back too, so a row can change the page between reads.
  */
-function makeDomBackedPage(html: string, landedUrl: string): { evaluateCalls: string[]; page: Page } {
+function makeDomBackedPage(html: string, landedUrl: string, laidOut: readonly string[] = []): { document: Window["document"]; evaluateCalls: string[]; page: Page } {
 
   const window = new Window();
 
   window.document.body.innerHTML = html;
+
+  for(const selector of laidOut) {
+
+    for(const element of Array.from(window.document.querySelectorAll(selector))) {
+
+      stubRect(element as unknown as globalThis.Element, { height: 40, width: 120, x: 10, y: 10 });
+    }
+  }
 
   const calls = { evaluateCalls: [] as string[] };
   const globalSlot = globalThis as { document?: unknown };
@@ -70,7 +91,7 @@ function makeDomBackedPage(html: string, landedUrl: string): { evaluateCalls: st
     url: (): string => landedUrl
   } as unknown as Page;
 
-  return { evaluateCalls: calls.evaluateCalls, page };
+  return { document: window.document, evaluateCalls: calls.evaluateCalls, page };
 }
 
 describe("decideBlockedPage", () => {
@@ -169,11 +190,40 @@ describe("decideBlockedPage", () => {
     assert.match(result.evidence, /auth\.example\.test\/login/, "evidence names the landed host and path");
     assert.match(result.evidence, /instead of the requested www\.example\.test\/guide/, "evidence names the requested location it was redirected away from");
     assert.doesNotMatch(result.evidence, /token|xyz/, "evidence does not carry the query string");
+    assert.equal(result.evidence, "a login form is present at auth.example.test/login instead of the requested www.example.test/guide", "the evidence reads whole");
   });
 
   test("no signals at all classifies unknown", () => {
 
     assert.equal(decideBlockedPage(makeSignals()).kind, "unknown");
+  });
+
+  // A read that landed on a login page on another host, so every arm that reports the login page names the page the read asked for.
+  const REDIRECTED = { landedUrl: "https://auth.example.test/login?token=xyz", requestedUrl: "https://www.example.test/guide" };
+
+  test("a provider host match on another host names the requested page in its evidence", () => {
+
+    // Traced path: the (a) branch's host disjunct with the redirect note the decision core builds once for every login-page arm.
+    const result = decideBlockedPage(makeSignals({ ...REDIRECTED, indicatorHostMatched: true }));
+
+    assert.deepEqual(result, { evidence: "the landed URL matches the provider's login page host at auth.example.test/login instead of the requested " +
+      "www.example.test/guide", kind: "authWall" }, "the evidence names where the read landed and the page it asked for");
+  });
+
+  test("a provider selector match on another host names the requested page in its evidence", () => {
+
+    const result = decideBlockedPage(makeSignals({ ...REDIRECTED, indicatorSelectorMatched: true }));
+
+    assert.deepEqual(result, { evidence: "a provider login page selector matched at auth.example.test/login instead of the requested www.example.test/guide",
+      kind: "authWall" }, "the evidence names where the read landed and the page it asked for");
+  });
+
+  test("a provider selector match on the requested host carries no redirect note", () => {
+
+    const result = decideBlockedPage(makeSignals({ indicatorSelectorMatched: true }));
+
+    assert.deepEqual(result, { evidence: "a provider login page selector matched at www.example.test/guide", kind: "authWall" },
+      "the evidence names the page alone, since the read landed where it asked");
   });
 });
 
@@ -260,7 +310,7 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
       "<button type=\"button\">Continue</button><button type=\"button\">Activate with ESPN</button></div></main>";
 
     const { page } = makeDomBackedPage(fixture, "https://auth.fox.com/foxone/auth");
-    const result = await classifyBlockedPage(page, { requestedUrl: "https://www.fox.com/live/channels" });
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.fox.com/live/channels" });
 
     assert.equal(result.kind, "authWall");
     assert.match(result.evidence, /auth\.fox\.com/, "evidence names the landed URL");
@@ -277,7 +327,7 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
       "Policy.</p><button type=\"submit\">Continue</button></form></div>";
 
     const { page } = makeDomBackedPage(fixture, "https://auth.fox.com/foxone/auth");
-    const result = await classifyBlockedPage(page, { requestedUrl: "https://www.fox.com/live/channels" });
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.fox.com/live/channels" });
 
     assert.equal(result.kind, "authWall");
   });
@@ -287,7 +337,7 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
     const fixture = "<div class=\"guide\"><button>NBC</button><button>ABC</button><button>CBS</button><button>Fox News</button></div>";
 
     const { page } = makeDomBackedPage(fixture, "https://www.example.test/guide");
-    const result = await classifyBlockedPage(page, { requestedUrl: "https://www.example.test/guide" });
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "unknown");
   });
@@ -302,21 +352,46 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
       "<button type=\"submit\">Subscribe</button></form></footer>";
 
     const { page } = makeDomBackedPage(fixture, "https://www.example.test/guide");
-    const result = await classifyBlockedPage(page, { requestedUrl: "https://www.example.test/guide" });
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "unknown");
   });
 
   test("a Didomi CMP banner classifies consentOverlay (via the composed consentOverlayPresent probe)", async () => {
 
-    /* Acceptance criterion: the CMP fixture. The classifier composes consent.ts's consentOverlayPresent - the #didomi-host container from the CMP registry's
-     * detect selector is what fires here, exercised unmocked against the fixture DOM.
+    /* Acceptance criterion: the CMP fixture. The classifier composes consent.ts's consentOverlayPresent, exercised unmocked against the fixture DOM: the
+     * #didomi-host container matches the CMP registry's detect selector and is laid out with a box here, so the probe's shown read counts it. The rows below take
+     * the container with no box of its own, first empty and then holding a laid-out button inside its notice.
      */
     const fixture = "<div id=\"didomi-host\"><div class=\"didomi-popup-notice\"><button id=\"didomi-notice-disagree-button\">Disagree</button></div></div>" +
       "<div class=\"guide\"></div>";
 
-    const { page } = makeDomBackedPage(fixture, "https://www.example.test/guide");
-    const result = await classifyBlockedPage(page, { requestedUrl: "https://www.example.test/guide" });
+    const { page } = makeDomBackedPage(fixture, "https://www.example.test/guide", ["#didomi-host"]);
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
+
+    assert.equal(result.kind, "consentOverlay");
+  });
+
+  test("an empty Didomi container that takes no space does not classify consentOverlay", async () => {
+
+    /* Traced path: the container a site keeps on the page after consent matches the CMP registry's detect selector, but it is empty and has no box, so the
+     * consent probe's shown read answers false and the page falls through to the generic probes. A probe counting mere presence would read consentOverlay here.
+     */
+    const { page } = makeDomBackedPage("<div id=\"didomi-host\"></div><div class=\"guide\"></div>", "https://www.example.test/guide");
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
+
+    assert.equal(result.kind, "unknown");
+  });
+
+  test("a Didomi container that takes no space but holds a laid-out button classifies consentOverlay", async () => {
+
+    // Neither element the detect selector matches, the container or the notice, has a box of its own here, so the shown read counts the banner through the
+    // laid-out button inside them, which no detect selector matches.
+    const fixture = "<div id=\"didomi-host\"><div class=\"didomi-popup-notice\"><button id=\"didomi-notice-disagree-button\">Disagree</button></div></div>" +
+      "<div class=\"guide\"></div>";
+
+    const { page } = makeDomBackedPage(fixture, "https://www.example.test/guide", ["#didomi-notice-disagree-button"]);
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "consentOverlay");
   });
@@ -327,7 +402,7 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
      * asserts the lazy-collection contract - a regression that collected all signals eagerly would record probe calls here.
      */
     const { evaluateCalls, page } = makeDomBackedPage("<div></div>", "https://auth.example.test/login");
-    const result = await classifyBlockedPage(page, { indicators: { hosts: ["auth.example.test"] }, requestedUrl: "https://www.example.test/guide" });
+    const result = await classifyBlockedPage(page, { clock, indicators: { hosts: ["auth.example.test"] }, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "authWall");
     assert.equal(evaluateCalls.length, 0, "no page probes ran once the host indicator decided");
@@ -335,8 +410,8 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
 
   test("a provider selector indicator classifies authWall against the fixture DOM", async () => {
 
-    const { page } = makeDomBackedPage("<div class=\"provider-wall\"></div>", "https://www.example.test/guide");
-    const result = await classifyBlockedPage(page, { indicators: { selectors: [".provider-wall"] }, requestedUrl: "https://www.example.test/guide" });
+    const { page } = makeDomBackedPage("<div class=\"provider-wall\"></div>", "https://www.example.test/guide", [".provider-wall"]);
+    const result = await classifyBlockedPage(page, { clock, indicators: { selectors: [".provider-wall"] }, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "authWall");
   });
@@ -345,7 +420,7 @@ describe("classifyBlockedPage - acceptance fixtures through the full pipeline", 
 
     // The pattern "example.test" must match the landed host "auth.example.test" (any subdomain), per the documented matching rule.
     const { page } = makeDomBackedPage("<div></div>", "https://auth.example.test/login");
-    const result = await classifyBlockedPage(page, { indicators: { hosts: ["example.test"] }, requestedUrl: "https://www.example.test/guide" });
+    const result = await classifyBlockedPage(page, { clock, indicators: { hosts: ["example.test"] }, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "authWall");
   });
@@ -371,14 +446,15 @@ describe("classifyBlockedPage - a declared selector counts only when its match i
 
   test("a shown match classifies authWall through the one marker probe, ahead of every other probe", async () => {
 
-    /* Traced path: the marker probe's evaluate answers true for a plain, unstyled element, and the decision is taken before the consent and collector probes run.
-     * This row asserts first that happy-dom reads an unstyled fixture element as shown, so every hidden row below is meaningful.
+    /* Traced path: the marker probe's evaluate answers true for a plain, unstyled element laid out with a box, and the decision is taken before the consent and
+     * collector probes run. This row asserts first that such an element reads as shown, so in every hidden row below, whose marker is laid out the same way, the
+     * hiding alone is what refuses it.
      */
-    const { evaluateCalls, page } = makeDomBackedPage("<div class=\"provider-wall\"><button>Sign In</button></div>", GUIDE_URL);
-    const result = await classifyBlockedPage(page, { indicators: { selectors: [".provider-wall"] }, requestedUrl: GUIDE_URL });
+    const { evaluateCalls, page } = makeDomBackedPage("<div class=\"provider-wall\"><button>Sign In</button></div>", GUIDE_URL, [".provider-wall"]);
+    const result = await classifyBlockedPage(page, { clock, indicators: { selectors: [".provider-wall"] }, requestedUrl: GUIDE_URL });
 
     assert.equal(result.kind, "authWall");
-    assert.match(result.evidence, /provider auth wall selector matched/, "the evidence names the selector indicator");
+    assert.match(result.evidence, /provider login page selector matched/, "the evidence names the selector indicator");
     assert.deepEqual(evaluateCalls, ["isAnySelectorRendered"], "the marker probe is the only evaluate");
   });
 
@@ -386,9 +462,10 @@ describe("classifyBlockedPage - a declared selector counts only when its match i
 
     test("a match hidden by " + form + " does not classify", async () => {
 
-      // Traced path: checkVisibility answers false for the only match, so the marker probe answers false and the page falls through to the generic probes.
-      const { page } = makeDomBackedPage(fixture, GUIDE_URL);
-      const result = await classifyBlockedPage(page, { indicators: { selectors: [".provider-wall"] }, requestedUrl: GUIDE_URL });
+      // Traced path: the only match and the button inside it are laid out with a box, so their hiding is what refuses them: checkVisibility answers false for
+      // each, and the marker probe answers false, so the page falls through to the generic probes.
+      const { page } = makeDomBackedPage(fixture, GUIDE_URL, [ ".provider-wall", ".provider-wall button" ]);
+      const result = await classifyBlockedPage(page, { clock, indicators: { selectors: [".provider-wall"] }, requestedUrl: GUIDE_URL });
 
       assert.equal(result.kind, "unknown");
     });
@@ -398,8 +475,8 @@ describe("classifyBlockedPage - a declared selector counts only when its match i
 
     // Any rendered match counts, so a hidden copy of the marker elsewhere on the page never masks a shown one.
     const fixture = "<div class=\"provider-wall\" style=\"display: none\"></div><div class=\"provider-wall\"><button>Sign In</button></div>";
-    const { page } = makeDomBackedPage(fixture, GUIDE_URL);
-    const result = await classifyBlockedPage(page, { indicators: { selectors: [".provider-wall"] }, requestedUrl: GUIDE_URL });
+    const { page } = makeDomBackedPage(fixture, GUIDE_URL, [".provider-wall"]);
+    const result = await classifyBlockedPage(page, { clock, indicators: { selectors: [".provider-wall"] }, requestedUrl: GUIDE_URL });
 
     assert.equal(result.kind, "authWall");
   });
@@ -409,34 +486,50 @@ describe("classifyBlockedPage - a declared selector counts only when its match i
     /* Traced path: the page rejects the first selector as invalid, which counts as no match for that selector alone. A probe querying every selector in one
      * call, or one without the per-selector catch, would throw here and degrade the whole classification to unknown.
      */
-    const { page } = makeDomBackedPage("<div class=\"provider-wall\"></div>", GUIDE_URL);
-    const result = await classifyBlockedPage(page, { indicators: { selectors: [ "[[invalid", ".provider-wall" ] }, requestedUrl: GUIDE_URL });
+    const { page } = makeDomBackedPage("<div class=\"provider-wall\"></div>", GUIDE_URL, [".provider-wall"]);
+    const result = await classifyBlockedPage(page, { clock, indicators: { selectors: [ "[[invalid", ".provider-wall" ] }, requestedUrl: GUIDE_URL });
 
     assert.equal(result.kind, "authWall");
+  });
+
+  test("a match that takes no space does not classify", async () => {
+
+    // Traced path: the match passes checkVisibility but has no box, and nothing inside it has one, so the marker probe answers false and the generic probes decide.
+    const { page } = makeDomBackedPage("<div class=\"provider-wall\"></div>", GUIDE_URL);
+    const result = await classifyBlockedPage(page, { clock, indicators: { selectors: [".provider-wall"] }, requestedUrl: GUIDE_URL });
+
+    assert.equal(result.kind, "unknown");
   });
 
   test("the host indicator decides first, and no evaluate runs even when selectors are declared", async () => {
 
     const { evaluateCalls, page } = makeDomBackedPage("<div class=\"provider-wall\"></div>", "https://auth.example.test/login");
     const indicators = { hosts: ["auth.example.test"], selectors: [".provider-wall"] };
-    const result = await classifyBlockedPage(page, { indicators, requestedUrl: GUIDE_URL });
+    const result = await classifyBlockedPage(page, { clock, indicators, requestedUrl: GUIDE_URL });
 
     assert.equal(result.kind, "authWall");
-    assert.match(result.evidence, /auth wall host/, "the host indicator is the one that decided");
+    assert.match(result.evidence, /login page host/, "the host indicator is the one that decided");
     assert.equal(evaluateCalls.length, 0, "no page probe ran once the host indicator decided");
   });
 
   test("a provider declaring no selectors runs no marker probe", async () => {
 
-    // Every provider without declared selectors takes this path, so the marker probe adds no page round trip to their classifications.
+    /* Every provider without declared selectors takes this path, so the marker probe adds no page round trip to their classifications. The consent probe reads
+     * the CMP registry's markers through the same shared check, so the check runs once, as that read, and a marker probe would make it run twice.
+     */
     const { evaluateCalls, page } = makeDomBackedPage("<div class=\"guide\"></div>", GUIDE_URL);
-    const result = await classifyBlockedPage(page, { indicators: { hosts: ["auth.example.test"] }, requestedUrl: GUIDE_URL });
+    const result = await classifyBlockedPage(page, { clock, indicators: { hosts: ["auth.example.test"] }, requestedUrl: GUIDE_URL });
 
     assert.equal(result.kind, "unknown");
-    assert.ok(!evaluateCalls.includes("isAnySelectorRendered"), "the marker probe never ran");
+    assert.equal(evaluateCalls.filter((name) => name === "isAnySelectorRendered").length, 1,
+      "the shared check ran once, as the consent probe's read, and the marker probe never ran");
     assert.ok(evaluateCalls.includes("collectSignInContainers"), "the generic probes still ran");
   });
 });
+
+// The header controls each provider row lays out: the sign-in marker on a signed-out page, and on a signed-in one the control a selector broadened past its marker
+// would match, so such a selector still reads the signed-in page as a wall and its row fails.
+const HEADER_CONTROLS = ["header a, header button"];
 
 describe("classifyBlockedPage - Fios TV's declared indicators", () => {
 
@@ -444,8 +537,8 @@ describe("classifyBlockedPage - Fios TV's declared indicators", () => {
 
     // The signed-out guide address lands on the site's home page, which carries the header Sign In button and no sign-in form for the generic rule to read.
     const fixture = "<header><div id=\"signInDiv\"><button class=\"signInButton\">Sign In</button></div></header><main><div class=\"hero\"></div></main>";
-    const { page } = makeDomBackedPage(fixture, "https://tv.verizon.com/watch/home/");
-    const result = await classifyBlockedPage(page, { indicators: fiosProvider.authWallIndicators, requestedUrl: fiosProvider.guideUrl });
+    const { page } = makeDomBackedPage(fixture, "https://tv.verizon.com/watch/home/", HEADER_CONTROLS);
+    const result = await classifyBlockedPage(page, { clock, indicators: fiosProvider.authWallIndicators, requestedUrl: fiosProvider.guideUrl });
 
     assert.equal(result.kind, "authWall");
   });
@@ -453,8 +546,8 @@ describe("classifyBlockedPage - Fios TV's declared indicators", () => {
   test("a signed-in page without the button classifies as the generic probes read it", async () => {
 
     const fixture = "<header><div id=\"profileDiv\"><button class=\"profileButton\">Account</button></div></header><div id=\"schedule-container\"></div>";
-    const { page } = makeDomBackedPage(fixture, fiosProvider.guideUrl);
-    const result = await classifyBlockedPage(page, { indicators: fiosProvider.authWallIndicators, requestedUrl: fiosProvider.guideUrl });
+    const { page } = makeDomBackedPage(fixture, fiosProvider.guideUrl, HEADER_CONTROLS);
+    const result = await classifyBlockedPage(page, { clock, indicators: fiosProvider.authWallIndicators, requestedUrl: fiosProvider.guideUrl });
 
     assert.equal(result.kind, "unknown");
   });
@@ -467,8 +560,8 @@ describe("classifyBlockedPage - Hulu's declared indicators", () => {
     // The signed-out guide address lands on the welcome page, which carries the header LOG IN link and no sign-in form for the generic rule to read.
     const fixture = "<header><nav><a class=\"navigation__login-button navigation__logged-out-button\" href=\"https://auth.hulu.com/web/login\">LOG IN</a></nav>" +
       "</header><main><div class=\"hero\"></div></main>";
-    const { page } = makeDomBackedPage(fixture, "https://www.hulu.com/welcome");
-    const result = await classifyBlockedPage(page, { indicators: huluProvider.authWallIndicators, requestedUrl: huluProvider.guideUrl });
+    const { page } = makeDomBackedPage(fixture, "https://www.hulu.com/welcome", HEADER_CONTROLS);
+    const result = await classifyBlockedPage(page, { clock, indicators: huluProvider.authWallIndicators, requestedUrl: huluProvider.guideUrl });
 
     assert.equal(result.kind, "authWall");
   });
@@ -477,8 +570,8 @@ describe("classifyBlockedPage - Hulu's declared indicators", () => {
 
     // The account link shares the LOG IN link's nav and class prefix, so a selector broadened past the logged-out class would read this page as a wall.
     const fixture = "<header><nav><a class=\"navigation__account-button\" href=\"https://www.hulu.com/account\">Account</a></nav></header><div id=\"CHANNELS\"></div>";
-    const { page } = makeDomBackedPage(fixture, huluProvider.guideUrl);
-    const result = await classifyBlockedPage(page, { indicators: huluProvider.authWallIndicators, requestedUrl: huluProvider.guideUrl });
+    const { page } = makeDomBackedPage(fixture, huluProvider.guideUrl, HEADER_CONTROLS);
+    const result = await classifyBlockedPage(page, { clock, indicators: huluProvider.authWallIndicators, requestedUrl: huluProvider.guideUrl });
 
     assert.equal(result.kind, "unknown");
   });
@@ -491,8 +584,8 @@ describe("classifyBlockedPage - YouTube TV's declared indicators", () => {
     // The signed-out guide address lands on the welcome page, which carries the header SIGN IN link and no sign-in form for the generic rule to read.
     const fixture = "<header><div class=\"lb-header__row\"><a class=\"lb-button lb-button--signin\" href=\"https://accounts.google.com/AccountChooser\">SIGN IN</a>" +
       "</div></header><main><div class=\"hero\"></div></main>";
-    const { page } = makeDomBackedPage(fixture, "https://tv.youtube.com/welcome/");
-    const result = await classifyBlockedPage(page, { indicators: yttvProvider.authWallIndicators, requestedUrl: yttvProvider.guideUrl });
+    const { page } = makeDomBackedPage(fixture, "https://tv.youtube.com/welcome/", HEADER_CONTROLS);
+    const result = await classifyBlockedPage(page, { clock, indicators: yttvProvider.authWallIndicators, requestedUrl: yttvProvider.guideUrl });
 
     assert.equal(result.kind, "authWall");
   });
@@ -502,8 +595,8 @@ describe("classifyBlockedPage - YouTube TV's declared indicators", () => {
     // The header link shares the SIGN IN link's button class, so a selector broadened past the sign-in modifier would read this page as a wall.
     const fixture = "<header><div class=\"lb-header__row\"><a class=\"lb-button lb-button--overlay\" href=\"https://tv.youtube.com/library\">Library</a></div></header>" +
       "<div id=\"guide\"></div>";
-    const { page } = makeDomBackedPage(fixture, yttvProvider.guideUrl);
-    const result = await classifyBlockedPage(page, { indicators: yttvProvider.authWallIndicators, requestedUrl: yttvProvider.guideUrl });
+    const { page } = makeDomBackedPage(fixture, yttvProvider.guideUrl, HEADER_CONTROLS);
+    const result = await classifyBlockedPage(page, { clock, indicators: yttvProvider.authWallIndicators, requestedUrl: yttvProvider.guideUrl });
 
     assert.equal(result.kind, "unknown");
   });
@@ -515,8 +608,8 @@ describe("classifyBlockedPage - HBO Max's declared indicators", () => {
 
     // The signed-out guide address lands on the home page, which carries the header Sign In link to the sign-in page and no sign-in form for the generic rule.
     const fixture = "<header><a id=\"header-secondary-cta-default\" href=\"https://auth.hbomax.com/login\">Sign In</a></header><main><div class=\"hero\"></div></main>";
-    const { page } = makeDomBackedPage(fixture, "https://www.hbomax.com/");
-    const result = await classifyBlockedPage(page, { indicators: hboProvider.authWallIndicators, requestedUrl: hboProvider.guideUrl });
+    const { page } = makeDomBackedPage(fixture, "https://www.hbomax.com/", HEADER_CONTROLS);
+    const result = await classifyBlockedPage(page, { clock, indicators: hboProvider.authWallIndicators, requestedUrl: hboProvider.guideUrl });
 
     assert.equal(result.kind, "authWall");
   });
@@ -525,12 +618,99 @@ describe("classifyBlockedPage - HBO Max's declared indicators", () => {
 
     // The header link points at the same sign-in host on another path, so a selector broadened past the login path would read this page as a wall.
     const fixture = "<header><a id=\"header-account\" href=\"https://auth.hbomax.com/account\">Account</a></header><div class=\"rail\"></div>";
-    const { page } = makeDomBackedPage(fixture, hboProvider.guideUrl);
-    const result = await classifyBlockedPage(page, { indicators: hboProvider.authWallIndicators, requestedUrl: hboProvider.guideUrl });
+    const { page } = makeDomBackedPage(fixture, hboProvider.guideUrl, HEADER_CONTROLS);
+    const result = await classifyBlockedPage(page, { clock, indicators: hboProvider.authWallIndicators, requestedUrl: hboProvider.guideUrl });
 
     assert.equal(result.kind, "unknown");
   });
 });
+
+/* The login page each of these providers' declared markers stands on, built from what a read of the provider's logged-out page captured: the element chain down
+ * to the marker, the address the signed-out guide address landed on, and the element the page lays out. Each page is read shown and hidden. Laid out as the page showed
+ * it, the marker classifies the page as the provider's login page, naming the requested guide when the page landed on another host. The same markup under a
+ * display: none ancestor shows no marker, so the page classifies as the generic probes read it: a password field still qualifies its form, since the generic
+ * rule counts a CSS-hidden input, and a page holding only the captured email field explains nothing.
+ */
+const DECLARED_LOGIN_PAGES = [
+  {
+
+    fixture: "<div class=\"auth-content-inner\"><div class=\"primary-auth\"><form id=\"form32\"><div class=\"o-form-fieldset-container\">" +
+      "<div class=\"o-form-fieldset o-form-label-top margin-btm-30\"><div class=\"o-form-input\"><span class=\"o-form-input-name-password o-form-control " +
+      "okta-form-input-field input-fix\"><input id=\"okta-signin-password\" type=\"password\"></span></div></div></div><div class=\"o-form-button-bar\">" +
+      "<input id=\"okta-signin-submit\" type=\"submit\" value=\"Sign in\"></div></form></div></div>",
+    hidden: { evidence: "a login form is present at login.cox.com/oauth2/aus1jk13u8usekFzJ0h8/v1/authorize instead of the requested watchtv.cox.com/listings",
+      kind: "authWall" },
+    laidOut: ["#okta-signin-password"],
+    landedUrl: "https://login.cox.com/oauth2/aus1jk13u8usekFzJ0h8/v1/authorize?response_type=code",
+    provider: coxProvider,
+    shown: "a provider login page selector matched at login.cox.com/oauth2/aus1jk13u8usekFzJ0h8/v1/authorize instead of the requested watchtv.cox.com/listings"
+  },
+  {
+
+    fixture: "<tv-page-grid-preview class=\"x-scope tv-page-grid-preview-0\"><div class=\"unauth style-scope tv-page-grid-preview\">" +
+      "<header class=\"style-scope tv-page-grid-preview\"><tv-anchor class=\"blue sign-in style-scope tv-page-grid-preview x-scope tv-anchor-0 left\">" +
+      "<a class=\"style-scope tv-anchor\" href=\"https://www.xfinity.com/stream#\">Sign In</a></tv-anchor></header></div></tv-page-grid-preview>",
+    hidden: { kind: "unknown" },
+    laidOut: ["tv-anchor.sign-in a"],
+    landedUrl: "https://www.xfinity.com/stream/listings",
+    provider: xfinityProvider,
+    shown: "a provider login page selector matched at www.xfinity.com/stream/listings"
+  },
+  {
+
+    fixture: "<div class=\"idm-login-container\"><form class=\"idm-form-container\"><kite-validation-gate><kite-input id=\"cc-user-password\">" +
+      "<div class=\"kite-text-input kite-text-input--masked\"><div class=\"kite-text-input__input-group\"><input id=\"kite-label-input-2\" type=\"password\">" +
+      "</div></div></kite-input><kite-button id=\"signInBtn\"><button class=\"kite-button kite-button--primary\">Sign in</button></kite-button>" +
+      "</kite-validation-gate></form></div>",
+    hidden: { evidence: "a login form is present at id.spectrum.net/login instead of the requested watch.spectrum.net/guide", kind: "authWall" },
+    laidOut: ["#cc-user-password input"],
+    landedUrl: "https://id.spectrum.net/login?client_id=stva-ovp",
+    provider: spectrumProvider,
+    shown: "a provider login page selector matched at id.spectrum.net/login instead of the requested watch.spectrum.net/guide"
+  },
+  {
+
+    fixture: "<div class=\"css-g5y9jx\"><div class=\"css-g5y9jx\"><div class=\"css-g5y9jx\"><div class=\"css-g5y9jx\">" +
+      "<input class=\"css-11aywtz r-6taxm2\" type=\"email\" autocomplete=\"username\"></div></div></div></div>",
+    hidden: { kind: "unknown" },
+    laidOut: ["input[type=\"email\"]"],
+    landedUrl: "https://identity.directv.com/weblogin/authenticate",
+    provider: directvProvider,
+    shown: "a provider login page selector matched at identity.directv.com/weblogin/authenticate instead of the requested stream.directv.com/guide"
+  },
+  {
+
+    fixture: "<div class=\"sm:block sm:w-[456px]\"><div><form class=\"flex flex-col items-center justify-center\"><div class=\"mb-[15px] w-full\">" +
+      "<input id=\"email-input\" type=\"email\" placeholder=\"Enter your email\"></div></form></div></div>",
+    hidden: { kind: "unknown" },
+    laidOut: ["#email-input"],
+    landedUrl: "https://auth.fox.com/foxone/auth",
+    provider: foxProvider,
+    shown: "a provider login page selector matched at auth.fox.com/foxone/auth instead of the requested www.fox.com/live/channels"
+  }
+] as const;
+
+for(const { fixture, hidden, laidOut, landedUrl, provider, shown } of DECLARED_LOGIN_PAGES) {
+
+  describe("classifyBlockedPage - " + provider.label + "'s declared marker", () => {
+
+    test("the marker the signed-out login page shows classifies the page as the provider's login page", async () => {
+
+      const { page } = makeDomBackedPage(fixture, landedUrl, laidOut);
+      const result = await classifyBlockedPage(page, { clock, indicators: provider.authWallIndicators, requestedUrl: provider.guideUrl });
+
+      assert.deepEqual(result, { evidence: shown, kind: "authWall" }, "the declared marker decided, naming the page and the guide the read asked for");
+    });
+
+    test("the same marker hidden classifies the page as the generic probes read it", async () => {
+
+      const { page } = makeDomBackedPage("<div style=\"display: none\">" + fixture + "</div>", landedUrl, laidOut);
+      const result = await classifyBlockedPage(page, { clock, indicators: provider.authWallIndicators, requestedUrl: provider.guideUrl });
+
+      assert.deepEqual(result, hidden, "a marker the page does not show never decides");
+    });
+  });
+}
 
 describe("classifyBlockedPage - never throws", () => {
 
@@ -544,7 +724,7 @@ describe("classifyBlockedPage - never throws", () => {
       }
     } as unknown as Page;
 
-    const result = await classifyBlockedPage(page, { requestedUrl: "https://www.example.test/guide" });
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "unknown");
   });
@@ -563,7 +743,7 @@ describe("classifyBlockedPage - never throws", () => {
       url: (): string => "https://www.example.test/guide"
     } as unknown as Page;
 
-    const result = await classifyBlockedPage(page, { requestedUrl: "https://www.example.test/guide" });
+    const result = await classifyBlockedPage(page, { clock, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "unknown");
   });
@@ -585,7 +765,7 @@ describe("classifyBlockedPage - never throws", () => {
       url: (): string => "https://www.example.test/guide"
     } as unknown as Page;
 
-    const result = await classifyBlockedPage(page, { indicators: { selectors: [".provider-wall"] }, requestedUrl: "https://www.example.test/guide" });
+    const result = await classifyBlockedPage(page, { clock, indicators: { selectors: [".provider-wall"] }, requestedUrl: "https://www.example.test/guide" });
 
     assert.equal(result.kind, "unknown");
     assert.deepEqual(evaluateCalls, ["isAnySelectorRendered"], "the marker probe ran first, and its rejection ended the gathering");
@@ -594,37 +774,272 @@ describe("classifyBlockedPage - never throws", () => {
 
 describe("classifyBlockedPage - time budget", () => {
 
-  beforeEach(() => {
+  // The classification's own budget, mirroring BLOCKED_PAGE_CLASSIFY_TIMEOUT in blockedPage.ts, and the bound a page read takes by default, mirroring
+  // DEFAULT_EVALUATE_TIMEOUT in evaluate.ts. Each module keeps its value to itself, so the row names the same values and goes red against a bound that moves.
+  const CLASSIFY_BUDGET_MS = 4000;
+  const READ_BOUND_MS = 15000;
 
-    // Park the internal classification-budget timer so the test can drive its expiry explicitly.
-    mock.timers.enable({ apis: ["setTimeout"] });
-  });
-
-  afterEach(() => {
-
-    mock.timers.reset();
-  });
-
-  test("resolves unknown when the signal gathering outruns the internal time budget", async () => {
+  test("resolves unknown when the signal gathering outruns the internal time budget, every timer it arms on the clock it was handed", async () => {
 
     /* Traced path: the waitWithTimeout the classifier wraps its own gathering in. A page whose evaluate never settles makes the gathering hang; the classifier must
-     * abandon it at the budget and classify unknown, entirely on its own - no caller wrapper. Driving the parked timer past the budget is what tells apart the
-     * self-bounded classifier from the old unbounded one, which would leave this promise pending forever.
+     * abandon it at the budget and classify unknown, entirely on its own - no caller wrapper. Advancing the clock past the budget proves the classifier ends its
+     * own gathering at the budget: a gathering with no bound of its own would leave this promise pending forever. The gathering runs on past the lapse until
+     * each hung read's own bound ends it, and the row drains those bounds off the same clock, so the ledger it reads holds every timer the classification armed:
+     * the budget, the consent probe's read bound, and the collector's, which the consent probe's lapse reaches.
      */
+    const budgetClock = new TestClock();
     const page = {
 
       evaluate: (): Promise<never> => Promise.withResolvers<never>().promise,
       url: (): string => "https://www.example.test/guide"
     } as unknown as Page;
 
-    const pending = classifyBlockedPage(page, { requestedUrl: "https://www.example.test/guide" });
+    const pending = classifyBlockedPage(page, { clock: budgetClock, requestedUrl: "https://www.example.test/guide" });
 
-    // Let the classifier reach the internal race (register the budget timer), then expire it past the four-second budget.
-    await immediate();
-    mock.timers.tick(5000);
+    await settle();
 
-    const result = await pending;
+    assert.deepEqual(budgetClock.requested, [ CLASSIFY_BUDGET_MS, READ_BOUND_MS ],
+      "the budget and the consent probe's read bound are armed on the classification's clock");
 
-    assert.equal(result.kind, "unknown", "a classification that outruns its budget resolves unknown");
+    budgetClock.advance(CLASSIFY_BUDGET_MS);
+
+    assert.equal((await pending).kind, "unknown", "a classification that outruns its budget resolves unknown");
+
+    await drainClock(budgetClock);
+
+    assert.deepEqual(budgetClock.requested, [ CLASSIFY_BUDGET_MS, READ_BOUND_MS, READ_BOUND_MS ],
+      "each read the gathering went on to make bounded itself on the same clock");
+    assert.equal(budgetClock.pending, 0, "nothing the classification armed outlives the drain");
+  });
+
+  test("bounds a declared-marker read that never settles at the budget, on the clock it was handed", async () => {
+
+    /* Traced path: isDeclaredMarkerRendered, the one marker read the classification and the login watch share. A declared selector makes the marker read the
+     * gathering's first page read, so a page whose evaluate never settles hangs the gathering there. The read arms its own bound as the gathering starts, ahead
+     * of the classifier's budget, and each runs the budget's length on the classification's clock, so a read bounded on another clock or at the default read
+     * bound changes the ledger this row reads. The lapse ends the gathering, so nothing is left armed once the clock drains.
+     */
+    const budgetClock = new TestClock();
+    const page = {
+
+      evaluate: (): Promise<never> => Promise.withResolvers<never>().promise,
+      url: (): string => "https://www.example.test/guide"
+    } as unknown as Page;
+
+    const pending = classifyBlockedPage(page, { clock: budgetClock, indicators: { selectors: [".provider-wall"] }, requestedUrl: "https://www.example.test/guide" });
+
+    await settle();
+
+    assert.deepEqual(budgetClock.requested, [ CLASSIFY_BUDGET_MS, CLASSIFY_BUDGET_MS ],
+      "the marker read's bound and the budget are armed on the classification's clock");
+
+    budgetClock.advance(CLASSIFY_BUDGET_MS);
+
+    assert.equal((await pending).kind, "unknown", "a marker read that outruns the budget resolves unknown");
+
+    await drainClock(budgetClock);
+
+    assert.equal(budgetClock.pending, 0, "nothing the classification armed outlives the drain");
+  });
+});
+
+describe("watchForLoginPage", () => {
+
+  // The guide the watched walk requested, the login page it landed on instead, and the marker the provider declares.
+  const GUIDE_URL = "https://www.example.test/guide";
+  const LOGIN_URL = "https://auth.example.test/login?token=xyz";
+  const INDICATORS: AuthWallIndicators = { selectors: [".provider-wall"] };
+  const MARKER_PAGE = "<div class=\"provider-wall\"><button>Sign In</button></div>";
+
+  // The watch's cadence and hold, mirroring LOGIN_WATCH_INTERVAL_MS and LOGIN_WATCH_HOLD_MS in blockedPage.ts. The module keeps each to itself, so the rows name
+  // the same values and go red against a cadence or a hold that moves without them.
+  const INTERVAL_MS = 500;
+  const HOLD_MS = 2000;
+
+  // The classification a held marker on the login page answers with.
+  const LOGIN_PAGE = { evidence: "a provider login page selector matched at auth.example.test/login instead of the requested www.example.test/guide", kind: "authWall" };
+
+  /* Starts a watch on its own clock and signal, and records its settlement, so a row reads whether the watch has answered after each read rather than awaiting
+   * a promise that may never settle. The first read runs as the watch starts, and each step lets a read settle, advances the clock through one cadence, and lets
+   * the read that cadence releases settle in turn.
+   */
+  function startWatch(page: Page, indicators: AuthWallIndicators = INDICATORS): {
+    answer: Promise<Nullable<BlockedPageClassification>>; settled: () => boolean; step: () => Promise<void>; stop: () => void;
+  } {
+
+    const watchClock = new TestClock();
+    const controller = new AbortController();
+    let settled = false;
+    const answer = watchForLoginPage(page, { clock: watchClock, indicators, requestedUrl: GUIDE_URL, signal: controller.signal }).finally(() => {
+
+      settled = true;
+    });
+
+    return {
+
+      answer,
+      settled: (): boolean => settled,
+      step: async (): Promise<void> => {
+
+        await settle();
+        watchClock.advance(INTERVAL_MS);
+        await settle();
+      },
+      stop: (): void => {
+
+        controller.abort();
+      }
+    };
+  }
+
+  test("a marker shown on every read across the hold answers the login page's classification", async () => {
+
+    const { page } = makeDomBackedPage(MARKER_PAGE, LOGIN_URL, [".provider-wall"]);
+    const watch = startWatch(page);
+
+    for(let elapsed = INTERVAL_MS; elapsed < HOLD_MS; elapsed += INTERVAL_MS) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each read settles before the clock releases the next.
+      await watch.step();
+
+      assert.equal(watch.settled(), false, "the watch holds on at " + String(elapsed) + " ms, short of the hold");
+    }
+
+    await watch.step();
+
+    assert.equal(watch.settled(), true, "the read at the hold's end answers");
+    assert.deepEqual(await watch.answer, LOGIN_PAGE, "the answer is the classification a declared selector match gives, naming the guide the read asked for");
+  });
+
+  test("a marker shown for less than the hold restarts it at each read that finds none, and never answers", async () => {
+
+    /* The marker shows for runs of reads short of the hold, each run broken by one read that finds it gone. Every run falls short of the hold while the time
+     * since the marker first showed passes the hold many times over, so a watch that kept its hold across a gap, or held for no time at all, answers.
+     */
+    const { document, page } = makeDomBackedPage(MARKER_PAGE, LOGIN_URL, [".provider-wall"]);
+    const marker = document.querySelector(".provider-wall");
+    const watch = startWatch(page);
+
+    assert.ok(marker, "the fixture holds the marker");
+
+    for(let elapsed = INTERVAL_MS; elapsed <= (8 * HOLD_MS); elapsed += INTERVAL_MS) {
+
+      if((elapsed % HOLD_MS) === 0) {
+
+        marker.remove();
+      } else if(!marker.isConnected) {
+
+        document.body.append(marker);
+      }
+
+      // eslint-disable-next-line no-await-in-loop -- Each read settles before the clock releases the next.
+      await watch.step();
+
+      assert.equal(watch.settled(), false, "the watch has not answered at " + String(elapsed) + " ms");
+    }
+
+    watch.stop();
+
+    assert.equal(await watch.answer, null, "the signal ended the watch with no answer");
+  });
+
+  test("a landed page on a declared host with no marker shown never answers", async () => {
+
+    // The watch reads declared markers alone, so a host that a signed-in read can pass through on a redirect stops nothing.
+    const { page } = makeDomBackedPage("<div class=\"guide\"></div>", LOGIN_URL);
+    const watch = startWatch(page, { hosts: ["auth.example.test"], selectors: [".provider-wall"] });
+
+    for(let elapsed = INTERVAL_MS; elapsed <= (4 * HOLD_MS); elapsed += INTERVAL_MS) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each read settles before the clock releases the next.
+      await watch.step();
+    }
+
+    assert.equal(watch.settled(), false, "the watch never answered on the host alone");
+
+    watch.stop();
+
+    assert.equal(await watch.answer, null, "the signal ended the watch with no answer");
+  });
+
+  test("a read that fails counts as no marker and restarts the hold", async () => {
+
+    /* The read at one second fails, as one on a page navigating mid-read does, and the marker shows on every other read. A watch that counted the failure as a
+     * shown marker would answer at the hold's end, and one that let the failure propagate would reject; this one restarts the hold at the next read, half a
+     * second later, and answers a full hold after that.
+     */
+    const { page: domPage } = makeDomBackedPage(MARKER_PAGE, LOGIN_URL, [".provider-wall"]);
+    const readDom = domPage.evaluate.bind(domPage) as unknown as (fn: unknown, arg?: unknown) => Promise<unknown>;
+    const failedAt = 2 * INTERVAL_MS;
+    let reads = 0;
+    const page = {
+
+      evaluate: async (fn: unknown, arg?: unknown): Promise<unknown> => {
+
+        reads++;
+
+        if(reads === ((failedAt / INTERVAL_MS) + 1)) {
+
+          throw new Error("Execution context was destroyed.");
+        }
+
+        return readDom(fn, arg);
+      },
+      url: (): string => domPage.url()
+    } as unknown as Page;
+
+    const watch = startWatch(page);
+    const answersAt = failedAt + INTERVAL_MS + HOLD_MS;
+
+    for(let elapsed = INTERVAL_MS; elapsed < answersAt; elapsed += INTERVAL_MS) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each read settles before the clock releases the next.
+      await watch.step();
+
+      assert.equal(watch.settled(), false, "the watch has not answered at " + String(elapsed) + " ms");
+    }
+
+    await watch.step();
+
+    assert.equal(watch.settled(), true, "the watch answered a full hold after the read that followed the failed one");
+    assert.deepEqual(await watch.answer, LOGIN_PAGE, "with the login page's classification");
+  });
+
+  test("the signal ends the watch with null, and no read follows", async () => {
+
+    const { evaluateCalls, page } = makeDomBackedPage(MARKER_PAGE, LOGIN_URL, [".provider-wall"]);
+    const watch = startWatch(page);
+
+    await watch.step();
+
+    watch.stop();
+
+    assert.equal(await watch.answer, null, "the signal ended the watch with no answer");
+
+    const readsAtStop = evaluateCalls.length;
+
+    await watch.step();
+    await watch.step();
+
+    assert.equal(evaluateCalls.length, readsAtStop, "no read ran once the signal ended the watch");
+  });
+
+  test("a page showing nothing never answers", async () => {
+
+    const { evaluateCalls, page } = makeDomBackedPage("<div class=\"guide\"><button>NBC</button></div>", GUIDE_URL, [".guide button"]);
+    const watch = startWatch(page);
+
+    for(let elapsed = INTERVAL_MS; elapsed <= (4 * HOLD_MS); elapsed += INTERVAL_MS) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each read settles before the clock releases the next.
+      await watch.step();
+    }
+
+    assert.equal(watch.settled(), false, "the watch never answered");
+    assert.deepEqual(new Set(evaluateCalls), new Set(["isAnySelectorRendered"]), "every read was the declared-marker read");
+
+    watch.stop();
+
+    assert.equal(await watch.answer, null, "the signal ended the watch with no answer");
   });
 });

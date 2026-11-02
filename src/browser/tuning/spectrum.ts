@@ -2,13 +2,14 @@
  *
  * spectrum.ts: Spectrum TV guide grid channel selection strategy.
  */
-import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels } from "./shared.ts";
+import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
+import type { ProviderChannelCacheTarget } from "./cache.ts";
 
 // Base URL for Spectrum TV watch page navigation.
 const SPECTRUM_BASE_URL = "https://watch.spectrum.net";
@@ -137,16 +138,16 @@ async function discoverGuideChannels(page: Page): Promise<RawSpectrumChannel[]> 
 }
 
 /**
- * Populates the unified channel cache from raw guide channel data. For each channel, builds a DiscoveredChannel with affiliate detection and pairs it with the
- * tmsid for watch URL construction. Creates multiple cache keys per channel: (a) lowercased callsign, (b) lowercased display name stripped of " HD"/" DT"
+ * Fills a draft of the unified channel cache from raw guide channel data. For each channel, builds a DiscoveredChannel with affiliate detection and pairs it with
+ * the tmsid for watch URL construction. Creates multiple cache keys per channel: (a) lowercased callsign, (b) lowercased display name stripped of " HD"/" DT"
  * suffix, and (c) lowercased network name for affiliates (unless the key is already taken by a cable channel). When a channel's rowheader matches the "{Name}
  * ({CallSign})" pattern and the name is a known broadcast network, it is tagged as an affiliate with the network name as channelSelector. Other parenthetical
- * channels (subchannels) use the pre-parenthetical name as channelSelector.
+ * channels (subchannels) use the pre-parenthetical name as channelSelector. The caller commits the draft, which replaces the lineup whole, because every read
+ * covers every streamable row of the guide.
  * @param rawChannels - Array of raw channel data from discoverGuideChannels().
+ * @param target - The draft the guide read fills and marks complete.
  */
-function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[]): void {
-
-  spectrumCache.clear();
+function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[], target: ProviderChannelCacheTarget<SpectrumChannelEntry>): void {
 
   // First pass: build all entries and store under callsign key. Track network name keys separately to avoid overwriting cable channels in the second pass.
   const entries: { entry: SpectrumChannelEntry; networkKey?: string; strippedKey: string }[] = [];
@@ -191,7 +192,7 @@ function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[]): void {
     const spectrumEntry: SpectrumChannelEntry = { discovered, tmsid: ch.tmsid };
 
     // Store under lowercased callsign (primary key).
-    spectrumCache.map.set(ch.callsign.toLowerCase(), spectrumEntry);
+    target.map.set(ch.callsign.toLowerCase(), spectrumEntry);
 
     entries.push({ entry: spectrumEntry, networkKey, strippedKey: stripped.toLowerCase() });
   }
@@ -201,21 +202,21 @@ function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[]): void {
   for(const { entry, networkKey, strippedKey } of entries) {
 
     // Add stripped display name key if not already taken. First-write wins - if two channels strip to the same name, the first (lower channel number) keeps it.
-    if(!spectrumCache.map.has(strippedKey)) {
+    if(!target.map.has(strippedKey)) {
 
-      spectrumCache.map.set(strippedKey, entry);
+      target.map.set(strippedKey, entry);
     }
 
     // Add network name key for affiliates if not already taken by a cable channel or another affiliate.
-    if(networkKey && !spectrumCache.map.has(networkKey)) {
+    if(networkKey && !target.map.has(networkKey)) {
 
-      spectrumCache.map.set(networkKey, entry);
+      target.map.set(networkKey, entry);
     }
   }
 
-  // The guide pass this was built from covered every streamable row, so what sits in the cache at this point is the complete lineup and warm reads can be
-  // served from it.
-  spectrumCache.markComplete();
+  // The guide pass this was built from covered every streamable row, so what sits in the draft at this point is the complete lineup and warm reads can be
+  // served from it once it commits.
+  target.markComplete();
 }
 
 /**
@@ -363,7 +364,9 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
     return { guideUnavailable: true, reason: "Spectrum guide grid did not load.", success: false };
   }
 
-  // Discover all channels from the guide grid.
+  // Discover all channels from the guide grid. The read fills a draft taken as it begins, and its commit replaces the lineup the cache holds.
+  const draft = spectrumCache.refresh();
+
   let allChannels = await discoverGuideChannels(page);
 
   // If the guide loaded but no channels were discovered, the guide is in a degraded state - the grid container rendered but channel entries were not populated.
@@ -394,7 +397,8 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
   // Successful discovery - reset the consecutive empty counter and repopulate the unified channel cache. Always repopulate rather than skipping when the cache
   // has entries, because invalidated entries need to be restored with fresh data from the guide.
   emptyDiscoveryGuard.reset();
-  populateSpectrumChannelCache(allChannels);
+  populateSpectrumChannelCache(allChannels, draft);
+  draft.commit();
 
   LOG.debug("tuning:spectrum", "Discovered %s Spectrum channels.", allChannels.length);
 
@@ -450,38 +454,52 @@ async function resolveSpectrumDirectUrl(channelSelector: string, _page: Page): P
 
 /**
  * Discovers all channels from the Spectrum TV guide, reading the guide on every call: waits for the first channel header row to confirm the guide has rendered,
- * then extracts all streamable channels via discoverGuideChannels() and populates the cache. An empty read writes nothing, so the lineup the cache holds stands.
+ * then extracts all streamable channels via discoverGuideChannels() into a draft of the cache, which the walk commits only while its page is still open. A walk its
+ * caller stopped leaves the lineup the cache holds in place, and so does an empty read.
  * @param page - The Puppeteer page object.
  * @returns Array of discovered channels with affiliate tagging and Gracenote station IDs.
  */
 async function discoverSpectrumChannels(page: Page): Promise<DiscoveredChannel[]> {
 
-  // Wait for at least one channel header row to confirm the guide grid has rendered.
-  try {
+  return walkIntoDraft({
 
-    await page.waitForSelector("li.channel-header-row", { timeout: CONFIG.streaming.videoTimeout });
-  } catch {
+    cache: spectrumCache,
+    listeners: () => ({}),
+    page,
+    walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-    return [];
-  }
+      // Wait for at least one channel header row to confirm the guide grid has rendered.
+      try {
 
-  const allChannels = await discoverGuideChannels(page);
+        await page.waitForSelector("li.channel-header-row", { timeout: CONFIG.streaming.videoTimeout });
+      } catch {
 
-  // An empty read is never written over the held lineup. Empty results can indicate no subscription or transient failures.
-  if(allChannels.length === 0) {
+        return [];
+      }
 
-    return [];
-  }
+      const allChannels = await discoverGuideChannels(page);
 
-  // A non-empty read ends any streak of empty guide loads, the same reset the tune strategy makes on its own successful read.
-  emptyDiscoveryGuard.reset();
-  populateSpectrumChannelCache(allChannels);
+      // An empty read is never written over the held lineup. Empty results can indicate no subscription or transient failures.
+      if(allChannels.length === 0) {
 
-  return spectrumCache.discovered();
+        return [];
+      }
+
+      // A non-empty read ends any streak of empty guide loads, the same reset the tune strategy makes on its own successful read, whether or not the walk's page
+      // is still open for its commit.
+      emptyDiscoveryGuard.reset();
+      populateSpectrumChannelCache(allChannels, draft);
+
+      return draft.discovered();
+    }
+  });
 }
 
 export const spectrumProvider: ProviderModule = {
 
+  // The selector marks the password field of the sign-in form the signed-out guide address redirects to at id.spectrum.net, a page a signed-in visitor never
+  // reaches.
+  authWallIndicators: { selectors: ["#cc-user-password"] },
   discoverChannels: discoverSpectrumChannels,
   exportDurableLineup: exportSpectrumLineup,
   getCachedChannels: spectrumCache.cached,

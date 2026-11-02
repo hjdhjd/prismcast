@@ -7,14 +7,15 @@
  *
  * The navigator is driven through the strategy object's own navigate member rather than a module-private function, because that member is what the navigation
  * and reload functions in video.ts reach for. The cold-cache rows run a cold tune from the home page through the rail read to the watch page: one follows it with
- * the warm tune that loads the cached watch URL, which is what the navigator exists to make work before any discovery has run, and one invalidates that URL and
- * reads that it then resolves to nothing. The discovery row reads the rail twice, each time off a page of its own, because discovery reads the rail on every call
- * whatever the cache holds.
+ * the warm tune that loads the cached watch URL, which is what the navigator exists to make work before any discovery has run, one invalidates that URL and reads
+ * that it then resolves to nothing, and one tunes again over a rail that lacks a channel the first listed. The discovery rows read the rail twice, each time off a
+ * page of its own, because discovery reads the rail on every call whatever the cache holds, and the stopped-walk rows close the second page while its rail read
+ * is out.
  */
 import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
+import type { FakePage, PendingPageCall } from "../../testing.helpers.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
-import type { FakePage } from "../../testing.helpers.ts";
 import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
@@ -236,25 +237,30 @@ describe("HBO Max hub entry log line", () => {
 
 describe("HBO Max tune from a cold cache", () => {
 
+  // A rail read listing HBO Hits beside HBO, its page reads answered in the rail fixture's order.
+  const HITS_RAIL_ANSWERS: readonly unknown[] = [ undefined, 1, 1,
+    [ { name: "HBO", watchPath: WATCH_PATH }, { name: "HBO Hits", watchPath: "/channel/watch/hits/1" } ] ];
+
   /**
    * Builds a page double that carries a cold tune: every document load and selector wait settles at once, and the rail read's page reads answer from the rail
-   * fixture in the order the strategy issues them, a read the fixture does not script rejecting.
+   * answers given in the order the strategy issues them, a read the answers do not script rejecting.
+   * @param answers - The rail read's page answers, the rail fixture's unless a row reads another rail.
    * @returns The page double.
    */
-  function makeColdTunePage(): FakePage {
+  function makeColdTunePage(answers: readonly unknown[] = RAIL_READ_ANSWERS): FakePage {
 
     return makeFakePage({
 
       onEvaluate: (call, index) => {
 
-        if(index >= RAIL_READ_ANSWERS.length) {
+        if(index >= answers.length) {
 
           call.reject(new Error("The strategy made a page read the rail fixture does not script."));
 
           return;
         }
 
-        call.resolve(RAIL_READ_ANSWERS[index]);
+        call.resolve(answers[index]);
       },
       onGoto: (call) => { call.resolve(null); },
       onWaitForSelector: (call) => { call.resolve({}); }
@@ -311,6 +317,17 @@ describe("HBO Max tune from a cold cache", () => {
     hboProvider.strategy.invalidateDirectUrl?.("HBO");
 
     assert.equal(await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page), null, "the invalidated watch URL resolves to nothing");
+  });
+
+  test("a tune's rail read replaces the cached lineup, dropping a channel the rail lacks", async () => {
+
+    await tuneHboCold(makeColdTunePage(HITS_RAIL_ANSWERS));
+
+    assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "precondition: the first tune cached HBO and HBO Hits");
+
+    await tuneHboCold(makeColdTunePage());
+
+    assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), ["HBO"], "the second tune's rail replaced the lineup, dropping HBO Hits");
   });
 });
 
@@ -433,13 +450,26 @@ describe("HBO Max's profile screen", () => {
 
 describe("HBO Max channel discovery", () => {
 
+  // The rail read's calls a row can hold open, and where the double hands the held call: the wait for the rail's first tile, which is the selector wait after the
+  // rail's own, or the extraction, the last of the read's page reads.
+  interface RailHold {
+
+    call: "anchorWait" | "extraction";
+    onHeld: (call: PendingPageCall<unknown>) => void;
+  }
+
+  // The held rail's tiles, and a later rail over the same account where HBO Family joins and HBO Hits leaves.
+  const HELD_TILES = [ { name: "HBO", watchPath: WATCH_PATH }, { name: "HBO Hits", watchPath: "/channel/watch/hits/1" } ];
+  const LATE_TILES = [ { name: "HBO", watchPath: WATCH_PATH }, { name: "HBO Family", watchPath: "/channel/watch/family/1" } ];
+
   /**
    * Builds a page double on the hub whose rail read answers with the tiles given: every selector wait settles, and the rail read's page reads answer the scroll,
-   * the two equal tile counts that stop the settle loop, then the extraction carrying the tiles.
+   * the two equal tile counts that stop the settle loop, then the extraction carrying the tiles. A call a row holds is handed to the row unanswered instead.
    * @param tiles - The tiles the extraction reads.
+   * @param hold - The call a row holds open, and where the double hands it.
    * @returns The page double.
    */
-  function makeRailPage(tiles: { name: string; watchPath: string }[]): FakePage {
+  function makeRailPage(tiles: { name: string; watchPath: string }[], hold?: RailHold): FakePage {
 
     const answers: readonly unknown[] = [ undefined, 1, 1, tiles ];
 
@@ -447,9 +477,26 @@ describe("HBO Max channel discovery", () => {
 
       onEvaluate: (call, index) => {
 
+        if((hold?.call === "extraction") && (index === (answers.length - 1))) {
+
+          hold.onHeld(call);
+
+          return;
+        }
+
         call.resolve(answers[index]);
       },
-      onWaitForSelector: (call) => { call.resolve({}); }
+      onWaitForSelector: (call, index) => {
+
+        if((hold?.call === "anchorWait") && (index === 1)) {
+
+          hold.onHeld(call);
+
+          return;
+        }
+
+        call.resolve({});
+      }
     });
   }
 
@@ -463,5 +510,41 @@ describe("HBO Max channel discovery", () => {
 
     assert.deepEqual(second.map((channel) => channel.name), ["HBO Hits"], "the second call answered what its own read found");
     assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), ["HBO Hits"], "and that read replaced the cached lineup");
+  });
+
+  test("a walk its caller stops keeps the held lineup, even with the read it completed", async () => {
+
+    // The page closes while the extraction is out, so the walk finishes that read and fills its draft before it returns: the only rule standing between the
+    // draft and the live cache is the closed page.
+    await hboProvider.discoverChannels(makeRailPage(HELD_TILES).page);
+
+    const extraction = Promise.withResolvers<PendingPageCall<unknown>>();
+    const fake = makeRailPage(LATE_TILES, { call: "extraction", onHeld: extraction.resolve });
+    const walk = hboProvider.discoverChannels(fake.page);
+    const heldRead = await extraction.promise;
+
+    fake.setClosed(true);
+    heldRead.resolve(LATE_TILES);
+
+    assert.deepEqual((await walk).map((channel) => channel.name), [ "HBO", "HBO Family" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "and the held lineup stands");
+  });
+
+  test("a walk whose deadline closes its page keeps the held lineup, even when its read lands after the close", async () => {
+
+    // The page closes while the wait for the rail's first tile is out, so the tile counts and the extraction run on a closed page and land in the draft after the
+    // close.
+    await hboProvider.discoverChannels(makeRailPage(HELD_TILES).page);
+
+    const anchorWait = Promise.withResolvers<PendingPageCall<unknown>>();
+    const fake = makeRailPage(LATE_TILES, { call: "anchorWait", onHeld: anchorWait.resolve });
+    const walk = hboProvider.discoverChannels(fake.page);
+    const heldWait = await anchorWait.promise;
+
+    fake.setClosed(true);
+    heldWait.resolve({});
+
+    assert.deepEqual((await walk).map((channel) => channel.name), [ "HBO", "HBO Family" ], "the walk answers the read it made after the close");
+    assert.deepEqual(hboProvider.getCachedChannels()?.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "and the held lineup stands");
   });
 });

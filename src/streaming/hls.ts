@@ -133,7 +133,7 @@ export type ValidateChannelResult =
   { body: Record<string, string> | string; statusCode: number; valid: false };
 
 // Login mode error body used by both validateChannel() and handlePlayStream() to ensure consistent response format.
-const LOGIN_MODE_BODY: Record<string, string> = { error: "Login in progress", message: "Please complete authentication before starting new streams." };
+const LOGIN_MODE_BODY: Record<string, string> = { error: "Login in progress", message: "Please finish logging in before starting new streams." };
 
 /**
  * Validates a channel name for streaming. Performs all fast, synchronous checks: disabled status, service resolution, channel lookup, service-filter availability,

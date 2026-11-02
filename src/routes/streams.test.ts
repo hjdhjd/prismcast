@@ -4,18 +4,21 @@
  * /streams/:id (terminates a single stream), and GET /streams/status (Server-Sent Events). Without a real Chrome browser or capture pipeline running, the
  * registry is empty for the duration of the suite, so the tests focus on the empty-list response shape, the parameter-validation paths in DELETE, and the
  * SSE handshake (initial snapshot + SSE response headers). A separate direct-handler suite drives the captured handler against synthetic req/res pairs to assert
- * named-event forwarding, the close-time unsubscribe, and heartbeat teardown. Streams cannot be created in a unit test - that path is covered by e2e tests.
+ * named-event forwarding, the snapshot's login alert and login checks, the close-time unsubscribe, and heartbeat teardown. Streams cannot be created in a unit
+ * test - that path is covered by e2e tests.
  */
-import type { AddressInfo, Server } from "node:net";
 import type { Express, Request, Response } from "express";
 import { after, before, describe, test } from "node:test";
-import { collectLoginAlerts, renderLoginAlert } from "./root/loginAlert.ts";
+import { collectLoginAlerts, renderLoginAlert, renderLoginCheck, reportLoginCheck } from "./root/loginAlert.ts";
 import { makeExpressStub, makeReqRes } from "./express.helpers.ts";
 import { registerStream, unregisterStream } from "../streaming/registry.ts";
+import type { AddressInfo } from "node:net";
 import type { Clock } from "homebridge-plugin-utils";
 import type { RouteCapture } from "./express.helpers.ts";
+import type { Server } from "node:http";
 import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import { emitChannelUpdate } from "../streaming/statusEmitter.ts";
 import express from "express";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
@@ -54,17 +57,6 @@ function makeServer(clock?: Clock): Promise<{ port: number; server: Server }> {
     });
 
     server.on("error", reject);
-  });
-}
-
-function closeServer(server: Server): Promise<void> {
-
-  return new Promise((resolve) => {
-
-    server.close(() => {
-
-      resolve();
-    });
   });
 }
 
@@ -357,6 +349,29 @@ describe("setupStreamsEndpoint - GET /streams/status (direct-handler wire bytes)
     } finally {
 
       await dispose();
+    }
+  });
+
+  test("the snapshot frame carries the Checking views of the login checks in progress", () => {
+
+    // Asserts streams.ts - the route composes the checks in progress into the snapshot beside the login alert, collected at connect, so a page that connects
+    // while a check runs shows its Checking. The check is answered once the row ends, so no later row finds it in progress.
+    reportLoginCheck({ service: "fios", state: "checking" });
+
+    try {
+
+      const route = findStreamsStatusHandler();
+      const { req, res, triggerReqEvent, write } = makeReqRes();
+
+      invokeStreamsStatusHandler(route, req, res);
+      triggerReqEvent("close");
+
+      const snapshot = JSON.parse(String(write.mock.calls[1]?.arguments[0]).slice("data: ".length)) as { loginChecks?: unknown[] };
+
+      assert.deepEqual(snapshot.loginChecks, [renderLoginCheck({ service: "fios", state: "checking" })], "the snapshot carries the check's Checking view");
+    } finally {
+
+      reportLoginCheck({ service: "fios", state: "confirmed" });
     }
   });
 

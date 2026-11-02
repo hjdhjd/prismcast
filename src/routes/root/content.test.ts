@@ -109,10 +109,10 @@ describe("generateOverviewContent", () => {
       "an empty view leaves the container empty and first");
   });
 
-  test("opens the Channel Authentication section with the paragraph on the login alert", () => {
+  test("opens the Channel Login section with the paragraph on the login alert", () => {
 
     const html = generateOverviewContent("http://localhost:5589", NO_LOGIN_ALERT);
-    const paragraph = "<h3>Channel Authentication</h3>\n<p>When a service needs you to log in, PrismCast shows an alert at the top of every page and above the " +
+    const paragraph = "<h3>Channel Login</h3>\n<p>When a service needs you to log in, PrismCast shows an alert at the top of every page and above the " +
       "Overview's streams. \nClick its Log in button to open that service in PrismCast's Chrome window.</p>";
 
     assert.ok(html.includes(paragraph), "the section's first paragraph says where the alert shows and what its Log in opens");
@@ -249,7 +249,7 @@ describe("generateApiReferenceContent", () => {
 
   test("returns HTML with every API category group", () => {
 
-    // The API index groups its endpoints into named categories: Streaming, Playlist, Channels, Services, Profiles, Authentication, Management, Settings and
+    // The API index groups its endpoints into named categories: Streaming, Playlist, Channels, Services, Profiles, Login, Management, Settings and
     // Diagnostics. We verify every category group's heading anchor is present so each category surfaces for users.
     const html = generateApiReferenceContent();
     const anchors = [ "api-streaming", "api-playlist", "api-channels", "api-services", "api-profiles", "api-auth", "api-management", "api-settings",
@@ -291,7 +291,29 @@ describe("generateApiReferenceContent", () => {
       "and the settings this save held for a restart or that were refused;"), "the POST /config row says what changes lists");
     assert.ok(html.includes("<code>pending</code> lists every saved setting the running server has not taken.</td>"), "the POST /config row says what pending lists");
     assert.ok(html.includes("<td class=\"endpoint\"><code>POST /auth/dismiss</code></td> <td>Dismiss a service's login alert."),
-      "the Authentication section documents the dismissal");
+      "the Login section documents the dismissal");
+  });
+
+  test("documents every case in which a lineup refresh answers the cached lineup marked incomplete", () => {
+
+    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
+    const html = generateApiReferenceContent().replace(/\s+/g, " ");
+
+    assert.ok(html.includes("When a refresh's walk finds nothing or fails, the background read it shares fails, the other page of the service stays open past " +
+      "that wait, or PrismCast is shutting down, the refresh answers the cached lineup when there is one, with the response header " +
+      "<code>X-PrismCast-Refresh: incomplete</code>."), "the channels row names the walk, the shared read, the held page's wait and the shutdown");
+  });
+
+  test("documents the answer for a service that needs a login and the header that marks it", () => {
+
+    // A row's sentences are written across source lines the generator joins with newlines, so the reading collapses each run of whitespace before it looks.
+    const html = generateApiReferenceContent().replace(/\s+/g, " ");
+
+    assert.ok(html.includes("While a service is marked as needing a login, nothing is cached and no read of it is running, a read without " +
+      "<code>refresh=true</code> answers an empty list at once without walking the guide, and a read that reaches the service's login page answers the same " +
+      "way; each carries the response header <code>X-PrismCast-Login: needed</code>, which a refresh that answers the cached lineup carries beside " +
+      "<code>X-PrismCast-Refresh: incomplete</code>.</td>"),
+    "the channels row names each answer, the header that marks it, and the refresh that carries it beside the refresh header");
   });
 
   test("does not produce template-literal artifacts", () => {

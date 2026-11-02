@@ -95,7 +95,9 @@ export interface ProviderChannelCacheDraft<Entry> {
 export type ProviderChannelCacheTarget<Entry> = Pick<ProviderChannelCacheDraft<Entry>, "map" | "markComplete">;
 
 /**
- * One provider's channel cache: the entry map, the completeness mark that gates cached reads, the projection over both, and the drafts a discovery walk reads into.
+ * One provider's channel cache: the entry map, the completeness mark that gates cached reads, the projection over both, and the drafts a guide read fills before
+ * it replaces the lineup. Every discovery walk reads into a draft that commits only while its page is open, a tune whose single read is the whole lineup takes a
+ * draft and commits it once filled, and a tune's page listeners fill the live cache.
  */
 export interface ProviderChannelCache<Entry> {
 
@@ -106,9 +108,9 @@ export interface ProviderChannelCache<Entry> {
   readonly cached: () => Nullable<DiscoveredChannel[]>;
 
   /**
-   * Empties the map in place, drops the completeness mark, and advances the generation every draft records when it is taken. A browser restart runs it, and so does
-   * a whole-lineup provider's populate. Advancing the generation is what keeps a draft taken before the clear from ever committing, so a read begun in a browser
-   * session that has since ended never hands its lineup to the next one.
+   * Empties the map in place, drops the completeness mark, and advances the generation every draft records when it is taken. A browser restart runs it. Advancing
+   * the generation is what keeps a draft taken before the clear from ever committing, so a read begun in a browser session that has since ended never hands its
+   * lineup to the next one.
    */
   readonly clear: () => void;
 
@@ -135,10 +137,11 @@ export interface ProviderChannelCache<Entry> {
   readonly markComplete: () => void;
 
   /**
-   * Takes a draft for one discovery walk of a provider whose guide read arrives in pieces, page event by page event, while the walk runs. The walk fills the draft
-   * and the live cache goes on serving the lineup it holds, so a walk that fails, finds nothing, or is stopped leaves that lineup in place, and a walk that reads
-   * the guide replaces it whole through the draft's commit, dropping every channel the new read lacks. A walk whose page has closed by the time it returns never
-   * commits. A whole-lineup provider, whose one read is the whole lineup and lands in one synchronous replace, populates the live cache directly and takes no draft.
+   * Takes a draft for one guide read, which the read fills while the live cache goes on serving the lineup it holds, and whose commit replaces that lineup whole,
+   * dropping every channel the new read lacks. Every discovery walk reads into one, whether its read arrives in pieces through page events or as one read, and
+   * commits it only while its page is open, so a walk that fails, finds nothing, or is stopped leaves the held lineup in place. A tune whose single read is the
+   * whole lineup takes one when its read begins and commits it once filled, so a browser restart in between keeps that read out of the next session. A tune's
+   * page listeners fill the live cache itself, entry by entry as the page delivers them.
    */
   readonly refresh: () => ProviderChannelCacheDraft<Entry>;
 }

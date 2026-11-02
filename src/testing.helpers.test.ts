@@ -30,6 +30,7 @@ const EXPECTED_FUNCTION_EXPORTS = [
   "assertTopLayerShowing",
   "bufferOrStringToString",
   "capturingLog",
+  "closeServer",
   "declareKeysOf",
   "driveProtocolTimeout",
   "execFileAlwaysSucceeds",

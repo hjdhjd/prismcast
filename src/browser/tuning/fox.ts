@@ -4,9 +4,10 @@
  */
 import type { CategoryResolution, ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
+import { logAvailableChannels, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
-import { logAvailableChannels } from "./shared.ts";
+import { createProviderChannelCache } from "./cache.ts";
 
 // Raw channel info extracted from each GuideChannelContainer during discovery. The stationCode comes from the button title (e.g., "FOXD2C", "FNC"), the internalCode
 // from the first data-content-impression-id prefix (e.g., the local affiliate call sign or internal station identifier), and locked from the presence of a lock-icon
@@ -18,22 +19,15 @@ interface FoxChannelInfo {
   stationCode: string;
 }
 
-// Cached discovery results, replaced by every discoverFoxChannels read that finds channels: a discovery walk, or the tune path, where resolveFoxCategorySelector
-// falls through to an in-line discovery walk on a cold cache. Cleared on browser disconnect via clearFoxCache().
-let cachedDiscoveredChannels: Nullable<DiscoveredChannel[]> = null;
+// Unified channel cache for Fox, each discovered channel filed under its channelSelector. Replaced by every discoverFoxChannels read that finds channels and
+// commits: a discovery walk, or the tune path, where resolveFoxCategorySelector falls through to an in-line discovery walk on a cold cache. Cleared through the
+// strategy's clearCache, which clearChannelSelectionCaches() in the coordinator runs when the browser restarts.
+const foxCache = createProviderChannelCache<DiscoveredChannel>((entry) => entry);
 
 // Single source of truth for Fox's category-selector membership. Read by foxProvider.categoryResolution.selectors so the resolution layer in selectChannel() knows which
 // selectors to route through resolveFoxCategorySelector, and read by verifyFoxManifest so it applies wildcard semantics on the same set. Adding a new Fox category
 // selector means appending one entry here - the provider declaration and the verifier pick it up automatically.
 const FOX_CATEGORY_SELECTORS: readonly string[] = ["FOXD2C"];
-
-/**
- * Clears the Fox discovery cache. Called by clearChannelSelectionCaches() in the coordinator when the browser restarts.
- */
-function clearFoxCache(): void {
-
-  cachedDiscoveredChannels = null;
-}
 
 /**
  * Extracts the channel call sign from a fox.com master HLS manifest URL. The URL shape is
@@ -112,7 +106,9 @@ function verifyFoxManifest(url: string, channelSelector: string): Nullable<strin
   // wrong. Membership is determined by ch.categorySelector rather than ch.affiliate so the test stays explicit even as more categories are introduced over time.
   if(FOX_CATEGORY_SELECTORS.includes(channelSelector)) {
 
-    if(!cachedDiscoveredChannels) {
+    const cached = foxCache.cached();
+
+    if(!cached) {
 
       LOG.debug("tuning:fox", "Category selector \"%s\" reached the verifier without discovery cache; failing open. URL call sign: %s.", channelSelector,
         callSign);
@@ -120,7 +116,7 @@ function verifyFoxManifest(url: string, channelSelector: string): Nullable<strin
       return null;
     }
 
-    const isKnownCategoryMember = cachedDiscoveredChannels.some((ch) => (ch.categorySelector === channelSelector) && (ch.affiliate?.toLowerCase() === callSign));
+    const isKnownCategoryMember = cached.some((ch) => (ch.categorySelector === channelSelector) && (ch.affiliate?.toLowerCase() === callSign));
 
     if(isKnownCategoryMember) {
 
@@ -147,9 +143,10 @@ function verifyFoxManifest(url: string, channelSelector: string): Nullable<strin
  * is not authenticated; the resolution layer relays the reason and falls through to a best-effort match with the original category selector.
  *
  * For users in markets with multiple FOXD2C affiliates (e.g., WXXD and WQQCDT, a Fox-owned Fox affiliate and CW O&O in one market), discovery returns them in DOM order
- * because the in-line walk preserves it and the post-walk alphabetical sort is stable for name ties (every FOXD2C entry has name="FOXD2C"). The first entry is
- * the primary Fox-owned Fox affiliate in nearly all markets. Users who want the secondary station can manually edit the per-channel override after the system
- * persists the resolved selector - the override is the same delta a user-set selector produces.
+ * because the walk files them in the cache in DOM order and the cache's projection sorts by name with a stable sort, which keeps name ties (every FOXD2C entry
+ * has name="FOXD2C") in the order they were filed. The first entry is the primary Fox-owned Fox affiliate in nearly all markets. Users who want the secondary
+ * station can manually edit the per-channel override after the system persists the resolved selector - the override is the same delta a user-set selector
+ * produces.
  * @param selector - The category selector value being resolved (one of the entries in foxProvider.categoryResolution.selectors).
  * @param page - The active Fox.com page. Used to run discovery in-line when the cache is empty.
  * @returns CategoryResolutionSuccess with the resolved call sign, or CategoryResolutionFailure with a user-facing reason when resolution cannot be performed.
@@ -168,15 +165,16 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
   }
 
   // Prefer cached discovery (typically populated by precaching at startup or by an earlier discovery call). Fall through to in-line discovery on the loaded page
-  // when the cache is empty - the route handler's networkidle2 navigation has already occurred by the time selectChannel runs, so the guide grid is hydrated or
-  // very close to it. Wrap in try/catch so unexpected errors (page closed, navigation aborted, Puppeteer evaluate timeout) become an articulated CategoryResolution
-  // rather than a thrown exception escaping the resolver. The technical detail goes to the debug log under the "tuning:fox" category for developer diagnosis; the
-  // user-facing reason is clean prose with actionable remediation, written for the audience that will see it.
+  // when the cache is empty - the tune's navigation has reached the page's load event by the time selectChannel runs, and the discovery's own wait for the first
+  // grid container is what guarantees the guide has rendered before it is read. Wrap in try/catch so unexpected errors (page closed, navigation aborted, Puppeteer
+  // evaluate timeout) become an articulated CategoryResolution rather than a thrown exception escaping the resolver. The technical detail goes to the debug log
+  // under the "tuning:fox" category for developer diagnosis; the user-facing reason is clean prose with actionable remediation, written for the audience that will
+  // see it.
   let channels: DiscoveredChannel[];
 
   try {
 
-    channels = cachedDiscoveredChannels ?? (await discoverFoxChannels(page));
+    channels = foxCache.cached() ?? (await discoverFoxChannels(page));
   } catch(error) {
 
     LOG.debug("tuning:fox", "discoverFoxChannels threw during category resolution for \"%s\": %s.", selector, formatError(error));
@@ -187,12 +185,13 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
 
   if(channels.length === 0) {
 
-    return { reason: "Fox.com returned no channels for this session. Sign in to your TV provider on Fox One in the browser, then re-run channel discovery to " +
+    return { reason: "Fox.com returned no channels for this session. Log in to your TV provider on Fox One in the browser, then re-run channel discovery to " +
       "confirm your lineup is reachable." };
   }
 
-  // Iterate in discovery order and return the first member of the requested category. Discovery preserves DOM order for entries with equal names (the in-line walk
-  // is in DOM order and the post-walk sort is stable), so the first match is the primary station in the user's market for the category.
+  // Iterate in discovery order and return the first member of the requested category. Discovery preserves DOM order for entries with equal names (the walk files
+  // entries in DOM order and the cache's projection sorts them by name with a stable sort), so the first match is the primary station in the user's market for
+  // the category.
   const member = channels.find((ch) => (ch.categorySelector === selector) && Boolean(ch.affiliate));
 
   if(!member?.affiliate) {
@@ -427,64 +426,83 @@ async function readFoxChannels(page: Page): Promise<FoxChannelInfo[]> {
 }
 
 /**
- * Discovers all channels from the Fox guide grid. Waits for the first grid container to confirm the guide has rendered (the route handler's networkidle2
- * navigation ensures all API data has arrived before this function is called), then reads station codes, internal codes, and lock status from each
- * GuideChannelContainer. For FOXD2C entries (local affiliates), the channelSelector and affiliate are set to the internal call sign to enable precise affiliate
- * selection. For all other channels, the channelSelector and name are the display station code. Locked channels (requiring TV provider authentication) are
- * tagged with tier "addon". The guide is read on every call, and a read that finds channels replaces the cached lineup whole; the tune path's category
- * resolution checks the cache itself and walks only when it is empty.
+ * Discovers all channels from the Fox guide grid. Waits for the first grid container under the video timeout, the wait that confirms the guide's data has arrived
+ * and rendered before anything is read, then reads station codes, internal codes, and lock status from each GuideChannelContainer. For FOXD2C entries (local
+ * affiliates), the channelSelector and affiliate are set to the internal call sign to enable precise affiliate selection. For all other channels, the
+ * channelSelector and name are the display station code. Locked channels (requiring TV provider authentication) are tagged with tier "addon". The guide is read
+ * on every call into a draft of the cache, which the walk commits only while its page is still open, and a read that finds channels replaces the cached lineup
+ * whole; the tune path's category resolution checks the cache itself and walks only when it is cold.
  * @param page - The Puppeteer page object, expected to be on the Fox live channels page.
  * @returns Array of discovered channels with station codes, affiliate tagging, and tier information.
  */
 async function discoverFoxChannels(page: Page): Promise<DiscoveredChannel[]> {
 
-  // Wait for at least one GuideChannelContainer to confirm the guide grid has rendered. The route handler navigates with networkidle2, which ensures all API data
-  // has arrived before this function is called - no additional network idle wait is needed here.
-  try {
+  return walkIntoDraft({
 
-    await page.waitForSelector("[data-testid=\"GuideChannelContainer\"]", { timeout: CONFIG.streaming.videoTimeout });
-  } catch {
+    cache: foxCache,
+    listeners: () => ({}),
+    page,
+    walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-    return [];
-  }
+      // Wait for at least one GuideChannelContainer. The page arrives at its load event, which says nothing about the grid, so this wait is the walk's guarantee
+      // that the guide's data has arrived and rendered before the read below, as it is on the tune path.
+      try {
 
-  const foxChannels = await readFoxChannels(page);
+        await page.waitForSelector("[data-testid=\"GuideChannelContainer\"]", { timeout: CONFIG.streaming.videoTimeout });
+      } catch {
 
-  // An empty read is never written over the held lineup. Empty results can indicate no TV provider login.
-  if(foxChannels.length === 0) {
+        return [];
+      }
 
-    return [];
-  }
+      const foxChannels = await readFoxChannels(page);
 
-  cachedDiscoveredChannels = foxChannels.map((ch) => {
+      // An empty read is never written over the held lineup. Empty results can indicate no TV provider login.
+      if(foxChannels.length === 0) {
 
-    const entry: DiscoveredChannel = { channelSelector: ch.stationCode, name: ch.stationCode };
+        return [];
+      }
 
-    // Category-selector membership. When a station's title is one of the values declared in FOX_CATEGORY_SELECTORS, the entry is a member of that category and we
-    // tag it with the category name plus the affiliate (the per-market call sign) so the resolver and the verifier can both reason about category membership
-    // without needing to know which titles are categories. Use the affiliate as the entry's channelSelector so the discovery output is directly usable as a
-    // unique-per-container selector.
-    if(FOX_CATEGORY_SELECTORS.includes(ch.stationCode)) {
+      for(const ch of foxChannels) {
 
-      entry.affiliate = ch.internalCode;
-      entry.categorySelector = ch.stationCode;
-      entry.channelSelector = ch.internalCode;
+        const entry: DiscoveredChannel = { channelSelector: ch.stationCode, name: ch.stationCode };
+
+        // Category-selector membership. When a station's title is one of the values declared in FOX_CATEGORY_SELECTORS, the entry is a member of that category and
+        // we tag it with the category name plus the affiliate (the per-market call sign) so the resolver and the verifier can both reason about category
+        // membership without needing to know which titles are categories. Use the affiliate as the entry's channelSelector so the discovery output is directly
+        // usable as a unique-per-container selector.
+        if(FOX_CATEGORY_SELECTORS.includes(ch.stationCode)) {
+
+          entry.affiliate = ch.internalCode;
+          entry.categorySelector = ch.stationCode;
+          entry.channelSelector = ch.internalCode;
+        }
+
+        if(ch.locked) {
+
+          entry.tier = "addon";
+        }
+
+        // Entries are filed in DOM order, the order the resolver reads category members in, so a container repeating a selector already filed collapses to the
+        // first one's row.
+        if(!draft.map.has(entry.channelSelector)) {
+
+          draft.map.set(entry.channelSelector, entry);
+        }
+      }
+
+      // The read covered every container the guide renders, so the draft holds the complete lineup.
+      draft.markComplete();
+
+      return draft.discovered();
     }
-
-    if(ch.locked) {
-
-      entry.tier = "addon";
-    }
-
-    return entry;
   });
-
-  cachedDiscoveredChannels.sort((a, b) => a.name.localeCompare(b.name));
-
-  return cachedDiscoveredChannels;
 }
 
 export const foxProvider: ProviderModule = {
+
+  // The selector marks the email field of the email-first sign-in form the signed-out guide address redirects to at auth.fox.com, a page a signed-in visitor
+  // never reaches.
+  authWallIndicators: { selectors: ["#email-input"] },
 
   // Category resolution for Fox: "FOXD2C" is a category title shared across every Fox-owned local affiliate Fox.com surfaces in the user's market. Each user gets
   // a per-market resolution (e.g., a user whose market's Fox affiliate is WXXD resolves "FOXD2C" to "WXXD"). The configuration is permissive (requireResolution
@@ -496,7 +514,7 @@ export const foxProvider: ProviderModule = {
   },
 
   discoverChannels: discoverFoxChannels,
-  getCachedChannels: (): Nullable<DiscoveredChannel[]> => cachedDiscoveredChannels,
+  getCachedChannels: foxCache.cached,
   guideUrl: "https://www.fox.com/live/channels",
   label: "Fox",
 
@@ -514,7 +532,7 @@ export const foxProvider: ProviderModule = {
   },
   profileName: "foxLive",
   slug: "foxone",
-  strategy: { clearCache: clearFoxCache, execute: foxGridStrategy },
+  strategy: { clearCache: foxCache.clear, execute: foxGridStrategy },
   strategyName: "foxGrid",
   verifyManifestForChannel: verifyFoxManifest
 };

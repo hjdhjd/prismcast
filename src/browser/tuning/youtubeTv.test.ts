@@ -1,13 +1,14 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * youtubeTv.test.ts: Unit tests for the YouTube TV provider module. The strategy reads the entire lineup from the guide sections' data in one evaluate of the
- * exported in-page reader - which is what makes the whole provider drivable from a page stub that hands back a canned guide read for that reader, with no browser
- * behind it.
+ * exported in-page reader - which is what makes the whole provider drivable from the general page double answering that reader with a canned guide read, with no
+ * browser behind it.
  *
  * The describes split by behavior surface. The reader rows run the exported in-page reader against a synthetic document whose guide sections carry fixture data,
  * every channel name and id in it invented, and one of them runs the reader from its own source in a context holding only the page's globals, as the page does.
- * The tune flow, the durable lineup export, the discovery path, and the channel-cache lifecycle each get their own block, over a stub that answers the reader
- * alone, so a strategy that evaluates anything else fails them.
+ * The tune flow, the durable lineup export, the discovery path, and the channel-cache lifecycle each get their own block, over a double that answers the reader
+ * alone, so a strategy that evaluates anything else fails them. A discovery row that stops a walk holds the double's guide wait or its read open and closes the
+ * page before answering it.
  *
  * The lifecycle block carries the assertion that matters most. Every guide read is complete, so the cache mirrors the read it was built from rather than accumulating
  * every lineup a browser session has ever seen: a channel dropped from the lineup has to be gone from discovery output after the next read. The tiered lookup's
@@ -15,84 +16,80 @@
  * invisible to callers.
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
+import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
 import { afterEach, describe, test } from "node:test";
+import { makeFakePage, withDocument } from "../../testing.helpers.ts";
 import { readYttvLineup, yttvProvider } from "./youtubeTv.ts";
 import { LOG } from "../../utils/index.ts";
-import type { Page } from "puppeteer-core";
 import type { YttvLineupRow } from "./youtubeTv.ts";
 import assert from "node:assert/strict";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { runInNewContext } from "node:vm";
-import { withDocument } from "../../testing.helpers.ts";
 
-interface GuidePage {
-
-  // Every URL the strategy navigated to, in order.
-  readonly navigations: string[];
-
-  // The Page-shaped stub to hand the provider.
-  readonly page: Page;
-
-  // How many times the guide was read through page.evaluate, which is what distinguishes a cache hit from a fresh read.
-  readonly reads: () => number;
+// The page double, with the lineup its guide read answers swappable between reads. Its evaluations count the guide reads, which is what distinguishes a cache hit
+// from a fresh read.
+interface GuidePage extends FakePage {
 
   // Swaps the lineup the next guide read returns, standing in for a channel joining or leaving between two tunes.
   readonly setLineup: (rows: YttvLineupRow[]) => void;
 }
 
-/* makeGuidePage returns a Page-shaped stub carrying the surfaces the provider touches - the grid wait, the evaluate that reads the lineup, and the navigation to
- * a watch URL - plus a record of what it did with them. evaluateWithAbort only ever calls .evaluate() on the context it is handed, so a stub whose evaluate
- * returns the canned lineup is a faithful stand-in for the whole read. It answers only when handed the exported reader itself and rejects any other page
- * function, so a strategy that evaluates an inline copy of the reader, or anything else, fails every row built on the stub.
+/* makeGuidePage builds a page double answering the calls the provider makes - the grid wait, the evaluate that reads the lineup, and the navigation to a watch
+ * URL - each at once. evaluateWithAbort only ever calls .evaluate() on the context it is handed, so a double whose evaluate answers the canned lineup is a
+ * faithful stand-in for the whole read. It answers only when handed the exported reader itself and rejects any other page function, so a strategy that evaluates
+ * an inline copy of the reader, or anything else, fails every row built on the double. A row that holds the guide wait or the read open hands in its own handler
+ * for it.
  */
-function makeGuidePage(rows: YttvLineupRow[] = []): GuidePage {
-
-  const navigations: string[] = [];
+function makeGuidePage(rows: YttvLineupRow[] = [], handlers: Pick<FakePageOptions, "onEvaluate" | "onWaitForSelector"> = {}): GuidePage {
 
   let lineup = rows;
-  let reads = 0;
 
-  const page = {
+  const fake = makeFakePage({
 
-    evaluate: async (pageFunction: unknown): Promise<YttvLineupRow[]> => {
+    onEvaluate: (call) => {
 
-      await Promise.resolve();
+      if(call.args[0] !== readYttvLineup) {
 
-      if(pageFunction !== readYttvLineup) {
+        call.reject(new Error("The strategy evaluated a page function other than the exported lineup reader."));
 
-        throw new Error("The strategy evaluated a page function other than the exported lineup reader.");
+        return;
       }
 
-      reads++;
-
-      return lineup;
+      call.resolve(lineup);
     },
-    goto: async (url: string): Promise<null> => {
-
-      navigations.push(url);
-
-      await Promise.resolve();
-
-      return null;
-    },
-    waitForSelector: async (): Promise<null> => {
-
-      await Promise.resolve();
-
-      return null;
-    }
-  } as unknown as Page;
+    onGoto: (call) => { call.resolve(null); },
+    onWaitForSelector: (call) => { call.resolve(null); },
+    ...handlers
+  });
 
   return {
 
-    navigations,
-    page,
-    reads: (): number => reads,
+    ...fake,
     setLineup: (next: YttvLineupRow[]): void => {
 
       lineup = next;
     }
   };
+}
+
+/**
+ * Reads back the URL of every navigation a page double received.
+ * @param fake - The page double.
+ * @returns The URLs, in issue order.
+ */
+function navigatedUrls(fake: FakePage): string[] {
+
+  return fake.navigations.map((call) => String(call.args[0]));
+}
+
+/**
+ * Reads the running length of the empty-guide streak each empty tune warned with, from a mocked warning logger's calls.
+ * @param calls - The calls the mock recorded.
+ * @returns Each warning's streak length, in order.
+ */
+function emptyStreakOf(calls: readonly { readonly arguments: readonly unknown[] }[]): unknown[] {
+
+  return calls.filter((call) => String(call.arguments[0]).includes("no channels were discovered")).map((call) => call.arguments[2]);
 }
 
 // makeYttvProfile narrows a neutral profile to what the strategy requires: the YouTube TV selection strategy and a non-null channel selector.
@@ -117,6 +114,13 @@ const FULL_LINEUP: YttvLineupRow[] = [
 // The same guide read with one channel gone, standing in for a lineup that changed between two tunes.
 const TRIMMED_LINEUP: YttvLineupRow[] = [
   { name: "Alpha Channel", watchPath: "watch/alpha" },
+  { name: "NBC 99", watchPath: "watch/nbc99" }
+];
+
+// A later guide read over the same account: a channel the full lineup lacks joins it, and Beta Channel leaves.
+const LATE_LINEUP: YttvLineupRow[] = [
+  { name: "Alpha Channel", watchPath: "watch/alpha" },
+  { name: "Gamma Channel", watchPath: "watch/gamma" },
   { name: "NBC 99", watchPath: "watch/nbc99" }
 ];
 
@@ -252,8 +256,8 @@ describe("youtubeGrid tune flow", () => {
     const result = await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
 
     assert.equal(result.success, true, "a channel present in the guide tunes successfully");
-    assert.deepEqual(guide.navigations, ["https://tv.youtube.com/watch/alpha"], "the strategy navigates to the matched channel's full watch URL");
-    assert.equal(guide.reads(), 1, "the entire lineup is read in a single evaluate round-trip");
+    assert.deepEqual(navigatedUrls(guide), ["https://tv.youtube.com/watch/alpha"], "the strategy navigates to the matched channel's full watch URL");
+    assert.equal(guide.evaluations.length, 1, "the entire lineup is read in a single evaluate round-trip");
   });
 
   test("reports the empty-guide failure distinctly from a channel-name mismatch", async () => {
@@ -266,7 +270,7 @@ describe("youtubeGrid tune flow", () => {
 
     assert.equal(result.success, false, "a guide that yields no channels fails the tune");
     assert.match(result.reason ?? "", /guide is empty/, "the reason names the empty guide rather than a missing channel");
-    assert.deepEqual(guide.navigations, [], "nothing is navigated to when there is no channel to tune");
+    assert.deepEqual(navigatedUrls(guide), [], "nothing is navigated to when there is no channel to tune");
   });
 });
 
@@ -289,7 +293,7 @@ describe("durable lineup export", () => {
 
     await yttvProvider.strategy.execute(guide.page, makeYttvProfile("NBC"));
 
-    assert.deepEqual(guide.navigations, ["https://tv.youtube.com/watch/nbc99"], "the affiliate resolved through a non-exact tier, which is what writes the alias");
+    assert.deepEqual(navigatedUrls(guide), ["https://tv.youtube.com/watch/nbc99"], "the affiliate resolved through a non-exact tier, which is what writes the alias");
 
     assert.deepEqual(yttvProvider.exportDurableLineup?.(), [
 
@@ -326,7 +330,7 @@ describe("channel discovery", () => {
 
     const second = await yttvProvider.discoverChannels(guide.page);
 
-    assert.equal(guide.reads(), 2, "the second discovery call read the guide again");
+    assert.equal(guide.evaluations.length, 2, "the second discovery call read the guide again");
     assert.deepEqual(namesOf(second), [ "Alpha Channel", "NBC 99" ], "and answered what that read found");
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "NBC 99" ], "the read replaced the cached lineup");
   });
@@ -357,9 +361,59 @@ describe("channel discovery", () => {
     await yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page);
     await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
 
-    const streak = warn.mock.calls.filter((call) => String(call.arguments[0]).includes("no channels were discovered")).map((call) => call.arguments[2]);
+    assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 2, 1 ], "the empty tune after the read counts from one");
+  });
 
-    assert.deepEqual(streak, [ 1, 2, 1 ], "the empty tune after the read counts from one");
+  test("a walk its caller stops keeps the held lineup, even with the read it completed", async (t) => {
+
+    // The page closes while the read is out, so the walk finishes that read and fills its draft before it returns: the only rule standing between the draft and
+    // the live cache is the closed page. The read saw channels, so it still ends the streak the empty tune before it began.
+    const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
+    const profile = makeYttvProfile("Alpha Channel");
+
+    await yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page);
+    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    const read = Promise.withResolvers<PendingPageCall<unknown>>();
+    const fake = makeGuidePage(LATE_LINEUP, { onEvaluate: read.resolve });
+    const walk = yttvProvider.discoverChannels(fake.page);
+    const heldRead = await read.promise;
+
+    fake.setClosed(true);
+    heldRead.resolve(LATE_LINEUP);
+
+    assert.deepEqual(namesOf(await walk), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "and the held lineup stands");
+
+    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 1 ], "the empty tune after the stopped walk counts from one");
+  });
+
+  test("a walk whose deadline closes its page keeps the held lineup, even when its read lands after the close", async (t) => {
+
+    // The page closes while the guide wait is out, so the read runs on a closed page and lands in the draft after the close. It saw channels, so it still ends
+    // the streak the empty tune before it began.
+    const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
+    const profile = makeYttvProfile("Alpha Channel");
+
+    await yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page);
+    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    const wait = Promise.withResolvers<PendingPageCall<unknown>>();
+    const fake = makeGuidePage(LATE_LINEUP, { onWaitForSelector: wait.resolve });
+    const walk = yttvProvider.discoverChannels(fake.page);
+    const heldWait = await wait.promise;
+
+    fake.setClosed(true);
+    heldWait.resolve(null);
+
+    assert.deepEqual(namesOf(await walk), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the walk answers the read it made after the close");
+    assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "and the held lineup stands");
+
+    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+
+    assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 1 ], "the empty tune after the stopped walk counts from one");
   });
 });
 

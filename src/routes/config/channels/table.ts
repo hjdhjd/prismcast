@@ -723,7 +723,7 @@ function generateBrowseModal(): string {
 }
 
 /**
- * Generates the Service Setup wizard modal. Steps: Services (multi-select), Sign In (sequential auth), Channels (summary + finish). The
+ * Generates the Service Setup wizard modal. Steps: Services (multi-select), Log in (sequential auth), Channels (summary + finish). The
  * setupCompleted flag is embedded as a data attribute so the client can auto-show the wizard on first visit.
  * @returns HTML string for the setup wizard modal.
  */
@@ -750,10 +750,10 @@ function generateSetupWizardModal(): string {
     dataBlocks: [
       "<script type=\"application/json\" id=\"setup-services-data\">" + JSON.stringify(tags) + "</script>"
     ],
-    description: "Set up your streaming services in three steps: select your services, sign in, and choose your channels.",
+    description: "Set up your streaming services in three steps: select your services, log in, and choose your channels.",
     errorId: "setup-error",
     id: "setup-modal",
-    steps: [ "Services", "Sign In", "Channels" ],
+    steps: [ "Services", "Log in", "Channels" ],
     stepsId: "setup-steps",
     title: "Service Setup",
     titleId: "setup-title"
@@ -966,12 +966,12 @@ export function generateChannelRowHtml(key: string, profiles: readonly ProfileIn
     // auth domain is shared across every channel of the same service. The needs-sign-in title drops "or test" - signing in IS the remedy being asked for.
     const serviceLabel = getChannelServiceLabel(channel);
     const loginTitle = needsLogin ?
-      "Click to open this channel in PrismCast's Chrome to sign in. " + serviceLabel + " needs sign-in (detected " + formatTimeAgo(authState.timestamp) + ")." :
-      "Click to open this channel in PrismCast's Chrome to sign in or test. " + serviceLabel +
+      "Click to open this channel in PrismCast's Chrome to log in. " + serviceLabel + " needs login (detected " + formatTimeAgo(authState.timestamp) + ")." :
+      "Click to open this channel in PrismCast's Chrome to log in or test. " + serviceLabel +
         (authState ? " verified " + formatTimeAgo(authState.timestamp) : " not yet verified") + ".";
 
     displayLines.push("<button type=\"button\" class=\"btn-icon btn-icon-login" + loginColorClass + "\" data-auth-domain=\"" +
-      escapeHtml(authDomain) + "\" title=\"" + escapeHtml(loginTitle) + "\" aria-label=\"Login\" " +
+      escapeHtml(authDomain) + "\" title=\"" + escapeHtml(loginTitle) + "\" aria-label=\"Log in\" " +
       "data-click-action=\"" + ACTIONS.startChannelLogin + "\" data-channel-key=\"" + escapedKey + "\">" + ICON_LOGIN + "</button>");
   } else {
 

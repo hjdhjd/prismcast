@@ -6,27 +6,33 @@ import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index
 import { DiscoveryWalkStoppedError, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, heldPageWaitMs, isProviderPageHeld, joinBackgroundRead,
   recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
 import type { Express, Request, Response } from "express";
+import type { GuideRead, LoginVerdict, PrecachingDeps } from "../browser/precaching.ts";
 import { LOG, formatError } from "../utils/index.ts";
 import { getChannelListing, getChannelLogo, isPredefinedChannel } from "../config/userChannels.ts";
 import { getChannelServiceLabel, getResolvedChannel, getServiceGroup, getServiceTagForChannel, hasAlternativeService, hasPredefinedSuffix,
   resolveServiceKey } from "../config/services.ts";
-import { getProviderBySlug, normalizeChannelName } from "../browser/channelSelection.ts";
+import { getProviderBySlug, normalizeChannelName, providerNeedsLogin } from "../browser/channelSelection.ts";
 import { sendError, sendNotFoundError } from "./config/http/envelope.ts";
-import type { PrecachingDeps } from "../browser/precaching.ts";
 import { waitWithSignal } from "homebridge-plugin-utils";
 
 /* The services endpoint exposes channel discovery for each registered service. A GET request to /services/:slug/channels creates a temporary browser page,
  * navigates to the service's guide, runs the service's discoverChannels implementation, and returns a sorted JSON array of discovered channels. The temporary
  * page is always closed in a finally block to prevent resource leaks. Concurrent requests for the same service are coalesced - only one discovery runs at a
  * time, and subsequent requests piggyback on the in-flight result. A request that would walk the guide - a refresh=true request, or one with nothing cached -
- * never opens a second page of the service. While the precache scheduler reads the same service - a background pass, a post-login revalidation or a read a
- * filter change asked for when it added the service, in Service Setup or from the Channels tab - it answers that read rather than walking the guide a second
- * time, and goes on to a page of its own only when a stream or the shutdown stopped that read. While another page of the service is open or opening, a session
- * renewal's or the route's own aborted walk's, it waits for that page to close, bounded by heldPageWaitMs, joining a background read that starts meanwhile, and
- * a wait that runs out fails the read. During a graceful shutdown, with no background read to join, it opens nothing and fails the read. A refresh aborts any
- * in-flight discovery of the route's own, never a scheduler read, and every request on the aborted entry is answered by the discovery the refresh started in
- * its place. The service's lineup stays in place until a walk's read replaces it, so a refresh whose read finds nothing or fails answers the held lineup,
- * marked as incomplete.
+ * never opens a second page of the service. While the precache scheduler reads the same service - a background pass, a login check after a login window closes,
+ * or a read a filter change asked for when it added the service, in Service Setup or from the Channels tab - it answers that read rather than walking the guide
+ * a second time, and goes on to a page of its own only when a stream or the shutdown stopped that read. While another page of the service is open or opening, a
+ * session renewal's or the route's own aborted walk's, it waits for that page to close, bounded by heldPageWaitMs, joining a background read that starts
+ * meanwhile, and a wait that runs out fails the read. During a graceful shutdown, with no background read to join, it opens nothing and fails the read. A
+ * refresh aborts any in-flight discovery of the route's own, never a scheduler read, and every request on the aborted entry is answered by the discovery the
+ * refresh started in its place. The service's lineup stays in place until a walk's read replaces it, so a refresh whose read finds nothing or fails answers the
+ * held lineup, marked as incomplete.
+ *
+ * The login header marks every answer for a service that needs a login. A request without refresh=true for a service marked as needing a login, with no
+ * lineup cached and no read of it running, is answered an empty list at once and walks nothing, because the walk would only find the login page again. And
+ * every read whose recorder verdict is logged out - the route's own walk, a joined background read, or a request coalesced onto one of them - carries the
+ * header beside the answer it gives. The flag never pre-empts a read already running: a request arriving while a refresh or a login check reads the service
+ * coalesces onto that read or joins it, and that read's verdict decides the header, so a login completed moments ago is answered by the read that confirms it.
  */
 
 // The settlement of a discovery a refresh=true request aborted, whether its walk failed or resolved after the abort or its join or its wait for another page
@@ -70,7 +76,7 @@ class DiscoveryShutdownError extends Error {
 interface InflightEntry {
 
   controller: AbortController;
-  promise: Promise<DiscoveredChannel[]>;
+  promise: Promise<GuideRead>;
 
   // The entry the refresh that aborted this one started in its place, written once, in that refresh's own synchronous turn. An entry no refresh aborted has none.
   successor?: InflightEntry;
@@ -82,6 +88,12 @@ const inflight = new Map<string, InflightEntry>();
 // reference documents both, so a caller can tell a completed refresh from one that fell back.
 const REFRESH_STATUS_HEADER = "X-PrismCast-Refresh";
 const REFRESH_INCOMPLETE = "incomplete";
+
+// The response header that marks an answer for a service that needs a login, and the value it carries: the empty list a request without refresh=true is answered
+// at once while the service is marked as needing a login with nothing cached and no read of it running, and every answer whose read the recorder judged logged
+// out. The API reference documents the header and its value, and the channel browser's page script reads them to offer the login.
+export const LOGIN_STATUS_HEADER = "X-PrismCast-Login";
+export const LOGIN_NEEDED = "needed";
 
 /**
  * Logs a discovery failure, once for each request the route answers as failed, whether that answer is the error or the held lineup a refresh falls back on.
@@ -121,14 +133,15 @@ function sendDiscoveryError(res: Response, label: string, error: unknown): void 
 
 /* ServiceDiscoveryDeps is the cross-module collaborator set the discovery route composes on: the provider-registry lookup that resolves a slug to its module, the
  * precaching primitives the discovery walk delegates to - the guarded guide-page session, the discovery-outcome policy and the deferred re-attempt a failed read
- * earns - the background read of a service a refresh or a read with nothing cached joins, whether a background pass, a revalidation or a requested read is
+ * earns - the background read of a service a refresh or a read with nothing cached joins, whether a background pass, a requested read or a login check is
  * running it, the held-page check (isProviderPageHeld) that reports another page of the service open or opening and the notice (awaitProviderPageNotice) a
- * request waiting for that page to close wakes on, and the collaborators those primitives compose on, whose shutdown flag and clock the wait reads too. It is
- * injected as a default parameter threaded from setupServicesEndpoint through the route handler into joinOrRunDiscovery and runDiscovery, so a test can
- * substitute stubs at the same injection point - no loader mock - while production uses the real defaultServiceDiscoveryDeps built from the functions this
- * module already imports. getProviderBySlug earns its place here because the provider registry is
- * module-private with no registration hook, so injecting the lookup is the only way a test drives the route with a stub provider. This is the
- * collaborator-injection form of the library's Clock port, matching VideoTuneDeps in browser/video.ts and PrecachingDeps in browser/precaching.ts.
+ * request waiting for that page to close wakes on, the login flag (providerNeedsLogin) that answers a service needing a login with no read of it running, and
+ * the collaborators those primitives compose on, whose shutdown flag and clock the wait reads too. It is injected as a default parameter threaded from
+ * setupServicesEndpoint through the route handler into joinOrRunDiscovery and runDiscovery, so a test can substitute stubs at the same injection point - no
+ * loader mock - while production uses the real defaultServiceDiscoveryDeps built from the functions this module already imports. getProviderBySlug earns its
+ * place here because the provider registry is module-private with no registration hook, so injecting the lookup is the only way a test drives the route with a
+ * stub provider. This is the collaborator-injection form of the library's Clock port, matching VideoTuneDeps in browser/video.ts and PrecachingDeps in
+ * browser/precaching.ts.
  */
 export interface ServiceDiscoveryDeps {
 
@@ -143,12 +156,13 @@ export interface ServiceDiscoveryDeps {
   // the real set, and a test that drives this route substitutes them here instead of having the recorder or the re-attempt reach for production wiring behind
   // the test's back.
   readonly precachingDeps: PrecachingDeps;
+  readonly providerNeedsLogin: typeof providerNeedsLogin;
   readonly recordDiscoveryOutcome: typeof recordDiscoveryOutcome;
   readonly withProviderGuidePage: typeof withProviderGuidePage;
 }
 
 const defaultServiceDiscoveryDeps: ServiceDiscoveryDeps = { armDeferredRetry, awaitProviderPageNotice, getProviderBySlug, isProviderPageHeld, joinBackgroundRead,
-  precachingDeps: defaultPrecachingDeps, recordDiscoveryOutcome, withProviderGuidePage };
+  precachingDeps: defaultPrecachingDeps, providerNeedsLogin, recordDiscoveryOutcome, withProviderGuidePage };
 
 /**
  * Sorts discovered channels by name for consistent output. Discovery functions sort at cache time, but a fresh read may not be sorted yet. The sorted copy
@@ -164,15 +178,18 @@ function sortByName(channels: DiscoveredChannel[]): DiscoveredChannel[] {
 /**
  * Runs service channel discovery through the shared guarded guide-page session, applying this endpoint's discovery-outcome policy. The helper owns the page
  * lifecycle, the consent-overlay poll, and the close-on-abort mechanics; this function contributes only the endpoint's policy: record the discovery outcome unless
- * the walk was aborted, arm the deferred re-attempt for a walk of its own that found nothing or failed, sort the results, and settle every aborted walk as a
- * DiscoveryAbortError, whether the walk failed or resolved, so the request loop follows it to the discovery started in its place.
+ * the walk was aborted, arm the deferred re-attempt for a walk of its own that found nothing or failed, sort the results beside the recorder's verdict, and settle
+ * every aborted walk as a DiscoveryAbortError, whether the walk failed or resolved, so the request loop follows it to the discovery started in its place.
  * @param provider - The provider module to discover channels for.
  * @param signal - Abort signal for cancellation by refresh requests.
  * @param deps - The injected discovery collaborators; the walk, the outcome recording and the re-attempt run through deps.withProviderGuidePage,
  *   deps.recordDiscoveryOutcome and deps.armDeferredRetry.
- * @returns Sorted array of discovered channels.
+ * @returns The discovered channels sorted by name, and the verdict the recorder gave the walk.
  */
-async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps: ServiceDiscoveryDeps): Promise<DiscoveredChannel[]> {
+async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps: ServiceDiscoveryDeps): Promise<GuideRead> {
+
+  // The recorder's verdict on the walk, unconfirmed until the recorder gives one, as for a walk the recorder never saw.
+  let verdict: LoginVerdict = "unconfirmed";
 
   try {
 
@@ -180,13 +197,14 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
 
       afterWalk: async (page, discovered, classification): Promise<void> => {
 
-        // Record the outcome of this discovery while the page is still open - an empty result classifies the page it walked, and a non-empty result the provider's
-        // validator accepts supplies the success evidence that verifies the domain, and the lineup that is worth persisting. Skipped when the walk was
-        // aborted by a refresh=true request, since an aborted walk says nothing about the provider. The recorder's own collaborators come from this route's
-        // injection port rather than from a default inside the recorder, so a call site that forgets them is a compile error instead of a silent fall-through.
+        // Record the outcome of this discovery unless a refresh=true request aborted the walk, since an aborted walk says nothing about the provider. An empty
+        // result classifies the page it walked, unless the session already classified it (the login watch stopped the walk, the page classified as blocked, or the
+        // reload before the retry failed), in which case that classification travels here. A non-empty result the provider's validator accepts supplies the
+        // success evidence that verifies the domain, and the lineup that is worth persisting. The recorder's own collaborators come from this route's injection
+        // port rather than from a default inside the recorder, so a call site that forgets them is a compile error instead of a silent fall-through.
         if(!signal.aborted) {
 
-          await deps.recordDiscoveryOutcome(provider, discovered, page, deps.precachingDeps, classification);
+          verdict = await deps.recordDiscoveryOutcome(provider, discovered, page, deps.precachingDeps, classification);
         }
       },
       signal
@@ -201,7 +219,7 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
         deps.armDeferredRetry(provider, "empty", deps.precachingDeps);
       }
 
-      return sortByName(channels);
+      return { channels: sortByName(channels), verdict };
     }
   } catch(error) {
 
@@ -213,9 +231,11 @@ async function runDiscovery(provider: ProviderModule, signal: AbortSignal, deps:
     }
   }
 
-  /* Every path that reaches here is a walk a refresh aborted: one that failed because the abort closed its page, or one that resolved after the abort, as a
-   * provider whose poll ends on a closed page does. Whichever way it ended, its settlement is an aborted walk's, so it settles as a DiscoveryAbortError and its
-   * requesters follow the discovery the refresh started in its place. signal.aborted is the single source of truth for whether an abort occurred.
+  /* Every path that reaches here is a walk a refresh aborted: one aborted before its page existed, during the browser's acquisition or while the open waited
+   * its turn, whose session ended with no page; one that failed because the abort closed its page; one that resolved after the abort, as a provider whose poll
+   * ends on a closed page does; or one whose read was recorded before the abort overtook its page's close. Whichever way it ended, its settlement is an aborted
+   * walk's, so it settles as a DiscoveryAbortError and its requesters follow the discovery the refresh started in its place. signal.aborted is the single
+   * source of truth for whether an abort occurred.
    */
   throw new DiscoveryAbortError();
 }
@@ -237,11 +257,11 @@ function throwIfDiscoveryAborted(signal: AbortSignal): void {
  * Reads a service's channels for a request that would walk its guide - a refresh, or a read with nothing cached - without opening a second page of the service,
  * in passes until one answers. Each pass reads the entry's signal first, so an aborted entry settles as a DiscoveryAbortError and its requesters follow the
  * discovery the refresh that aborted it started in its place. It then joins the background read of the service in progress: a joined read answers with its
- * channels, sorted by name; a background read a stream or the shutdown stopped read nothing, so the request goes round again; and any other rejection is the
- * answer, as a failed walk's is. With no read to join, a graceful shutdown fails the read with a DiscoveryShutdownError, since a page opened then would land
- * on a browser teardown is closing; a service with no page open or opening is walked through runDiscovery in the same turn as the check that found it free, so
- * the walk's hold on the service lands before any other reader can check; and a service with another page open or opening waits for the service's notice,
- * given when that page closes or when a background read of the service starts, so the next pass opens a page or joins that read.
+ * channels, sorted by name, and its own verdict; a background read a stream or the shutdown stopped answers no channels, so the request goes round again; and
+ * any other rejection is the answer, as a failed walk's is. With no read to join, a graceful shutdown fails the read with a DiscoveryShutdownError, since a page
+ * opened then would land on a browser teardown is closing; a service with no page open or opening is walked through runDiscovery in the same turn as the check
+ * that found it free, so the walk's hold on the service lands before any other reader can check; and a service with another page open or opening waits for the
+ * service's notice, given when that page closes or when a background read of the service starts, so the next pass opens a page or joins that read.
  *
  * The wait is bounded by heldPageWaitMs, read when a pass first finds a page held. The deadline that fixes stands across the waits that follow until a join
  * clears it, so time spent in a join never spends a wait, and a wait that runs out with the page still held fails the read with a ProviderPageBusyError. The
@@ -252,11 +272,11 @@ function throwIfDiscoveryAborted(signal: AbortSignal): void {
  * @param signal - Abort signal for cancellation by refresh requests.
  * @param deps - The injected discovery collaborators; the background read comes from deps.joinBackgroundRead, the held state and the notice from
  *   deps.isProviderPageHeld and deps.awaitProviderPageNotice, and the shutdown flag and the wait's clock from deps.precachingDeps.
- * @returns Sorted array of discovered channels.
+ * @returns The discovered channels sorted by name, and the verdict the recorder gave the read that found them.
  * @throws DiscoveryAbortError when the entry's signal aborted, DiscoveryShutdownError during a graceful shutdown, ProviderPageBusyError when another page of the
  *   service stayed open past the wait's bound, and a joined read's or a walk's own rejection otherwise.
  */
-async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal, deps: ServiceDiscoveryDeps): Promise<DiscoveredChannel[]> {
+async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal, deps: ServiceDiscoveryDeps): Promise<GuideRead> {
 
   const { clock } = deps.precachingDeps;
 
@@ -277,11 +297,11 @@ async function joinOrRunDiscovery(provider: ProviderModule, signal: AbortSignal,
       try {
 
         // eslint-disable-next-line no-await-in-loop -- Each pass waits on what the service holds at that pass.
-        const channels = await waitWithSignal(background, signal);
+        const read = await waitWithSignal(background, signal);
 
         if(!signal.aborted) {
 
-          return sortByName(channels);
+          return { channels: sortByName(read.channels), verdict: read.verdict };
         }
       } catch(error) {
 
@@ -543,9 +563,9 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
     }
 
     // A refresh=true request asks for a fresh read of the guide whatever the cache holds, sharing a background read of the service already under way rather than
-    // walking beside it. Every provider's walk replaces the lineup only when its read succeeds - a provider whose read arrives in pieces reads into a draft of its
-    // cache, which commits once the walk returns its read, and a whole-lineup provider writes its one read at once - so the held lineup, and the warm tuning
-    // state that comes with it (watch URLs, GUIDs), keeps serving every tune and every non-refresh request while the read runs.
+    // walking beside it. Every provider's walk reads into a draft of its cache, which replaces the lineup only when the walk returns its read on a page still
+    // open, so the held lineup, and the warm tuning state that comes with it (watch URLs, GUIDs), keeps serving every tune and every non-refresh request while the
+    // read runs.
     const lineup = req.query["lineup"] === "true";
     const refresh = req.query["refresh"] === "true";
 
@@ -585,9 +605,8 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
     let entry = inflight.get(slug);
 
     // A refresh aborts the in-flight discovery, which closes its walk's page or ends its join or its wait, and the replacement below starts in the same turn,
-    // waiting for the aborted walk's page to close before it opens its own. For the providers that read into a draft, a walk whose page has closed by the time it
-    // returns never commits, and one returning before its page has closed commits the read it returned. Entry removal belongs to the discovery's own finally,
-    // which is the single removal path.
+    // waiting for the aborted walk's page to close before it opens its own. A walk whose page has closed by the time it returns never commits, and one returning
+    // before its page has closed commits the read it returned. Entry removal belongs to the discovery's own finally, which is the single removal path.
     if(refresh) {
 
       entry?.controller.abort();
@@ -602,6 +621,21 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
       if(cached) {
 
         respond(cached);
+
+        return;
+      }
+
+      /* A service marked as needing a login, with nothing cached, is answered at once rather than walked, because the walk would only find the login page
+       * again, and the login header tells the caller why the list is empty. The flag answers only while no read of the service runs: a request arriving while a
+       * refresh or a login check reads it coalesces or joins below, and that read's verdict decides the header, since that read may be the one that finds the
+       * login completed. joinBackgroundRead hands back the read's own promise, so asking it here creates nothing.
+       */
+      if(!entry && !deps.joinBackgroundRead(provider.slug) && deps.providerNeedsLogin(provider)) {
+
+        LOG.debug("precache", "%s needs a login and holds no channel lineup, so the request is answered without reading its guide.", provider.label);
+
+        res.setHeader(LOGIN_STATUS_HEADER, LOGIN_NEEDED);
+        respond([]);
 
         return;
       }
@@ -654,7 +688,13 @@ export function setupServicesEndpoint(app: Express, deps: ServiceDiscoveryDeps =
       try {
 
         // eslint-disable-next-line no-await-in-loop -- Intentional: each iteration awaits a different promise (the replacement after an abort).
-        const channels = await entry.promise;
+        const { channels, verdict } = await entry.promise;
+
+        // A read the recorder judged logged out found the login page, so its answer carries the login header, whichever rule below gives that answer.
+        if(verdict === "loggedOut") {
+
+          res.setHeader(LOGIN_STATUS_HEADER, LOGIN_NEEDED);
+        }
 
         // A refresh whose read came back empty left the held lineup in place, so it answers that lineup marked as incomplete rather than an empty list.
         if(refresh && (channels.length === 0) && respondWithHeldLineup()) {

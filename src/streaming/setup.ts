@@ -355,10 +355,11 @@ export function isBrowserRefusal(error: unknown): boolean {
 }
 
 /**
- * Prepends sign-in guidance to a user-facing failure message when the failing channel's service domain is currently marked needs-sign-in. A confirmed
- * authentication wall on the service is the most likely cause of a failed tune there, and the channel table's login icon is the remedy - the underlying error
- * stays in the message so the original failure remains identifiable. Returns the message unchanged for ad-hoc URL streams without a channel identity, for
- * channels whose domain cannot be resolved, and for domains not marked needs-sign-in.
+ * Prepends sign-in guidance to a user-facing failure message when the failing channel's service domain is currently marked needs-sign-in. A confirmed login
+ * wall on the service is the most likely cause of a failed tune there, and the message gives the remedy, the login alert at the top of PrismCast's web page
+ * first and the channel's login icon in the channel table beside it - the underlying error stays in the message so the original failure remains identifiable.
+ * Returns the message unchanged for ad-hoc URL streams without a channel identity, for channels whose domain cannot be resolved, and for domains not marked
+ * needs-sign-in.
  *
  * Exported for unit-test coverage of the guidance composition. Production callers reach this only through setupStream's failure paths, never directly.
  * @param userMessage - The user-facing failure message being composed.
@@ -380,7 +381,8 @@ export function withSignInGuidance(userMessage: string, channelKey: Nullable<str
     return userMessage;
   }
 
-  return serviceName + " needs sign-in. Open PrismCast's channel table and click this channel's login icon to sign in. " + userMessage;
+  return serviceName + " needs login. Log in from the alert at the top of PrismCast's web page, or from this channel's login icon in the channel table. " +
+    userMessage;
 }
 
 /**

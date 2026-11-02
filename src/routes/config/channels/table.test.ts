@@ -241,6 +241,7 @@ describe("login icon tri-state rendering", () => {
     const html = renderAbcRow();
 
     assert.match(html, /class="btn-icon btn-icon-login health-success"/, "login button carries the verified green class");
+    assert.match(html, /Click to open this channel in PrismCast&#39;s Chrome to log in or test\. /, "title leads with the login or test action");
     assert.match(html, / verified /, "title reports the verified state");
   });
 
@@ -255,8 +256,9 @@ describe("login icon tri-state rendering", () => {
     const html = renderAbcRow();
 
     assert.match(html, /class="btn-icon btn-icon-login health-failed"/, "login button carries the needs-sign-in red class");
-    assert.match(html, /Click to open this channel in PrismCast&#39;s Chrome to sign in\./, "title leads with the sign-in action");
-    assert.match(html, /needs sign-in \(detected /, "title reports the detection state and timestamp");
+    assert.match(html, /Click to open this channel in PrismCast&#39;s Chrome to log in\./, "title leads with the login action");
+    assert.match(html, /needs login \(detected /, "title reports the detection state and timestamp");
+    assert.match(html, /aria-label="Log in"/, "the icon's accessible name is its action");
   });
 
   test("returns to the neutral state after the flag is cleared by a fresh health reload", async () => {

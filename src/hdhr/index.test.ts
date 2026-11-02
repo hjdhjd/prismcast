@@ -27,6 +27,7 @@ import type { LogEntry } from "../utils/logEmitter.ts";
 import type { MemoryConfigStore } from "../config/index.helpers.ts";
 import type { Server } from "node:http";
 import assert from "node:assert/strict";
+import { closeServer } from "../testing.helpers.ts";
 import { createServer } from "node:http";
 import { createSocket } from "node:dgram";
 import { makeMemoryConfigStore } from "../config/index.helpers.ts";
@@ -71,16 +72,6 @@ async function listenOnEphemeral(host = "127.0.0.1"): Promise<{ port: number; se
   });
 
   server.on("error", reject);
-
-  return promise;
-}
-
-async function closeServer(server: Server): Promise<void> {
-
-  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
-  const { promise, resolve } = Promise.withResolvers<void>();
-
-  server.close(() => { resolve(); });
 
   return promise;
 }

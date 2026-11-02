@@ -2290,8 +2290,8 @@ export interface VideoTuneDeps {
 
   readonly classifyBlockedPage: typeof classifyBlockedPage;
 
-  /* The clock the video-context search's cadence, the overlay polls this tune launches, and channel selection's scroll poll all read. Production wires the system
-   * clock; a test wires a virtual clock and drives the whole tune timeline from one advance rather than from a timer mock per module.
+  /* The clock every timer, cadence and bound the tune and its failure-path diagnosis arm runs on. Production wires the system clock; a test wires a virtual clock
+   * and drives the whole tune timeline from one advance rather than from a timer mock per module.
    */
   readonly clock: Clock;
   readonly getProvidersForDomain: typeof getProvidersForDomain;
@@ -2322,7 +2322,7 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 
   // classifyBlockedPage is never-throwing and self-bounded, so the call needs no timeout wrapper and no fallback catch: a timed-out or unreadable page classifies
   // unknown internally, and the original failure stands.
-  const classification = await deps.classifyBlockedPage(page, { indicators: provider?.authWallIndicators, requestedUrl });
+  const classification = await deps.classifyBlockedPage(page, { clock: deps.clock, indicators: provider?.authWallIndicators, requestedUrl });
 
   switch(classification.kind) {
 
@@ -2334,14 +2334,14 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 
         markDomainAuthRequired(domain);
 
-        LOG.warn("The tune failed because %s is presenting an authentication wall (%s). Sign in from the channel table's login icon.", provider.label,
-          classification.evidence);
+        LOG.warn("The tune failed because %s needs you to log in (%s). Log in from the alert at the top of PrismCast's web page, or from this channel's login " +
+          "icon in the channel table.", provider.label, classification.evidence);
 
-        return new Error("Tune failed: " + provider.label + " is presenting an authentication wall (" + classification.evidence + "). Sign in from the channel " +
-          "table's login icon.");
+        return new Error("Tune failed: " + provider.label + " needs you to log in (" + classification.evidence + "). Log in from the alert at the top of " +
+          "PrismCast's web page, or from this channel's login icon in the channel table.");
       }
 
-      return new Error("Tune failed: " + domain + " is presenting an authentication wall (" + classification.evidence + ").");
+      return new Error("Tune failed: " + domain + " needs you to log in (" + classification.evidence + ").");
     }
 
     case "consentOverlay": {
