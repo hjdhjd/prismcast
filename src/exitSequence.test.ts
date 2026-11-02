@@ -36,6 +36,7 @@ import { scheduleRelaunch } from "./service/relaunch.ts";
 import { shutdownFileLogger } from "./utils/fileLogger.ts";
 import { stopHdhrServer } from "./hdhr/index.ts";
 import { stopPrecaching } from "./browser/precaching.ts";
+import { stopSessionRenewal } from "./browser/sessionRenewal.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { terminateStream } from "./streaming/lifecycle.ts";
 
@@ -52,7 +53,8 @@ const INIT_VERSION = 3;
 type AsyncPort = "closeBrowser" | "closeMainServer" | "disposeBackgroundServices" | "flushHealthStateNow" | "shutdownFileLogger" | "stopHdhrServer";
 
 // The ports whose steps the sequence catches, through the step runner or the synchronous guard, any of which a row can make throw.
-type CaughtPort = AsyncPort | "releaseInstanceSlot" | "saveResumeState" | "scheduleRelaunch" | "stopPrecaching" | "terminateStream";
+type CaughtPort = AsyncPort | "releaseInstanceSlot" | "saveResumeState" | "scheduleRelaunch" | "stopPrecaching" | "stopSessionRenewal" |
+  "terminateStream";
 
 // The line the runner and the guard each log for a step that throws, and the line the runner logs for a bounded step that lapses.
 const FAILURE_LINE = "The %s failed during the exit: %s. The exit continues.";
@@ -63,6 +65,7 @@ const CAUGHT_STEPS: readonly { readonly name: string; readonly port: CaughtPort 
   { name: "HDHomeRun stop", port: "stopHdhrServer" },
   { name: "background services disposal", port: "disposeBackgroundServices" },
   { name: "precache stop", port: "stopPrecaching" },
+  { name: "session renewal stop", port: "stopSessionRenewal" },
   { name: "resume state save", port: "saveResumeState" },
   { name: "stream termination", port: "terminateStream" },
   { name: "health flush", port: "flushHealthStateNow" },
@@ -196,6 +199,10 @@ function makeSequenceRig({ held = {}, overrides = {}, streams = [], throwing }: 
 
         record("stopPrecaching");
       },
+      stopSessionRenewal: (): void => {
+
+        record("stopSessionRenewal");
+      },
       terminateStream: (streamId: number, channelName: string, reason: string): void => {
 
         record("terminateStream", streamId, channelName, reason);
@@ -283,6 +290,7 @@ describe("runExitSequence", () => {
       { name: "stopHdhrServer", received: [] },
       { name: "disposeBackgroundServices", received: [] },
       { name: "stopPrecaching", received: [] },
+      { name: "stopSessionRenewal", received: [] },
       { name: "getAllStreams", received: [] },
       { name: "saveResumeState", received: [ [expectedEntry("alpha", 4)], CLOCK_START ] },
       { name: "terminateStream", received: [ stream.id, "alpha", "server shutdown" ] },
@@ -361,6 +369,7 @@ describe("runExitSequence", () => {
       { name: "stopHdhrServer", received: [] },
       { name: "disposeBackgroundServices", received: [] },
       { name: "stopPrecaching", received: [] },
+      { name: "stopSessionRenewal", received: [] },
       { name: "getAllStreams", received: [] },
       { name: "saveResumeState", received: [ [expectedEntry("alpha", 4)], CLOCK_START ] },
       { name: "terminateStream", received: [ stream.id, "alpha", "server shutdown" ] },
@@ -420,9 +429,9 @@ describe("runExitSequence", () => {
 
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ FAILURE_LINE, "relaunch helper", "The scheduleRelaunch port failed" ]],
       "the guard's failure line, with the step's name and the error");
-    assert.deepEqual(callNames(rig), [ "setGracefulShutdown", "scheduleRelaunch", "stopHdhrServer", "disposeBackgroundServices", "stopPrecaching", "getAllStreams",
-      "saveResumeState", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot", "closeMainServer", "shutdownFileLogger", "exit" ],
-    "every later step ran once and the exit ran last");
+    assert.deepEqual(callNames(rig), [ "setGracefulShutdown", "scheduleRelaunch", "stopHdhrServer", "disposeBackgroundServices", "stopPrecaching", "stopSessionRenewal",
+      "getAllStreams", "saveResumeState", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot", "closeMainServer", "shutdownFileLogger",
+      "exit" ], "every later step ran once and the exit ran last");
   });
 
   test("the browser close finishes before any later step or the exit runs", async (t) => {
@@ -562,9 +571,9 @@ describe("runExitSequence", () => {
 
       assert.deepEqual(warn.mock.calls.map((call) => call.arguments), (port === "terminateStream") ? [ failure, failure ] : [failure],
         "the failure was logged with the step's name and the error, once for each call of the step");
-      assert.deepEqual(callNames(rig), [ "setGracefulShutdown", "stopHdhrServer", "disposeBackgroundServices", "stopPrecaching", "getAllStreams", "saveResumeState",
-        "terminateStream", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot", "closeMainServer", "shutdownFileLogger", "exit" ],
-      "every step ran once for the sequence and once for each stream, and the exit ran last");
+      assert.deepEqual(callNames(rig), [ "setGracefulShutdown", "stopHdhrServer", "disposeBackgroundServices", "stopPrecaching", "stopSessionRenewal",
+        "getAllStreams", "saveResumeState", "terminateStream", "terminateStream", "flushHealthStateNow", "closeBrowser", "releaseInstanceSlot", "closeMainServer",
+        "shutdownFileLogger", "exit" ], "every step ran once for the sequence and once for each stream, and the exit ran last");
     });
   }
 
@@ -653,6 +662,7 @@ describe("defaultExitSequenceDeps", () => {
     assert.equal(defaultExitSequenceDeps.shutdownFileLogger, shutdownFileLogger, "the logger drain is the file logger's own");
     assert.equal(defaultExitSequenceDeps.stopHdhrServer, stopHdhrServer, "the HDHomeRun stop is the HDHomeRun module's own");
     assert.equal(defaultExitSequenceDeps.stopPrecaching, stopPrecaching, "the precache stop is the precaching module's own");
+    assert.equal(defaultExitSequenceDeps.stopSessionRenewal, stopSessionRenewal, "the session renewal stop is the session renewal module's own");
     assert.equal(defaultExitSequenceDeps.terminateStream, terminateStream, "the stream termination is the lifecycle module's own");
   });
 });

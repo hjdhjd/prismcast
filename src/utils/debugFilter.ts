@@ -217,6 +217,7 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
 
   { category: "browser:consent", description: "Automatic consent/overlay handling: cookie-banner rejects, embed-gate accepts, per-site modal dismissals." },
   { category: "browser:lifecycle", description: "Browser lifecycle: launch, close, stale page cleanup, restart, per-capture-page surface emulation and re-affirmation." },
+  { category: "browser:session", description: "Provider session renewal schedule: arms, renewal page opens, renewals, skips, transient failures, re-arms." },
   { category: "browser:tabObserver", description: "Tab network observer: root CDP session creation, per-target attach and detach, disposal." },
   { category: "browser:video", description: "Video context, fullscreen, volume locking, playback." },
   { category: "cdp", description: "Enables the Chrome DevTools Protocol proxy at /cdp. Feature gate, not a log filter - observable via its HTTP/WS surface." },

@@ -17,6 +17,7 @@ import { scheduleRelaunch } from "./service/relaunch.ts";
 import { shutdownFileLogger } from "./utils/fileLogger.ts";
 import { stopHdhrServer } from "./hdhr/index.ts";
 import { stopPrecaching } from "./browser/precaching.ts";
+import { stopSessionRenewal } from "./browser/sessionRenewal.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { terminateStream } from "./streaming/lifecycle.ts";
 
@@ -199,6 +200,9 @@ export interface ExitSequenceDeps {
   // Cancels the precache scheduler's pending cycles.
   readonly stopPrecaching: () => void;
 
+  // Cancels the session renewal scheduler's armed cycles and aborts a running one.
+  readonly stopSessionRenewal: () => void;
+
   // Terminates one stream and runs its cleanup.
   readonly terminateStream: (streamId: number, channelName: string, reason: string) => void;
 }
@@ -225,6 +229,7 @@ export const defaultExitSequenceDeps: ExitSequenceDeps = {
   shutdownFileLogger,
   stopHdhrServer,
   stopPrecaching,
+  stopSessionRenewal,
   terminateStream
 };
 
@@ -344,12 +349,13 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
   }
 
   // Tear down the background services. HDHR is torn down first and awaited so its HTTP and UDP sockets fully release before the rest of the exit proceeds. The
-  // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache scheduler, whose cycles browser launches
-  // and saves request rather than the boot starting them, is cancelled separately - its graceful-shutdown guard has already neutralized it through the flag set
-  // above, and this clears its pending timers.
+  // long-lived pollers are disposed wholesale via the AsyncDisposableStack they registered on at startup. The precache and session renewal schedulers, whose
+  // cycles browser launches, saves and sign-ins request rather than the boot starting them, are cancelled separately - their graceful-shutdown guards have
+  // already neutralized them through the flag set above, and these clear their pending timers, the renewal's stop also aborting a renewal page it holds open.
   await runStep({ bounded: true, name: "HDHomeRun stop", step: deps.stopHdhrServer });
   await runStep({ bounded: true, name: "background services disposal", step: deps.disposeBackgroundServices });
   guardStep({ name: "precache stop", step: deps.stopPrecaching });
+  guardStep({ name: "session renewal stop", step: deps.stopSessionRenewal });
 
   // Terminate all streams. terminateStream() runs every per-stream cleanup except the page close, which it skips during graceful shutdown because the browser
   // close below signals Chrome, and every page dies with it.

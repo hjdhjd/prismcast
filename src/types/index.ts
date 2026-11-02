@@ -13,7 +13,7 @@ export type { ChannelSelectionConfig, ChannelSelectionStrategy, DomainConfig, Pr
 export { PROFILE_CATEGORIES } from "./profiles.ts";
 export type { AuthWallIndicators, CategoryResolution, CategoryResolutionConfig, CategoryResolutionFailure, CategoryResolutionSuccess, ChannelSelectionProfile,
   ChannelSelectorResult, ChannelStrategyEntry, ChannelStrategyHandler, ClickTarget, DiscoveredChannel,
-  ProviderModule, StrategyNavigator, TuneResult } from "./selection.ts";
+  ProviderModule, SessionRenewalConfig, StrategyNavigator, TuneResult } from "./selection.ts";
 export type { ChannelSortField, Nullable, SortDirection } from "./shared.ts";
 export type { CaptureCodec, HealthStatus, MediaContainer, PixelSize, StreamListItem, StreamListResponse, StreamingMode, UrlValidationResult, VideoSelectorType,
   VideoState } from "./streaming.ts";

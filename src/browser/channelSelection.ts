@@ -3,7 +3,7 @@
  * channelSelection.ts: Channel selection coordinator for multi-channel streaming sites.
  */
 import type { ChannelSelectionProfile, ChannelSelectorResult, ChannelStrategyEntry, DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile,
-  StrategyNavigator } from "../types/index.ts";
+  SessionRenewalConfig, StrategyNavigator } from "../types/index.ts";
 import { EvaluateAbortError, LOG, delay, evaluateWithAbort, extractDomain, formatError, isPageDeathError, pollUntil } from "../utils/index.ts";
 import { evictPersistedWatchUrl, getPersistedLineup, getPersistedWatchUrl } from "../config/providerLineups.ts";
 import { CONFIG } from "../config/index.ts";
@@ -291,6 +291,21 @@ export function getProviderGuideUrls(): Record<string, string> {
 export function getProvidersForDomain(domain: string): ProviderModule[] {
 
   return providerModules.filter((p) => extractDomain(p.guideUrl) === domain);
+}
+
+/**
+ * A registered provider module that declares session renewal, narrowed so its renewal configuration reads without a check at every use.
+ */
+export type SessionRenewalProvider = ProviderModule & { readonly sessionRenewal: SessionRenewalConfig };
+
+/**
+ * Returns every registered provider module that declares session renewal, in registry order. The session renewal scheduler reads it at each launch and each
+ * sign-in, so a provider that declares the capability is renewed without the scheduler knowing which provider it is.
+ * @returns The declaring provider modules, empty when none declares it.
+ */
+export function getSessionRenewalProviders(): SessionRenewalProvider[] {
+
+  return providerModules.filter((p): p is SessionRenewalProvider => p.sessionRenewal !== undefined);
 }
 
 /**

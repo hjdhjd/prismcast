@@ -1,0 +1,633 @@
+/* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
+ *
+ * sessionRenewal.ts: Provider session renewal for PrismCast, keeping a short-lived sign-in alive between tunes.
+ */
+import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, pollUntil, runOutsideStreamContext } from "../utils/index.ts";
+import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
+  syncWindowVisibility, unregisterManagedPage } from "./index.ts";
+import { getDomainAuthState, markDomainAuthRequired } from "../config/health.ts";
+import { getProvidersForDomain, getSessionRenewalProviders } from "./channelSelection.ts";
+import { isProviderPageHeld, withProviderPage } from "./precaching.ts";
+import type { Nullable } from "../types/index.ts";
+import type { Page } from "puppeteer-core";
+import type { ProviderPageDeps } from "./precaching.ts";
+import type { SessionRenewalProvider } from "./channelSelection.ts";
+import { classifyBlockedPage } from "./blockedPage.ts";
+import { getAllStreams } from "../streaming/registry.ts";
+import { isLoginModeActive } from "./login.ts";
+import { isServiceTagEnabled } from "../config/services.ts";
+import { startOverlayHandling } from "./consent.ts";
+import { systemClock } from "homebridge-plugin-utils";
+
+/* Some providers keep their sign-in in a short-lived token that their site renews only while one of its own pages is open, inside a window before the stored
+ * expiry. With no stream on such a provider, nothing opens its site, and the session lapses within the token's life. A provider says so by declaring
+ * sessionRenewal on its module, and this scheduler then opens that provider's renewal page shortly before the stored expiry, holds it until the expiry moves
+ * forward, and closes it. The page comes from the shared page helper in precaching.ts, so it is prepared, muted and held against the stale-page sweep the way
+ * every background page of a provider is.
+ *
+ * A cycle reads the expiry once the page has loaded, and that first read is its baseline. A baseline further out than the provider's lead is a session something
+ * else already renewed, so the page closes at once and the next cycle is armed for the baseline less the lead. Otherwise the cycle polls the expiry until it
+ * passes the baseline, which is the renewal, reads no session, which on the provider's own site is its signed-out verdict, or the hold lapses. A lapse with the
+ * expiry still ahead is a transient failure, and a lapse with the expiry at or behind now is a session that is gone.
+ *
+ * Each declaring provider has one slot, written only through writeSlot. Its state is armed with the timer of its next cycle, running with whether a launch or a
+ * sign-in asked for a fresh arm meanwhile, or stopped with the reason its session was found signed out; a provider with no slot waits for the next launch. Beside
+ * the state the slot keeps the run of transient failures and the stored expiry last read. How each lifecycle event moves a slot:
+ *
+ * - A browser launch, relaunch or restart is about to publish a browser and arms every declaring provider after the re-arm delay, unless its slot is stopped. A running
+ *   slot is told to re-arm when its run ends instead, because one cycle per provider runs at a time.
+ * - A cycle that fires finds its gates in a fixed order, read synchronously right before the helper acquires the browser: a shutdown or a missing browser ends the
+ *   slot with nothing acquired. A standing capture impairment, a provider filtered out of the service filter, a login session on screen, a stream on the
+ *   provider, pending or established, and a page of the provider already open through the helper each skip the cycle and re-arm it after the re-arm delay, so
+ *   every skip reads its gate again within the delay. An impairment cleared in place on the same browser resumes the renewal that way, and a repair relaunch's
+ *   arm replaces the standing timer. A stream's own page renews the session while the stream runs, and a pending stream that fails before its page loads holds
+ *   the renewal back no longer than the delay.
+ * - A page that dies under the hold, a restart's teardown or a disconnect among the causes, is a transient failure like any other: it re-arms after the re-arm
+ *   delay for as long as the run of transient failures stays within its bound, and the failure past the bound warns once and leaves the slot for the next
+ *   launch. The fire-time gates are what keep a re-arm from retrying against a browser that is closing.
+ * - A session found signed out on the renewal URL's own host, or on a page the classifier reads as the provider's authentication wall, stops the slot for the rest
+ *   of the process and marks the provider's domain as needing sign-in. Only the end of a login session on the provider's domain lifts the stop; a launch leaves it
+ *   standing. The same finding on any other host read that host's storage rather than the provider's, so it is a transient failure.
+ * - A graceful shutdown is read on every arm and every fire, and the exit sequence's stop disposes every timer and aborts a running cycle through the one stop
+ *   controller, which the helper and the hold's poll each carry.
+ * - A process restart discards module state, and the next launch arms every declaring provider again.
+ *
+ * Every timer this module arms runs on the clock its dependencies carry, and every callback it arms runs outside any stream context: a launch is usually requested
+ * by a stream's tune, so an arm often happens inside that tune's context, and a renewal is the process's work rather than that stream's.
+ */
+
+// How far out a launch, a sign-in, a skip and a transient failure arm the next cycle, in milliseconds.
+const REARM_DELAY_MS = 60000;
+
+// The bounds on an arm computed from a stored expiry, in milliseconds. The floor keeps one cycle from closely following another, and the ceiling bounds how long
+// an expiry far out can leave the slot unvisited.
+const MIN_RENEWAL_DELAY_MS = 60000;
+const MAX_RENEWAL_DELAY_MS = 3600000;
+
+// The most transient failures in a row that re-arm a cycle. The next one in a row leaves the slot for the next launch rather than retrying for the life of the
+// process against a site or a browser that is not answering.
+const MAX_TRANSIENT_REARMS = 3;
+
+// The cadence of the expiry reads while the renewal page is held.
+const HOLD_CADENCE_MS = 1000;
+
+// The bound on one expiry read, in milliseconds. A read is a single storage lookup in the page, so a read still pending after this is a page that has stopped
+// answering, and the hold should end rather than wait on it.
+const EXPIRY_READ_TIMEOUT_MS = 5000;
+
+// What asked a running slot to re-arm when its run ends: a browser launch, which never lifts a signed-out stop, or a sign-in on the provider's domain, which does.
+type RearmSource = "launch" | "signIn";
+
+// Why a slot stopped: the renewal page read no session, or the hold lapsed with the stored expiry at or behind now.
+type StopCause = "expired" | "noSession";
+
+// A slot's state: the timer of its next cycle, the run in progress with any re-arm asked for meanwhile, or the stop a signed-out session put it in.
+type RenewalState = { readonly kind: "armed"; readonly timer: Disposable } | { readonly kind: "running"; readonly rearm: Nullable<RearmSource> } |
+  { readonly cause: StopCause; readonly kind: "stopped" };
+
+/**
+ * One declaring provider's slot: its state, and the facts kept beside it across cycles.
+ */
+interface RenewalSlot {
+
+  // How many cycles in a row ended in a transient failure. A cycle that finds the session renewed or current ends the run, and a launch's arm and a sign-in
+  // reset it.
+  readonly failures: number;
+
+  // The stored expiry the provider's renewal page last reported, in epoch milliseconds, or null before the first read and once the session is found signed out.
+  readonly lastExpiry: Nullable<number>;
+
+  readonly state: RenewalState;
+}
+
+// How one cycle ended: the session was renewed, it was current and outside its renewal window, it was found signed out, or the cycle failed in a way a later
+// cycle can get past.
+type CycleOutcome = { readonly expiry: number; readonly kind: "current" } | { readonly expiry: number; readonly kind: "renewed" } |
+  { readonly cause: StopCause; readonly kind: "signedOut" } | { readonly kind: "transient"; readonly reason: string };
+
+// Every declaring provider's slot, by slug. writeSlot is its only writer.
+const slots = new Map<string, RenewalSlot>();
+
+/* The stop controller every cycle carries, as the helper's abort signal and the hold's poll signal. The exit sequence's stop aborts it, which closes a held page and
+ * ends its poll, and puts a fresh one in its place, so the stop leaves the module as a new process finds it.
+ */
+let stopController = new AbortController();
+
+/* SessionRenewalDeps is the surface the scheduler composes on: the shared page helper's own members, the clock among them, and every gate a cycle reads before it
+ * opens a page - the shutdown flag, the browser-connected check that keeps the scheduler from ever launching a browser, the capture impairment, the service
+ * filter, the login session, the stream registry and the domain match it is read through, the helper's record of held pages, and the registry of declaring
+ * providers. It is injected as a default parameter threaded through the module's functions, so a test drives the whole schedule on a virtual clock with stub
+ * gates and a stub browser - no loader mock - while production uses defaultSessionRenewalDeps, built from the functions this module already imports.
+ */
+export interface SessionRenewalDeps extends ProviderPageDeps {
+
+  readonly getAllStreams: typeof getAllStreams;
+  readonly getCaptureImpairment: typeof getCaptureImpairment;
+  readonly getProvidersForDomain: typeof getProvidersForDomain;
+  readonly getSessionRenewalProviders: typeof getSessionRenewalProviders;
+  readonly isBrowserConnected: typeof isBrowserConnected;
+  readonly isGracefulShutdown: typeof isGracefulShutdown;
+  readonly isLoginModeActive: typeof isLoginModeActive;
+  readonly isProviderPageHeld: typeof isProviderPageHeld;
+  readonly isServiceTagEnabled: typeof isServiceTagEnabled;
+}
+
+export const defaultSessionRenewalDeps: SessionRenewalDeps = {
+
+  clock: systemClock,
+  createDiscoveryPage,
+  emulateLayoutSurface,
+  getAllStreams,
+  getCaptureImpairment,
+  getCurrentBrowser,
+  getProvidersForDomain,
+  getSessionRenewalProviders,
+  isBrowserConnected,
+  isGracefulShutdown,
+  isLoginModeActive,
+  isProviderPageHeld,
+  isServiceTagEnabled,
+  registerManagedPage,
+  startOverlayHandling,
+  syncWindowVisibility,
+  unregisterManagedPage
+};
+
+/**
+ * Writes a provider's slot, and is the only code that does. It disposes the timer the current slot holds when the next slot does not hold that same timer,
+ * compared by identity, and then stores the next slot, or drops the slot when there is none. So no path can replace an armed slot and leave its timer armed, and a
+ * write that keeps the timer keeps it armed. Disposing a timer that already fired does nothing, so a fire moves its own slot through here as well.
+ * @param slug - The provider's slug.
+ * @param next - The slot to store, or null to leave the provider waiting for the next launch.
+ */
+function writeSlot(slug: string, next: Nullable<RenewalSlot>): void {
+
+  const timerOf = (slot: Nullable<RenewalSlot> | undefined): Disposable | undefined => (slot?.state.kind === "armed") ? slot.state.timer : undefined;
+  const current = timerOf(slots.get(slug));
+
+  if(current && (current !== timerOf(next))) {
+
+    current[Symbol.dispose]();
+  }
+
+  if(next) {
+
+    slots.set(slug, next);
+  } else {
+
+    slots.delete(slug);
+  }
+}
+
+/**
+ * Arms a provider's next cycle, replacing whatever timer its slot held.
+ * @param provider - The declaring provider.
+ * @param delayMs - How far out the cycle fires, in milliseconds.
+ * @param kept - The run of transient failures and the last stored expiry the armed slot carries.
+ * @param deps - The injected dependencies; the timer arms on their clock and the cycle runs with them.
+ */
+function armSlot(provider: SessionRenewalProvider, delayMs: number, kept: Pick<RenewalSlot, "failures" | "lastExpiry">, deps: SessionRenewalDeps): void {
+
+  // The callback runs outside any stream context, whatever context the arm ran in, so nothing the cycle does or logs is attributed to a stream.
+  const timer = deps.clock.schedule(() => runOutsideStreamContext(() => {
+
+    void runRenewalCycle(provider, deps);
+  }), delayMs);
+
+  writeSlot(provider.slug, { failures: kept.failures, lastExpiry: kept.lastExpiry, state: { kind: "armed", timer } });
+}
+
+/**
+ * Computes how far out a cycle is armed for a stored expiry: the expiry less the provider's lead, clamped between the renewal delay bounds.
+ * @param expiry - The stored expiry, in epoch milliseconds.
+ * @param leadMs - How long before the expiry the renewal page opens.
+ * @param now - The current time on the scheduler's clock.
+ * @returns The delay, in milliseconds.
+ */
+function delayForExpiry(expiry: number, leadMs: number, now: number): number {
+
+  return Math.min(Math.max((expiry - leadMs) - now, MIN_RENEWAL_DELAY_MS), MAX_RENEWAL_DELAY_MS);
+}
+
+/**
+ * Arms the session renewal of every declaring provider after the re-arm delay. This is the browser launch's call, made from the ready observer when a launch, a
+ * relaunch or a maintenance restart is about to publish its browser, and it returns at once. A provider whose session was found signed out stays stopped, since a
+ * launch proves nothing about a sign-in, and a provider whose cycle is running is told to re-arm when that run ends. Every arm resets the provider's run of
+ * transient failures.
+ * @param deps - The injected dependencies; defaults to defaultSessionRenewalDeps.
+ */
+export function armSessionRenewal(deps: SessionRenewalDeps = defaultSessionRenewalDeps): void {
+
+  // The launch is usually requested by a stream's tune, so this runs as no stream's work, and the lines it logs carry no stream's ID.
+  runOutsideStreamContext(() => {
+
+    if(deps.isGracefulShutdown()) {
+
+      return;
+    }
+
+    for(const provider of deps.getSessionRenewalProviders()) {
+
+      const slot = slots.get(provider.slug);
+
+      switch(slot?.state.kind) {
+
+        case "running": {
+
+          writeSlot(provider.slug, { ...slot, state: { kind: "running", rearm: slot.state.rearm ?? "launch" } });
+
+          break;
+        }
+
+        case "stopped": {
+
+          LOG.debug("browser:session", "The %s session renewal stays stopped after the browser launch until a sign-in on its site (%s).", provider.label,
+            slot.state.cause);
+
+          break;
+        }
+
+        default: {
+
+          const lastExpiry = slot?.lastExpiry ?? null;
+
+          armSlot(provider, REARM_DELAY_MS, { failures: 0, lastExpiry }, deps);
+
+          // The last stored expiry is what tells a relaunch that lands close to a session's expiry apart from one with the session's life still ahead of it.
+          LOG.debug("browser:session", "Arming the %s session renewal in %ds after a browser launch; %s.", provider.label, REARM_DELAY_MS / 1000,
+            (lastExpiry === null) ? "no stored expiry has been read yet" : "its stored expiry was last read as " +
+            String(Math.round((lastExpiry - deps.clock.now()) / 1000)) + "s away");
+
+          break;
+        }
+      }
+    }
+  });
+}
+
+/**
+ * Resumes the session renewal of every declaring provider whose site a login session just ended on. This is the login-end observer's call, made with the
+ * session's URL, and it is the one call that lifts a signed-out stop: it clears the stop, resets the run of transient failures, and arms the provider after the
+ * re-arm delay, or tells a running cycle to re-arm when it ends. A login that ended without a sign-in costs one cycle, which finds the session still signed out
+ * and stops again.
+ * @param url - The login session's URL; its registrable domain selects the providers to resume.
+ * @param deps - The injected dependencies; defaults to defaultSessionRenewalDeps.
+ */
+export function resumeSessionRenewal(url: string, deps: SessionRenewalDeps = defaultSessionRenewalDeps): void {
+
+  runOutsideStreamContext(() => {
+
+    if(deps.isGracefulShutdown()) {
+
+      return;
+    }
+
+    // The domain match is the provider registry's own, so a login URL on any host of the provider's registrable domain, its sign-in host among them, resumes it.
+    const onDomain = new Set(deps.getProvidersForDomain(extractDomain(url)).map((provider) => provider.slug));
+
+    for(const provider of deps.getSessionRenewalProviders().filter((candidate) => onDomain.has(candidate.slug))) {
+
+      const slot = slots.get(provider.slug);
+
+      if(slot?.state.kind === "running") {
+
+        writeSlot(provider.slug, { ...slot, state: { kind: "running", rearm: "signIn" } });
+
+        continue;
+      }
+
+      armSlot(provider, REARM_DELAY_MS, { failures: 0, lastExpiry: slot?.lastExpiry ?? null }, deps);
+
+      LOG.debug("browser:session", "Arming the %s session renewal in %ds after a login session on its site ended.", provider.label, REARM_DELAY_MS / 1000);
+    }
+  });
+}
+
+/**
+ * Stops every session renewal: disposes every armed timer, aborts a running cycle, which closes its page and ends its poll, and drops every slot. Called by the
+ * exit sequence, so nothing scheduled can open a page after the browser has been closed. Safe to call when nothing is armed, and safe to call more than once.
+ */
+export function stopSessionRenewal(): void {
+
+  stopController.abort();
+  stopController = new AbortController();
+
+  for(const slug of Array.from(slots.keys())) {
+
+    writeSlot(slug, null);
+  }
+}
+
+/**
+ * Runs one renewal cycle for a provider whose timer fired: reads every gate, opens the renewal page through the shared helper when they all pass, holds it, and
+ * settles the slot from what the hold found. Never rejects - it is driven by a timer with nobody to hand a rejection to, so every failure becomes an outcome.
+ * @param provider - The declaring provider.
+ * @param deps - The injected dependencies.
+ * @returns A promise that resolves once the cycle has settled the provider's slot.
+ */
+async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRenewalDeps): Promise<void> {
+
+  const { label, sessionRenewal: renewal, slug } = provider;
+  const slot = slots.get(slug);
+
+  // A fire finds its own record in the slot, because every write that replaces an armed record disposes that record's timer first.
+  if(slot?.state.kind !== "armed") {
+
+    return;
+  }
+
+  const kept = { failures: slot.failures, lastExpiry: slot.lastExpiry };
+
+  /* The gates, in their fixed order. Each is read synchronously, and no await lies between the last of them and the browser acquisition the helper makes as its
+   * first statement, so a cycle never acquires a browser the connected check found gone and the scheduler never launches one; an await inserted here breaks that.
+   * A shutdown and a missing browser leave the slot for the next launch. Every other gate skips the cycle and re-arms it after the re-arm delay with the run of
+   * transient failures and the stored expiry kept, so the gate is read again within the delay. A standing capture impairment is one of them, because a renewal
+   * page would hold the impaired browser's repair relaunch off: an impairment cleared in place on the same browser resumes the renewal within the delay, and a
+   * repair relaunch's arm replaces the standing timer.
+   */
+  if(deps.isGracefulShutdown()) {
+
+    writeSlot(slug, null);
+
+    return;
+  }
+
+  if(!deps.isBrowserConnected()) {
+
+    LOG.debug("browser:session", "Skipping the %s session renewal: no browser is running, so the next launch arms it.", label);
+    writeSlot(slug, null);
+
+    return;
+  }
+
+  if(deps.getCaptureImpairment() !== null) {
+
+    LOG.debug("browser:session", "Skipping the %s session renewal: the browser is impaired. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
+    armSlot(provider, REARM_DELAY_MS, kept, deps);
+
+    return;
+  }
+
+  // A provider outside the service filter is read again at every fire, so re-enabling it resumes the renewal within the re-arm delay.
+  if(!deps.isServiceTagEnabled(slug)) {
+
+    LOG.debug("browser:session", "Skipping the %s session renewal: not in active service filter. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
+    armSlot(provider, REARM_DELAY_MS, kept, deps);
+
+    return;
+  }
+
+  // A login session is on screen in the shared window the renewal page would open in, and a sign-in on the provider renews its session anyway.
+  if(deps.isLoginModeActive()) {
+
+    LOG.debug("browser:session", "Skipping the %s session renewal: a login session is on screen. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
+    armSlot(provider, REARM_DELAY_MS, kept, deps);
+
+    return;
+  }
+
+  /* A stream on the provider, pending or established, holds a page of its site, and that page renews the session inside its own window while the stream runs.
+   * The match is the provider registry's domain match over each stream's URL, so a pending stream counts before its page exists. The gate is read again after the
+   * re-arm delay, so a pending stream that fails before its page loads holds the renewal back no longer than that.
+   */
+  if(deps.getAllStreams().some((entry) => deps.getProvidersForDomain(extractDomain(entry.url)).some((candidate) => candidate.slug === slug))) {
+
+    LOG.debug("browser:session", "Skipping the %s session renewal: a stream on it holds its site open. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
+    armSlot(provider, REARM_DELAY_MS, kept, deps);
+
+    return;
+  }
+
+  // A precache walk, a post-login revalidation or an on-demand discovery of the provider holds a page of its site, and a second page loaded beside it could renew
+  // the session twice with one refresh token.
+  if(deps.isProviderPageHeld(slug)) {
+
+    LOG.debug("browser:session", "Skipping the %s session renewal: another page of its site is open. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
+    armSlot(provider, REARM_DELAY_MS, kept, deps);
+
+    return;
+  }
+
+  const { signal } = stopController;
+
+  writeSlot(slug, { ...kept, state: { kind: "running", rearm: null } });
+
+  LOG.debug("browser:session", "Opening %s to renew the %s session.", renewal.url, label);
+
+  let outcome: CycleOutcome;
+
+  try {
+
+    // The renewal reads local storage rather than the rendered page, so the load waits only for the document, and the hold after it is the real wait.
+    outcome = await withProviderPage({ provider, signal, url: renewal.url, waitUntil: "domcontentloaded",
+      work: async ({ page }): Promise<CycleOutcome> => holdRenewalPage(page, provider, signal, deps) }, deps);
+  } catch(error) {
+
+    // No page, a navigation that timed out, an evaluate that threw or timed out, an expiry the reader could not read, and a page that died under the hold all land
+    // here, and each is a failure a later cycle can get past.
+    outcome = { kind: "transient", reason: formatError(error) };
+  }
+
+  settleCycle(provider, outcome, signal, deps);
+}
+
+/**
+ * Holds the renewal page until the stored expiry moves past its first reading, the page reads no session, or the provider's hold lapses. The hold's clock starts
+ * when the page has loaded, the moment this is called.
+ * @param page - The renewal page, loaded.
+ * @param provider - The declaring provider.
+ * @param signal - The stop controller's signal, which ends the poll.
+ * @param deps - The injected dependencies; the poll and each read's bound run on their clock.
+ * @returns How the hold ended.
+ */
+async function holdRenewalPage(page: Page, provider: SessionRenewalProvider, signal: AbortSignal, deps: SessionRenewalDeps): Promise<CycleOutcome> {
+
+  const { holdMs, leadMs, readExpiry } = provider.sessionRenewal;
+  const loadedAt = deps.clock.now();
+  const read = async (): Promise<Nullable<number>> => evaluateWithAbort(page, readExpiry, [], { clock: deps.clock, timeoutMs: EXPIRY_READ_TIMEOUT_MS });
+  const baseline = await read();
+
+  if(baseline === null) {
+
+    return confirmSignedOut(page, provider, "noSession");
+  }
+
+  // A session further from its expiry than the lead is one something else already renewed, and the site would not renew it from this page yet, so the page closes
+  // at once rather than being held for a renewal that cannot come.
+  if((baseline - deps.clock.now()) > leadMs) {
+
+    return { expiry: baseline, kind: "current" };
+  }
+
+  const poll = await pollUntil({ cadenceMs: HOLD_CADENCE_MS, ceilingMs: Math.max(0, (loadedAt + holdMs) - deps.clock.now()), clock: deps.clock, read, signal,
+    until: (expiry): boolean => (expiry === null) || (expiry > baseline) });
+
+  if(poll.status === "aborted") {
+
+    return { kind: "transient", reason: "the renewal was stopped" };
+  }
+
+  if(poll.value === null) {
+
+    return confirmSignedOut(page, provider, "noSession");
+  }
+
+  if(poll.value > baseline) {
+
+    return { expiry: poll.value, kind: "renewed" };
+  }
+
+  // The hold lapsed with the expiry where it was. Past the expiry the site's bootup clears the session rather than renewing it, so that is a session that is gone;
+  // short of it, the site simply did not renew in time.
+  if(poll.value <= deps.clock.now()) {
+
+    return confirmSignedOut(page, provider, "expired");
+  }
+
+  return { kind: "transient", reason: "the stored expiry did not move within " + String(holdMs / 1000) + "s" };
+}
+
+/**
+ * Confirms a session found signed out against the page that found it, while that page is still open, and records the finding when it stands. A page on the
+ * renewal URL's own host gives the provider's own verdict, and so does a page on another host that the classifier reads as the provider's authentication wall.
+ * That verdict marks the provider's domain as needing sign-in and warns once, logging at debug instead when the domain already reads as needing sign-in. A page
+ * that landed on any other host read that host's storage, which says nothing about the provider's session, so the finding is a transient failure naming the
+ * host, retried within the bound on transient failures, and it marks nothing and warns nothing.
+ * @param page - The renewal page.
+ * @param provider - The declaring provider.
+ * @param cause - How the session was found signed out.
+ * @returns The signed-out outcome, or a transient one when the page landed on an unrelated host.
+ */
+async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, cause: StopCause): Promise<CycleOutcome> {
+
+  const { authWallIndicators, guideUrl, sessionRenewal: renewal } = provider;
+  const landedHost = URL.parse(page.url())?.hostname ?? "";
+
+  // A moved home page or an outage page on another host would otherwise stop the renewal and tell a signed-in user to sign in again.
+  if((landedHost !== URL.parse(renewal.url)?.hostname) &&
+    ((await classifyBlockedPage(page, { indicators: authWallIndicators, requestedUrl: renewal.url })).kind !== "authWall")) {
+
+    return { kind: "transient", reason: "the renewal page landed on " + landedHost + ", away from the provider's site and its sign-in wall" };
+  }
+
+  const domain = extractDomain(guideUrl);
+  const evidence = ((cause === "expired") ? "its stored session expired without a renewal" : "its page held no session") + " on " + landedHost;
+  const flagged = getDomainAuthState(domain)?.status === "needsLogin";
+
+  markDomainAuthRequired(domain);
+
+  if(flagged) {
+
+    LOG.debug("browser:session", "The %s session renewal stops: %s, and the site already reads as needing sign-in.", provider.label, evidence);
+  } else {
+
+    LOG.warn("%s is signed out (%s), so PrismCast has stopped keeping its session alive. Sign in from the channel table's login icon.", provider.label, evidence);
+  }
+
+  return { cause, kind: "signedOut" };
+}
+
+/**
+ * Settles a provider's slot from how its cycle ended. A stop during the cycle has already dropped the slot, and a shutdown arms nothing. A re-arm a launch or a
+ * sign-in asked for during the run is honored after the re-arm delay, except that a launch never lifts a signed-out stop. Otherwise a renewal or a current
+ * session arms the next cycle at its expiry less the lead, a signed-out session stops the slot, and a transient failure re-arms after the re-arm delay until the
+ * run of them passes its bound.
+ * @param provider - The declaring provider.
+ * @param outcome - How the cycle ended.
+ * @param signal - The stop controller's signal the cycle carried.
+ * @param deps - The injected dependencies.
+ */
+function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, signal: AbortSignal, deps: SessionRenewalDeps): void {
+
+  const { label, sessionRenewal: renewal, slug } = provider;
+  const slot = slots.get(slug);
+
+  if(signal.aborted || (slot?.state.kind !== "running")) {
+
+    return;
+  }
+
+  if(deps.isGracefulShutdown()) {
+
+    writeSlot(slug, null);
+
+    return;
+  }
+
+  const { rearm } = slot.state;
+
+  if(outcome.kind === "signedOut") {
+
+    // A sign-in on the provider's site that ended during the run is the one thing that outranks the finding, since the page may have read before it landed.
+    if(rearm === "signIn") {
+
+      LOG.debug("browser:session", "A login session on the %s site ended during its renewal, so it re-arms in %ds.", label, REARM_DELAY_MS / 1000);
+      armSlot(provider, REARM_DELAY_MS, { failures: 0, lastExpiry: null }, deps);
+
+      return;
+    }
+
+    writeSlot(slug, { failures: 0, lastExpiry: null, state: { cause: outcome.cause, kind: "stopped" } });
+
+    return;
+  }
+
+  const lastExpiry = (outcome.kind === "transient") ? slot.lastExpiry : outcome.expiry;
+
+  if(rearm !== null) {
+
+    LOG.debug("browser:session", "A %s during the %s session renewal re-arms it in %ds.", (rearm === "launch") ? "browser launch" : "sign-in", label,
+      REARM_DELAY_MS / 1000);
+    armSlot(provider, REARM_DELAY_MS, { failures: 0, lastExpiry }, deps);
+
+    return;
+  }
+
+  switch(outcome.kind) {
+
+    case "current":
+    case "renewed": {
+
+      const now = deps.clock.now();
+      const delayMs = delayForExpiry(outcome.expiry, renewal.leadMs, now);
+      const remaining = Math.round((outcome.expiry - now) / 1000);
+
+      if(outcome.kind === "renewed") {
+
+        LOG.debug("browser:session", "Renewed the %s session; its stored expiry is %ds away. Re-arming in %ds.", label, remaining, Math.round(delayMs / 1000));
+      } else {
+
+        LOG.debug("browser:session", "The %s session is outside its renewal window, its stored expiry %ds away. Re-arming in %ds.", label, remaining,
+          Math.round(delayMs / 1000));
+      }
+
+      armSlot(provider, delayMs, { failures: 0, lastExpiry }, deps);
+
+      return;
+    }
+
+    case "transient": {
+
+      const failures = slot.failures + 1;
+
+      // Dropping the slot probably costs the session, so the drop is logged at warn as it happens rather than left for the user to find at a tune.
+      if(failures > MAX_TRANSIENT_REARMS) {
+
+        LOG.warn("The %s session renewal failed %d times in a row (%s), so PrismCast resumes it at the next browser launch.", label, failures, outcome.reason);
+        writeSlot(slug, null);
+
+        return;
+      }
+
+      LOG.debug("browser:session", "The %s session renewal failed (%s). Re-arming in %ds.", label, outcome.reason, REARM_DELAY_MS / 1000);
+      armSlot(provider, REARM_DELAY_MS, { failures, lastExpiry }, deps);
+
+      return;
+    }
+
+    default: {
+
+      assertNever(outcome);
+    }
+  }
+}

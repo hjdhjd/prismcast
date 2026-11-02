@@ -9,6 +9,7 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import type { IncomingMessage, Server } from "node:http";
 import { LOG, assertNever, createMorganStream, formatError, formatTimestamp, getCurrentPattern, getPackageVersion, handleRequestError, isDebugLogging,
   resolveFFmpegPath, setConsoleLogging, startUpdateChecking, stopUpdateChecking } from "./utils/index.ts";
+import { armSessionRenewal, resumeSessionRenewal } from "./browser/sessionRenewal.ts";
 import { createBrowserAdapter, defaultBrowserAdapterPorts, ensureDataDirectory, getCurrentBrowser, installBrowserAdapter, isGracefulShutdown, killStaleChrome,
   setLoginModeEndObserver, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking, stopStalePageCleanup,
   syncWindowVisibility } from "./browser/index.ts";
@@ -768,18 +769,24 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
   // generateChannelRowHtml on the server - and every reactive update flows through this bridge so the client never composes channel row state imperatively.
   installHealthBridge();
 
-  // Wire the login-end observer: when login mode ends, a domain currently marked needs-sign-in gets an automatic revalidation discovery so fresh success evidence
-  // can clear the flag without waiting for the next precache cycle. Composition-root wiring - login.ts stays free of discovery knowledge, and revalidateDomainAuth
-  // never rejects, so voiding the promise is safe.
-  setLoginModeEndObserver((url) => void revalidateDomainAuth(url));
+  /* Wire the login-end observer: when login mode ends, a domain currently marked needs-sign-in gets an automatic revalidation discovery so fresh success evidence
+   * can clear the flag without waiting for the next precache cycle, and the session renewal resumes for every provider on the domain, the one way a renewal a
+   * signed-out session stopped is armed again. Composition-root wiring - login.ts stays free of discovery and renewal knowledge, and revalidateDomainAuth never
+   * rejects, so voiding the promise is safe.
+   */
+  setLoginModeEndObserver((url): void => {
+
+    void revalidateDomainAuth(url);
+    resumeSessionRenewal(url);
+  });
 
   /* Build and install the browser adapter: its Chrome-facing ports are the browser module's production set, and the root hands it the collaborators from the
    * layers above that module - the capture-readiness probe every launch gate runs, the capture re-check the restart tick runs on a marked browser whose streams
    * hold its relaunch off, the stream terminator a readiness loss tears streams down through, and the ready observer, with which each launch that yields a
-   * capture-ready browser requests a precache cycle over every listed service, since a new browser starts with every provider cache empty, and asks for its
-   * startup pictures. Composition-root wiring - the browser module imports none of those layers, so the dependency runs one way. The observer's body keeps its
-   * no-argument signature apart from startPrecaching's injected-dependencies parameter, and the install precedes the warm-up launch below, the first thing to
-   * reach the adapter.
+   * capture-ready browser requests a precache cycle over every listed service, since a new browser starts with every provider cache empty, asks for its startup
+   * pictures, and arms the session renewal of every provider whose short-lived sign-in needs one. Composition-root wiring - the browser module imports none of
+   * those layers, so the dependency runs one way. The observer's body keeps its no-argument signature apart from startPrecaching's and armSessionRenewal's
+   * injected-dependencies parameters, and the install precedes the warm-up launch below, the first thing to reach the adapter.
    */
   installBrowserAdapter(createBrowserAdapter({
 
@@ -795,6 +802,9 @@ export async function startServer(parsedArgs: ParsedArgs): Promise<void> {
       // encodes nothing.
       void generatePreroll(snapshotStreamSettings(CONFIG));
       void ensureLearnedPrerollVariants();
+
+      // The renewal's arm comes last, so nothing it does can keep a launch from asking for its precache cycle or its startup pictures.
+      armSessionRenewal();
     },
     recheckCapture: recheckCaptureCapability,
     streamTerminator: terminateStream

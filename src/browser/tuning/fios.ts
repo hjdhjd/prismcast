@@ -1,6 +1,6 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * fios.ts: Verizon Fios TV guide channel selection, with the page preparation the site needs before its bundle runs.
+ * fios.ts: Verizon Fios TV guide channel selection, with the page preparation the site needs before its bundle runs and the renewal its short-lived sign-in needs.
  */
 import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, Nullable, ProviderModule } from "../../types/index.ts";
@@ -19,12 +19,27 @@ import { logAutoDismiss } from "../consent.ts";
  * flag is set before its bundle runs. Its bundle also starts push messaging on every load, and in a browser launched with notifications disabled the messaging's
  * support check finds no Notification API, so the site shows its "Browser Notification" prompt and ends the session as a private one. The strategy's prepare hook
  * installs one new-document script that sets the flag, defines the minimal notification and push API the support check reads, and watches the document for the
- * site's own prompts, and every document load of a Fios page runs the hook first, so the tune, the reload, the discovery walk and the sign-in tab all load with the
- * detector standing down and the session intact.
+ * site's own prompts, and every document load of a Fios page runs the hook first, so the tune, the reload, the discovery walk, the session renewal's page and the
+ * sign-in tab all load with the detector standing down and the session intact.
+ *
+ * The site keeps its sign-in in a token that lives thirty minutes, kept in local storage, and renews it six minutes before its stored expiry only while one of its
+ * pages is open; a load already inside that window renews at once, and a load whose bootup fails clears the session. So the provider declares session renewal:
+ * the scheduler opens the site's home page shortly before the stored expiry, and the expiry reader here tells it whether the token moved forward.
  */
 
 // The live guide every tune and discovery walk loads.
 const FIOS_GUIDE_URL = "https://tv.verizon.com/watch/guide/";
+
+// The site's home page, which the session renewal opens: it is on the origin whose local storage holds the session, and its load runs the site's bootup, the step
+// that renews a token inside the renewal window.
+const FIOS_HOME_URL = "https://tv.verizon.com/watch/home/";
+
+/* The session renewal's timings. The lead places the renewal page's open inside the site's six-minute renewal window, where a load renews at once, with room
+ * before the expiry for the hold and a failed attempt's re-arm. The hold, counted from the document's load, covers the renewal a load of the home page was
+ * measured making within about twenty-five seconds of its start.
+ */
+const FIOS_RENEWAL_LEAD_MS = 240000;
+const FIOS_RENEWAL_HOLD_MS = 30000;
 
 // The site's host. The preparation script runs on every document a prepared page loads, frames and sign-in redirects included, and acts on this host alone.
 const FIOS_SITE_HOST = "tv.verizon.com";
@@ -278,6 +293,57 @@ export function readFiosLineup(): Nullable<FiosLineupRead> {
       tsId: row.tsId ?? ""
     }))
   };
+}
+
+/**
+ * In-page reader of the stored session expiry, the expiry reader the session renewal declares. The site counts as signed in exactly when the tokens it keeps in
+ * local storage carry an access token, and it writes the token's expiry as a local-time string in moment's "MM/DD/YYYY h:mm:ss a" form, its meridiem in lowercase.
+ * Tokens that are missing, that do not parse, or that carry no access token read as no session, the site's own signed-out reading. An access token whose expiry
+ * is not in that form throws instead, because a session is held and a format this reader does not know is a fault to retry rather than a sign-out. The expiry is
+ * built from its components in the page's own zone, the zone the site wrote it in, rather than through the engine's implementation-defined parse of the string.
+ *
+ * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only the page's window global. Exported so unit
+ * tests can run it against a stub window.
+ * @returns The stored expiry in epoch milliseconds, or null when the page holds no session.
+ * @throws Error when an access token is held but its expiry cannot be read.
+ */
+export function readFiosSessionExpiry(): Nullable<number> {
+
+  const stored = window.localStorage.getItem("ls.tokens");
+
+  if(stored === null) {
+
+    return null;
+  }
+
+  let tokens: unknown;
+
+  try {
+
+    tokens = JSON.parse(stored);
+  } catch {
+
+    return null;
+  }
+
+  const session = ((typeof tokens === "object") && (tokens !== null)) ? tokens as { accessToken?: unknown; tokenExpiry?: unknown } : {};
+
+  if(!session.accessToken) {
+
+    return null;
+  }
+
+  const parts = (typeof session.tokenExpiry === "string") ? /^(\d{2})\/(\d{2})\/(\d{4}) (\d{1,2}):(\d{2}):(\d{2}) ([ap]m)$/i.exec(session.tokenExpiry) : null;
+
+  if(!parts) {
+
+    throw new Error("The Fios TV session's stored expiry " + JSON.stringify(session.tokenExpiry ?? null) + " is not in the form the site writes.");
+  }
+
+  const [ , month, day, year, hour, minute, second, meridiem ] = parts;
+  const hourOfDay = (Number(hour) % 12) + ((meridiem?.toLowerCase() === "pm") ? 12 : 0);
+
+  return new Date(Number(year), Number(month) - 1, Number(day), hourOfDay, Number(minute), Number(second)).getTime();
 }
 
 /**
@@ -763,6 +829,10 @@ export const fiosProvider: ProviderModule = {
     summary: "Fios TV (guide, needs selector)"
   },
   profileName: "fiosTV",
+
+  // The site renews its short-lived sign-in token only from an open page of its own, so the scheduler opens the home page shortly before the stored expiry and
+  // holds it until the expiry moves forward.
+  sessionRenewal: { holdMs: FIOS_RENEWAL_HOLD_MS, leadMs: FIOS_RENEWAL_LEAD_MS, readExpiry: readFiosSessionExpiry, url: FIOS_HOME_URL },
   slug: "fios",
   strategy: {
 

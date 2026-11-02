@@ -5,6 +5,7 @@
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
 import { LOG, extractDomain, formatError, isNavigationTimeoutError, runOutsideStreamContext, startTimer, timeoutSignal } from "../utils/index.ts";
+import type { Page, PuppeteerLifeCycleEvent } from "puppeteer-core";
 import { clearDomainAuthRequirement, getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage, syncWindowVisibility,
   unregisterManagedPage } from "./index.ts";
@@ -14,7 +15,6 @@ import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { BlockedPageClassification } from "./blockedPage.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
-import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
 import { getProfileForUrl } from "../config/profiles.ts";
@@ -34,9 +34,9 @@ import { startOverlayHandling } from "./consent.ts";
  *
  * This module also owns the discovery-outcome policy (recordDiscoveryOutcome): the single source of truth for how a completed discovery walk translates into domain
  * auth state and a persisted channel lineup, shared by the precache cycle here and the /services/:slug/channels endpoint. The routes layer never calls a health
- * mutator or the lineup store directly - it calls the recorder, which does. The page session itself is owned by withProviderGuidePage: the single guarded-page
- * primitive both the precache cycle and that endpoint walk their guides through, and the one place the empty-walk retry policy lives, so no provider carries a
- * retry of its own.
+ * mutator or the lineup store directly - it calls the recorder, which does. The page session itself is owned by withProviderPage: the one guarded-page primitive
+ * every background page of a provider is opened through, which also records the providers it holds pages for. The guide walks of the precache cycle and of that
+ * endpoint run on it through withProviderGuidePage, the one place the empty-walk retry policy lives, so no provider carries a retry of its own.
  *
  * Every timer and deadline this module arms - the settle delay before a cycle, the deferred re-attempt, and each walk's ceiling - runs on the clock its
  * dependencies carry, so one injected clock drives the whole schedule.
@@ -665,10 +665,214 @@ async function retryAfterEmptyWalk(options: RetryAfterEmptyWalkOptions): Promise
 }
 
 /**
- * Opens a guarded browser page for a provider's guide, runs its discovery walk under a consent-overlay poll, and cleans the page up. This is the single owner of the
- * discovery page session shared by the precache cycle and the /services/:slug/channels endpoint: it asks the browser layer's creator for the page and holds
- * everything that happens to it afterwards - managed-page registration, the abort mechanics (close-on-abort plus the pre-navigation early-abort), the audio-mute
- * override, the discovery-phase overlay poll that dismisses cookie banners and per-site modals during the walk, and the close. The overlay poll is aborted the
+ * The members of PrecachingDeps the shared page helper composes on: the browser acquisition, the page creator and the page bookkeeping around it, the layout
+ * declaration, the discovery-phase overlay poll, the window sync, and the clock that poll runs on. A caller outside this module hands the helper its own
+ * dependency set carrying these members, so the helper's boundary is the one PrecachingDeps already draws rather than a second shape of it.
+ */
+export type ProviderPageDeps = Pick<PrecachingDeps, "clock" | "createDiscoveryPage" | "emulateLayoutSurface" | "getCurrentBrowser" | "registerManagedPage" |
+  "startOverlayHandling" | "syncWindowVisibility" | "unregisterManagedPage">;
+
+/**
+ * What the work a provider page is opened for is handed: the page, prepared and loaded, the site profile its URL resolves to, and the stop for the discovery
+ * overlay poll.
+ */
+export interface ProviderPageSession {
+
+  // The prepared background page, loaded at the session's URL unless the work navigates it for itself.
+  readonly page: Page;
+
+  // The site profile the session's URL resolves to: the profile whose strategy prepared the page, and whose rules the discovery overlay poll applies.
+  readonly profile: ResolvedSiteProfile;
+
+  // Stops the discovery overlay poll, so a page the work goes on to inspect is quiet by construction. A no-op when the session runs no poll, and once the poll
+  // has stopped.
+  readonly stopOverlay: () => void;
+}
+
+/**
+ * Options for withProviderPage().
+ */
+export interface ProviderPageOptions<T> {
+
+  // Runs the discovery-phase overlay poll from before the page's first load until the work stops it or the session ends. A guide walk runs it, because a cookie
+  // banner or a per-site modal over a guide hides the lineup the walk reads; a page whose work reads nothing the page shows leaves it off.
+  readonly discoveryOverlay?: boolean;
+
+  // The provider whose page the session opens, recorded as holding a page for as long as that page is open.
+  readonly provider: ProviderModule;
+
+  // Aborts the session. When it fires, the page is closed, which throws any in-progress Puppeteer operation and propagates the cancellation through the work.
+  readonly signal?: AbortSignal;
+
+  // The URL the page is for. It resolves the site profile the page is prepared for, and the helper loads it unless waitUntil is null.
+  readonly url: string;
+
+  // The lifecycle event the load of the URL waits for, or null when the work navigates the page for itself, as a provider that sets up response interception
+  // before its first load does.
+  readonly waitUntil: Nullable<PuppeteerLifeCycleEvent>;
+
+  // The work the page is opened for, run once the page is prepared and loaded. Its answer is the session's answer, and its rejection the session's rejection.
+  readonly work: (session: ProviderPageSession) => Promise<T>;
+}
+
+/* The providers the shared page helper holds pages for, each with how many of its pages are open, because a precache walk and an on-demand discovery of one
+ * provider can run at once. A page counts from the start of its session's guarded stretch until it has closed, and a provider with no page open is absent.
+ * Background work that must not open a page of a provider beside one already open reads this through isProviderPageHeld.
+ */
+const heldProviderPages = new Map<string, number>();
+
+/**
+ * Reports whether the shared page helper holds a page of a provider open: a precache walk, a post-login revalidation, an on-demand discovery, or any other
+ * session opened through withProviderPage.
+ * @param slug - The provider's slug.
+ * @returns True while at least one of the provider's pages is open.
+ */
+export function isProviderPageHeld(slug: string): boolean {
+
+  return heldProviderPages.has(slug);
+}
+
+/**
+ * Opens a prepared background page of a provider at a URL, runs the work it was opened for, and cleans the page up. This is the single owner of a provider's
+ * background page session, shared by the guide walks and by any other background work on a provider's site: it asks the browser layer's creator for the page and
+ * holds everything that happens to it afterwards - the abort mechanics (close-on-abort plus the pre-navigation early-abort), the audio-mute override,
+ * managed-page registration, the layout surface, the optional discovery-phase overlay poll that dismisses cookie banners and per-site modals, the strategy's
+ * preparation, the load, the record of the provider holding a page, and the close.
+ *
+ * The browser acquisition is the first statement, and a caller reaches it with nothing awaited on the way, so a caller that checks for a connected browser
+ * immediately before the call never has the helper acquire a browser that check found gone. That is how a scheduler that must never launch Chrome opens its pages
+ * through the same acquisition the on-demand discovery uses to launch one.
+ * @param options - The provider, the URL, the load's wait, the optional overlay poll and abort signal, and the work. See ProviderPageOptions.
+ * @param deps - The injected browser and overlay-poll dependencies; defaults to defaultPrecachingDeps.
+ * @returns The work's answer.
+ */
+export async function withProviderPage<T>({ discoveryOverlay = false, provider, signal, url, waitUntil, work }: ProviderPageOptions<T>,
+  deps: ProviderPageDeps = defaultPrecachingDeps): Promise<T> {
+
+  const browser = await deps.getCurrentBrowser("page");
+
+  /* The page is a background tab of the shared browser window, opened through the tab-selection executor and presented by the creator for the page's whole life.
+   * A provider's site renders only while Chrome presents its document, and a background page is never captured, so the executor hands the user's selection back
+   * inside the open's own turn - the tab is never the window's selected tab - and the presentation comes from focus emulation rather than from the window being
+   * shown. The tab closes with the page.
+   */
+  const page = await deps.createDiscoveryPage(browser);
+
+  // Close the page the moment the caller aborts, so any in-progress Puppeteer operation throws and propagates the cancellation through the work without each
+  // caller having to poll the signal. The helper owns this mechanism because it owns page creation - no caller ever holds the page reference outside the work, so
+  // close-on-abort must live beside the lifecycle it cancels. The listener is registered the instant the page exists and removed in the finally.
+  const onAbort = (): void => {
+
+    void page.close().catch(() => { /* Page may already be closed. */ });
+  };
+
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  // The open restores a minimized shared window on the way in, so the window-visibility policy returns it before the work begins rather than leaving it on screen
+  // for as long as the work runs.
+  await deps.syncWindowVisibility();
+
+  // The overlay poll's controller, aborted when the work stops the poll and again in the finally. A work that inspects the page after its own reads stops the poll
+  // first, so the page is quiet by construction before anything classifies it - a poll still clicking could dismiss the very overlay a classification is about
+  // to report.
+  const overlayController = new AbortController();
+
+  try {
+
+    // The page is the provider's from here until it has closed, and the finally gives the record back on every path out, so a provider's count never outlives
+    // its pages.
+    heldProviderPages.set(provider.slug, (heldProviderPages.get(provider.slug) ?? 0) + 1);
+
+    // If the caller aborted between entering this helper and creating the page, the abort listener fired while the page did not yet exist, so it never closed the
+    // just-created page. Bail now - the finally closes it - and let the caller map this to its own abort.
+    if(signal?.aborted) {
+
+      throw new Error("The page session was aborted before its first load.");
+    }
+
+    // Suppress audio on the page. Services like Hulu auto-play a default livestream when their guide loads. Since Chrome runs unmuted (active streams capture their
+    // audio), we intercept play() at the prototype level to mute before any media element can produce audio. evaluateOnNewDocument runs before site JavaScript, so
+    // nothing slips through.
+    await page.evaluateOnNewDocument((): void => {
+
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      const originalPlay = HTMLMediaElement.prototype.play;
+
+      HTMLMediaElement.prototype.play = async function(this: HTMLMediaElement): Promise<void> {
+
+        this.muted = true;
+
+        return originalPlay.call(this);
+      };
+    });
+
+    /* Hold the page against the stale-page sweep for as long as the work runs. A background page is owned by its work rather than by any stream the registry
+     * records, so without the mark the sweep starts a staleness clock on it at first sight and closes it partway through a long walk. The finally below
+     * unregisters the page, which drops the mark, so the sweep stays a safety net for a leaked page while the work's own bound is what ends it.
+     */
+    deps.registerManagedPage(page, { inFlight: true });
+
+    // Declare the layout the work runs against, before the first navigation so the page loads once at the surface it will be read on. A page carries no emulation
+    // of its own, and every guide strategy was written against the preset's dimensions.
+    await deps.emulateLayoutSurface(page);
+
+    // The profile the URL resolves to decides the overlay rules and the preparation below, and the work is handed it too, since an empty walk's retry reads it.
+    const { profile } = getProfileForUrl(url);
+
+    // Launch the discovery-phase overlay poll before navigation: a provider that navigates inside its own walk does so after this, and the tick-error taxonomy lets
+    // the poll survive that navigation. The phase's window is the backstop; the work's stop is the terminator. The page is not a tune, so the phase forbids the
+    // embed-gate accept - only cookie rejection and per-site modal dismissal run here.
+    if(discoveryOverlay) {
+
+      void deps.startOverlayHandling(page, profile, { clock: deps.clock, phase: "discovery", signal: overlayController.signal });
+    }
+
+    // Prepare the page for its strategy before anything loads a document on it, the provider's own navigation included, so the page meets the same installs a
+    // tune's page does.
+    await getStrategyPreparer(profile)?.(page);
+
+    // Load the URL unless the work navigates for itself (e.g., it sets up response interception before navigating). The caller names the lifecycle event the load
+    // waits for, because a guide's heavy SPA initialization and a page read once its document exists want different ones.
+    if(waitUntil !== null) {
+
+      await page.goto(url, { timeout: CONFIG.streaming.navigationTimeout, waitUntil });
+    }
+
+    return await work({ page, profile, stopOverlay: (): void => { overlayController.abort(); } });
+  } finally {
+
+    signal?.removeEventListener("abort", onAbort);
+    overlayController.abort();
+    deps.unregisterManagedPage(page);
+
+    try {
+
+      await page.close();
+    } catch {
+
+      // Page may already be closed if the browser disconnected during the work or the abort handler already closed it.
+    }
+
+    const held = (heldProviderPages.get(provider.slug) ?? 1) - 1;
+
+    if(held > 0) {
+
+      heldProviderPages.set(provider.slug, held);
+    } else {
+
+      heldProviderPages.delete(provider.slug);
+    }
+
+    // Settle the shared browser window against the policy now that the work is done. The acquisition may have relaunched Chrome, which leaves that window as the
+    // launch left it, and a walk runs long enough to span a login session's start or end; the pass is unconditional because the policy already accounts for a
+    // login session.
+    await deps.syncWindowVisibility();
+  }
+}
+
+/**
+ * Walks a provider's guide on a page from withProviderPage, under the discovery-phase overlay poll, and records nothing itself: the afterWalk hook is where each
+ * caller records the outcome. This is the one discovery walk the precache cycle and the /services/:slug/channels endpoint share. The overlay poll is stopped the
  * instant the walk completes, so the page is quiet by construction before the afterWalk hook inspects it - a poll still clicking could dismiss the very overlay
  * a classification is about to report.
  *
@@ -683,127 +887,42 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
   deps: PrecachingDeps = defaultPrecachingDeps): Promise<DiscoveredChannel[]> {
 
   const { afterWalk, signal } = options;
-  const browser = await deps.getCurrentBrowser("page");
 
-  /* The guide page is a background tab of the shared browser window, opened through the tab-selection executor and presented by the creator for the page's whole
-   * life. A guide renders only while Chrome presents its document, and a walk is never captured, so the executor hands the user's selection back inside the
-   * open's own turn - the tab is never the window's selected tab - and the presentation comes from focus emulation rather than from the window being shown. The
-   * tab closes with the page.
-   */
-  const page = await deps.createDiscoveryPage(browser);
+  return withProviderPage({
 
-  // Close the page the moment the caller aborts, so any in-progress Puppeteer operation throws and propagates the cancellation through discoverChannels without each
-  // provider having to poll the signal. The helper owns this mechanism because it owns page creation - no caller ever holds the page reference, so close-on-abort
-  // must live beside the lifecycle it cancels. The listener is registered the instant the page exists and removed in the finally.
-  const onAbort = (): void => {
+    discoveryOverlay: true,
+    provider,
+    signal,
+    url: provider.guideUrl,
 
-    void page.close().catch(() => { /* Page may already be closed. */ });
-  };
+    // A provider that handles its own navigation loads its guide inside its walk. We use networkidle2 rather than load because SPA-based services (e.g., Hulu)
+    // have heavy async initialization that can prevent the load event from firing reliably.
+    waitUntil: provider.handlesOwnNavigation ? null : "networkidle2",
+    work: async ({ page, profile, stopOverlay }): Promise<DiscoveredChannel[]> => {
 
-  signal?.addEventListener("abort", onAbort, { once: true });
+      let channels = await walkWithDeadline(provider, page, deps.clock);
 
-  // The open restores a minimized shared window on the way in, so the window-visibility policy returns it before the walk begins rather than leaving it on screen
-  // for as long as the walk runs.
-  await deps.syncWindowVisibility();
+      // The walk is complete. Stop the overlay poll so the page is quiet by construction before anything classifies it.
+      stopOverlay();
 
-  // The overlay poll that dismisses cookie banners and per-site modals during the walk. Its controller is aborted the instant the walk completes, so the page is
-  // quiet by construction before any classification the afterWalk hook performs - a poll still clicking could dismiss the very overlay a classification is about to
-  // report.
-  const overlayController = new AbortController();
+      let classification: BlockedPageClassification | undefined;
 
-  try {
+      /* An empty walk gets one more attempt, because the failure it most often represents is transient: a rail or grid whose lazy content never populated inside
+       * the walk's budget, on a page that is otherwise fine. The gates are the ones that make a second walk meaningful at all - a closed or cancelled session has
+       * nothing to retry against, and a shutdown must not open new work - and the retry's own classification decides whether a reload could help.
+       */
+      if((channels.length === 0) && !page.isClosed() && !signal?.aborted && !deps.isGracefulShutdown()) {
 
-    // If the caller aborted between entering this helper and creating the page, the abort listener fired while the page did not yet exist, so it never closed the
-    // just-created page. Bail now - the finally closes it - and let the discovery caller map this to its abort sentinel.
-    if(signal?.aborted) {
+        ({ channels, classification } = await retryAfterEmptyWalk({ deps, page, profile, provider }));
+      }
 
-      throw new Error("Discovery aborted before navigation.");
+      // The hook runs once, on whichever result stands - and receives the first walk's classification only when no second walk ran (the page classified as
+      // blocked, or the reload before the retry failed), so the page it is handed and the classification it records always describe the same moment.
+      await afterWalk?.(page, channels, classification);
+
+      return channels;
     }
-
-    // Suppress audio on the guide page. Services like Hulu auto-play a default livestream when their guide loads. Since Chrome runs unmuted (active streams
-    // capture their audio), we intercept play() at the prototype level to mute before any media element can produce audio. evaluateOnNewDocument runs before site
-    // JavaScript, so nothing slips through.
-    await page.evaluateOnNewDocument((): void => {
-
-      // eslint-disable-next-line @typescript-eslint/unbound-method
-      const originalPlay = HTMLMediaElement.prototype.play;
-
-      HTMLMediaElement.prototype.play = async function(this: HTMLMediaElement): Promise<void> {
-
-        this.muted = true;
-
-        return originalPlay.call(this);
-      };
-    });
-
-    /* Hold the page against the stale-page sweep for as long as the walk runs. A discovery page is owned by this walk rather than by any stream the registry
-     * records, so without the mark the sweep starts a staleness clock on it at first sight and closes it partway through a long walk. The finally below
-     * unregisters the page, which drops the mark, so the sweep stays a safety net for a leaked page while the deadline above is what bounds the walk.
-     */
-    deps.registerManagedPage(page, { inFlight: true });
-
-    // Declare the layout the walk runs against, before the first navigation so the guide loads once at the surface it will be read on. A page carries no
-    // emulation of its own, and every guide strategy was written against the preset's dimensions.
-    await deps.emulateLayoutSurface(page);
-
-    // Launch the discovery-phase overlay poll before navigation: a handlesOwnNavigation provider navigates inside discoverChannels, and the tick-error taxonomy lets
-    // the poll survive that navigation. The phase's window is the backstop; the abort after the walk is the terminator. The guide page is not a tune, so the phase
-    // forbids the embed-gate accept - only cookie rejection and per-site modal dismissal run here.
-    const { profile } = getProfileForUrl(provider.guideUrl);
-
-    void deps.startOverlayHandling(page, profile, { clock: deps.clock, phase: "discovery", signal: overlayController.signal });
-
-    // Prepare the page for the guide's strategy before anything loads a document on it, the provider's own navigation included, so the walk's guide meets the
-    // same installs a tune's page does.
-    await getStrategyPreparer(profile)?.(page);
-
-    // Navigate to the service's guide URL unless the provider module handles its own navigation (e.g., sets up response interception before navigating). We use
-    // networkidle2 rather than load because SPA-based services (e.g., Hulu) have heavy async initialization that can prevent the load event from firing reliably.
-    if(!provider.handlesOwnNavigation) {
-
-      await page.goto(provider.guideUrl, { timeout: CONFIG.streaming.navigationTimeout, waitUntil: "networkidle2" });
-    }
-
-    let channels = await walkWithDeadline(provider, page, deps.clock);
-
-    // The walk is complete. Abort the overlay poll so the page is quiet by construction before anything classifies it.
-    overlayController.abort();
-
-    let classification: BlockedPageClassification | undefined;
-
-    /* An empty walk gets one more attempt, because the failure it most often represents is transient: a rail or grid whose lazy content never populated inside the
-     * walk's budget, on a page that is otherwise fine. The gates are the ones that make a second walk meaningful at all - a closed or cancelled session has nothing
-     * to retry against, and a shutdown must not open new work - and the retry's own classification decides whether a reload could help.
-     */
-    if((channels.length === 0) && !page.isClosed() && !signal?.aborted && !deps.isGracefulShutdown()) {
-
-      ({ channels, classification } = await retryAfterEmptyWalk({ deps, page, profile, provider }));
-    }
-
-    // The hook runs once, on whichever result stands - and receives the first walk's classification only when no second walk ran (the page classified as blocked,
-    // or the reload before the retry failed), so the page it is handed and the classification it records always describe the same moment.
-    await afterWalk?.(page, channels, classification);
-
-    return channels;
-  } finally {
-
-    signal?.removeEventListener("abort", onAbort);
-    overlayController.abort();
-    deps.unregisterManagedPage(page);
-
-    try {
-
-      await page.close();
-    } catch {
-
-      // Page may already be closed if the browser disconnected during discovery or the abort handler already closed it.
-    }
-
-    // Settle the shared browser window against the policy now that the walk is done. The walk's browser acquisition may have relaunched Chrome, which leaves
-    // that window as the launch left it, and a walk runs long enough to span a login session's start or end; the pass is unconditional because the policy
-    // already accounts for a login session.
-    await deps.syncWindowVisibility();
-  }
+  }, deps);
 }
 
 /**

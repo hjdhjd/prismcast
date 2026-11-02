@@ -15,7 +15,8 @@
 import type { ChannelStrategyEntry, ResolvedSiteProfile } from "../types/index.ts";
 import { EvaluateAbortError, extractDomain } from "../utils/index.ts";
 import { clearChannelSelectionCaches, getCachedProviderChannels, getProviderBySlug, getProviderByStrategy, getProviderDomainMap, getProviderGuideUrls,
-  getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
+  getProviderModuleInfo, getProviderSlugs, getProvidersForDomain, getSessionRenewalProviders, invalidateDirectUrl, resolveDirectUrl,
+  selectChannel } from "./channelSelection.ts";
 import { describe, test } from "node:test";
 import { getPersistedWatchUrl, loadProviderLineups, persistProviderLineup } from "../config/providerLineups.ts";
 import type { Page } from "puppeteer-core";
@@ -503,6 +504,22 @@ describe("exportDurableLineup registration", () => {
 
       assert.equal(getProviderBySlug(slug)?.exportDurableLineup?.(), null, slug + " exports nothing before its cache is filled");
     }
+  });
+});
+
+describe("sessionRenewal registration", () => {
+
+  test("only the providers whose short-lived sign-in their site renews from an open page declare session renewal, and the scheduler's reader returns them", () => {
+
+    /* The scheduler opens a provider's site on a timer only for a provider that declares the capability, so a declaration on the wrong provider would open its
+     * site around the clock, and a missing one would let a short-lived session lapse. The census reads the declarations off the registry directly, and the reader
+     * the scheduler arms from has to return exactly that set.
+     */
+    const declaring = getProviderSlugs().filter((slug) => getProviderBySlug(slug)?.sessionRenewal !== undefined).sort();
+
+    assert.deepEqual(declaring, ["fios"], "Fios TV is the one provider that declares session renewal");
+    assert.deepEqual(getSessionRenewalProviders().map((provider) => provider.slug).sort(), declaring,
+      "and the scheduler's reader returns exactly the declaring providers");
   });
 });
 

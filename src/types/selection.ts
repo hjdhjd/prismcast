@@ -212,6 +212,11 @@ export interface ProviderModule {
   // for this provider's domain. Required when profile is defined.
   profileName?: string;
 
+  // Session renewal configuration. Present when the provider's sign-in lives in a short-lived token its site renews only from an open page of its own, so an idle
+  // session lapses unless one of its pages is opened shortly before the stored expiry. Omitted for every provider whose session outlives an idle browser on its
+  // own. When present, the renewal page, the timings and the expiry reader travel together. See SessionRenewalConfig for the per-field semantics.
+  sessionRenewal?: SessionRenewalConfig;
+
   // Service identifier used for API endpoints and service filter matching (e.g., "yttv", "hulu", "foxone"). Matches the serviceTag values in DOMAIN_CONFIG so that
   // slug-based lookups and service filter comparisons use the same identifier space.
   slug: string;
@@ -302,6 +307,31 @@ export interface CategoryResolutionConfig {
   // it bypass the resolution layer entirely. Read by the resolution layer in selectChannel() to decide whether to invoke the resolver, and by provider
   // implementations as the single source of truth for which values are categories (so the verifier and other internal logic can consult the same list).
   selectors: readonly string[];
+}
+
+/**
+ * Cohesive configuration for a provider whose site keeps its sign-in in a short-lived token and renews that token only while one of its own pages is open, inside
+ * a window before the stored expiry. The session renewal scheduler opens the provider's renewal page shortly before that expiry, holds it until the stored expiry
+ * moves forward, and closes it, so a session nobody is watching stays signed in. Grouping the fields into one sub-object makes the contract atomic: a renewal page
+ * cannot be declared without the timings that place its open inside the site's window, or without the reader that tells a renewal from a lapse.
+ */
+export interface SessionRenewalConfig {
+
+  // The longest the renewal page stays open after its load, in milliseconds. It covers the site's own renewal round trip after the page loads, and a page that
+  // has not renewed by then is closed.
+  readonly holdMs: number;
+
+  // How long before the stored expiry the renewal page opens, in milliseconds. It sits inside the window in which the site renews its token from an open page, so
+  // a page opened at that moment renews at once.
+  readonly leadMs: number;
+
+  // Reads the stored expiry off the renewal page, in epoch milliseconds: null when the page holds no session, which is the provider's own signed-out verdict, and a
+  // throw when a session is held but its expiry cannot be read, so a format the reader does not know never reads as signed out. It crosses the page.evaluate
+  // boundary by source serialization, so it is self-contained, referencing only the page's own globals.
+  readonly readExpiry: () => Nullable<number>;
+
+  // The page the renewal opens, on the origin that holds the session's storage.
+  readonly url: string;
 }
 
 /**

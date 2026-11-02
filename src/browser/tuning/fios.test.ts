@@ -4,8 +4,9 @@
  * clicking through the guide, so every surface it has is drivable from the general page double: each in-page function carries its own name, and the double
  * answers each call by that name.
  *
- * The describes split by behavior surface. The preparation rows read the scripts the prepare hook registers and run the preparation script against a stub window
- * and a synthetic document. The reader rows run the exported in-page reader against a synthetic root carrying the real store finder. The fold and resolution rows
+ * The describes split by behavior surface. The preparation rows read the scripts the prepare hook registers, run the preparation script against a stub window
+ * and a synthetic document, and resolve the session renewal's page to the hook. The reader rows run the exported in-page reader against a synthetic root
+ * carrying the real store finder, and the session expiry rows run the exported expiry reader against a stub window's local storage. The fold and resolution rows
  * read discovery's output and the guide row a tune resolves to, which the strategy names in its row wait, over a fixture lineup whose call letters and local
  * numbers are invented for these rows and name no market. The tune-flow rows walk the guide click from the row wait to the player and run the strategy's in-page
  * dialog close against a synthetic document.
@@ -14,11 +15,13 @@ import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../..
 import type { FakePage, PendingPageCall } from "../../testing.helpers.ts";
 import type { FiosLineupRead, FiosLineupRow } from "./fios.ts";
 import { afterEach, describe, test } from "node:test";
-import { fiosProvider, readFiosLineup } from "./fios.ts";
+import { fiosProvider, readFiosLineup, readFiosSessionExpiry } from "./fios.ts";
 import { firstOf, makeFakePage, withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { LOG } from "../../utils/index.ts";
 import assert from "node:assert/strict";
+import { getProfileForUrl } from "../../config/profiles.ts";
+import { getStrategyPreparer } from "../channelSelection.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { installReduxStoreFinder } from "./shared.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
@@ -291,6 +294,35 @@ function channelBySelector(channels: DiscoveredChannel[], channelSelector: strin
   return channels.find((channel) => channel.channelSelector === channelSelector);
 }
 
+/**
+ * Runs a body with a stub installed as the window global, restored on the way out whether the body returns or throws. The page functions under test read their
+ * storage and location through the window global, so a stub installed here is the only page state they see.
+ * @param stub - The stub window.
+ * @param body - The body to run.
+ */
+function withStubWindow(stub: unknown, body: () => void): void {
+
+  const slots = globalThis as { window?: unknown };
+  const hadWindow = "window" in slots;
+  const priorWindow = slots.window;
+
+  slots.window = stub;
+
+  try {
+
+    body();
+  } finally {
+
+    if(hadWindow) {
+
+      slots.window = priorWindow;
+    } else {
+
+      delete slots.window;
+    }
+  }
+}
+
 afterEach(() => {
 
   // The channel cache is module state, so every row starts from the cleared state a browser restart produces.
@@ -375,34 +407,6 @@ describe("Fios TV page preparation", () => {
       },
       writes
     };
-  }
-
-  /**
-   * Runs a body with a stub installed as the window global, restored on the way out whether the body returns or throws.
-   * @param stub - The stub window.
-   * @param body - The body to run.
-   */
-  function withStubWindow(stub: unknown, body: () => void): void {
-
-    const slots = globalThis as { window?: unknown };
-    const hadWindow = "window" in slots;
-    const priorWindow = slots.window;
-
-    slots.window = stub;
-
-    try {
-
-      body();
-    } finally {
-
-      if(hadWindow) {
-
-        slots.window = priorWindow;
-      } else {
-
-        delete slots.window;
-      }
-    }
   }
 
   test("registers the store finder and then the preparation script, each once per page across two calls", async () => {
@@ -502,6 +506,16 @@ describe("Fios TV page preparation", () => {
       assert.deepEqual(closed, [ "default-channel", "notification" ], "a batch of changes closes the default-channel prompt and the notification prompt only");
     });
   });
+
+  test("the session renewal's page resolves to a profile whose preparer is the Fios strategy's own", () => {
+
+    // The renewal page loads through the shared page helper, which prepares a page by the profile its URL resolves to, so a renewal URL on a host outside the
+    // Fios profile would load unprepared and end the session as a private one. Absent preparers would compare equal, so the row reads a function first.
+    const preparer = getStrategyPreparer(getProfileForUrl(fiosProvider.sessionRenewal?.url).profile);
+
+    assert.equal(typeof preparer, "function", "the renewal URL resolves to a profile that prepares its pages");
+    assert.equal(preparer, fiosProvider.strategy.prepare, "and that preparer is the Fios strategy's own");
+  });
 });
 
 describe("readFiosLineup - the in-page lineup reader", () => {
@@ -575,6 +589,131 @@ describe("readFiosLineup - the in-page lineup reader", () => {
 
       assert.equal(readFiosLineup(), null, "a catalog without the entitlement list reads null");
     });
+  });
+});
+
+/* The session expiry reader runs against a stub window whose local storage is a plain record, so every row states the exact text the site stored. Each expected
+ * instant is built from its numeric components in the host's own zone, the zone the reader builds in too, so no row leans on the engine's parse of a date string,
+ * and the midnight and noon hours of the twelve-hour form each have a row of their own.
+ */
+describe("readFiosSessionExpiry - the in-page session expiry reader", () => {
+
+  /**
+   * Builds a stub window whose local storage holds the entries given and records every key it is asked for.
+   * @param entries - The stored entries, by key.
+   * @returns The stub window and the keys it was asked for, in order.
+   */
+  function makeStorageWindow(entries: Record<string, string>): { reads: string[]; window: unknown } {
+
+    const reads: string[] = [];
+    const localStorage = {
+
+      getItem: (key: string): Nullable<string> => {
+
+        reads.push(key);
+
+        return entries[key] ?? null;
+      }
+    };
+
+    return { reads, window: { localStorage } };
+  }
+
+  /**
+   * Runs the reader against a stub window whose local storage holds the site's tokens as the text given.
+   * @param stored - The text stored under the site's tokens key.
+   * @returns What the reader answered.
+   */
+  function readStored(stored: string): Nullable<number> {
+
+    let answer: Nullable<number> = null;
+
+    withStubWindow(makeStorageWindow({ "ls.tokens": stored }).window, () => {
+
+      answer = readFiosSessionExpiry();
+    });
+
+    return answer;
+  }
+
+  /**
+   * Runs the reader against a stub window whose local storage holds the tokens given, serialized the way the site writes them.
+   * @param tokens - The tokens record.
+   * @returns What the reader answered.
+   */
+  function readTokens(tokens: Record<string, unknown>): Nullable<number> {
+
+    return readStored(JSON.stringify(tokens));
+  }
+
+  test("reads the stub window's own local storage, asking it for the site's tokens", () => {
+
+    // The positive control for every row below: the reader asks the stub for the site's key and answers from what the stub holds, so a null in a later row is the
+    // reader's verdict rather than a read that never reached the stub.
+    const stub = makeStorageWindow({ "ls.tokens": JSON.stringify({ accessToken: "token", tokenExpiry: "10/22/2026 3:04:05 pm" }) });
+    let answer: Nullable<number> = null;
+
+    withStubWindow(stub.window, () => {
+
+      answer = readFiosSessionExpiry();
+    });
+
+    assert.deepEqual(stub.reads, ["ls.tokens"], "the reader asked the stub's local storage for the site's tokens, once");
+    assert.equal(answer, new Date(2026, 9, 22, 15, 4, 5).getTime(), "and answered from the expiry the stub holds");
+  });
+
+  test("reads a well-formed morning expiry as that instant in the page's zone", () => {
+
+    assert.equal(readTokens({ accessToken: "token", tokenExpiry: "10/22/2026 9:41:07 am" }), new Date(2026, 9, 22, 9, 41, 7).getTime(),
+      "a morning expiry reads as its own hour");
+  });
+
+  test("reads 12 am as the first hour of its day", () => {
+
+    assert.equal(readTokens({ accessToken: "token", tokenExpiry: "10/23/2026 12:05:33 am" }), new Date(2026, 9, 23, 0, 5, 33).getTime(),
+      "12 am is hour zero of the date it names");
+  });
+
+  test("reads 12 pm as noon", () => {
+
+    assert.equal(readTokens({ accessToken: "token", tokenExpiry: "10/22/2026 12:30:00 pm" }), new Date(2026, 9, 22, 12, 30, 0).getTime(), "12 pm is hour twelve");
+  });
+
+  test("reads an uppercase meridiem the way it reads a lowercase one", () => {
+
+    assert.equal(readTokens({ accessToken: "token", tokenExpiry: "10/22/2026 3:04:05 PM" }), new Date(2026, 9, 22, 15, 4, 5).getTime(),
+      "an uppercase PM reads as the afternoon");
+  });
+
+  test("reads no session when the site's tokens are missing", () => {
+
+    let answer: Nullable<number> = 0;
+
+    withStubWindow(makeStorageWindow({}).window, () => {
+
+      answer = readFiosSessionExpiry();
+    });
+
+    assert.equal(answer, null, "no stored tokens is the site's own signed-out reading");
+  });
+
+  test("reads no session when the site's tokens do not parse", () => {
+
+    assert.equal(readStored("{\"accessToken\": "), null, "tokens that do not parse read as no session");
+  });
+
+  test("reads no session when the site's tokens carry no access token", () => {
+
+    assert.equal(readTokens({ tokenExpiry: "10/22/2026 3:04:05 pm" }), null, "tokens with no access token read as no session");
+    assert.equal(readTokens({ accessToken: "", tokenExpiry: "10/22/2026 3:04:05 pm" }), null, "and so do tokens whose access token is empty");
+  });
+
+  test("throws when an access token is held but its expiry is not in the form the site writes", () => {
+
+    // A held session with an expiry this reader cannot read is a fault for the renewal to retry, never a sign-out, so it throws rather than answering null.
+    assert.throws(() => readTokens({ accessToken: "token", tokenExpiry: "2026-10-22T15:04:05Z" }), /not in the form the site writes/,
+      "an expiry in another form throws");
+    assert.throws(() => readTokens({ accessToken: "token" }), /not in the form the site writes/, "and so does an access token with no expiry beside it");
   });
 });
 

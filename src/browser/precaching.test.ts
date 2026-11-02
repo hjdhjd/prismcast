@@ -12,7 +12,8 @@
  *
  * One row drives withProviderGuidePage for the page preparation the walk runs before its load. The walk resolves its guide's profile from the guide URL, so the row
  * names a guide on a registered provider's domain and sets a stub preparer on that provider's strategy entry for the row's duration, the entry the registry
- * already holds, since the provider declares no preparer of its own and the registry has no registration call.
+ * already holds, since the provider declares no preparer of its own and the registry has no registration call. The withProviderPage rows read the shared page
+ * helper beneath that walk: its record of the providers it holds pages for, and the load and overlay options a caller other than the walk sets.
  *
  * The rows that fire the scheduler's timers inside a stream's context read the context each fire runs in rather than what the cycle walks. A launch is usually
  * requested by a stream's tune, so the scheduler's timers can be armed inside that tune's context, and each of these rows fires one of them inside a stream's
@@ -23,7 +24,8 @@ import type { Browser, Page } from "puppeteer-core";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { defaultPrecachingDeps, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage } from "./precaching.ts";
+import { defaultPrecachingDeps, isProviderPageHeld, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage,
+  withProviderPage } from "./precaching.ts";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
 import { CONFIG } from "../config/index.ts";
 import type { PersistedLineupChannel } from "../config/providerLineups.ts";
@@ -651,6 +653,137 @@ describe("withProviderGuidePage - page preparation", () => {
 
     assert.deepEqual(prepared, [page], "the walk prepares its own page, once");
     assert.deepEqual(events.slice(0, events.indexOf("goto") + 1), [ "mute", "prepare", "goto" ], "the preparation lands before the walk loads the guide");
+  });
+});
+
+/* The shared page helper's own surface: the record of the providers it holds pages for, which background work reads before it opens a page of a provider beside
+ * one already open, and the options a caller other than the guide walk sets. Every page operation writes one shared record, and the record of held providers is
+ * read from inside those operations, so the rows observe when a page starts and stops counting rather than inferring it from the session's settlement.
+ */
+describe("withProviderPage", () => {
+
+  // The page operations a row's page recorded, and the overlay polls the session launched, reset per row.
+  let events: string[] = [];
+  let overlayPolls = 0;
+
+  /**
+   * Builds a page double that records each operation, and records at its close whether the slug given still reads as held.
+   * @param slug - The slug whose held state the close records.
+   * @returns The page double.
+   */
+  function makeHeldPage(slug: string): Page {
+
+    return {
+
+      close: async (): Promise<void> => { events.push("close:" + (isProviderPageHeld(slug) ? "held" : "free")); },
+      evaluateOnNewDocument: async (): Promise<void> => { events.push("mute"); },
+      goto: async (url: string, options: { waitUntil?: unknown }): Promise<void> => { events.push("goto:" + url + ":" + String(options.waitUntil)); },
+      isClosed: (): boolean => false
+    } as unknown as Page;
+  }
+
+  /**
+   * Builds the page helper's dependency set over a page factory, every other member an inert stand-in.
+   * @param nextPage - Answers the page each session opens.
+   * @returns The dependencies.
+   */
+  function makeHelperDeps(nextPage: () => Page): PrecachingDeps {
+
+    return {
+
+      ...defaultPrecachingDeps,
+      clock: new TestClock(),
+      createDiscoveryPage: async (): Promise<Page> => nextPage(),
+      emulateLayoutSurface: async (): Promise<{ height: number; width: number }> => ({ height: 1080, width: 1920 }),
+      getCurrentBrowser: async (): Promise<Browser> => ({}) as unknown as Browser,
+      isGracefulShutdown: (): boolean => false,
+      registerManagedPage: (): void => { /* The stub page needs no bookkeeping. */ },
+      startOverlayHandling: async (): Promise<void> => { overlayPolls++; },
+      syncWindowVisibility: async (): Promise<void> => { /* No window to drive. */ },
+      unregisterManagedPage: (): void => { /* The stub page needs no bookkeeping. */ }
+    };
+  }
+
+  /**
+   * Builds a stand-in provider carrying only what the helper and the walk read.
+   * @param slug - The provider's slug.
+   * @param discoverChannels - The provider's walk.
+   * @returns The provider.
+   */
+  function heldProvider(slug: string, discoverChannels: () => Promise<DiscoveredChannel[]> = async (): Promise<DiscoveredChannel[]> => []): ProviderModule {
+
+    return {
+
+      discoverChannels,
+      guideUrl: "https://www." + slug + ".test/guide",
+      handlesOwnNavigation: true,
+      label: "Held Stub",
+      slug,
+      strategy: {}
+    } as unknown as ProviderModule;
+  }
+
+  beforeEach(() => {
+
+    events = [];
+    overlayPolls = 0;
+  });
+
+  test("a guide walk holds its provider from before its walk until its page has closed, and releases it after", async () => {
+
+    // The walk pends on a gate, so the held state is read while the walk is in progress, then at the close the finally runs, then once the session has settled. The
+    // gate opens on a channel, so the walk never reaches the empty-walk retry.
+    const gate = Promise.withResolvers<DiscoveredChannel[]>();
+    const provider = heldProvider("held-walk", async (): Promise<DiscoveredChannel[]> => gate.promise);
+
+    assert.equal(isProviderPageHeld("held-walk"), false, "nothing is held before the session begins");
+
+    const walking = withProviderGuidePage(provider, {}, makeHelperDeps(() => makeHeldPage("held-walk")));
+
+    await settle();
+
+    assert.equal(isProviderPageHeld("held-walk"), true, "the provider is held while its walk runs");
+
+    gate.resolve([{ channelSelector: "Stub", name: "Stub" }]);
+    await walking;
+
+    assert.deepEqual(events.filter((event) => event.startsWith("close")), ["close:held"], "the provider was still held when its page closed");
+    assert.equal(isProviderPageHeld("held-walk"), false, "and released once the session settled");
+  });
+
+  test("overlapping sessions of one provider keep it held until the last of them has closed, a failing one included", async () => {
+
+    // Sessions of one provider run at once, as a precache walk and an on-demand discovery can. The first fails, which still releases its own count, and the
+    // provider stays held for the other until that one settles.
+    const second = Promise.withResolvers<DiscoveredChannel[]>();
+    const deps = makeHelperDeps(() => makeHeldPage("held-overlap"));
+    const failing = withProviderPage({ provider: heldProvider("held-overlap"), url: "https://www.held-overlap.test/home", waitUntil: null,
+      work: async (): Promise<never> => { throw new Error("The work failed."); } }, deps);
+    const pending = withProviderPage({ provider: heldProvider("held-overlap"), url: "https://www.held-overlap.test/home", waitUntil: null,
+      work: async (): Promise<DiscoveredChannel[]> => second.promise }, deps);
+
+    await assert.rejects(failing, /The work failed\./, "the failing session rejects with its work's error");
+
+    assert.equal(isProviderPageHeld("held-overlap"), true, "the provider stays held while its other session is open");
+
+    second.resolve([]);
+    await pending;
+
+    assert.equal(isProviderPageHeld("held-overlap"), false, "and is released once the last session has closed");
+  });
+
+  test("loads the URL it is handed with the caller's wait, and launches no overlay poll unless the caller asks for one", async () => {
+
+    // A caller other than the guide walk names its own URL and wait, and a page whose work reads nothing the page shows asks for no overlay poll.
+    const provider = heldProvider("held-options");
+    const deps = makeHelperDeps(() => makeHeldPage("held-options"));
+    const answer = await withProviderPage({ provider, url: "https://www.held-options.test/home", waitUntil: "domcontentloaded",
+      work: async ({ page }): Promise<boolean> => !page.isClosed() }, deps);
+
+    assert.equal(answer, true, "the work's answer is the session's answer");
+    assert.deepEqual(events, [ "mute", "goto:https://www.held-options.test/home:domcontentloaded", "close:held" ],
+      "the page was muted, loaded at the caller's URL with the caller's wait, and closed");
+    assert.equal(overlayPolls, 0, "no overlay poll ran");
   });
 });
 
