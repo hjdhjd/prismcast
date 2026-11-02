@@ -7,7 +7,7 @@
  * once, because the contract worth asserting is that the platform wiring produces a populated table rather than an empty one.
  */
 import { createDefaultProcessInspectorContext, parseLinuxProcCmdline, parseLinuxProcStat, parseMacOsPsOutput,
-  parseWindowsFormatListOutput } from "./processInspector.context.ts";
+  parseWindowsProcessJson } from "./processInspector.context.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -116,52 +116,63 @@ describe("parseMacOsPsOutput", () => {
   });
 });
 
-describe("parseWindowsFormatListOutput", () => {
+describe("parseWindowsProcessJson", () => {
 
-  test("parses a representative Format-List payload", () => {
+  // A Chrome command line longer than any console is wide, with colons in its drive letters and URLs and its profile under a user name outside ASCII.
+  const chromeCommandLine = "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --user-data-dir=\"C:\\Users\\Zoë Ångström\\.prismcast\\chromedata\" " +
+    "--remote-debugging-port=0 --no-first-run --no-default-browser-check --autoplay-policy=no-user-gesture-required --window-size=1920,1080 " +
+    "--disable-features=Translate,MediaRouter,OptimizationHints --load-extension=\"C:\\Users\\Zoë Ångström\\.prismcast\\extension\" --homepage=about:blank data:,";
 
-    // Format-List emits one line per property (ProcessId, ParentProcessId, CommandLine) plus blank-line separators. The parser must group records correctly.
-    // CommandLine entries can be very long (Chrome's command line) and contain colons - we split on the first " : " separator only.
-    const raw =
-      "ProcessId       : 4\r\n" +
-      "ParentProcessId : 0\r\n" +
-      "CommandLine     : \r\n" +
-      "\r\n" +
-      "ProcessId       : 12345\r\n" +
-      "ParentProcessId : 4444\r\n" +
-      "CommandLine     : \"C:\\Program Files\\Google\\Chrome\\chrome.exe\" --user-data-dir=C:\\Users\\x\\.prismcast\\chromedata --no-sandbox\r\n" +
-      "\r\n";
+  test("reads an array of rows whole, a system process's null command line as empty", () => {
 
-    assert.deepEqual(parseWindowsFormatListOutput(raw), [
+    // ConvertTo-Json -Compress writes every process into one array on one line, in the selection's property order, a system process's CommandLine as null.
+    // The Chrome row's command line runs past where a console-width list would wrap it, and the parser reads it whole.
+    assert.ok(chromeCommandLine.length > 300, "the fixture's command line runs past 300 characters");
+
+    const raw = "[{\"ProcessId\":4,\"ParentProcessId\":0,\"CommandLine\":null}," +
+      "{\"ProcessId\":12345,\"ParentProcessId\":4444,\"CommandLine\":" + JSON.stringify(chromeCommandLine) + "}]\r\n";
+
+    assert.deepEqual(parseWindowsProcessJson(raw), [
 
       { commandLine: "", pid: 4, ppid: 0 },
-      { commandLine: "\"C:\\Program Files\\Google\\Chrome\\chrome.exe\" --user-data-dir=C:\\Users\\x\\.prismcast\\chromedata --no-sandbox", pid: 12345,
-        ppid: 4444 }
+      { commandLine: chromeCommandLine, pid: 12345, ppid: 4444 }
     ]);
   });
 
-  test("flushes the trailing record when output does not end with a blank line", () => {
+  test("reads one object as a one-row table, the shape ConvertTo-Json gives a single process", () => {
 
-    const raw = "ProcessId       : 7\r\nParentProcessId : 1\r\nCommandLine     : foo\r\n";
-
-    assert.deepEqual(parseWindowsFormatListOutput(raw), [{ commandLine: "foo", pid: 7, ppid: 1 }]);
+    assert.deepEqual(parseWindowsProcessJson("{\"ProcessId\":7,\"ParentProcessId\":1,\"CommandLine\":\"foo\"}\r\n"), [{ commandLine: "foo", pid: 7, ppid: 1 }]);
   });
 
-  test("ignores unrelated Format-List properties", () => {
+  test("ignores properties it does not read", () => {
 
-    // If a future PowerShell version adds more fields to Format-List output, the parser must keep working. Only ProcessId, ParentProcessId, and CommandLine
-    // drive the record.
-    const raw = "ProcessId       : 100\r\nName            : node.exe\r\nPath            : C:\\Program Files\\nodejs\\node.exe\r\nParentProcessId : 50\r\n" +
-      "CommandLine     : node x.js\r\n\r\n";
+    // A record that carries more than the selected properties still reads as the row they give, so an upstream addition to the output keeps the parser working.
+    const raw = "[{\"ProcessId\":100,\"Name\":\"node.exe\",\"Path\":\"C:\\\\Program Files\\\\nodejs\\\\node.exe\",\"ParentProcessId\":50,\"CommandLine\":\"node x.js\"}]";
 
-    assert.deepEqual(parseWindowsFormatListOutput(raw), [{ commandLine: "node x.js", pid: 100, ppid: 50 }]);
+    assert.deepEqual(parseWindowsProcessJson(raw), [{ commandLine: "node x.js", pid: 100, ppid: 50 }]);
   });
 
-  test("drops records without a ParentProcessId field", () => {
+  test("drops a record without a ParentProcessId and keeps the rest, an absent command line read as empty", () => {
 
-    // The record is unusable for ownership decisions if we cannot tell who spawned it. Better to skip than to emit a record with a guessed ppid.
-    const raw = "ProcessId       : 50\r\nCommandLine     : something\r\n\r\n";
+    // A record is unusable for ownership decisions if we cannot tell who spawned it. Better to skip it than to emit a row with a guessed ppid.
+    const raw = "[{\"ProcessId\":50,\"CommandLine\":\"something\"},{\"ProcessId\":51,\"ParentProcessId\":50}]";
 
-    assert.deepEqual(parseWindowsFormatListOutput(raw), []);
+    assert.deepEqual(parseWindowsProcessJson(raw), [{ commandLine: "", pid: 51, ppid: 50 }]);
+  });
+
+  test("drops a record whose ProcessId is a string and keeps the well-formed one beside it", () => {
+
+    // A PID that is present but not a number is no more trustworthy for an ownership decision than an absent one, so the record gives no row.
+    const raw = "[{\"ProcessId\":\"5200\",\"ParentProcessId\":5100,\"CommandLine\":\"node a.js\"}," +
+      "{\"ProcessId\":5300,\"ParentProcessId\":5100,\"CommandLine\":\"node b.js\"}]";
+
+    assert.deepEqual(parseWindowsProcessJson(raw), [{ commandLine: "node b.js", pid: 5300, ppid: 5100 }]);
+  });
+
+  test("answers an empty table for a payload that is not JSON", () => {
+
+    // An empty payload and a list-shaped text payload each read as no rows rather than as a guess.
+    assert.deepEqual(parseWindowsProcessJson(""), []);
+    assert.deepEqual(parseWindowsProcessJson("ProcessId       : 4\r\nParentProcessId : 0\r\n"), []);
   });
 });

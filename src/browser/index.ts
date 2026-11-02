@@ -832,20 +832,18 @@ function syncSleep(ms: number): void {
  */
 function usesProfile(commandLine: string, profileDir: string): boolean {
 
-  const target = "--user-data-dir=" + profileDir;
+  // The flag appears unquoted, as a whole argument in quotes (libuv's quoting of an argument holding a space), or with its value alone in quotes (Chrome's
+  // quoting of the flag on a helper). Each form must end its argument, so a space, a tab or the end of the line must follow it, and a profile at "/x/y" never
+  // matches a Chrome on "/x/yz" in any form.
+  const forms = [ "--user-data-dir=" + profileDir, "\"--user-data-dir=" + profileDir + "\"", "--user-data-dir=\"" + profileDir + "\"" ];
+  const ends = [ "", " ", "\t" ];
 
-  // Chrome puppeteer launches with --user-data-dir=<path> (equals form, no quotes). We also verify the character following the path is whitespace or
-  // end-of-string, otherwise "/x/y" would match "--user-data-dir=/x/yz".
-  const idx = commandLine.indexOf(target);
+  return forms.some((flag): boolean => {
 
-  if(idx === -1) {
+    const idx = commandLine.indexOf(flag);
 
-    return false;
-  }
-
-  const after = commandLine.charAt(idx + target.length);
-
-  return (after === "") || (after === " ") || (after === "\t");
+    return (idx !== -1) && ends.includes(commandLine.charAt(idx + flag.length));
+  });
 }
 
 /**

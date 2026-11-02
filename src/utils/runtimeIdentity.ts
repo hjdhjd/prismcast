@@ -6,23 +6,26 @@
  *
  * On-disk file format. The format is line-oriented, with no escaping. The first line is the writer's PID as a bare positive integer, so external tools that grep
  * the integer (the universal pidfile convention) still work. Subsequent lines are key=value pairs: the boot session identifier (the field a mismatch or
- * downgrade depends on), commandHash, the fingerprint of the command line the OS process table reported for the writer at its claim, and informational fields
- * (startedAt, version). The fingerprint is a sha256 digest rather than the command line itself, because a command line can carry a newline, which in a format
- * with no escaping would read as a key line of its own. A writer whose command line the table could not report writes no commandHash line, the form a record
- * that a release before the field wrote also takes. The parser is defensive: a line that does not match the format is ignored and an unknown key is skipped,
- * so a reader tolerates the fields a newer writer adds, and a commandHash that is not 64 lowercase hex digits reads as absent. The PID and the boot session are
- * the required fields: a first line that is not a positive integer, or a boot session that is missing or empty, makes the record malformed, and
- * "stale-malformed" is safely overwritten on claim().
+ * downgrade depends on), commandFingerprint, the fingerprint of the command line the OS process table reported for the writer at its claim, and informational fields
+ * (startedAt, version). The fingerprint is a sha256 digest rather than the command line itself, because a command line can carry a newline, which in a format with
+ * no escaping would read as a key line of its own. A writer whose command line the table could not report writes no commandFingerprint line, the form a record that
+ * a release before the field wrote also takes. A record can carry a commandHash line in its place, the fingerprint of the writer's command line taken by a reading
+ * of the process table this release does not take, which inspect reads only by matching. The parser is defensive: a line that does not match the format is
+ * ignored and an unknown key is skipped, so a reader tolerates the fields a newer writer adds, and a commandFingerprint or commandHash that is not 64 lowercase
+ * hex digits reads as absent. The PID and the boot session are the required fields: a first line that is not a positive integer, or a boot session that is
+ * missing or empty, makes the record malformed, and "stale-malformed" is safely overwritten on claim().
  *
  * State machine.
  *   - free                  : No file on disk. claim writes a fresh record.
- *   - held-live             : File exists, boot session matches, the PID is alive, and nothing shows the live process to be another program: its command line
- *                             fingerprints as the record's, the record carries no fingerprint, or the table reports no command line for the PID. claim refuses
- *                             and returns the holder's record.
+ *   - held-live             : File exists, boot session matches, the PID is alive, and nothing shows the live process to be another program: the table reports
+ *                             no command line for the PID, or its command line fingerprints as the record's commandFingerprint, or, for a record without one,
+ *                             fingerprints as its commandHash or is a PrismCast server's. claim refuses and returns the holder's record, unless the record
+ *                             names this process or its parent.
  *   - stale-different-boot  : File exists but boot session differs. The writing process cannot still exist; safe to overwrite.
- *   - stale-dead-pid        : File exists, boot session matches, but the PID is no longer alive OR the live process at that PID reports a command line whose
- *                             fingerprint differs from the record's, another program that inherited the PID within the same boot. Each means "the writer is
- *                             gone"; safe to overwrite.
+ *   - stale-dead-pid        : File exists, boot session matches, but the PID is no longer alive OR the live process at that PID reports a command line that
+ *                             shows it to be another program that inherited the PID within the same boot: one whose fingerprint differs from the record's
+ *                             commandFingerprint, or, for a record without one, one that matches neither its commandHash nor a PrismCast server's. Each
+ *                             means "the writer is gone"; safe to overwrite.
  *   - stale-malformed       : File exists but cannot be parsed (unrecognized format, partial write, corruption, a PID line that is not a positive integer, a
  *                             missing or empty boot session), or cannot be read (any read error other than ENOENT), reported with an empty raw. Safe to
  *                             overwrite.
@@ -32,11 +35,25 @@
  * to an unrelated process within the same boot session leaves bootId matching and the PID alive, which would falsely read as held-live. The record therefore
  * names its writer by the fingerprint of the command line the OS process table reported for it at its claim, read through the processInspector port rather
  * than rebuilt from process.argv, which differs from what the table reports. A live same-boot PID whose command line fingerprints differently is another
- * program that inherited the PID, and the slot is stale. When identity cannot be determined - a record with no fingerprint, or a PID whose command line the
- * table cannot report because the table is unavailable on the platform or the PID is absent from it - we keep the held-live verdict: failing to confirm identity
- * must never downgrade a possibly-live holder to stale, since an overwritable verdict is the only path to two concurrent instances. The fingerprint holds only while the
- * table reports the command line the claim read, so a process that rewrote its title after its claim would read its own record as stale, which is why the server
- * sets no title.
+ * program that inherited the PID, and the slot is stale. When identity cannot be determined - a PID whose command line the table cannot report because the
+ * table is unavailable on the platform or the PID is absent from it - we keep the held-live verdict: failing to confirm identity must never downgrade a
+ * possibly-live holder to stale, since an overwritable verdict is the only path to two concurrent instances. The fingerprint holds only while the table reports
+ * the command line the claim read, so a process that rewrote its title after its claim would read its own record as stale, which is why the server sets no
+ * title. The commandFingerprint key names the fingerprint of the reading this release takes, so a change to how the process table reports a command line
+ * takes a new key, because a fingerprint taken by another reading proves its writer only when it matches. An older reader skips this key as it skips any
+ * field it does not know.
+ *
+ * A record without a commandFingerprint. A fingerprint under the commandHash key was taken by a reading of the table this release does not take, which can
+ * report the same process differently, so it proves its writer when it matches and proves nothing when it differs. A record carrying no commandFingerprint is
+ * therefore judged by its live holder's command line, where the table reports one: held-live when that line fingerprints as the record's commandHash or is a
+ * PrismCast server's by its shape (isPrismCastServerCommandLine), and stale otherwise, so another program that inherited the PID refuses no start. The
+ * residue is a server run from a source tree, which no shape names: where its record's commandHash does not match its live command line, as where a Windows
+ * reading cut or garbled that line, it reads as gone. A writer whose claim could not read the table leaves a record of this kind too, so when the table
+ * reports its command line at its release and it runs from a source tree, release leaves the file for the next claim to overwrite.
+ *
+ * A claim also overwrites a held-live record naming this process or its parent: neither this process, which has not claimed yet, nor its parent can be another
+ * live PrismCast server, so such a record is a dead writer's whose PID was handed on. The exclusion lives in claim rather than inspect, because release reads
+ * inspect's held-live to recognize its own record.
  *
  * Concurrency note. claim() is not atomic against simultaneous startups - two callers racing on the same file may both pass inspect() and both write. Service
  * managers serialize startup so this is not a production concern; if a user manually launches two instances at once, the port-bind step (EADDRINUSE) catches
@@ -49,6 +66,13 @@ import { createDefaultRuntimeIdentityContext } from "./runtimeIdentity.context.t
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 
+// A fingerprint as fingerprintCommandLine writes it: a sha256 digest in lowercase hex. parseRecord holds every fingerprint line's value to it.
+const FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/;
+
+// A path ending in the package's entry point, or one whose last segment is the package's bin, followed by a quote, whitespace or the end of the line, so a
+// sibling such as /opt/prismcast-old never reads as the package. The path matches without regard to case, the way Windows and macOS read a path by default.
+const PRISMCAST_SERVER_PATH = /\/prismcast(?:\/dist\/index\.js)?(?=["\s]|$)/i;
+
 /**
  * The structured identity record persisted to disk.
  */
@@ -59,6 +83,11 @@ export interface IdentityRecord {
 
   // The fingerprint of the writer's command line as the OS process table reported it at the claim, from fingerprintCommandLine. Null when the table could not
   // report it, and for a record a release before this field wrote.
+  readonly commandFingerprint: Nullable<string>;
+
+  // The fingerprint a record carries under the commandHash key, taken by a reading of the process table this release does not take, so it proves its writer
+  // only by matching: a live command line that fingerprints the same is its writer, and one that differs proves nothing. Null when the record carries no such
+  // line, and in every record a claim writes.
   readonly commandHash: Nullable<string>;
 
   // The process ID of the writer. Combined with bootId, identifies the writing process uniquely across reboots and container restarts.
@@ -159,25 +188,47 @@ export function inspect(filePath: string, ctx: RuntimeIdentityContext = createDe
   }
 
   // The PID is alive and the boot session matches, but within a single boot the kernel can reassign a freed PID to another program after PrismCast was
-  // SIGKILLed. The record carries the fingerprint of its writer's command line, so a live process at that PID whose command line fingerprints differently is
-  // another program, the writer is gone, and the slot is stale. We classify that case as stale-dead-pid rather than a new branch because the operational meaning
-  // is identical and callers already overwrite that state. Only that positive proof downgrades the slot: a record with no fingerprint reads no process table, and
-  // a PID whose command line the table cannot report keeps the held-live verdict, because downgrading a possibly-live holder is the only path to two concurrent
-  // instances.
-  const liveHash = (record.commandHash === null) ? null : fingerprintCommandLine(ctx.commandLineOf(record.pid));
+  // SIGKILLed, so the live process's command line decides, read once. A PID whose command line the table cannot report keeps the held-live verdict whatever
+  // the record carries, because downgrading a possibly-live holder is the only path to two concurrent instances. A blank reading fingerprints as no command
+  // line, as a missing one does, so it takes this path too.
+  const commandLine = ctx.commandLineOf(record.pid) ?? "";
+  const liveFingerprint = fingerprintCommandLine(commandLine);
 
-  if((liveHash !== null) && (liveHash !== record.commandHash)) {
+  if(liveFingerprint === null) {
 
-    return { kind: "stale-dead-pid", record };
+    return { kind: "held-live", record };
   }
 
-  return { kind: "held-live", record };
+  // A record carrying a commandFingerprint names its writer by the reading this release takes, so a live process whose command line fingerprints differently
+  // is another program, the writer is gone, and the slot is stale. We classify that case as stale-dead-pid rather than a new branch because the operational
+  // meaning is identical and callers already overwrite that state.
+  if(record.commandFingerprint !== null) {
+
+    return (liveFingerprint === record.commandFingerprint) ? { kind: "held-live", record } : { kind: "stale-dead-pid", record };
+  }
+
+  // A record without one may carry a commandHash, taken by a reading of the table this release does not take. A match still proves its writer, while a
+  // difference proves nothing, because that reading can report the same process differently.
+  if(liveFingerprint === record.commandHash) {
+
+    return { kind: "held-live", record };
+  }
+
+  // Failing a match, the holder's command line decides: a PrismCast server by its shape may be the writer still running, so the slot stays held-live, and any
+  // other program inherited the PID. The residue is a server run from a source tree, which no shape names, read as gone where its commandHash does not match
+  // its live command line.
+  if(isPrismCastServerCommandLine(commandLine)) {
+
+    return { kind: "held-live", record };
+  }
+
+  return { kind: "stale-dead-pid", record };
 }
 
 /**
- * Attempts to claim the identity slot at the given path for the current process. If the slot is free or in any "stale-*" state, the record is overwritten
- * with our identity and { ok: true } is returned. If the slot is held-live by another process, no write occurs and { ok: false } is returned with the
- * conflicting holder's record so the caller can surface a precise diagnostic.
+ * Attempts to claim the identity slot at the given path for the current process. If the slot is free, in any "stale-*" state, or held-live by a record naming
+ * this process or its parent, the record is overwritten with our identity and { ok: true } is returned. If the slot is held-live by any other process, no write
+ * occurs and { ok: false } is returned with the conflicting holder's record so the caller can surface a precise diagnostic.
  * @param filePath - The absolute path to the identity file.
  * @param metadata - Caller-supplied metadata (the version string at minimum) that ends up in the persisted record.
  * @param ctx - The runtime identity context. Defaults to real I/O wiring.
@@ -187,7 +238,9 @@ export function claim(filePath: string, metadata: { version: string }, ctx: Runt
 
   const state = inspect(filePath, ctx);
 
-  if(state.kind === "held-live") {
+  // Neither this process, which has not claimed yet, nor its parent can be another live PrismCast server, so a held-live record naming one of them is a dead
+  // writer's whose PID was handed on, and we overwrite it as a stale one is.
+  if((state.kind === "held-live") && ![ process.pid, process.ppid ].includes(state.record.pid)) {
 
     return { conflict: state.record, ok: false };
   }
@@ -195,7 +248,8 @@ export function claim(filePath: string, metadata: { version: string }, ctx: Runt
   const record: IdentityRecord = {
 
     bootId: ctx.getBootSessionId(),
-    commandHash: fingerprintCommandLine(ctx.commandLineOf(process.pid)),
+    commandFingerprint: fingerprintCommandLine(ctx.commandLineOf(process.pid)),
+    commandHash: null,
     pid: process.pid,
     startedAt: new Date(ctx.now()).toISOString(),
     version: metadata.version
@@ -257,9 +311,39 @@ export function fingerprintCommandLine(commandLine: Nullable<string>): Nullable<
 }
 
 /**
+ * Reports whether a command line is a PrismCast server's by its shape: node running the package's entry point or its bin. Every packaged install and launch
+ * form passes, each running node on a path inside the package's directory: a service's absolute entry point, a Homebrew Cellar path of any version, the npm
+ * bin link, npx's bin, the Docker entrypoint's bin launch and the Windows npm shim, which quotes node.exe and the bin. A run from a source tree does not,
+ * because npm start and the dev script run node on the relative dist/index.js and a checkout in a folder not named prismcast in any letter case names no such
+ * path, and neither does a program other than node that names such a path.
+ * @param commandLine - The command line as the OS process table reports it.
+ * @returns True when the first argument, unquoted, is a path whose last segment is node or node.exe without regard to case, and a later part of the line,
+ * with backslashes read as slashes, is a path ending in /prismcast/dist/index.js or a path whose last segment is prismcast, also without regard to case,
+ * followed by a quote, whitespace or the end.
+ */
+export function isPrismCastServerCommandLine(commandLine: string): boolean {
+
+  const line = commandLine.trim().replaceAll("\\", "/");
+
+  // The program is the first argument: a quoted one, the form Windows gives a path holding a space, runs to its closing quote, and an unquoted one to the
+  // first whitespace.
+  const quoted = line.startsWith("\"");
+  const programEnd = quoted ? line.indexOf("\"", 1) : line.search(/\s/);
+  const program = line.slice(quoted ? 1 : 0, (programEnd === -1) ? line.length : programEnd);
+  const programName = program.slice(program.lastIndexOf("/") + 1).toLowerCase();
+
+  if(![ "node", "node.exe" ].includes(programName)) {
+
+    return false;
+  }
+
+  return (programEnd !== -1) && PRISMCAST_SERVER_PATH.test(line.slice(programEnd + 1));
+}
+
+/**
  * Serializes a record to its on-disk representation. The first line is the bare PID for backwards compatibility with shell tooling; subsequent lines are
- * key=value pairs in deterministic order, the commandHash line written only when the record carries a fingerprint. The trailing newline keeps the file
- * well-formed for POSIX text-file tools.
+ * key=value pairs in deterministic order, the commandFingerprint line written only when the record carries a fingerprint and the commandHash line only when it
+ * carries one, which no claim writes. The trailing newline keeps the file well-formed for POSIX text-file tools.
  * @param record - The identity record to serialize.
  * @returns The serialized payload.
  */
@@ -267,6 +351,7 @@ export function serializeRecord(record: IdentityRecord): string {
 
   return String(record.pid) + "\n" +
     "bootId=" + record.bootId + "\n" +
+    ((record.commandFingerprint === null) ? "" : "commandFingerprint=" + record.commandFingerprint + "\n") +
     ((record.commandHash === null) ? "" : "commandHash=" + record.commandHash + "\n") +
     "startedAt=" + record.startedAt + "\n" +
     "version=" + record.version + "\n";
@@ -274,8 +359,8 @@ export function serializeRecord(record: IdentityRecord): string {
 
 /**
  * Parses the on-disk representation of an identity record. Returns null when the payload cannot be interpreted as a complete record: a first line that is not a
- * positive integer PID, or a boot session that is missing or empty. A commandHash that is not a well-formed fingerprint reads as absent rather than refusing the
- * record, and unknown key=value pairs are silently ignored so future fields can be added without breaking older readers.
+ * positive integer PID, or a boot session that is missing or empty. A commandFingerprint or commandHash that is not a well-formed fingerprint reads as absent
+ * rather than refusing the record, and unknown key=value pairs are silently ignored so future fields can be added without breaking older readers.
  * @param raw - The raw file contents.
  * @returns The parsed record, or null when the payload is unusable.
  */
@@ -308,6 +393,7 @@ export function parseRecord(raw: string): Nullable<IdentityRecord> {
   }
 
   let bootId: Nullable<string> = null;
+  let commandFingerprint: Nullable<string> = null;
   let commandHash: Nullable<string> = null;
   let startedAt = "";
   let version = "";
@@ -348,9 +434,17 @@ export function parseRecord(raw: string): Nullable<IdentityRecord> {
       }
 
       // Only a sha256 digest in lowercase hex is a fingerprint fingerprintCommandLine could have written, so any other value reads as no fingerprint at all.
+      case "commandFingerprint": {
+
+        commandFingerprint = FINGERPRINT_PATTERN.test(value) ? value : null;
+
+        break;
+      }
+
+      // The fingerprint a reading of the process table this release does not take produced, held to the same rule.
       case "commandHash": {
 
-        commandHash = /^[0-9a-f]{64}$/.test(value) ? value : null;
+        commandHash = FINGERPRINT_PATTERN.test(value) ? value : null;
 
         break;
       }
@@ -383,7 +477,7 @@ export function parseRecord(raw: string): Nullable<IdentityRecord> {
     return null;
   }
 
-  return { bootId, commandHash, pid, startedAt, version };
+  return { bootId, commandFingerprint, commandHash, pid, startedAt, version };
 }
 
 /**

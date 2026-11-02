@@ -336,6 +336,10 @@ describe("isBrowserConnected", () => {
 // A live-PID predicate that treats every PID in a set as alive. Tests parameterize the set to drive the ppid liveness branch deterministically.
 const aliveSet = (pids: ReadonlySet<number>) => (pid: number): boolean => pids.has(pid);
 
+// A Windows Chrome and a Windows profile path holding a space and a non-ASCII user name, which a Windows process table reports quoted.
+const windowsChrome = "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\"";
+const windowsProfile = "C:\\Users\\Zoë Ångström\\.prismcast\\chromedata";
+
 describe("findChromeProcessesUsingProfile", () => {
 
   test("matches Chrome processes whose command line carries our --user-data-dir flag", () => {
@@ -421,6 +425,66 @@ describe("findChromeProcessesUsingProfile", () => {
 
     assert.deepEqual(findChromeProcessesUsingProfile(processes, "/home/x/data", 50, aliveSet(new Set([50]))), [100]);
   });
+
+  // The forms a Windows process table reports a quoted profile path in: the whole argument in quotes, or the value alone in quotes. A sibling is the profile
+  // path with a character appended.
+  const quotedForms: readonly { name: string; quote: (dir: string) => string }[] = [
+
+    { name: "the whole argument quoted", quote: (dir: string): string => "\"--user-data-dir=" + dir + "\"" },
+    { name: "the value alone quoted", quote: (dir: string): string => "--user-data-dir=\"" + dir + "\"" }
+  ];
+
+  for(const form of quotedForms) {
+
+    test("matches a profile path holding a space with " + form.name + ", before another argument and at the end of the line", () => {
+
+      const processes = [
+
+        { commandLine: windowsChrome + " --no-first-run " + form.quote(windowsProfile) + " --lang=en-US", pid: 100, ppid: 50 },
+        { commandLine: windowsChrome + " --no-first-run " + form.quote(windowsProfile), pid: 101, ppid: 50 }
+      ];
+
+      assert.deepEqual(findChromeProcessesUsingProfile(processes, windowsProfile, 50, aliveSet(new Set([50]))), [ 100, 101 ]);
+    });
+
+    test("rejects a sibling of the profile path with " + form.name, () => {
+
+      const processes = [
+
+        { commandLine: windowsChrome + " --no-first-run " + form.quote(windowsProfile + "2") + " --lang=en-US", pid: 100, ppid: 50 },
+        { commandLine: windowsChrome + " --no-first-run " + form.quote(windowsProfile + "2"), pid: 101, ppid: 50 }
+      ];
+
+      assert.deepEqual(findChromeProcessesUsingProfile(processes, windowsProfile, 50, aliveSet(new Set([50]))), []);
+    });
+
+    test("rejects text after the closing quote with " + form.name + ", which Windows reads as a sibling of the profile path", () => {
+
+      const processes = [
+
+        { commandLine: windowsChrome + " --no-first-run " + form.quote(windowsProfile) + "2 --lang=en-US", pid: 100, ppid: 50 },
+        { commandLine: windowsChrome + " --no-first-run " + form.quote(windowsProfile) + "2", pid: 101, ppid: 50 }
+      ];
+
+      assert.deepEqual(findChromeProcessesUsingProfile(processes, windowsProfile, 50, aliveSet(new Set([50]))), []);
+    });
+  }
+
+  test("matches every process of a Windows Chrome tree whose main carries the whole argument quoted and whose helpers carry the value alone quoted", () => {
+
+    // The tree a Windows Chrome on a profile path holding a space takes: the main's argument quoted whole, as libuv quotes it, and each helper's value quoted
+    // alone, as Chrome passes it. Only this process reads as alive, so the ownership stage passes every process and the profile stage alone decides the result.
+    const mainFlag = "\"--user-data-dir=" + windowsProfile + "\"";
+    const helperFlag = "--user-data-dir=\"" + windowsProfile + "\"";
+    const processes = [
+
+      { commandLine: windowsChrome + " --no-first-run " + mainFlag + " --lang=en-US", pid: 100, ppid: 50 },
+      { commandLine: windowsChrome + " --type=gpu-process " + helperFlag + " --lang=en-US", pid: 101, ppid: 100 },
+      { commandLine: windowsChrome + " --type=renderer " + helperFlag, pid: 102, ppid: 100 }
+    ];
+
+    assert.deepEqual(findChromeProcessesUsingProfile(processes, windowsProfile, 50, aliveSet(new Set([50]))), [ 100, 101, 102 ]);
+  });
 });
 
 describe("findProfileHolder", () => {
@@ -498,6 +562,20 @@ describe("findProfileHolder", () => {
     ];
 
     assert.equal(findProfileHolder(processes, profile, 50, aliveSet(new Set([ 1, 100, 101, 102 ]))), 101);
+  });
+
+  test("returns a live holder whose command line carries the profile with its value alone quoted, the form a Windows Chrome passes its helpers", () => {
+
+    // A live tree whose main lacks the profile flag, its helpers carrying the quoted value, so the first helper is the root that holds the profile.
+    const helperFlag = "--user-data-dir=\"" + windowsProfile + "\"";
+    const processes = [
+
+      { commandLine: windowsChrome, pid: 100, ppid: 1 },
+      { commandLine: windowsChrome + " --type=gpu-process " + helperFlag + " --lang=en-US", pid: 101, ppid: 100 },
+      { commandLine: windowsChrome + " --type=renderer " + helperFlag, pid: 102, ppid: 100 }
+    ];
+
+    assert.equal(findProfileHolder(processes, windowsProfile, 50, aliveSet(new Set([ 1, 100, 101, 102 ]))), 101);
   });
 });
 

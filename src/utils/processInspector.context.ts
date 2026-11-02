@@ -133,23 +133,29 @@ function enumerateMacOs(): ProcessInfo[] {
 }
 
 /**
- * Enumerates processes on Windows via PowerShell's Get-CimInstance Win32_Process pipeline. We choose Format-List output over Format-Table because the latter
- * truncates the CommandLine column, and choose CIM over the legacy wmic.exe because wmic is being deprecated by Microsoft and is absent from Windows Server
- * Core / minimal SKUs.
+ * Enumerates processes on Windows via PowerShell's Get-CimInstance Win32_Process pipeline, its rows written as compressed JSON through UTF-8 output. We choose
+ * JSON over PowerShell's list and table formats because no console width wraps it and no aligned label has to be parsed, so every command line arrives whole,
+ * and UTF-8 output because the pipe otherwise carries the OEM code page, which garbles a non-ASCII path, a user name among them. The script sets the previous
+ * output encoding back once the JSON is written, because the console's output code page is shared with the caller, a user's terminal when a command runs from
+ * one, which would otherwise stay on UTF-8 after the listing. We choose CIM over the legacy wmic.exe because wmic is being deprecated by Microsoft and is absent
+ * from Windows Server Core / minimal SKUs.
  * @returns The current process table.
  */
 function enumerateWindows(): ProcessInfo[] {
 
   try {
 
-    // -NoProfile skips loading the user's PowerShell profile (saves hundreds of milliseconds); -Command is the parameter form most resilient to quoting.
-    // The same 16MB maxBuffer used for the macOS enumerator comfortably covers Format-List's output here too, since its multi-line, one-property-per-row
-    // rendering is more verbose per process than a single ps line but still stays well within that ceiling even on hosts with thousands of processes.
+    // -NoProfile skips loading the user's PowerShell profile (saves hundreds of milliseconds); -Command is the parameter form most resilient to quoting. The
+    // UTF-8 statement and its restore each sit in their own try, so a host whose language mode refuses them still lists, in its own code page, rather than
+    // listing nothing. The same 16MB maxBuffer used for the macOS enumerator covers the compressed rows, which carry only the selected properties, even on hosts
+    // with thousands of processes.
     const raw = execFileSync("powershell.exe",
-      [ "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Format-List ProcessId,ParentProcessId,CommandLine" ],
+      [ "-NoProfile", "-Command", "try { $previous = [Console]::OutputEncoding; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } " +
+        "catch {}; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress; " +
+        "if($previous) { try { [Console]::OutputEncoding = $previous } catch {} }" ],
       { encoding: "utf-8", maxBuffer: 16 * 1024 * 1024 });
 
-    return parseWindowsFormatListOutput(raw);
+    return parseWindowsProcessJson(raw);
   } catch {
 
     return [];
@@ -242,90 +248,44 @@ export function parseMacOsPsOutput(raw: string): ProcessInfo[] {
 }
 
 /**
- * Parses the output of PowerShell's `Get-CimInstance Win32_Process | Format-List ProcessId,ParentProcessId,CommandLine` (or equivalent shape). The format
- * places each property on its own line as "Name : Value", with blank lines separating records. CommandLine may be blank (system processes) or contain
- * embedded colons - we split on the first " : " separator only.
- * @param raw - The raw Format-List output.
+ * Parses the output of PowerShell's `Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine | ConvertTo-Json -Compress`: a JSON
+ * array of objects, or one object, the shape ConvertTo-Json gives a single input, which reads as a one-row table. An object gives a row only when its ProcessId
+ * and ParentProcessId are numbers, since ownership decisions depend on each being present and trustworthy, and its command line is the CommandLine string,
+ * or an empty string when CommandLine is null (system processes) or absent. Other properties are ignored, which keeps the parser robust to upstream additions,
+ * and a payload that is not JSON answers an empty table, as the other parsers drop what they cannot read.
+ * @param raw - The raw ConvertTo-Json output.
  * @returns The parsed process table.
  */
-export function parseWindowsFormatListOutput(raw: string): ProcessInfo[] {
+export function parseWindowsProcessJson(raw: string): ProcessInfo[] {
+
+  let parsed: unknown;
+
+  try {
+
+    parsed = JSON.parse(raw);
+  } catch {
+
+    return [];
+  }
 
   const results: ProcessInfo[] = [];
 
-  let currentPid: Nullable<number> = null;
-  let currentPpid: Nullable<number> = null;
-  let currentCommandLine: Nullable<string> = null;
+  for(const record of (Array.isArray(parsed) ? parsed : [parsed]) as unknown[]) {
 
-  // A record is only committed once both pid and ppid have been seen, since ownership decisions depend on both being present and trustworthy. A missing
-  // command line is tolerated and recorded as an empty string.
-  const flush = (): void => {
-
-    if((currentPid !== null) && (currentPpid !== null)) {
-
-      results.push({ commandLine: currentCommandLine ?? "", pid: currentPid, ppid: currentPpid });
-    }
-
-    currentPid = null;
-    currentPpid = null;
-    currentCommandLine = null;
-  };
-
-  for(const line of raw.split(/\r?\n/)) {
-
-    if(line.trim() === "") {
-
-      flush();
+    if((typeof record !== "object") || (record === null)) {
 
       continue;
     }
 
-    // Format-List output is "Name : Value" with the colon surrounded by spaces. We split on the first " : " so values containing colons survive intact.
-    const sep = line.indexOf(" : ");
+    const { CommandLine: commandLine, ParentProcessId: ppid, ProcessId: pid } = record as { CommandLine?: unknown; ParentProcessId?: unknown; ProcessId?: unknown };
 
-    if(sep === -1) {
+    if((typeof pid !== "number") || (typeof ppid !== "number")) {
 
       continue;
     }
 
-    const key = line.slice(0, sep).trim();
-    const value = line.slice(sep + 3);
-
-    switch(key) {
-
-      case "ProcessId": {
-
-        const parsed = parseInt(value.trim(), 10);
-
-        currentPid = Number.isNaN(parsed) ? null : parsed;
-
-        break;
-      }
-
-      case "ParentProcessId": {
-
-        const parsed = parseInt(value.trim(), 10);
-
-        currentPpid = Number.isNaN(parsed) ? null : parsed;
-
-        break;
-      }
-
-      case "CommandLine": {
-
-        currentCommandLine = value;
-
-        break;
-      }
-
-      default: {
-
-        // Other Format-List keys (Name, Path, ...) are ignored. Tolerating extra fields keeps the parser robust to upstream additions.
-      }
-    }
+    results.push({ commandLine: (typeof commandLine === "string") ? commandLine : "", pid, ppid });
   }
-
-  // Flush the trailing record if the output did not end with a blank line.
-  flush();
 
   return results;
 }

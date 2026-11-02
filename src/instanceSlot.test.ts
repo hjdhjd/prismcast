@@ -81,7 +81,8 @@ describe("releaseInstanceSlot", () => {
       // The fixed bootId "any-boot" never equals this process's real boot session id, so release() classifies the record as not ours - a boot-session or PID
       // mismatch - and leaves the file untouched regardless of which branch of the state machine the record lands in. The fixed sentinel PID (99999, or
       // 99998 when this process happens to be 99999) keeps the record unambiguously not-this-process on the PID axis as well.
-      writeFileSync(pidPath, serializeRecord({ bootId: "any-boot", commandHash: null, pid: otherPid, startedAt: "2026-05-17T00:00:00Z", version: "1.10.3" }), "utf-8");
+      writeFileSync(pidPath, serializeRecord({ bootId: "any-boot", commandFingerprint: null, commandHash: null, pid: otherPid, startedAt: "2026-05-17T00:00:00Z",
+        version: "1.10.3" }), "utf-8");
 
       assert.equal(existsSync(pidPath), true, "sentinel record exists before the call");
 
