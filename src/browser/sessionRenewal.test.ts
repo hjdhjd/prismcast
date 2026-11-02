@@ -3,35 +3,38 @@
  * sessionRenewal.test.ts: Unit tests for the provider session renewal scheduler in sessionRenewal.ts. A cycle opens a page through the shared page helper, which
  * would launch a real Chrome; the scheduler takes the helper's members and every gate it reads as an injected SessionRenewalDeps parameter, so the rows substitute
  * stubs at that boundary and never drive a browser. The helper itself is real, so a cycle's page is muted, registered, loaded and closed exactly as production
- * does it, and the page double records each of those steps. The health store is real and established on a clock of its own, so the signed-out rows read the mark
- * through getDomainAuthState, and the blocked-page classifier is real, answering from the stub page's landed URL and its probes.
+ * does it, and the page double records each of those steps. The health store is real and established on a clock of its own, so the rows read each mark a cycle
+ * records through getDomainAuthState and age it on that clock, and the blocked-page classifier is real, answering from the stub page's landed URL and its probes.
  *
  * Every timer the scheduler arms, the poll's cadence and each read's bound among them, runs on one TestClock, so a row drives a cycle by advancing it: the armed
  * cycle fires inside the advance, the page loads, and the hold's poll waits on the clock's cadence between reads. The page double answers each expiry read from a
  * queue the row writes, falling back to one standing answer, so a row states exactly what the renewal page reported at each read.
  *
  * The describes split the lifecycle table, one row per boundary, from the hold's own rules: the baseline and the hold's ceiling, the renewal's re-arm and its
- * clamp, the bound on transient failures with its warning and its resets, the re-arm a launch or a sign-in asks for during a run, and the stop.
+ * clamp, the bound on transient failures with its warning and its resets, the re-arm a launch or a sign-in asks for during a run, and the stop. The confirmed
+ * login a cycle records when it finds the session live has a describe of its own.
  */
 import type { Browser, Page } from "puppeteer-core";
 import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
+import type { Nullable, ProviderModule } from "../types/index.ts";
 import { TestClock, advanceThroughSchedule, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { armSessionRenewal, defaultSessionRenewalDeps, resumeSessionRenewal, stopSessionRenewal } from "./sessionRenewal.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
-import { getDomainAuthState, markDomainAuthRequired } from "../config/health.ts";
-import { getProvidersForDomain, getSessionRenewalProviders } from "./channelSelection.ts";
+import { getDomainAuthState, getDomainsNeedingLogin, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
+import { getEnabledServices, setEnabledServices } from "../config/services.ts";
+import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse } from "./channelSelection.ts";
 import type { CaptureImpairment } from "./browserSupervisor.ts";
-import type { Nullable } from "../types/index.ts";
+import type { HealthEvent } from "../config/health.ts";
 import type { SessionRenewalDeps } from "./sessionRenewal.ts";
 import type { SessionRenewalProvider } from "./channelSelection.ts";
 import type { StreamRegistryEntry } from "../streaming/registry.ts";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { getAllStreams } from "../streaming/registry.ts";
 import { isLoginModeActive } from "./login.ts";
 import { isProviderPageHeld } from "./precaching.ts";
-import { isServiceTagEnabled } from "../config/services.ts";
 import { makeRegistryEntry } from "../streaming/registry.helpers.ts";
 import { nthOf } from "../testing.helpers.ts";
 import { startOverlayHandling } from "./consent.ts";
@@ -100,18 +103,19 @@ let clock = new TestClock(START);
 let deps: SessionRenewalDeps;
 let expiryAnswers: ExpiryAnswer[] = [];
 let fallbackAnswer: ExpiryAnswer = null;
-let filteredOut = new Set<string>();
 let heldSlugs = new Set<string>();
 let impairment: Nullable<CaptureImpairment> = null;
 let landedUrl = RENEWAL_URL;
 let loginActive = false;
+let notInUse = new Set<string>();
 let overlayPolls = 0;
 let pageRecords: PageRecord[] = [];
 let registrations: { inFlight?: boolean }[] = [];
 let shuttingDown = false;
 let streams: StreamRegistryEntry[] = [];
 
-// The teardown for the health store establishment each row holds.
+// The clock the health store each row establishes runs on, and the teardown for that establishment.
+let healthClock = new TestClock(START);
 let disposeHealthStore: () => Promise<void>;
 
 /* Builds a renewal page double. An evaluate handed no argument is an expiry read, answered from the row's queue and then from its standing answer; an evaluate
@@ -190,8 +194,8 @@ function makeDeps(rowClock: TestClock): SessionRenewalDeps {
     isBrowserConnected: (): boolean => browserConnected,
     isGracefulShutdown: (): boolean => shuttingDown,
     isLoginModeActive: (): boolean => loginActive,
+    isProviderInUse: (provider: ProviderModule): boolean => !notInUse.has(provider.slug),
     isProviderPageHeld: (slug: string): boolean => heldSlugs.has(slug),
-    isServiceTagEnabled: (slug: string): boolean => !filteredOut.has(slug),
     registerManagedPage: (_page: Page, options?: { inFlight?: boolean }): void => {
 
       registrations.push(options ?? {});
@@ -305,20 +309,21 @@ beforeEach(async () => {
   deps = makeDeps(clock);
   expiryAnswers = [];
   fallbackAnswer = null;
-  filteredOut = new Set<string>();
   heldSlugs = new Set<string>();
   impairment = null;
   landedUrl = RENEWAL_URL;
   loginActive = false;
+  notInUse = new Set<string>();
   overlayPolls = 0;
   pageRecords = [];
   registrations = [];
   shuttingDown = false;
   streams = [];
 
-  // The health store's flush debounce arms on the clock this establishment supplies, which is separate from the scheduler's, so the marks a signed-out row makes
-  // arm nothing on the ledger the rows read and write nothing to a real data directory.
-  disposeHealthStore = await useHealthStoreOnClock(new TestClock(START));
+  // The health store's flush debounce arms on the clock this establishment supplies, which is separate from the scheduler's, so the marks a cycle records arm
+  // nothing on the ledger the rows read and write nothing to a real data directory. A row ages those marks by advancing that clock on its own.
+  healthClock = new TestClock(START);
+  disposeHealthStore = await useHealthStoreOnClock(healthClock);
 });
 
 afterEach(async () => {
@@ -437,21 +442,61 @@ describe("session renewal - the lifecycle table", () => {
     assert.equal(acquisitions, 2, "a stream on another site leaves the cycle to run");
   });
 
-  test("a provider outside the service filter skips the cycle and re-arms it a minute out, and the filter is read again at the next fire", async () => {
+  test("a provider not in use skips the cycle with no page, no mark and no warning, re-arms it a minute out, and is read again at the next fire", async (t) => {
 
-    filteredOut.add(PROVIDER.slug);
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    notInUse.add(PROVIDER.slug);
 
     await launchAndFire([]);
 
-    assert.equal(acquisitions, 0, "a filtered-out provider opens no page");
+    assert.equal(acquisitions, 0, "a provider not in use opens no page");
+    assert.equal(getDomainAuthState(DOMAIN), null, "marks nothing");
+    assert.equal(warn.mock.calls.length, 0, "and warns nothing");
     assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "and is re-armed the re-arm delay out");
 
-    filteredOut.clear();
+    notInUse.clear();
     expiryAnswers = [nextFire() + LEAD_MS + 600000];
 
     await fireArmed();
 
-    assert.equal(acquisitions, 1, "re-enabled, the provider's next fire runs its cycle");
+    assert.equal(acquisitions, 1, "back in use, the provider's next fire runs its cycle");
+  });
+
+  test("a launch and a login end each arm a provider not in use, and its fire opens no page and leaves one timer standing", async () => {
+
+    notInUse.add(PROVIDER.slug);
+    armSessionRenewal(deps);
+
+    assert.equal(clock.pending, 1, "the launch armed a provider not in use");
+
+    await fireArmed();
+
+    assert.equal(acquisitions, 0, "its fire opened no page");
+    assert.equal(clock.pending, 1, "and left one timer standing, the skip's re-arm");
+
+    // The skip's timer stands, so the login end's own arm reads in the delays the clock was asked for rather than in the count of standing timers.
+    resumeSessionRenewal("https://secure." + DOMAIN + "/sign-in", deps);
+
+    assert.deepEqual(clock.requested, [ REARM_DELAY_MS, REARM_DELAY_MS, REARM_DELAY_MS ], "the login end on its domain armed it as well");
+    assert.equal(clock.pending, 1, "replacing the skip's timer rather than standing beside it");
+  });
+
+  test("a provider in use whose domain reads as needing login still opens its renewal page, and a live login is renewed", async () => {
+
+    // A flag can come from a tune or a guide read whose page was misread as the login wall, so the renewal reads the session itself rather than the flag.
+    markDomainAuthRequired(DOMAIN);
+
+    const firesAt = START + REARM_DELAY_MS;
+    const baseline = firesAt + 200000;
+    const renewed = firesAt + HOLD_CADENCE_MS + 1800000;
+    const page = await launchAndOpen([ baseline, baseline, renewed ], baseline);
+
+    await step(HOLD_CADENCE_MS);
+
+    assert.equal(acquisitions, 1, "the flagged provider's fire opened its renewal page");
+    assert.equal(page.closed, true, "which closed once the renewal landed");
+    assert.equal(clock.nextDeadline, renewed - LEAD_MS, "and the next cycle is armed at the new expiry less the lead, as a renewal arms it");
   });
 
   test("a renewal page that reads no session marks the provider's domain as needing sign-in, warns once, and stays stopped past a later launch", async (t) => {
@@ -671,7 +716,7 @@ describe("session renewal - the lifecycle table", () => {
     assert.equal(ranBeforeAcquisition, false, "and had not run when the acquisition was reached");
   });
 
-  test("a shutdown that begins during a hold settles the run to nothing armed, before the exit sequence's stop runs", async () => {
+  test("a shutdown that begins during a hold settles the run to nothing armed and no login recorded, before the exit sequence's stop runs", async () => {
 
     // The page is held on an expiry inside the window, the shutdown begins with no stop run yet, and the renewal then lands, so the run's own settle reads it.
     const firstFire = START + REARM_DELAY_MS;
@@ -684,6 +729,7 @@ describe("session renewal - the lifecycle table", () => {
 
     assert.equal(page.closed, true, "the renewal landed and the run ended");
     assert.equal(clock.pending, 0, "and the shutdown it settled under armed nothing");
+    assert.equal(getDomainAuthState(DOMAIN), null, "and recorded no login");
   });
 });
 
@@ -962,6 +1008,45 @@ describe("session renewal - the hold", () => {
     assert.equal(acquisitions, MAX_TRANSIENT_REARMS + 1, "and its fire, after the clear, ran the cycle");
   });
 
+  test("a skip for a provider not in use keeps the stored expiry and the run of transient failures", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
+
+    // A current session stores its expiry, and the next fire finds the provider not in use and skips.
+    const stored = START + REARM_DELAY_MS + LEAD_MS + 600000;
+
+    await launchAndFire([stored]);
+
+    notInUse.add(PROVIDER.slug);
+
+    await fireArmed();
+
+    assert.equal(acquisitions, 1, "the skip opened no page");
+
+    // A launch's line is the one place the slot's stored expiry reads out. The launch also resets the run of transient failures, so the run is read after it.
+    armSessionRenewal(deps);
+
+    const launchLine = debug.mock.calls.findLast((call) => String(call.arguments[1]).includes("after a browser launch"))?.arguments ?? [];
+
+    assert.equal(launchLine[4], "its stored expiry was last read as " + String(Math.round((stored - clock.now()) / 1000)) + "s away", "the skip kept the stored expiry");
+
+    // A run of failures up to the bound, then a skip, so the failure after the skip is past the bound only when the skip kept the run.
+    notInUse.clear();
+
+    assert.ok(await failCycles(MAX_TRANSIENT_REARMS), "a run of failures up to the bound re-arms");
+
+    notInUse.add(PROVIDER.slug);
+
+    await fireArmed();
+
+    assert.equal(clock.pending, 1, "the skip re-armed the provider");
+
+    notInUse.clear();
+
+    assert.equal(await failCycles(1), false, "the failure after the skip is past the bound, so it leaves the slot");
+    assert.equal(acquisitions, MAX_TRANSIENT_REARMS + 2, "and its fire, back in use, ran the cycle");
+  });
+
   test("a launch or a sign-in during a run is honored a minute out once the run ends", async () => {
 
     // The page is held on an expiry inside the window, and a launch lands while it is held.
@@ -1068,6 +1153,165 @@ describe("session renewal - the hold", () => {
   });
 });
 
+describe("session renewal - the confirmed login", () => {
+
+  // A day on the health store's clock, and the age at which a confirmed login stops counting, mirroring HEALTH_TTL in health.ts, which keeps the constant to itself.
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const HEALTH_TTL_MS = 7 * DAY_MS;
+
+  /**
+   * Collects every health event the store emits for the rest of the row, and unsubscribes when the row ends.
+   * @param t - The row's test context.
+   * @returns The events, in the order the store emitted them.
+   */
+  function collectHealthEvents(t: TestContext): HealthEvent[] {
+
+    const events: HealthEvent[] = [];
+
+    t.after(subscribeToHealth((event) => {
+
+      events.push(event);
+    }));
+
+    return events;
+  }
+
+  test("a renewal records a confirmed login on the provider's guide domain with its health event, and none on the renewal page's own domain", async (t) => {
+
+    // The renewal page sits on a domain of its own here, so the row tells the guide's domain, the one a signed-out finding marks, from the page's.
+    const elsewhere: SessionRenewalProvider = { ...PROVIDER, sessionRenewal: { ...PROVIDER.sessionRenewal, url: "https://www.stub-renewal-home.test/home" } };
+    const events = collectHealthEvents(t);
+
+    deps = { ...deps, getSessionRenewalProviders: (): SessionRenewalProvider[] => [elsewhere] };
+
+    const firesAt = START + REARM_DELAY_MS;
+    const baseline = firesAt + 200000;
+    const page = await launchAndOpen([ baseline, baseline, firesAt + HOLD_CADENCE_MS + 1800000 ], baseline);
+
+    await step(HOLD_CADENCE_MS);
+
+    assert.equal(page.closed, true, "precondition: the renewal landed and the run ended");
+    assert.deepEqual(getDomainAuthState(DOMAIN), { status: "verified", timestamp: START },
+      "the guide's domain reads as a confirmed login, stamped on the store's clock");
+    assert.deepEqual(events, [{ channelKey: "", domain: DOMAIN, status: "success", timestamp: START }], "with the one health event a confirmed login emits");
+    assert.equal(getDomainAuthState("stub-renewal-home.test"), null, "and the renewal page's own domain reads no login state");
+  });
+
+  test("a current session records a confirmed login on the provider's guide domain as well", async () => {
+
+    // The session reads far from its expiry, so the page closes at once with no renewal.
+    const page = await launchAndOpen([START + REARM_DELAY_MS + LEAD_MS + 600000]);
+
+    assert.equal(page.reads, 1, "precondition: the page read the session current and closed");
+    assert.equal(getDomainAuthState(DOMAIN)?.status, "verified", "a current session reads as a confirmed login");
+  });
+
+  test("a renewal on a domain flagged as needing login clears the flag, and the login alert names the domain no more", async () => {
+
+    markDomainAuthRequired(DOMAIN);
+
+    assert.deepEqual(getDomainsNeedingLogin(), [DOMAIN], "precondition: the login alert names the provider's domain");
+
+    const firesAt = START + REARM_DELAY_MS;
+    const baseline = firesAt + 200000;
+
+    await launchAndFire([ baseline, baseline, firesAt + HOLD_CADENCE_MS + 1800000 ], baseline);
+    await step(HOLD_CADENCE_MS);
+
+    assert.equal(getDomainAuthState(DOMAIN)?.status, "verified", "the confirmed login overwrites the flag");
+    assert.deepEqual(getDomainsNeedingLogin(), [], "so the login alert, which lists the domains needing login, names it no more");
+  });
+
+  test("a run a launch or a login end interrupted still records the confirmed login its page read", async (t) => {
+
+    const events = collectHealthEvents(t);
+    const confirmations = (): number => events.filter((event) => (event.domain === DOMAIN) && (event.status === "success")).length;
+
+    // The page is held on an expiry inside the window, a launch lands while it is held, and the renewal then lands.
+    const firstFire = START + REARM_DELAY_MS;
+
+    await launchAndFire([], firstFire + 200000);
+
+    armSessionRenewal(deps);
+    expiryAnswers = [firstFire + HOLD_CADENCE_MS + 1800000];
+
+    await step(HOLD_CADENCE_MS);
+
+    assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "precondition: the run's end honored the launch's re-arm");
+    assert.equal(confirmations(), 1, "and the renewal its page read was recorded");
+
+    // The same holds for a login session on the provider's domain that ends during a run.
+    const secondFire = nextFire();
+
+    fallbackAnswer = secondFire + 200000;
+
+    await fireArmed();
+
+    resumeSessionRenewal("https://secure." + DOMAIN + "/sign-in", deps);
+    expiryAnswers = [secondFire + HOLD_CADENCE_MS + 1800000];
+
+    await step(HOLD_CADENCE_MS);
+
+    assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "precondition: the run's end honored the login end's re-arm");
+    assert.equal(confirmations(), 2, "and that renewal was recorded too");
+  });
+
+  test("a transient failure and a signed-out finding record no confirmed login", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    const events = collectHealthEvents(t);
+
+    // Every read of the first cycle throws, a failure a later cycle can get past.
+    await launchAndFire([], UNREADABLE_EXPIRY);
+
+    assert.equal(clock.nextDeadline, dueIn(REARM_DELAY_MS), "precondition: the transient failure re-armed the provider");
+    assert.equal(getDomainAuthState(DOMAIN), null, "a transient failure records no login state");
+
+    // The next cycle's page reads no session on the provider's own site.
+    fallbackAnswer = null;
+
+    await fireArmed();
+
+    assert.equal(getDomainAuthState(DOMAIN)?.status, "needsLogin", "a signed-out finding records only the flag");
+    assert.deepEqual(events.map((event) => event.status), ["needsLogin"], "and neither cycle emitted a confirmed login");
+  });
+
+  test("with nothing picked, a renewal finding the login live a day before an older mark expires keeps the provider in use a day past that expiry", async (t) => {
+
+    const originalEnabled = getEnabledServices();
+
+    setEnabledServices([]);
+    t.after(() => {
+
+      setEnabledServices(originalEnabled);
+    });
+
+    // The real in-use rule, so the gate reads the health store's marks and their age. The store keeps its own clock, so the row moves it across the days while the
+    // scheduler's fires step on theirs.
+    deps = { ...deps, isProviderInUse };
+
+    // The older mark, a tune or a guide read on the provider's domain, ages to a day short of its expiry before the renewal finds the login live.
+    markDomainAuth(DOMAIN);
+    healthClock.advance(HEALTH_TTL_MS - DAY_MS);
+
+    await launchAndFire([START + REARM_DELAY_MS + LEAD_MS + 600000]);
+
+    assert.equal(acquisitions, 1, "a day before the older mark expires the provider is in use, so its renewal ran");
+
+    // A day past the older mark's expiry, where that mark on its own would leave the provider out of use.
+    healthClock.advance(2 * DAY_MS);
+
+    assert.equal(isProviderInUse(PROVIDER), true, "the renewal's own mark keeps the provider in use");
+
+    expiryAnswers = [nextFire() + LEAD_MS + 600000];
+
+    await fireArmed();
+
+    assert.equal(acquisitions, 2, "and its renewal keeps running");
+  });
+});
+
 describe("defaultSessionRenewalDeps", () => {
 
   test("every default port is the function its own module exports, and the clock is the system clock", () => {
@@ -1085,8 +1329,8 @@ describe("defaultSessionRenewalDeps", () => {
       isBrowserConnected,
       isGracefulShutdown,
       isLoginModeActive,
+      isProviderInUse,
       isProviderPageHeld,
-      isServiceTagEnabled,
       registerManagedPage,
       startOverlayHandling,
       syncWindowVisibility,

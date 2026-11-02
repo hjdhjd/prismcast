@@ -18,13 +18,13 @@ import { sameSize } from "../types/index.ts";
  *    health indicator because the stored domain no longer matches.
  *
  * 2. Domain authentication - a per-domain tri-state: verified (green), needs-sign-in (red), or unknown (no entry). Verified is proven by success: one successful tune
- *    on any channel from a domain, or a validated channel discovery for the domain's service, turns the entire domain green. Needs-sign-in is proven by inspection:
- *    a tune that fails, a discovery that returns zero channels, and a session renewal that finds no session each read the page they landed on while it is still
- *    open, and only a confirmed reading of the provider's login page, or of the provider's own site holding no session, sets the state - a page-shape reading of
- *    what is actually on screen, not the redirect-URL or login-page guessing that a heuristic-first design would need. A needs-sign-in entry clears on a confirmed
- *    login, whose fresh verification overwrites it to verified, or on the user's dismissal of the service's login alert, which removes it back to unknown, and on
- *    nothing else: a non-empty discovery that cannot prove paid access leaves it standing, because channels coming back without that proof say nothing about the
- *    login the entry reports.
+ *    on any channel from a domain, a validated channel discovery for the domain's service, or a session renewal that finds the login live turns the entire domain
+ *    green. Needs-sign-in is proven by inspection: a tune that fails, a discovery that returns zero channels, and a session renewal that finds no session each read
+ *    the page they landed on while it is still open, and only a confirmed reading of the provider's login page, or of the provider's own site holding no session,
+ *    sets the state - a page-shape reading of what is actually on screen, not the redirect-URL or login-page guessing that a heuristic-first design would need. A
+ *    needs-sign-in entry clears on a confirmed login, whose fresh verification overwrites it to verified, or on the user's dismissal of the service's login alert,
+ *    which removes it back to unknown, and on nothing else: a non-empty discovery that cannot prove paid access leaves it standing, because channels coming back
+ *    without that proof say nothing about the login the entry reports.
  *
  *    TTL semantics: verified entries expire after HEALTH_TTL because verification is aging evidence - a week-old success no longer proves the session is still valid.
  *    Needs-sign-in entries are exempt from the TTL: the entry describes a standing account condition that only new evidence resolves, so letting it lapse silently
@@ -610,8 +610,8 @@ export function markChannelSuccess(channelKey: string, domain: string, markAuth 
 }
 
 /**
- * Records a domain as authenticated without a specific channel context. Used when a domain action (e.g., precaching) proves the domain is accessible and logged in,
- * even though no channel was tuned. Triggers a debounced flush and emits a health event with an empty channelKey.
+ * Records a domain as authenticated without a specific channel context. Used when a domain action (precaching, or a session renewal that finds the login live)
+ * proves the domain is accessible and logged in, even though no channel was tuned. Triggers a debounced flush and emits a health event with an empty channelKey.
  * @param domain - The domain to mark as authenticated.
  */
 export function markDomainAuth(domain: string): void {

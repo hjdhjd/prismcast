@@ -5,8 +5,8 @@
 import { LOG, assertNever, evaluateWithAbort, extractDomain, formatError, pollUntil, runOutsideStreamContext } from "../utils/index.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
-import { getDomainAuthState, markDomainAuthRequired } from "../config/health.ts";
-import { getProvidersForDomain, getSessionRenewalProviders } from "./channelSelection.ts";
+import { getDomainAuthState, markDomainAuth, markDomainAuthRequired } from "../config/health.ts";
+import { getProvidersForDomain, getSessionRenewalProviders, isProviderInUse } from "./channelSelection.ts";
 import { isProviderPageHeld, withProviderPage } from "./precaching.ts";
 import type { Nullable } from "../types/index.ts";
 import type { Page } from "puppeteer-core";
@@ -15,7 +15,6 @@ import type { SessionRenewalProvider } from "./channelSelection.ts";
 import { classifyBlockedPage } from "./blockedPage.ts";
 import { getAllStreams } from "../streaming/registry.ts";
 import { isLoginModeActive } from "./login.ts";
-import { isServiceTagEnabled } from "../config/services.ts";
 import { startOverlayHandling } from "./consent.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
@@ -28,7 +27,9 @@ import { systemClock } from "homebridge-plugin-utils";
  * A cycle reads the expiry once the page has loaded, and that first read is its baseline. A baseline further out than the provider's lead is a session something
  * else already renewed, so the page closes at once and the next cycle is armed for the baseline less the lead. Otherwise the cycle polls the expiry until it
  * passes the baseline, which is the renewal, reads no session, which on the provider's own site is its signed-out verdict, or the hold lapses. A lapse with the
- * expiry still ahead is a transient failure, and a lapse with the expiry at or behind now is a session that is gone.
+ * expiry still ahead is a transient failure, and a lapse with the expiry at or behind now is a session that is gone. A renewal and a current session each find
+ * the login live, so the cycle records a confirmed login on the provider's guide domain, as a tune or a guide read does. That record keeps a provider whose
+ * session only the renewal holds in use when nothing is picked in Service Setup, and it clears a flag that the domain needs login.
  *
  * Each declaring provider has one slot, written only through writeSlot. Its state is armed with the timer of its next cycle, running with whether a launch or a
  * sign-in asked for a fresh arm meanwhile, or stopped with the reason its session was found signed out; a provider with no slot waits for the next launch. Beside
@@ -37,7 +38,7 @@ import { systemClock } from "homebridge-plugin-utils";
  * - A browser launch, relaunch or restart is about to publish a browser and arms every declaring provider after the re-arm delay, unless its slot is stopped. A running
  *   slot is told to re-arm when its run ends instead, because one cycle per provider runs at a time.
  * - A cycle that fires finds its gates in a fixed order, read synchronously right before the helper acquires the browser: a shutdown or a missing browser ends the
- *   slot with nothing acquired. A standing capture impairment, a provider filtered out of the service filter, a login session on screen, a stream on the
+ *   slot with nothing acquired. A standing capture impairment, a provider PrismCast does not count as in use, a login session on screen, a stream on the
  *   provider, pending or established, and a page of the provider already open through the helper each skip the cycle and re-arm it after the re-arm delay, so
  *   every skip reads its gate again within the delay. An impairment cleared in place on the same browser resumes the renewal that way, and a repair relaunch's
  *   arm replaces the standing timer. A stream's own page renews the session while the stream runs, and a pending stream that fails before its page loads holds
@@ -114,10 +115,10 @@ const slots = new Map<string, RenewalSlot>();
 let stopController = new AbortController();
 
 /* SessionRenewalDeps is the surface the scheduler composes on: the shared page helper's own members, the clock among them, and every gate a cycle reads before it
- * opens a page - the shutdown flag, the browser-connected check that keeps the scheduler from ever launching a browser, the capture impairment, the service
- * filter, the login session, the stream registry and the domain match it is read through, the helper's record of held pages, and the registry of declaring
- * providers. It is injected as a default parameter threaded through the module's functions, so a test drives the whole schedule on a virtual clock with stub
- * gates and a stub browser - no loader mock - while production uses defaultSessionRenewalDeps, built from the functions this module already imports.
+ * opens a page - the shutdown flag, the browser-connected check that keeps the scheduler from ever launching a browser, the capture impairment, the provider
+ * registry's in-use rule, the login session, the stream registry and the domain match it is read through, the helper's record of held pages, and the registry
+ * of declaring providers. It is injected as a default parameter threaded through the module's functions, so a test drives the whole schedule on a virtual clock
+ * with stub gates and a stub browser - no loader mock - while production uses defaultSessionRenewalDeps, built from the functions this module already imports.
  */
 export interface SessionRenewalDeps extends ProviderPageDeps {
 
@@ -128,8 +129,8 @@ export interface SessionRenewalDeps extends ProviderPageDeps {
   readonly isBrowserConnected: typeof isBrowserConnected;
   readonly isGracefulShutdown: typeof isGracefulShutdown;
   readonly isLoginModeActive: typeof isLoginModeActive;
+  readonly isProviderInUse: typeof isProviderInUse;
   readonly isProviderPageHeld: typeof isProviderPageHeld;
-  readonly isServiceTagEnabled: typeof isServiceTagEnabled;
 }
 
 export const defaultSessionRenewalDeps: SessionRenewalDeps = {
@@ -145,8 +146,8 @@ export const defaultSessionRenewalDeps: SessionRenewalDeps = {
   isBrowserConnected,
   isGracefulShutdown,
   isLoginModeActive,
+  isProviderInUse,
   isProviderPageHeld,
-  isServiceTagEnabled,
   registerManagedPage,
   startOverlayHandling,
   syncWindowVisibility,
@@ -338,8 +339,8 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
 
   const kept = { failures: slot.failures, lastExpiry: slot.lastExpiry };
 
-  /* The gates, in their fixed order. Each is read synchronously, and no await lies between the last of them and the browser acquisition the helper makes as its
-   * first statement, so a cycle never acquires a browser the connected check found gone and the scheduler never launches one; an await inserted here breaks that.
+  /* The gates, in their fixed order. Each is read synchronously, and no await lies between the last of them and the browser acquisition the helper reaches with
+   * nothing awaited, so a cycle never acquires a browser the connected check found gone and the scheduler never launches one; an await inserted here breaks that.
    * A shutdown and a missing browser leave the slot for the next launch. Every other gate skips the cycle and re-arms it after the re-arm delay with the run of
    * transient failures and the stored expiry kept, so the gate is read again within the delay. A standing capture impairment is one of them, because a renewal
    * page would hold the impaired browser's repair relaunch off: an impairment cleared in place on the same browser resumes the renewal within the delay, and a
@@ -368,10 +369,12 @@ async function runRenewalCycle(provider: SessionRenewalProvider, deps: SessionRe
     return;
   }
 
-  // A provider outside the service filter is read again at every fire, so re-enabling it resumes the renewal within the re-arm delay.
-  if(!deps.isServiceTagEnabled(slug)) {
+  // Renewing a service nobody uses serves no one, and a renewal records the login state it finds: one that finds its session gone would mark it as needing login, and
+  // with nothing picked in Service Setup one that finds it live would count it as in use on its own. A provider not in use is read again at every fire, so one that comes
+  // into use resumes its renewal within the re-arm delay.
+  if(!deps.isProviderInUse(provider)) {
 
-    LOG.debug("browser:session", "Skipping the %s session renewal: not in active service filter. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
+    LOG.debug("browser:session", "Skipping the %s session renewal: PrismCast does not count it as in use. Re-arming in %ds.", label, REARM_DELAY_MS / 1000);
     armSlot(provider, REARM_DELAY_MS, kept, deps);
 
     return;
@@ -528,10 +531,11 @@ async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, ca
 }
 
 /**
- * Settles a provider's slot from how its cycle ended. A stop during the cycle has already dropped the slot, and a shutdown arms nothing. A re-arm a launch or a
- * sign-in asked for during the run is honored after the re-arm delay, except that a launch never lifts a signed-out stop. Otherwise a renewal or a current
- * session arms the next cycle at its expiry less the lead, a signed-out session stops the slot, and a transient failure re-arms after the re-arm delay until the
- * run of them passes its bound.
+ * Settles a provider's slot from how its cycle ended. A stop during the cycle has already dropped the slot and a shutdown arms nothing, and neither records a
+ * login. A renewal or a current session records a confirmed login on the provider's guide domain, whatever the slot does next. A re-arm a launch or a sign-in
+ * asked for during the run is honored after the re-arm delay, except that a launch never lifts a signed-out stop. Otherwise a renewal or a current session arms
+ * the next cycle at its expiry less the lead, a signed-out session stops the slot, and a transient failure re-arms after the re-arm delay until the run of them
+ * passes its bound.
  * @param provider - The declaring provider.
  * @param outcome - How the cycle ended.
  * @param signal - The stop controller's signal the cycle carried.
@@ -539,7 +543,7 @@ async function confirmSignedOut(page: Page, provider: SessionRenewalProvider, ca
  */
 function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, signal: AbortSignal, deps: SessionRenewalDeps): void {
 
-  const { label, sessionRenewal: renewal, slug } = provider;
+  const { guideUrl, label, sessionRenewal: renewal, slug } = provider;
   const slot = slots.get(slug);
 
   if(signal.aborted || (slot?.state.kind !== "running")) {
@@ -570,6 +574,14 @@ function settleCycle(provider: SessionRenewalProvider, outcome: CycleOutcome, si
     writeSlot(slug, { failures: 0, lastExpiry: null, state: { cause: outcome.cause, kind: "stopped" } });
 
     return;
+  }
+
+  /* A renewal or a current session read the login live, so it is recorded as a confirmed login on the provider's guide domain, the domain a signed-out finding
+   * marks and the in-use rule reads. The record comes before the re-arm branch, so a run a launch or a sign-in interrupted still records what its page read.
+   */
+  if((outcome.kind === "current") || (outcome.kind === "renewed")) {
+
+    markDomainAuth(extractDomain(guideUrl));
   }
 
   const lastExpiry = (outcome.kind === "transient") ? slot.lastExpiry : outcome.expiry;
