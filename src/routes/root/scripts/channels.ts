@@ -1146,15 +1146,15 @@ export function generateChannelsSubtabScript(): string {
     "    if(result && result.persistenceWarning) { showToast(result.persistenceWarning, 'warning'); }",
     "  };",
 
-    // Authenticate the current service in step 2. Opens the browser and shows a waiting prompt.
+    // Authenticate the current service in step 2. Opens the browser and shows a waiting prompt. The request names only the service, because the server chooses
+    // the page each service's login opens. A service the list gives no domain is skipped without a request.
     "  async function setupAuthService() {",
     "    const slug = setupWizard.state.selectedServices[setupWizard.state.authIndex];",
     "    const svc = setupServices.find((p) => p.tag === slug);",
-    "    const url = svc && svc.domain ? 'https://' + svc.domain + '/' : '';",
-    "    if(!url) { setupAdvanceAuth(); return; }",
+    "    if(!svc || !svc.domain) { setupAdvanceAuth(); return; }",
     "    try {",
     "      const res = await fetch('/auth/login', {",
-    "        body: JSON.stringify({ url: url }),",
+    "        body: JSON.stringify({ service: slug }),",
     "        headers: { 'Content-Type': 'application/json' },",
     "        method: 'POST'",
     "      });",

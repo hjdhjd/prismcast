@@ -151,8 +151,8 @@ const ENDPOINT_SPECS: readonly EndpointSpec[] = [
   // so isRunningAsService() returns false and the 400 path is reliably exercised.
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/config/restart-now", requestPath: "/config/restart-now" },
 
-  /* Auth - auth.ts. Body without channel or url trips the "Either channel or url must be provided." validation at the entry of the handler, before any browser
-   * interaction is attempted. Safe to exercise: the handler short-circuits before startLoginMode is called.
+  /* Auth - auth.ts. Body without channel, service or url trips the "Either channel, service or url must be provided." validation at the entry of the handler,
+   * before any browser interaction is attempted. Safe to exercise: the handler short-circuits before startLoginMode is called.
    */
   { body: {}, expectedField: "error", expectedStatus: 400, method: "POST", registeredPath: "/auth/login", requestPath: "/auth/login" },
 

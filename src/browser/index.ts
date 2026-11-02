@@ -429,8 +429,9 @@ export async function confirmSharedWindowPlacement(page: Page): Promise<boolean>
  */
 export const SHARED_WINDOW_TOPOLOGY: SharedWindowTabDeps = { confirmPlacement: confirmSharedWindowPlacement, resolveCarrier: resolveSharedWindowCarrier };
 
-// Login mode management. State and functions live in login.ts; re-exported here so existing consumers don't need import path changes. clearLoginState,
-// isLoginModeActive, and setLoginDeps are imported above; the first two for internal use, setLoginDeps for one-time initialization below.
+// Login mode management. State and functions live in login.ts, which the browser layer's own modules import directly, while the rest of the application reaches
+// login mode through these re-exports. clearLoginState, isLoginModeActive, and setLoginDeps are imported above; the first two for internal use, setLoginDeps for
+// one-time initialization below.
 export { clearLoginState, isLoginModeActive };
 export type { LoginStatus } from "./login.ts";
 export { endLoginMode, getLoginPage, getLoginStatus, setLoginModeEndObserver, startLoginMode } from "./login.ts";

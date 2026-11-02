@@ -8,9 +8,9 @@ import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
 
-/* Login mode allows users to authenticate with TV providers directly from the PrismCast web UI. When login mode is active:
+/* Login mode allows users to authenticate with TV providers directly from the PrismCast web UI. While a login session is active:
  *
- * - A dedicated login tab is open in the browser showing the channel's URL
+ * - A dedicated login tab is open in the browser showing the login URL
  * - The browser window is on screen so the user can interact with it
  * - New stream requests are blocked to prevent interference with the login process
  * - A 15-minute timeout automatically ends login mode if the user forgets
@@ -19,32 +19,41 @@ import { systemClock } from "homebridge-plugin-utils";
  *
  * The workflow:
  *
- * 1. User clicks "Login" on a channel in the web UI
- * 2. startLoginMode() opens a new tab, prepares it for the site the way a tune's page is prepared, loads the channel's URL in it, and brings the browser window
- *    on screen
+ * 1. User starts a login from the web UI, through a channel's "Login" or any other login entry point
+ * 2. startLoginMode() claims login mode, opens a new tab, prepares it for the site the way a tune's page is prepared, loads the login URL in it, and brings the
+ *    browser window on screen
  * 3. User completes authentication in the visible browser window
  * 4. User clicks "Done" in the web UI, or closes the tab, or the 15-minute timeout fires
- * 5. endLoginMode() closes the login tab (if still open) and settles the window against the visibility policy
+ * 5. endLoginMode() releases login mode, closes the login tab (if still open) and settles the window against the visibility policy
  *
- * During login mode, new stream requests are blocked to prevent the browser from navigating away or creating conflicting tabs.
+ * During login mode, new stream requests are blocked to prevent the browser from navigating away or creating conflicting tabs. Login mode is one state that every
+ * exported reader derives from, and a start claims it before its first await, so a second start is refused while the first is still opening its tab.
  */
 
 // State.
 
-// Whether login mode is currently active.
-let loginModeActive = false;
+/* Where login mode is in its lifecycle. Login mode occupies exactly one of these states at a time, and each arm carries only what that state needs.
+ *
+ * idle - No session and no start in flight, so a start may claim login mode.
+ * opening - A start holds its claim while it opens, prepares and loads its tab. The page is null until the browser hands the tab over, and from then on it is the
+ *   tab an end closes when it lands in this stretch. The readers answer inactive, because no session has begun for them to report, and a second start is refused.
+ *   An end or a browser-loss clear withdraws the claim, and the start reads the withdrawal once its await settles.
+ * active - The tab has loaded and the session is the user's: its page, the instant it began, the fifteen-minute countdown that ends it, and its URL. Every reader
+ *   answers from this state.
+ *
+ * Every assignment goes through transition(), which disposes the countdown of an active state it leaves, so no exit from a session leaves its countdown armed.
+ */
+type LoginState =
+  { readonly kind: "idle" } |
+  { readonly kind: "opening"; readonly page: Nullable<Page> } |
+  { readonly kind: "active"; readonly page: Page; readonly startTime: number; readonly timeout: Disposable; readonly url: string };
 
-// The browser page (tab) used for login. Set when login starts, cleared when login ends.
-let loginPage: Nullable<Page> = null;
+// Where login mode is in its lifecycle. Only transition() assigns it, which is what gives the countdown a single owner.
+let state: LoginState = { kind: "idle" };
 
-// The URL being used for login. Stored for status reporting.
-let loginUrl: Nullable<string> = null;
-
-// Timestamp when login mode started. Used for status reporting and timeout calculation.
-let loginStartTime: Nullable<number> = null;
-
-// The clock's one-shot handle for auto-ending login mode after 15 minutes. Disposing it cancels the countdown; a normal end and a crash end both dispose it.
-let loginTimeoutHandle: Nullable<Disposable> = null;
+// The answer of a start whose claim was withdrawn, by an end or a browser-loss clear, before its tab finished opening. The start closes the tab it opened and gives
+// this answer however its own await settled, because the withdrawal has already decided the start's outcome.
+const LOGIN_WITHDRAWN_ERROR = "The login page closed before it finished opening. Try logging in again.";
 
 // Login timeout duration (15 minutes).
 const LOGIN_TIMEOUT_MS = 15 * 60 * 1000;
@@ -97,9 +106,9 @@ function loginClock(): Clock {
 let loginModeEndObserver: Nullable<(url: string) => void> = null;
 
 /**
- * Registers the observer invoked when login mode ends. The observer fires at most once per login session - from endLoginMode's single-effect teardown, carrying the
- * session's login URL - and never from clearLoginState (a browser crash leaves nothing to observe against). The contract is fire-and-forget: the observer owns its
- * own async failures, and a synchronous throw is contained here so it cannot break login teardown.
+ * Registers the observer invoked when login mode ends. The observer fires at most once per login session - from the endLoginMode call that ends it, carrying the
+ * session's login URL - and never for a start withdrawn before its tab finished opening, nor from clearLoginState (a browser crash leaves nothing to observe
+ * against). The contract is fire-and-forget: the observer owns its own async failures, and a synchronous throw is contained here so it cannot break login teardown.
  * @param observer - Function to call with the session's login URL when login mode ends.
  */
 export function setLoginModeEndObserver(observer: (url: string) => void): void {
@@ -123,14 +132,62 @@ export interface LoginStatus {
 }
 
 /**
- * Resets all login state variables to their initial values. Shared by endLoginMode() (normal cleanup) and clearLoginState() (browser crash cleanup).
+ * Moves login mode to its next state. Every assignment goes through here, and this is where the countdown's lifetime is decided: the countdown belongs to the
+ * active state, so leaving that state disposes it, whichever exit is leaving.
+ * @param next - The state login mode enters.
  */
-function resetLoginState(): void {
+function transition(next: LoginState): void {
 
-  loginModeActive = false;
-  loginPage = null;
-  loginUrl = null;
-  loginStartTime = null;
+  if(state.kind === "active") {
+
+    state.timeout[Symbol.dispose]();
+  }
+
+  state = next;
+}
+
+/**
+ * Reads whether a start still holds its claim on login mode. The claim is the state object the start last passed to transition(), compared by identity rather than
+ * by kind, because a later start's claim, made after an end or a clear withdrew this one, is an opening state too.
+ * @param claim - The state the start last entered.
+ * @returns True while login mode is still that state.
+ */
+function holdsClaim(claim: LoginState): boolean {
+
+  return state === claim;
+}
+
+/**
+ * Closes a login tab that exists and is still open. A close error is swallowed, because a tab in transition can refuse with "Target closed" and every caller is
+ * already done with the tab.
+ * @param page - The tab to close, or null when the start never received one.
+ */
+async function closeLoginPage(page: Nullable<Page>): Promise<void> {
+
+  if(!page || page.isClosed()) {
+
+    return;
+  }
+
+  try {
+
+    await page.close();
+  } catch(_error) {
+
+    // Ignore close errors - the page may have already been closed.
+  }
+}
+
+/**
+ * Answers a start whose claim was withdrawn, after closing the tab it opened when it has one.
+ * @param page - The start's tab, or null when the withdrawal landed before the browser handed it over.
+ * @returns The withdrawn start's failure.
+ */
+async function withdrawnStart(page: Nullable<Page>): Promise<{ error: string; success: false }> {
+
+  await closeLoginPage(page);
+
+  return { error: LOGIN_WITHDRAWN_ERROR, success: false };
 }
 
 // Functions.
@@ -139,14 +196,16 @@ function resetLoginState(): void {
  * Starts login mode by opening a new browser tab with the specified URL and bringing the browser window on screen. The user can then authenticate with their TV
  * provider in the visible browser.
  *
- * Login mode blocks new stream requests until it ends (via endLoginMode, tab close detection, or timeout).
+ * The start claims login mode before its first await and reads that claim after each one, so a second start is refused while this one opens, and an end or a
+ * browser-loss clear that lands meanwhile withdraws this start, which closes its tab and fails. Once the tab has loaded, login mode is active and blocks new
+ * stream requests until it ends (via endLoginMode, tab close detection, or timeout).
  * @param url - The URL to navigate to for authentication.
  * @returns Object indicating success or failure with optional error message.
  */
 export async function startLoginMode(url: string): Promise<{ error?: string; success: boolean }> {
 
-  // Check if login mode is already active.
-  if(loginModeActive) {
+  // A start already opening its tab holds login mode as surely as an active session does, so any state but idle refuses this one.
+  if(state.kind !== "idle") {
 
     return { error: "Login is already in progress.", success: false };
   }
@@ -159,27 +218,39 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
     return { error: "Browser is not connected.", success: false };
   }
 
+  // Claim login mode before the first await, so a start arriving during this one's awaits finds it taken. The claim holds no tab until the browser hands one over.
+  let claim: LoginState = { kind: "opening", page: null };
+  let page: Nullable<Page> = null;
+
+  transition(claim);
+
   try {
 
-    /* Create a new page for login. We intentionally do NOT register it as a managed page so stale page cleanup ignores it. The local variable avoids repeated
-     * null narrowing on the module-level loginPage reference. Nothing declares a surface on this page, so it renders at the window's own dimensions - which is
-     * what a human working inside the real window needs, in contrast to the automated pages that carry a declared surface for capture or for layout.
+    /* Create a new page for login. We intentionally do NOT register it as a managed page so stale page cleanup ignores it. Nothing declares a surface on this
+     * page, so it renders at the window's own dimensions - which is what a human working inside the real window needs, in contrast to the automated pages that
+     * carry a declared surface for capture or for layout.
      */
-    const page = await browser.newPage();
+    page = await browser.newPage();
 
-    loginPage = page;
+    if(!holdsClaim(claim)) {
+
+      return await withdrawnStart(page);
+    }
+
+    // The opening state takes the tab, so an end landing during the preparation or the load has it to close.
+    claim = { kind: "opening", page };
+    transition(claim);
 
     /* Set up handler for tab close detection. If the user closes the tab manually, we should end login mode automatically.
      *
-     * The guard compares the page this listener was registered for against the one the module currently holds, so a listener left behind by a superseded
-     * session cannot end the session that replaced it. Guarding by identity is preferred to detaching the listener at teardown: a stale listener that compares
-     * identity is inert wherever it fires, whereas detachment would have to be remembered at every teardown path, including the browser-crash path that
-     * deliberately performs no page operations at all. The loginModeActive conjunct stays alongside it because loginPage is assigned before loginModeActive is
-     * set, leaving a window where the page matches but the session has not begun.
+     * The guard reads the active state's page against the one this listener was registered for, so a listener left behind by a superseded session cannot end
+     * the session that replaced it, and a close that lands before this session is active, or after an end has released it, finds nothing to end. Guarding by
+     * identity is preferred to detaching the listener at teardown: a stale listener that compares identity is inert wherever it fires, whereas detachment would
+     * have to be remembered at every teardown path, including the browser-crash path that deliberately performs no page operations at all.
      */
     page.on("close", () => {
 
-      if(loginModeActive && (loginPage === page)) {
+      if((state.kind === "active") && (state.page === page)) {
 
         LOG.info("Login tab was closed. Ending login mode.");
 
@@ -188,60 +259,76 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
       }
     });
 
-    // Prepare the tab for the site, then navigate to the login URL, all while loginModeActive is still false, so the close listener above stays inert until there
-    // is a session for it to end and a failure in this stretch unwinds through the catch below rather than through login teardown.
+    // Prepare the tab for the site, then navigate to the login URL, reading the claim after each. The state is still opening here, so the close listener stays inert
+    // and a failure in this stretch unwinds through the catch below rather than through login teardown.
     await loginDeps?.prepareLoginPage(page, url);
+
+    if(!holdsClaim(claim)) {
+
+      return await withdrawnStart(page);
+    }
+
     await page.goto(url, { waitUntil: "domcontentloaded" });
 
-    // Set login state.
-    loginModeActive = true;
-    loginUrl = url;
-    loginStartTime = loginClock().now();
+    if(!holdsClaim(claim)) {
 
-    /* Bring the window on screen through the policy rather than by issuing the CDP command here, and do it after the state above is set so the policy reads this
-     * session as active. Routing through the one executor is what keeps a concurrent pass from deciding "minimize" and landing after this one: a pass already in
-     * flight either lands first and is corrected by this one, or re-reads the flag inside its own loop and decides visible.
+      return await withdrawnStart(page);
+    }
+  } catch(error) {
+
+    /* The claim is read before the error. A withdrawn start gives the withdrawal's answer however its await settled, because the withdrawal has already decided
+     * the start's outcome. A start still holding its claim releases it before the close, so a start or an end landing during that close finds login mode idle.
      */
-    await loginDeps?.syncWindowVisibility(page);
+    if(!holdsClaim(claim)) {
 
-    // Set up the 15-minute timeout.
-    loginTimeoutHandle = loginClock().schedule(() => {
+      return await withdrawnStart(page);
+    }
+
+    transition({ kind: "idle" });
+    await closeLoginPage(page);
+
+    return { error: formatError(error), success: false };
+  }
+
+  // The tab has loaded with the claim still held, so the session begins, and its countdown is armed with it before the window sync, so an end or a clear landing
+  // during the sync disposes the countdown with the session.
+  const clock = loginClock();
+
+  transition({
+
+    kind: "active",
+    page,
+    startTime: clock.now(),
+    timeout: clock.schedule(() => {
 
       LOG.warn("Login mode timed out after 15 minutes. Ending login mode.");
 
       void endLoginMode();
-    }, LOGIN_TIMEOUT_MS);
+    }, LOGIN_TIMEOUT_MS),
+    url
+  });
 
-    LOG.info("Login mode started for %s.", url);
+  LOG.info("Login mode started for %s.", url);
 
-    return { success: true };
-  } catch(error) {
+  /* Bring the window on screen through the policy rather than by issuing the CDP command here, and do it after the session is active so the policy reads it as
+   * active. Routing through the one executor is what keeps a concurrent pass from deciding "minimize" and landing after this one: a pass already in flight lands
+   * first and is corrected by this one, or re-reads login mode inside its own loop and decides visible. The sync sits outside the failure path, and the start
+   * answers success even when an end or a clear lands during it, because the session did begin.
+   */
+  await loginDeps?.syncWindowVisibility(page);
 
-    // Clean up on failure.
-    if(loginPage && !loginPage.isClosed()) {
-
-      try {
-
-        await loginPage.close();
-      } catch(_closeError) {
-
-        // Ignore close errors.
-      }
-    }
-
-    loginPage = null;
-
-    return { error: formatError(error), success: false };
-  }
+  return { success: true };
 }
 
 /**
- * Ends login mode by closing the login tab (if still open) and settling the browser window against the visibility policy, which minimizes it. A browser still
- * marked unable to start captures, its mark not yet cleared by a re-check, is then handed to its idle relaunch, which the session held off.
- * This function is safe to call multiple times or when login mode is not active.
+ * Ends login mode. Login mode is released first, so every reader answers inactive at once, and the login tab is then closed (if still open). An end that lands
+ * while a start is still opening its tab stops there, withdrawing that start. An end of an active session goes on to settle the browser window against the
+ * visibility policy, which minimizes it, and a browser still marked unable to start captures, its mark not yet cleared by a re-check, is then handed to its idle
+ * relaunch, which the session held off. This function is safe to call multiple times or when login mode is not active.
  *
  * Called by:
  * - User clicking "Done" in the web UI (POST /auth/done)
+ * - The end of a profile test (POST /config/profiles/test/done)
  * - Tab close detection (user closes the tab manually)
  * - 15-minute timeout
  *
@@ -249,85 +336,80 @@ export async function startLoginMode(url: string): Promise<{ error?: string; suc
  */
 export async function endLoginMode(): Promise<void> {
 
-  // Capture the session's login URL before the page close below. Closing the login page re-enters this function through the page close handler, and whichever
-  // invocation wins the wasActive latch must still see the URL that resetLoginState() nulls out.
-  const observedUrl = loginUrl;
+  if(state.kind === "idle") {
 
-  // Dispose the timeout if it hasn't fired yet.
-  if(loginTimeoutHandle) {
-
-    loginTimeoutHandle[Symbol.dispose]();
-    loginTimeoutHandle = null;
+    return;
   }
 
-  // Close the login page if it's still open.
-  if(loginPage && !loginPage.isClosed()) {
+  /* Release login mode before the close. The release disposes the countdown, and the tab's own close event, which fires while the close below is in flight, finds
+   * no session to end, so this end alone runs the observer and the relaunch for the session it ended.
+   */
+  const ended = state;
+
+  transition({ kind: "idle" });
+
+  await closeLoginPage(ended.page);
+
+  // An opening claim has no session to settle, observe or relaunch after: its start reads the withdrawal once its await settles and answers it.
+  if(ended.kind === "opening") {
+
+    return;
+  }
+
+  // Settle the browser window against the policy now that this session's claim on it is gone.
+  if(loginDeps?.getBrowserInstance()?.connected) {
+
+    await loginDeps.syncWindowVisibility();
+  }
+
+  LOG.info("Login mode ended.");
+
+  // Notify the login-end observer with the ended session's URL. Fire-and-forget: a throwing observer is contained so it cannot break login teardown.
+  if(loginModeEndObserver) {
 
     try {
 
-      await loginPage.close();
-    } catch(_error) {
+      loginModeEndObserver(ended.url);
+    } catch(error) {
 
-      // Ignore close errors - the page may have already been closed.
+      LOG.warn("The login-end observer failed: %s.", formatError(error));
     }
   }
 
-  // Clear login state.
-  const wasActive = loginModeActive;
-
-  resetLoginState();
-
-  // Settle the browser window against the policy now that this session's claim on it is gone.
-  if(wasActive) {
-
-    if(loginDeps?.getBrowserInstance()?.connected) {
-
-      await loginDeps.syncWindowVisibility();
-    }
-
-    LOG.info("Login mode ended.");
-
-    // Notify the login-end observer. The wasActive latch above is what guarantees at most one invocation per login session - the re-entrant page-close path reads
-    // the flag as already cleared. Fire-and-forget: a throwing observer is contained so it cannot break login teardown.
-    if(observedUrl && loginModeEndObserver) {
-
-      try {
-
-        loginModeEndObserver(observedUrl);
-      } catch(error) {
-
-        LOG.warn("The login-end observer failed: %s.", formatError(error));
-      }
-    }
-
-    /* A marked browser's idle relaunch skips while a login session is active, so the session's end is the earliest moment it can run. The wasActive latch runs it
-     * once per session, and it runs after resetLoginState(), so the relaunch's own login guard reads the session as over. clearLoginState, the disconnect path,
-     * has no browser left to relaunch, so it asks for nothing.
-     */
-    void loginDeps?.restartBrowserIfImpairedAndIdle();
-  }
+  /* A marked browser's idle relaunch skips while a login session is active, so the session's end is the earliest moment it can run. It runs after the release
+   * above, so the relaunch's own login guard reads the session as over. clearLoginState, the disconnect path, has no browser left to relaunch, so it asks for
+   * nothing.
+   */
+  void loginDeps?.restartBrowserIfImpairedAndIdle();
 }
 
 /**
- * Returns whether login mode is currently active. Used by the stream handler to block new stream requests during login.
+ * Returns whether a login session is active. Used by the stream handler to block new stream requests during login. A start still opening its tab has not begun a
+ * session, so it reads inactive here.
  * @returns True if login mode is active, false otherwise.
  */
 export function isLoginModeActive(): boolean {
 
-  return loginModeActive;
+  return state.kind === "active";
 }
 
 /**
- * Returns the current login status including whether active, the URL being used, and when login started. Used by the /auth/status API endpoint.
+ * Returns the current login status including whether active, the URL being used, and when login started. Used by the /auth/status API endpoint. Only an active
+ * session reports a URL and a start time, so a start still opening its tab reads the same as no login at all.
  * @returns Login status object.
  */
 export function getLoginStatus(): LoginStatus {
 
+  if(state.kind !== "active") {
+
+    return { active: false, startTime: null, url: null };
+  }
+
   return {
 
-    active: loginModeActive,
-    startTime: loginStartTime,
-    url: loginUrl
+    active: true,
+    startTime: state.startTime,
+    url: state.url
   };
 }
 
@@ -337,33 +419,26 @@ export function getLoginStatus(): LoginStatus {
  */
 export function getLoginPage(): Nullable<Page> {
 
-  if(!loginModeActive) {
+  if(state.kind !== "active") {
 
     return null;
   }
 
-  return loginPage;
+  return state.page;
 }
 
 /**
- * Clears all login state without attempting any browser operations. Used by the browser disconnect handler when the browser has already crashed - calling
- * endLoginMode() would fail because it tries to close the page and minimize the browser, which are impossible when the browser is gone.
+ * Clears login mode without attempting any browser operations. Used by the browser disconnect handler when the browser has already crashed - calling
+ * endLoginMode() would fail because it tries to close the page and minimize the browser, which are impossible when the browser is gone. The clear goes through
+ * transition() from any state, so an active session's countdown is disposed with it, and a start still opening its tab is withdrawn, closing that tab itself
+ * once its await settles.
  * @returns True if login mode was active and was cleared, false if it was not active.
  */
 export function clearLoginState(): boolean {
 
-  if(!loginModeActive) {
+  const active = (state.kind === "active");
 
-    return false;
-  }
+  transition({ kind: "idle" });
 
-  if(loginTimeoutHandle) {
-
-    loginTimeoutHandle[Symbol.dispose]();
-    loginTimeoutHandle = null;
-  }
-
-  resetLoginState();
-
-  return true;
+  return active;
 }

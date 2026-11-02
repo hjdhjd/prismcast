@@ -4,7 +4,7 @@
  * the browser-side dependencies, setLoginModeEndObserver for the composition root's login-end observer). Login mode is module-level singleton state, so each test
  * resets the slot via clearLoginState() and re-installs fresh accessors before running. Both window-presentation calls travel through the injected
  * syncWindowVisibility accessor rather than CDP, so the happy path runs with no real browser, target, or CDP session involved, and the fake accessor is where the
- * order of the login-state assignments against the sync is observed.
+ * order of the transition to the active state against the sync is observed.
  */
 import type { Browser, Page } from "puppeteer-core";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
@@ -14,6 +14,24 @@ import { clearLoginState, endLoginMode, getLoginPage, getLoginStatus, isLoginMod
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
+import { subscribeToLogs } from "../utils/logEmitter.ts";
+
+// The answer of a start whose claim was withdrawn before its tab finished opening. Stated here because the constant is module-private in login.ts.
+const WITHDRAWN = "The login page closed before it finished opening. Try logging in again.";
+
+/* A gate holds one stubbed call until the row settles it. reached resolves when the call arrives, so a row lands its end, clear or second start inside that call
+ * rather than counting microtask turns, and settled is the held call's own answer, which the row resolves or rejects.
+ */
+interface Gate<T> {
+
+  readonly reached: PromiseWithResolvers<undefined>;
+  readonly settled: PromiseWithResolvers<T>;
+}
+
+function makeGate<T>(): Gate<T> {
+
+  return { reached: Promise.withResolvers<undefined>(), settled: Promise.withResolvers<T>() };
+}
 
 /* PageStub is the minimal Page surface that startLoginMode and endLoginMode read. We capture the close listeners installed by startLoginMode in onCloseHandlers
  * so tests can dispatch a synthetic "close" event the same way Puppeteer would, without spinning up a real browser. Every page operation the start path issues
@@ -37,8 +55,12 @@ interface PageStub {
 /* makePageStub returns a PageStub that satisfies the Page surface login.ts touches. close() bumps a counter so tests can assert on close-once semantics, and an
  * optional throw flag exercises the catch branch in endLoginMode that swallows close errors. The cast through unknown bypasses Puppeteer's broad Page type while
  * still letting tests pass the stub through the production signature.
+ *
+ * A load gate holds the tab's goto() until the row releases it, so a row can land an end or a clear while a start loads. A stub carrying one closes the way a
+ * real tab does: it reads closed from then on, and with closeRejectsLoad set the close rejects the held load, as a closed tab's load rejects in Chrome. Without
+ * it the load resolves only when the row releases it, the way a load can settle after the withdrawal that closed its tab.
  */
-function makePageStub(overrides: Partial<{ closeShouldThrow: boolean; isClosedReturn: boolean }> = {}): PageStub {
+function makePageStub(overrides: Partial<{ closeRejectsLoad: boolean; closeShouldThrow: boolean; isClosedReturn: boolean; loadGate: Gate<undefined> }> = {}): PageStub {
 
   const loads: { options?: unknown; url: string }[] = [];
   const onCloseHandlers: (() => void)[] = [];
@@ -49,6 +71,16 @@ function makePageStub(overrides: Partial<{ closeShouldThrow: boolean; isClosedRe
     close: async function(): Promise<void> {
 
       this.closeCalls++;
+
+      if(overrides.loadGate) {
+
+        this.isClosedReturn = true;
+
+        if(overrides.closeRejectsLoad) {
+
+          overrides.loadGate.settled.reject(new Error("synthetic load failure: the tab closed"));
+        }
+      }
 
       if(this.closeShouldThrow) {
 
@@ -61,6 +93,13 @@ function makePageStub(overrides: Partial<{ closeShouldThrow: boolean; isClosedRe
 
       ops.push("goto");
       loads.push({ options, url });
+
+      if(overrides.loadGate) {
+
+        overrides.loadGate.reached.resolve(undefined);
+
+        await overrides.loadGate.settled.promise;
+      }
     },
     isClosed: function(): boolean {
 
@@ -84,24 +123,44 @@ function makePageStub(overrides: Partial<{ closeShouldThrow: boolean; isClosedRe
 
 /* makeBrowserStub returns a minimal Browser whose newPage() yields the supplied PageStub. The connected flag is configurable so tests can exercise the not-connected
  * early-exit branch in startLoginMode. The cast through unknown bypasses Puppeteer's wide Browser interface.
+ *
+ * A tab gate holds the first newPage() call until the row settles it, handing over the page the row resolves it with or failing with the error it rejects with,
+ * so a row can land an end, a clear or a second start while a start waits for its tab; every later call answers at once. The stub counts its newPage() calls,
+ * which newPageCalls() reads.
  */
-function makeBrowserStub(options: { connected?: boolean; newPageError?: Error; pageStub?: PageStub } = {}): Browser {
+function makeBrowserStub(options: { connected?: boolean; newPageError?: Error; pageStub?: PageStub; tabGate?: Gate<PageStub> } = {}): Browser {
 
   const connected = options.connected ?? true;
 
   return {
 
     connected,
-    newPage: async (): Promise<Page> => {
+    newPage: async function(this: { newPageCalls: number }): Promise<Page> {
+
+      this.newPageCalls++;
 
       if(options.newPageError) {
 
         throw options.newPageError;
       }
 
+      if(options.tabGate && (this.newPageCalls === 1)) {
+
+        options.tabGate.reached.resolve(undefined);
+
+        return await options.tabGate.settled.promise as unknown as Page;
+      }
+
       return options.pageStub as unknown as Page;
-    }
+    },
+    newPageCalls: 0
   } as unknown as Browser;
+}
+
+// Reads how many tabs a stub browser has been asked for.
+function newPageCalls(browser: Browser): number {
+
+  return (browser as unknown as { newPageCalls: number }).newPageCalls;
 }
 
 /* installLoginDeps installs a minimal login dependency set and returns the record of window-sync calls and idle-relaunch requests a caller reads to verify them.
@@ -111,10 +170,15 @@ function makeBrowserStub(options: { connected?: boolean; newPageError?: Error; p
  *
  * The fake reads the module's live login state at the instant it is invoked and appends it to loginStateAtSync. That is what lets a test tell "state assigned,
  * then sync" apart from the reverse ordering: a bare call counter is identical under both, whereas the recorded flag is true under one and false under the other.
+ *
+ * A sync gate holds the first sync, the start's own, until the row releases it, so a row can land an end or a clear while the start syncs. It holds that call
+ * only, because an end landing inside the start's sync makes a sync of its own, which has to answer rather than wait on the same gate.
  */
-function installLoginDeps(browser: Nullable<Browser>, clock?: Clock): { loginStateAtSync: boolean[]; relaunchCalls: number; syncCalls: number } {
+function installLoginDeps(browser: Nullable<Browser>, clock?: Clock,
+  syncGate?: Gate<undefined>): { loginStateAtSync: boolean[]; relaunchCalls: number; syncCalls: number } {
 
   const counters: { loginStateAtSync: boolean[]; relaunchCalls: number; syncCalls: number } = { loginStateAtSync: [], relaunchCalls: 0, syncCalls: 0 };
+  let syncHeld = false;
 
   setLoginDeps({
 
@@ -129,6 +193,14 @@ function installLoginDeps(browser: Nullable<Browser>, clock?: Clock): { loginSta
 
       counters.syncCalls++;
       counters.loginStateAtSync.push(isLoginModeActive());
+
+      if(syncGate && !syncHeld) {
+
+        syncHeld = true;
+        syncGate.reached.resolve(undefined);
+
+        await syncGate.settled.promise;
+      }
     }
   });
 
@@ -293,9 +365,9 @@ describe("startLoginMode", () => {
 
   test("sets the login-state fields before asking for the window, so the policy sees the session as active", async () => {
 
-    /* The window-visibility policy reads isLoginModeActive(). If the sync fired before the flag was set, the policy would read no reason to be on screen and could
-     * minimize the window under the user who is about to authenticate in it. The fake accessor records the live flag at invocation, so this assertion fails if the
-     * assignments move below the sync call rather than merely counting that both happened.
+    /* The window-visibility policy reads isLoginModeActive(). If the sync fired before the transition to the active state, the policy would read no reason to be on
+     * screen and could minimize the window under the user who is about to authenticate in it. The fake accessor records isLoginModeActive() at invocation, so this
+     * assertion fails if the transition moves below the sync call rather than merely counting that both happened.
      */
     const pageStub = makePageStub();
     const counters = installLoginDeps(makeBrowserStub({ pageStub }));
@@ -630,10 +702,10 @@ describe("the fifteen-minute login timeout", () => {
     assert.equal(pageStub.closeCalls, 1, "the timeout closed the login page");
   });
 
-  test("disposes the timeout when the session ends first, so a later elapse closes nothing", async () => {
+  test("disposes the timeout when the session ends first, so no countdown outlives its session", async () => {
 
-    // The disposal is what keeps a fired-after-the-fact timeout from reaching into a session that is already over: without it the advance below would run the
-    // handler against a cleared slot and close a second page.
+    // The disposal keeps a countdown from outliving its session: left armed, it would fire later and end whichever session is active then. The pending count is
+    // what tells, because an elapse with no later session finds login mode idle and closes nothing either way.
     const clock = new TestClock();
     const pageStub = makePageStub();
 
@@ -677,8 +749,8 @@ describe("setLoginModeEndObserver / login-end notification", () => {
 
   test("fires exactly once with the session URL when endLoginMode tears down an active session", async () => {
 
-    /* Traced path: endLoginMode captures loginUrl before the page close, wins the wasActive latch, and invokes the observer inside the latch. Dropping the
-     * pre-close capture would deliver null (no invocation); dropping the latch placement would double-fire on the re-entrant path asserted below.
+    /* Traced path: endLoginMode takes the active session out of the state before the page close, so the URL it hands the observer is the ended session's own,
+     * and that release before the close is what keeps the close-handler path asserted below from notifying a second time.
      */
     const pageStub = makePageStub();
 
@@ -690,11 +762,11 @@ describe("setLoginModeEndObserver / login-end notification", () => {
     assert.deepEqual(observed, ["https://example.test/observer"], "one notification carrying the session URL");
   });
 
-  test("fires at most once when the page close re-enters endLoginMode through the close handler", async () => {
+  test("fires at most once when the tab's close handler runs inside the end's own close", async () => {
 
-    /* Criterion assertion: puppeteer emits the page "close" event while endLoginMode's own loginPage.close() is in flight, and that handler calls endLoginMode again
-     * (fire-and-forget). The stub reproduces the re-entrancy by dispatching the registered close handlers synchronously from close(). Whichever invocation wins
-     * the wasActive latch fires the observer; the other reads the flag as cleared. Two notifications here means the latch no longer guards the observer.
+    /* Criterion assertion: puppeteer emits the page "close" event while endLoginMode's own close() is in flight. The stub reproduces that by dispatching the
+     * registered close handlers synchronously from close(). The end released login mode before its close, so the handler finds no active session and starts no
+     * second end. A second notification here means the close handler ended the session a second time.
      */
     const pageStub = makePageStub();
 
@@ -714,12 +786,12 @@ describe("setLoginModeEndObserver / login-end notification", () => {
     await startLoginMode("https://example.test/reentrant");
     await endLoginMode();
 
-    // Drain the microtask queue so the re-entrant void endLoginMode() promise settles before asserting.
+    // Drain the microtask queue so a second end, had the close handler started one, would settle before asserting.
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
 
-    assert.deepEqual(observed, ["https://example.test/reentrant"], "exactly one notification despite the re-entrant close path");
+    assert.deepEqual(observed, ["https://example.test/reentrant"], "exactly one notification although the close handler ran during the close");
   });
 
   test("fires once when the user closes the tab (the close-handler path)", async () => {
@@ -760,7 +832,7 @@ describe("setLoginModeEndObserver / login-end notification", () => {
     await endLoginMode();
     await endLoginMode();
 
-    assert.equal(observed.length, 1, "the second teardown finds wasActive false and stays silent");
+    assert.equal(observed.length, 1, "the second teardown finds login mode idle and stays silent");
   });
 
   test("does not fire from clearLoginState (browser crash cleanup leaves nothing to observe against)", async () => {
@@ -819,10 +891,10 @@ describe("endLoginMode / the idle relaunch of a marked browser", () => {
     assert.equal(counters.relaunchCalls, 1, "the session's end asks for the relaunch once");
   });
 
-  test("asks for it once in total when the page close re-enters endLoginMode through the close handler", async () => {
+  test("asks for it once in total when the tab's close handler runs inside the end's own close", async () => {
 
-    // The re-entrant rig the observer rows use: the stub's close dispatches the close handlers synchronously, which call endLoginMode again. The wasActive latch
-    // admits one invocation, so the relaunch is asked for once whichever invocation wins it.
+    // The re-entrant rig the observer rows use: the stub's close dispatches the close handlers synchronously. The end released login mode before its close, so
+    // the handler finds no session to end, and the relaunch is asked for once.
     const pageStub = makePageStub();
 
     pageStub.close = async function(this: PageStub): Promise<void> {
@@ -841,12 +913,12 @@ describe("endLoginMode / the idle relaunch of a marked browser", () => {
     await startLoginMode("https://example.test/relaunch-reentrant");
     await endLoginMode();
 
-    // Drain the microtask queue so the re-entrant void endLoginMode() promise settles before asserting.
+    // Drain the microtask queue so a second end, had the close handler started one, would settle before asserting.
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
 
-    assert.equal(counters.relaunchCalls, 1, "exactly one request despite the re-entrant close path");
+    assert.equal(counters.relaunchCalls, 1, "exactly one request although the close handler ran during the close");
   });
 
   test("asks for nothing when no session is active", async () => {
@@ -918,5 +990,469 @@ describe("clearLoginState", () => {
 
     assert.equal(clearLoginState(), true, "first call clears");
     assert.equal(clearLoginState(), false, "second call reports no work");
+  });
+});
+
+describe("startLoginMode / the claim a start holds while it opens", () => {
+
+  beforeEach(() => {
+
+    clearLoginState();
+  });
+
+  afterEach(() => {
+
+    clearLoginState();
+  });
+
+  test("refuses a second start while the first waits for its tab, so the browser is asked for one tab", async () => {
+
+    // The claim is taken before the first await, so a second start arriving while the first waits on newPage() finds login mode taken. The browser has a tab
+    // for a second call too, so a second start wrongly admitted reads as a session rather than as a missing tab.
+    const tabGate = makeGate<PageStub>();
+    const browser = makeBrowserStub({ pageStub: makePageStub(), tabGate });
+
+    installLoginDeps(browser);
+
+    const first = startLoginMode("https://example.test/first");
+
+    await tabGate.reached.promise;
+
+    assert.deepEqual(await startLoginMode("https://example.test/second"), { error: "Login is already in progress.", success: false },
+      "the second start is refused while the first waits for its tab");
+    assert.equal(newPageCalls(browser), 1, "and the browser was asked for the first start's tab alone");
+
+    tabGate.settled.resolve(makePageStub());
+
+    assert.deepEqual(await first, { success: true }, "the first start goes on to its session");
+    assert.equal(getLoginStatus().url, "https://example.test/first", "and the session is the first start's");
+  });
+
+  test("refuses a second start while the first loads its tab, so the browser is asked for one tab", async () => {
+
+    const loadGate = makeGate<undefined>();
+    const browser = makeBrowserStub({ pageStub: makePageStub({ loadGate }) });
+
+    installLoginDeps(browser);
+
+    const first = startLoginMode("https://example.test/first");
+
+    await loadGate.reached.promise;
+
+    assert.deepEqual(await startLoginMode("https://example.test/second"), { error: "Login is already in progress.", success: false },
+      "the second start is refused while the first loads its tab");
+    assert.equal(newPageCalls(browser), 1, "and the browser was asked for the first start's tab alone");
+
+    loadGate.settled.resolve(undefined);
+
+    assert.deepEqual(await first, { success: true }, "the first start goes on to its session");
+  });
+
+  test("a start withdrawn while it waits for its tab leaves the claim a later start made intact", async () => {
+
+    /* The claim is held by identity. An end withdraws the first start while it waits for its tab, and a second start claims login mode and holds at its load, so
+     * when the first start's tab arrives the state is an opening claim again, but the second start's. The first start must read that claim as not its own,
+     * close its tab and fail, leaving the second start to go on to the session the user asked for last.
+     */
+    const tabGate = makeGate<PageStub>();
+    const loadGate = makeGate<undefined>();
+    const firstTab = makePageStub();
+    const secondTab = makePageStub({ loadGate });
+    const browser = makeBrowserStub({ pageStub: secondTab, tabGate });
+
+    installLoginDeps(browser);
+
+    const first = startLoginMode("https://example.test/first");
+
+    await tabGate.reached.promise;
+    await endLoginMode();
+
+    const second = startLoginMode("https://example.test/second");
+
+    await loadGate.reached.promise;
+
+    tabGate.settled.resolve(firstTab);
+
+    assert.deepEqual(await first, { error: WITHDRAWN, success: false }, "the first start fails with the withdrawn sentence");
+    assert.equal(firstTab.closeCalls, 1, "and closed the tab that arrived after its withdrawal");
+
+    loadGate.settled.resolve(undefined);
+
+    assert.deepEqual(await second, { success: true }, "the second start succeeds");
+    assert.equal(getLoginPage(), secondTab as unknown as Page, "with its own tab as the login page");
+    assert.equal(secondTab.closeCalls, 0, "which nothing closed");
+    assert.equal(newPageCalls(browser), 2, "and the browser was asked for one tab per start");
+  });
+
+  test("a failed preparation releases the claim and closes the tab, so the next start succeeds", async () => {
+
+    const pageStub = makePageStub();
+
+    setLoginDeps({
+
+      getBrowserInstance: (): Nullable<Browser> => makeBrowserStub({ pageStub }),
+      prepareLoginPage: async (): Promise<void> => {
+
+        throw new Error("synthetic preparation failure");
+      },
+      restartBrowserIfImpairedAndIdle: async (): Promise<void> => { /* No marked browser to relaunch here. */ },
+      syncWindowVisibility: async (): Promise<void> => { /* Not measured here. */ }
+    });
+
+    const failed = await startLoginMode("https://example.test/prepare");
+
+    assert.equal(failed.success, false, "the failed preparation fails the start");
+    assert.match(failed.error ?? "", /synthetic preparation failure/, "with the preparation's own error");
+    assert.equal(pageStub.closeCalls, 1, "and the start closed its tab");
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }));
+
+    assert.deepEqual(await startLoginMode("https://example.test/next"), { success: true }, "the next start succeeds, so the claim was released");
+  });
+
+  test("a failed load releases the claim and closes the tab, so the next start succeeds", async () => {
+
+    const pageStub = makePageStub();
+
+    pageStub.goto = async (): Promise<void> => {
+
+      throw new Error("synthetic load failure");
+    };
+
+    installLoginDeps(makeBrowserStub({ pageStub }));
+
+    const failed = await startLoginMode("https://example.test/load");
+
+    assert.equal(failed.success, false, "the failed load fails the start");
+    assert.match(failed.error ?? "", /synthetic load failure/, "with the load's own error");
+    assert.equal(pageStub.closeCalls, 1, "and the start closed its tab");
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }));
+
+    assert.deepEqual(await startLoginMode("https://example.test/next"), { success: true }, "the next start succeeds, so the claim was released");
+  });
+
+  test("a refusal for a disconnected browser takes no claim, so a start with a connected browser succeeds", async () => {
+
+    installLoginDeps(makeBrowserStub({ connected: false }));
+
+    assert.deepEqual(await startLoginMode("https://example.test/x"), { error: "Browser is not connected.", success: false }, "the disconnected browser refuses");
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }));
+
+    assert.deepEqual(await startLoginMode("https://example.test/x"), { success: true }, "a connected browser then starts a session");
+  });
+
+  test("the readers answer inactive while a start waits for its tab", async () => {
+
+    // An opening claim is not a session, so every reader answers as if no login were in progress, and the clear, read last because it withdraws the claim,
+    // reports that it found no session.
+    const tabGate = makeGate<PageStub>();
+
+    installLoginDeps(makeBrowserStub({ tabGate }));
+
+    const pending = startLoginMode("https://example.test/x");
+
+    await tabGate.reached.promise;
+
+    assert.equal(isLoginModeActive(), false, "inactive while the start waits for its tab");
+    assert.deepEqual(getLoginStatus(), { active: false, startTime: null, url: null }, "the status reports no session");
+    assert.equal(getLoginPage(), null, "no login page is handed out");
+    assert.equal(clearLoginState(), false, "and the clear reports no session");
+
+    tabGate.settled.resolve(makePageStub());
+
+    assert.deepEqual(await pending, { error: WITHDRAWN, success: false }, "the clear withdrew the start");
+  });
+
+  test("the readers answer inactive while a start loads its tab", async () => {
+
+    const loadGate = makeGate<undefined>();
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub({ loadGate }) }));
+
+    const pending = startLoginMode("https://example.test/x");
+
+    await loadGate.reached.promise;
+
+    assert.equal(isLoginModeActive(), false, "inactive while the start loads its tab");
+    assert.deepEqual(getLoginStatus(), { active: false, startTime: null, url: null }, "the status reports no session");
+    assert.equal(getLoginPage(), null, "no login page is handed out");
+    assert.equal(clearLoginState(), false, "and the clear reports no session");
+
+    loadGate.settled.resolve(undefined);
+
+    assert.deepEqual(await pending, { error: WITHDRAWN, success: false }, "the clear withdrew the start");
+  });
+});
+
+describe("endLoginMode / an end that lands while a start opens", () => {
+
+  let observed: string[];
+
+  beforeEach(() => {
+
+    clearLoginState();
+
+    observed = [];
+    setLoginModeEndObserver((url) => {
+
+      observed.push(url);
+    });
+  });
+
+  afterEach(() => {
+
+    clearLoginState();
+    setLoginModeEndObserver(() => { /* No-op between suites. */ });
+  });
+
+  test("an end during the load closes the tab and withdraws the start when the load rejects on the close", async () => {
+
+    /* In Chrome a tab closed under its load rejects that load, so the start's failure path runs with an error the end caused. The start reads its claim before
+     * the error and answers the withdrawal. The end's own effects are read as soon as it resolves, before the start is, so an end that left the tab open fails
+     * here rather than leaving the start waiting on a load that never settles.
+     */
+    const loadGate = makeGate<undefined>();
+    const pageStub = makePageStub({ closeRejectsLoad: true, loadGate });
+    const counters = installLoginDeps(makeBrowserStub({ pageStub }));
+    const pending = startLoginMode("https://example.test/x");
+
+    await loadGate.reached.promise;
+    await endLoginMode();
+
+    assert.equal(pageStub.closeCalls, 1, "the end closed the opening start's tab");
+    assert.equal(isLoginModeActive(), false, "and login mode reads inactive");
+
+    assert.deepEqual(await pending, { error: WITHDRAWN, success: false }, "the start fails with the withdrawn sentence, not the load's error");
+    assert.deepEqual(observed, [], "no session ended, so nothing was observed");
+    assert.equal(counters.syncCalls, 0, "the window was never synced");
+    assert.equal(counters.relaunchCalls, 0, "and no relaunch was asked for");
+  });
+
+  test("an end during the load closes the tab and withdraws the start when the load resolves after the end", async () => {
+
+    // A load can settle after the withdrawal that closed its tab, so the start reads its claim after the load as well as in its failure path.
+    const loadGate = makeGate<undefined>();
+    const pageStub = makePageStub({ loadGate });
+    const counters = installLoginDeps(makeBrowserStub({ pageStub }));
+    const pending = startLoginMode("https://example.test/x");
+
+    await loadGate.reached.promise;
+    await endLoginMode();
+
+    assert.equal(pageStub.closeCalls, 1, "the end closed the opening start's tab");
+    assert.equal(isLoginModeActive(), false, "and login mode reads inactive");
+
+    loadGate.settled.resolve(undefined);
+
+    assert.deepEqual(await pending, { error: WITHDRAWN, success: false }, "the start fails with the withdrawn sentence");
+    assert.equal(pageStub.closeCalls, 1, "and the tab was closed once");
+    assert.deepEqual(observed, [], "no session ended, so nothing was observed");
+    assert.equal(counters.syncCalls, 0, "the window was never synced");
+    assert.equal(counters.relaunchCalls, 0, "and no relaunch was asked for");
+  });
+
+  test("an end while the start waits for its tab closes the late tab and withdraws the start when the tab arrives", async () => {
+
+    const tabGate = makeGate<PageStub>();
+    const lateTab = makePageStub();
+    const counters = installLoginDeps(makeBrowserStub({ tabGate }));
+    const pending = startLoginMode("https://example.test/x");
+
+    await tabGate.reached.promise;
+    await endLoginMode();
+
+    tabGate.settled.resolve(lateTab);
+
+    assert.deepEqual(await pending, { error: WITHDRAWN, success: false }, "the start fails with the withdrawn sentence");
+    assert.equal(lateTab.closeCalls, 1, "and closed the tab that arrived after its withdrawal");
+    assert.deepEqual(lateTab.ops, [], "without preparing or loading it");
+    assert.deepEqual(observed, [], "no session ended, so nothing was observed");
+    assert.equal(counters.syncCalls, 0, "the window was never synced");
+    assert.equal(counters.relaunchCalls, 0, "and no relaunch was asked for");
+  });
+
+  test("an end while the start waits for its tab withdraws the start when the browser fails the tab", async () => {
+
+    const tabGate = makeGate<PageStub>();
+    const counters = installLoginDeps(makeBrowserStub({ tabGate }));
+    const pending = startLoginMode("https://example.test/x");
+
+    await tabGate.reached.promise;
+    await endLoginMode();
+
+    tabGate.settled.reject(new Error("synthetic newPage rejection"));
+
+    assert.deepEqual(await pending, { error: WITHDRAWN, success: false }, "the start fails with the withdrawn sentence, not the browser's error");
+    assert.deepEqual(observed, [], "no session ended, so nothing was observed");
+    assert.equal(counters.syncCalls, 0, "the window was never synced");
+    assert.equal(counters.relaunchCalls, 0, "and no relaunch was asked for");
+  });
+});
+
+describe("endLoginMode / the release before the close", () => {
+
+  beforeEach(() => {
+
+    clearLoginState();
+  });
+
+  afterEach(() => {
+
+    clearLoginState();
+    setLoginModeEndObserver(() => { /* No-op between suites. */ });
+  });
+
+  test("the tab's close reads login mode as inactive, so its close handler ends and logs nothing", async () => {
+
+    /* Puppeteer emits a tab's "close" event while close() is still in flight, so the handler runs inside the end's own close. The rig dispatches the handlers
+     * from the first close, as a tab emits the event once, and records what login mode reads there. The end released login mode before that close, so the
+     * handler finds no session, neither logging the tab-closed line nor starting a second end.
+     */
+    const activeInsideClose: boolean[] = [];
+    const observed: string[] = [];
+    const pageStub = makePageStub();
+
+    pageStub.close = async function(this: PageStub): Promise<void> {
+
+      this.closeCalls++;
+      activeInsideClose.push(isLoginModeActive());
+
+      if(this.closeCalls === 1) {
+
+        for(const handler of this.onCloseHandlers) {
+
+          handler();
+        }
+      }
+    };
+
+    setLoginModeEndObserver((url) => {
+
+      observed.push(url);
+    });
+
+    const counters = installLoginDeps(makeBrowserStub({ pageStub }));
+
+    await startLoginMode("https://example.test/release");
+
+    const messages: string[] = [];
+    const unsubscribe = subscribeToLogs((entry) => {
+
+      messages.push(entry.message);
+    });
+
+    try {
+
+      await endLoginMode();
+      await settle();
+    } finally {
+
+      unsubscribe();
+    }
+
+    assert.deepEqual(activeInsideClose, [false], "login mode read inactive inside the tab's one close");
+    assert.equal(messages.some((message) => message.includes("Login tab was closed.")), false, "the close handler logged nothing");
+    assert.equal(messages.filter((message) => message.includes("Login mode ended.")).length, 1, "and the end logged its own line once");
+    assert.deepEqual(observed, ["https://example.test/release"], "the observer heard of the session once");
+    assert.equal(counters.relaunchCalls, 1, "and the relaunch was asked for once");
+  });
+});
+
+describe("the fifteen-minute login timeout / an end or a clear during the start's sync", () => {
+
+  beforeEach(() => {
+
+    clearLoginState();
+  });
+
+  afterEach(() => {
+
+    clearLoginState();
+  });
+
+  test("an end during the start's sync disposes the countdown with the session, and the start still succeeds", async () => {
+
+    /* The countdown is armed with the active state, before the window sync, so an end landing inside the sync disposes it as it leaves that state. Armed after
+     * the sync instead, it would outlive the session it was armed for and later end whichever session is active.
+     */
+    const clock = new TestClock();
+    const syncGate = makeGate<undefined>();
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }), clock, syncGate);
+
+    const pending = startLoginMode("https://example.test/x");
+
+    await syncGate.reached.promise;
+
+    assert.equal(clock.pending, 1, "the countdown is armed before the sync");
+
+    await endLoginMode();
+
+    assert.equal(clock.pending, 0, "the end disposed the countdown with the session");
+
+    syncGate.settled.resolve(undefined);
+
+    assert.deepEqual(await pending, { success: true }, "the start answers success, because its session did begin");
+    assert.equal(clock.pending, 0, "and nothing armed a countdown after the sync");
+  });
+
+  test("a clear during the start's sync disposes the countdown with the session, and the start still succeeds", async () => {
+
+    const clock = new TestClock();
+    const syncGate = makeGate<undefined>();
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }), clock, syncGate);
+
+    const pending = startLoginMode("https://example.test/x");
+
+    await syncGate.reached.promise;
+
+    assert.equal(clearLoginState(), true, "the clear found the session active");
+    assert.equal(clock.pending, 0, "and disposed its countdown");
+
+    syncGate.settled.resolve(undefined);
+
+    assert.deepEqual(await pending, { success: true }, "the start answers success, because its session did begin");
+    assert.equal(clock.pending, 0, "and nothing armed a countdown after the sync");
+  });
+});
+
+describe("clearLoginState / a clear while a start opens", () => {
+
+  beforeEach(() => {
+
+    clearLoginState();
+  });
+
+  afterEach(() => {
+
+    clearLoginState();
+  });
+
+  test("a clear during a load that resolves withdraws the start, so the next start succeeds", async () => {
+
+    // The clear performs no browser operation, so the start closes its own tab when it reads the withdrawal after its load.
+    const loadGate = makeGate<undefined>();
+    const pageStub = makePageStub({ loadGate });
+
+    installLoginDeps(makeBrowserStub({ pageStub }));
+
+    const pending = startLoginMode("https://example.test/x");
+
+    await loadGate.reached.promise;
+
+    assert.equal(clearLoginState(), false, "an opening claim is not a session, so the clear reports none");
+    assert.equal(pageStub.closeCalls, 0, "and the clear closed nothing");
+
+    loadGate.settled.resolve(undefined);
+
+    assert.deepEqual(await pending, { error: WITHDRAWN, success: false }, "the start fails with the withdrawn sentence");
+    assert.equal(pageStub.closeCalls, 1, "and closed its own tab");
+
+    installLoginDeps(makeBrowserStub({ pageStub: makePageStub() }));
+
+    assert.deepEqual(await startLoginMode("https://example.test/next"), { success: true }, "the next start succeeds");
   });
 });

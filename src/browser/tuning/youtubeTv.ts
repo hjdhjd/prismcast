@@ -406,6 +406,8 @@ async function discoverYttvChannels(page: Page): Promise<DiscoveredChannel[]> {
 
 export const yttvProvider: ProviderModule = {
 
+  // The selector marks the signed-out welcome page's header SIGN IN link, which a signed-in page does not render.
+  authWallIndicators: { selectors: ["a.lb-button--signin"] },
   discoverChannels: discoverYttvChannels,
   exportDurableLineup: exportYttvLineup,
   getCachedChannels: yttvCache.cached,

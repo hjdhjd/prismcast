@@ -140,7 +140,7 @@ export interface DiscoveredChannel {
 /**
  * Provider-declared identifiers for the provider's authentication wall, consumed by the blocked-page classifier when a discovery walk returns zero channels
  * and when a tune fails.
- * Host patterns match the landed URL's hostname (exact, or any subdomain of the pattern); selectors match against the page DOM. Either match classifies the page
+ * Host patterns match the landed URL's hostname (exact, or any subdomain of the pattern); selectors match an element the page renders. Any match classifies the page
  * as an auth wall ahead of the generic sign-in shape probe. Declared per provider only when the generic probe cannot recognize that provider's wall.
  */
 export interface AuthWallIndicators {
@@ -148,7 +148,8 @@ export interface AuthWallIndicators {
   // Hostname patterns that identify the provider's authentication wall (e.g., "auth.example.com", or "example.com" to match any of its subdomains).
   hosts?: string[];
 
-  // CSS selectors that identify the provider's authentication wall DOM.
+  // CSS selectors that identify the provider's authentication wall DOM. A selector counts only when an element it matches is rendered, so a marker a page
+  // carries hidden, as a signed-in page may, never reads as a wall.
   selectors?: string[];
 }
 

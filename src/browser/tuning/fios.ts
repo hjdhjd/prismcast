@@ -743,7 +743,8 @@ async function discoverFiosChannels(page: Page): Promise<DiscoveredChannel[]> {
 
 export const fiosProvider: ProviderModule = {
 
-  authWallIndicators: { hosts: ["secure.verizon.com"] },
+  // The selector marks the signed-out site's header Sign In button, which a signed-in page does not carry.
+  authWallIndicators: { hosts: ["secure.verizon.com"], selectors: ["#signInDiv .signInButton"] },
   discoverChannels: discoverFiosChannels,
   getCachedChannels: fiosCache.cached,
   guideUrl: FIOS_GUIDE_URL,

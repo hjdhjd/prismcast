@@ -13,7 +13,8 @@ import { waitWithTimeout } from "../utils/index.ts";
  *
  * The module follows the pure-decision-core / thin-impure-adapter split (the browserSupervisor / launchGovernor precedent): decideBlockedPage is a pure function
  * over collected signals, and classifyBlockedPage is the thin adapter that gathers those signals from the live page. The signal gathering itself composes
- * consentOverlayPresent from consent.ts (never duplicated) plus one in-page collector (collectSignInContainers) that reports candidate sign-in containers.
+ * consentOverlayPresent from consent.ts (never duplicated) with this module's own in-page functions: isAnySelectorRendered, which answers whether a provider's
+ * declared wall marker is shown, and collectSignInContainers, which reports candidate sign-in containers.
  *
  * Decision order: (a) provider-declared indicators, (b) consent overlay, (c) the generic container-scoped sign-in shape, (d) unknown. Consent is checked before the
  * generic shape because a CMP banner can mask a wall behind it - we cannot see through the mask, so consent is the more actionable signal. The discovery walk runs
@@ -101,7 +102,7 @@ export interface BlockedPageSignals {
   // Whether the landed URL's hostname matched a provider-declared auth wall host pattern.
   readonly indicatorHostMatched: boolean;
 
-  // Whether a provider-declared auth wall DOM selector matched.
+  // Whether a provider-declared auth wall DOM selector matched an element the page renders.
   readonly indicatorSelectorMatched: boolean;
 
   // The URL the page actually landed on.
@@ -109,6 +110,32 @@ export interface BlockedPageSignals {
 
   // The URL the discovery originally requested.
   readonly requestedUrl: string;
+}
+
+/**
+ * In-page check for a provider-declared auth wall marker: whether any element matching any of the given selectors is rendered. An element counts only when
+ * checkVisibility finds it shown, which rules out display: none (the display the browser's own stylesheet gives the hidden attribute) or zero opacity on the
+ * element or any ancestor, and a computed visibility of hidden. Each selector is queried on its own, so one the page rejects as invalid matches nothing without
+ * voiding the others.
+ *
+ * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document
+ * global.
+ * @param selectors - The provider's declared selectors.
+ * @returns True when an element matching any of the selectors is rendered.
+ */
+function isAnySelectorRendered(selectors: readonly string[]): boolean {
+
+  return selectors.some((selector) => {
+
+    try {
+
+      return Array.from(document.querySelectorAll(selector)).some((element) => element.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+    } catch {
+
+      // The page rejected the selector as invalid, so it matches nothing.
+      return false;
+    }
+  });
 }
 
 /**
@@ -302,23 +329,12 @@ export async function classifyBlockedPage(page: Page, options: ClassifyBlockedPa
       const landedHost = hostnameOf(landedUrl);
       const indicatorHostMatched = (landedHost !== null) && (options.indicators?.hosts ?? []).some((pattern) => hostMatchesPattern(landedHost, pattern));
 
-      // Probe the provider's DOM selectors only when the host indicator has not already decided.
-      let indicatorSelectorMatched = false;
-
-      if(!indicatorHostMatched) {
-
-        for(const selector of options.indicators?.selectors ?? []) {
-
-          // eslint-disable-next-line no-await-in-loop
-          if((await page.$(selector)) !== null) {
-
-            indicatorSelectorMatched = true;
-
-            break;
-          }
-        }
-      }
-
+      /* A provider's declared marker counts only when the page shows it. A page can carry a marker it does not show, such as a sign-in button a signed-in page
+       * keeps hidden, and counting mere presence would read that signed-in page as a wall. The probe is one evaluate over every declared selector, run only when
+       * the provider declares any and the host indicator has not already decided.
+       */
+      const selectors = options.indicators?.selectors ?? [];
+      const indicatorSelectorMatched = !indicatorHostMatched && (selectors.length > 0) && await page.evaluate(isAnySelectorRendered, selectors);
       const indicatorMatched = indicatorHostMatched || indicatorSelectorMatched;
       const consentPresent = indicatorMatched ? false : await consentOverlayPresent(page);
       const containers = (indicatorMatched || consentPresent) ? [] :

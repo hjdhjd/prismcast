@@ -30,6 +30,7 @@
  */
 import type { DisposableDomTestContext, DomTestContextOptions } from "../../helpers/dom.helpers.ts";
 import { describe, test } from "node:test";
+import { ACTIONS } from "../../../src/routes/clientActions.ts";
 import assert from "node:assert/strict";
 import { createDomTestContext } from "../../helpers/dom.helpers.ts";
 import { generateBadge } from "../../../src/routes/components.ts";
@@ -39,9 +40,13 @@ import { generateBadge } from "../../../src/routes/components.ts";
  * the Setup Wizard during normal tests, then runs both shared.ts (channels.ts depends on its window.* utilities) and channels.ts. Tests that need the auto-open
  * behavior pass leaveSetupIncomplete: true, which leaves the attribute at its rendered default. Returns the context with both scripts loaded and the channels
  * namespace populated.
- * @param options - The DOM context options, plus leaveSetupIncomplete, which skips the attribute flip so the Setup Wizard's auto-open path runs.
+ * @param options - The DOM context options, plus leaveSetupIncomplete, which skips the attribute flip so the Setup Wizard's auto-open path runs, and
+ *   setupServices, which replaces the entries of the Setup Wizard's embedded service data before the scripts run, so a test controls the services it offers.
  */
-async function setupChannelsRuntime(options?: DomTestContextOptions & { readonly leaveSetupIncomplete?: boolean }): Promise<DisposableDomTestContext> {
+async function setupChannelsRuntime(options?: DomTestContextOptions & {
+  readonly leaveSetupIncomplete?: boolean;
+  readonly setupServices?: readonly Readonly<Record<string, unknown>>[];
+}): Promise<DisposableDomTestContext> {
 
   const ctx = await createDomTestContext(options);
 
@@ -49,6 +54,12 @@ async function setupChannelsRuntime(options?: DomTestContextOptions & { readonly
 
     // The IIFE-tail block reads getAttribute('data-setup-completed') === 'false'. Flipping it to 'true' here suppresses the auto-open without touching production.
     ctx.evaluate("const m = document.getElementById('setup-modal'); if(m) m.setAttribute('data-setup-completed', 'true');");
+  }
+
+  // channels.ts parses the service data block once, when it runs, so the replacement lands before the scripts do.
+  if(options?.setupServices) {
+
+    ctx.evaluate("document.getElementById('setup-services-data').textContent = " + JSON.stringify(JSON.stringify(options.setupServices)) + ";");
   }
 
   /* Three scripts are loaded together:
@@ -206,6 +217,38 @@ async function openBrowseAndSelectFirstService(ctx: DisposableDomTestContext, di
     "if(card) { window.__harnessClickedSlug = card.getAttribute('data-slug') || ''; card.click(); }"
   );
   await ctx.flushAsync();
+}
+
+// The services the Setup Wizard's login step rows offer, in the shape the server embeds. Each is enabled so the service selection step renders it checked, and
+// there is more than one so a row can watch the step advance to the next service and past the last one to the summary.
+const LOGIN_STEP_SERVICES = [
+  { displayName: "Fios TV", domain: "tv.verizon.com", enabled: true, tag: "fios" },
+  { displayName: "Hulu", domain: "hulu.com", enabled: true, tag: "hulu" }
+];
+
+/**
+ * Opens the Setup Wizard, installs the fetch spy, advances to the login step through the Next button, and clears the captured calls, so a test reads only the
+ * requests the login step makes. Every request answers responseBody, the service filter save the service selection step makes included.
+ * @param ctx - The DOM context, booted with the services the test offers.
+ * @param responseBody - The body every captured request answers with.
+ */
+async function openSetupLoginStep(ctx: DisposableDomTestContext, responseBody: Record<string, unknown> = { success: true }): Promise<void> {
+
+  ctx.evaluate("window.openSetupWizard()");
+  installFetchSpy(ctx, responseBody);
+  clickWizardNext(ctx, "setup-modal");
+  await ctx.flushAsync();
+  ctx.evaluate("window.harnessFetchCalls = [];");
+}
+
+/**
+ * Clicks the Setup Wizard control carrying the given click action, through the document-level dispatcher exactly as an operator's click reaches it.
+ * @param ctx - The DOM context.
+ * @param action - The control's data-click-action name.
+ */
+function clickSetupAction(ctx: DisposableDomTestContext, action: string): void {
+
+  ctx.evaluate("document.querySelector('#setup-content [data-click-action=\"" + action + "\"]').click();");
 }
 
 describe("channels.ts: subtab initialization", () => {
@@ -1721,6 +1764,115 @@ describe("channels.ts: setup wizard handlers", () => {
     assert.equal(getDisplay(ctx, "setup-modal"), "none");
     assert.equal(ctx.document.getElementById("total-count")?.textContent, "7", "patch.counts.total must land in #total-count");
     assert.equal(ctx.document.getElementById("user-count")?.textContent, ", 2 user", "patch.counts.user must land in #user-count with the 'user' suffix");
+  });
+});
+
+describe("channels.ts: the Setup Wizard's login step", () => {
+
+  test("Sign In posts /auth/login with the service tag alone and renders the waiting state on success", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    await openSetupLoginStep(ctx);
+    clickSetupAction(ctx, ACTIONS.authStart);
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.equal(calls.length, 1);
+
+    const call = calls[0]!;
+
+    assert.equal(call.url, "/auth/login");
+    assert.equal(call.method, "POST");
+    assert.equal(call.contentType, "application/json");
+    assert.deepEqual(JSON.parse(call.body ?? "null"), { service: "fios" }, "the request should name only the service, the server choosing its page");
+    assert.match(ctx.document.querySelector("#setup-content .wizard-spinner")?.textContent ?? "", /Complete authentication for Fios TV/);
+    assert.ok(ctx.document.querySelector("#setup-content [data-click-action=\"" + ACTIONS.authDone + "\"]"), "the waiting state should offer Done");
+  });
+
+  test("a failed start toasts the server's error and keeps the login step", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    await openSetupLoginStep(ctx, { error: "Browser is not connected.", success: false });
+    clickSetupAction(ctx, ACTIONS.authStart);
+    await ctx.flushAsync();
+
+    const toast = ctx.document.querySelector("#toast-container .toast");
+
+    assert.ok(toast, "a failed start should toast");
+    assert.match(toast.textContent, /Failed to start login: Browser is not connected\./);
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-spinner"), null, "a failed start should not render the waiting state");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Fios TV", "the step should stay on the same service");
+    assert.ok(ctx.document.querySelector("#setup-content [data-click-action=\"" + ACTIONS.authStart + "\"]"), "the step should still offer Sign In");
+  });
+
+  test("Done posts /auth/done and advances to the next service", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    await openSetupLoginStep(ctx);
+    clickSetupAction(ctx, ACTIONS.authStart);
+    await ctx.flushAsync();
+    clickSetupAction(ctx, ACTIONS.authDone);
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map((c) => c.method + " " + c.url), [ "POST /auth/login", "POST /auth/done" ]);
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Hulu", "Done should advance to the next service");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-count")?.textContent, "Service 2 of 2");
+  });
+
+  test("Skip posts /auth/done and advances, past the last service to the summary step", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    await openSetupLoginStep(ctx);
+    clickSetupAction(ctx, ACTIONS.authSkip);
+    await ctx.flushAsync();
+
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Hulu", "Skip should advance to the next service");
+
+    clickSetupAction(ctx, ACTIONS.authSkip);
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map((c) => c.method + " " + c.url), [ "POST /auth/done", "POST /auth/done" ]);
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-summary")?.textContent, "Selected 2 services.",
+      "Skip on the last service should advance to the summary step");
+  });
+
+  test("closing the wizard on the login step posts /auth/done", async () => {
+
+    await using ctx = await setupChannelsRuntime({ setupServices: LOGIN_STEP_SERVICES });
+
+    await openSetupLoginStep(ctx);
+    ctx.evaluate("document.querySelector('#setup-modal .wizard-close').click();");
+    await ctx.flushAsync();
+
+    const calls = ctx.evaluateJson("window.harnessFetchCalls") as CapturedFetchCall[];
+
+    assert.deepEqual(calls.map((c) => c.method + " " + c.url), ["POST /auth/done"]);
+    assert.equal(getDisplay(ctx, "setup-modal"), "none", "the close button should close the wizard");
+  });
+
+  test("a service the list gives no domain is skipped without a request", async () => {
+
+    // A tag with no metadata in the service list carries its tag as its name and no domain, the shape the server embeds for it.
+    await using ctx = await setupChannelsRuntime({ setupServices: [ { displayName: "customtag", enabled: true, tag: "customtag" }, ...LOGIN_STEP_SERVICES ] });
+
+    await openSetupLoginStep(ctx);
+
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "customtag");
+
+    clickSetupAction(ctx, ACTIONS.authStart);
+    await ctx.flushAsync();
+
+    assert.deepEqual(ctx.evaluateJson("window.harnessFetchCalls"), [], "a service with no domain should make no request");
+    assert.equal(ctx.document.querySelector("#setup-content .wizard-step-provider-name")?.textContent, "Fios TV", "the step should move to the next service");
   });
 });
 

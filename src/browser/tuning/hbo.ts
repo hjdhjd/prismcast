@@ -354,6 +354,8 @@ async function enterHboMax(page: Page, url: string): Promise<void> {
 
 export const hboProvider: ProviderModule = {
 
+  // The selector marks the signed-out home page's header Sign In link to the sign-in page, which a signed-in page does not render.
+  authWallIndicators: { selectors: ["a[href^=\"https://auth.hbomax.com/login\"]"] },
   discoverChannels: discoverHboChannels,
   exportDurableLineup: exportHboLineup,
   getCachedChannels: hboCache.cached,

@@ -2256,6 +2256,8 @@ async function discoverHuluChannels(page: Page): Promise<DiscoveredChannel[]> {
 
 export const huluProvider: ProviderModule = {
 
+  // The selector marks the signed-out welcome page's header LOG IN link, which a signed-in page does not render.
+  authWallIndicators: { selectors: ["a.navigation__logged-out-button"] },
   discoverChannels: discoverHuluChannels,
   getCachedChannels: huluCache.cached,
   guideUrl: "https://www.hulu.com/live",

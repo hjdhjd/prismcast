@@ -491,6 +491,7 @@ export function generateApiReferenceContent(): string {
     "<span class=\"api-index-desc\">TV provider login sessions.</span>",
     "<a href=\"#api-auth\"><code>POST /auth/login</code></a>",
     "<a href=\"#api-auth\"><code>POST /auth/done</code></a>",
+    "<a href=\"#api-auth\"><code>GET /auth/status</code></a>",
     "</div>",
 
     "<div class=\"api-index-group\">",
@@ -708,7 +709,8 @@ export function generateApiReferenceContent(): string {
     "<tr><th style=\"width: 35%;\">Endpoint</th><th>Description</th></tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /auth/login</code></td>",
-    "<td>Start login mode for a channel. Body: <code>{ \"channel\": \"name\" }</code> or <code>{ \"url\": \"...\" }</code></td>",
+    "<td>Start login mode for a channel, a service or a URL. Body: <code>{ \"channel\": \"name\" }</code>, <code>{ \"service\": \"tag\" }</code> or " +
+    "<code>{ \"url\": \"...\" }</code></td>",
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><code>POST /auth/done</code></td>",
@@ -716,7 +718,7 @@ export function generateApiReferenceContent(): string {
     "</tr>",
     "<tr>",
     "<td class=\"endpoint\"><a href=\"/auth/status\"><code>GET /auth/status</code></a></td>",
-    "<td>Get current login status including whether login mode is active and which channel.</td>",
+    "<td>Get the current login status: whether login mode is active, when it started and the page it opened.</td>",
     "</tr>",
     "</table>",
     "</div>",
