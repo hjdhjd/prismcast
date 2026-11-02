@@ -3,7 +3,6 @@
 
     "allowImportingTsExtensions": true,
     "allowSyntheticDefaultImports": true,
-    "declaration": true,
     "erasableSyntaxOnly": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
@@ -29,7 +28,6 @@
     "resolveJsonModule": true,
     "rewriteRelativeImportExtensions": true,
     "strict": true,
-    "stripInternal": true,
     "target": "ES2024",
     "types": ["node"],
     "useDefineForClassFields": true,
@@ -39,6 +37,6 @@
   },
 
   "exclude": [ "dist", "node_modules", "src/capture/extension" ],
-  "extends": "./node_modules/homebridge-plugin-utils/build/tsconfig.json",
+  "extends": "./node_modules/homebridge-plugin-utils/build/tsconfig.plugin.json",
   "include": [ "eslint.config.mjs", "src", "test" ]
 }
