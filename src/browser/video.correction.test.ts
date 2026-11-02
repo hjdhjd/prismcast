@@ -18,7 +18,7 @@
  */
 import type { CapturedLogLine, TopLayerShim } from "../testing.helpers.ts";
 import type { Element, Window } from "happy-dom";
-import { EvaluateAbortError, LOG, formatError } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, formatError, formatProseDuration } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { FullscreenDeps, FullscreenRestore } from "./video.ts";
 import type { Nullable, ResolvedSiteProfile } from "../types/index.ts";
@@ -1011,7 +1011,7 @@ describe("restoreVideoFullscreen", () => {
     });
 
     assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args),
-      [["The fullscreen correction did not finish within " + String(QUEUE_BOUND_MS) + "ms"]], "line L names the lapse, once");
+      [["The fullscreen correction did not finish within " + formatProseDuration(QUEUE_BOUND_MS)]], "line L names the lapse, once");
     assert.deepEqual(correctionLines(lines()), [LINE_L], "and the late read logs no line M");
   });
 
@@ -1054,7 +1054,8 @@ describe("restoreVideoFullscreen", () => {
       await restore;
     });
 
-    assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args), [["Evaluate timed out after " + String(EVALUATE_BOUND_MS) + "ms"]],
+    assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args),
+      [["Evaluate timed out after " + formatProseDuration(EVALUATE_BOUND_MS)]],
       "line L names the request's lapse");
   });
 
@@ -1651,7 +1652,7 @@ describe("restoreVideoFullscreen", () => {
       });
 
       assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args),
-        [["The fullscreen correction did not finish within " + String(QUEUE_BOUND_MS) + "ms"]], "line L names the lapse, once");
+        [["The fullscreen correction did not finish within " + formatProseDuration(QUEUE_BOUND_MS)]], "line L names the lapse, once");
       assert.deepEqual(correctionLines(lines()), [LINE_L], "and no line M follows it");
     });
 
@@ -1691,7 +1692,7 @@ describe("restoreVideoFullscreen", () => {
     });
 
     assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args),
-      [["The fullscreen correction did not finish within " + String(QUEUE_BOUND_MS) + "ms"]], "line L names the lapse, once");
+      [["The fullscreen correction did not finish within " + formatProseDuration(QUEUE_BOUND_MS)]], "line L names the lapse, once");
     assert.deepEqual(correctionLines(lines()), [LINE_L], "and no line M follows it");
   });
 
@@ -1882,7 +1883,7 @@ describe("restoreVideoFullscreen", () => {
       });
 
       assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args),
-        [["The fullscreen correction did not finish within " + String(QUEUE_BOUND_MS) + "ms"]], "line L names the lapse, once");
+        [["The fullscreen correction did not finish within " + formatProseDuration(QUEUE_BOUND_MS)]], "line L names the lapse, once");
       assert.deepEqual(correctionLines(lines()), [LINE_L], "and no line M follows it");
     });
 
@@ -1912,7 +1913,7 @@ describe("restoreVideoFullscreen", () => {
     });
 
     assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args),
-      [["The fullscreen correction did not finish within " + String(QUEUE_BOUND_MS) + "ms"]], "line L names the lapse, once");
+      [["The fullscreen correction did not finish within " + formatProseDuration(QUEUE_BOUND_MS)]], "line L names the lapse, once");
     assert.deepEqual(correctionLines(lines()), [LINE_L], "and no line M follows it");
   });
 
@@ -2024,7 +2025,7 @@ describe("restoreVideoFullscreen", () => {
     });
 
     assert.deepEqual(lines().filter(({ message }) => message === LINE_L).map(({ args }) => args),
-      [["The fullscreen correction did not finish within " + String(QUEUE_BOUND_MS) + "ms"]], "line L names the lapse, once");
+      [["The fullscreen correction did not finish within " + formatProseDuration(QUEUE_BOUND_MS)]], "line L names the lapse, once");
     assert.deepEqual(correctionLines(lines()), [LINE_L], "and the late body logs nothing");
   });
 

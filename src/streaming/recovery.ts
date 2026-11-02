@@ -4,10 +4,10 @@
  */
 import type { Frame, Page } from "puppeteer-core";
 import type { Nullable, PixelSize, VideoState } from "../types/index.ts";
+import { TimeLimitError, isProtocolTimeoutError, someInErrorChain } from "../utils/index.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { StreamHealthStatus } from "./statusEmitter.ts";
-import { isProtocolTimeoutError } from "../utils/index.ts";
 
 /* Recovery metrics are tracked throughout each stream's lifetime. The playback health monitor accumulates these counters during recovery attempts, and the
  * termination handler includes them in the stream-end log for analytics and troubleshooting.
@@ -660,38 +660,34 @@ export function getIssueCategory(state: VideoState, isStalled: boolean, isBuffer
   return "other";
 }
 
-/* Capture-infrastructure error signatures. These indicate a fault in Chrome's capture pipeline itself - the tabCapture extension, the capture lock's turn wait,
- * or stream initialization - rather than a site- or stream-specific problem. The acquisition's own terminal messages sit here alongside the collision and the
- * timeouts, because a capture Chrome refuses on both attempts and a browser with no loaded extension are faults of the capture system rather than of the site
- * being tuned. They are the faults that warrant backing a client off (HTTP 503) and,
- * for the browser supervisor, treating a setup failure as evidence the browser itself may no longer be capture-ready.
- *
- * A protocol command that ran past the launch's protocol timeout, which isProtocolTimeoutError reads, is recognized by its class name and its message marker
- * ahead of these patterns, so its reading rests on no pattern below. The patterns answer every other failure.
- *
- * The "timed out" entry is deliberately a broad substring rather than one literal string per message: it covers every other timeout raised within
- * createPageWithCapture's own pipeline - the capture lock's turn wait (whose message keeps the "Capture queue" wording, matched by that pattern too), stream
- * initialization, the playback-initialization safety net, and the capability probe - without hard-coding each message here. Every reader of this list sits on that
- * pipeline's failure paths, so the substring only ever sees errors surfaced from it. It stays safe there because navigateToPage and reloadPage swallow Puppeteer's
- * own navigation timeouts as warnings instead of throwing. An evaluate bound's lapse on the establishment's path (EvaluateTimeoutError, a page that stopped
- * answering) does reach it, and reads as a capture-infrastructure failure, the reading the playback-initialization safety net it preempts already gets.
+/* Capture-infrastructure error signatures in text. These indicate a fault in Chrome's capture pipeline itself - the tabCapture extension and the capture boundary
+ * around it - rather than a site- or stream-specific problem. They are the texts no type carries: what Chrome writes when it refuses or collides on a capture
+ * start, and the capture boundary's own messages, which name the capture extension whether the extension or the host side raised them. A capture Chrome refuses
+ * on both attempts and a browser with no loaded extension are faults of the capture system rather than of the site being tuned.
  *
  * The refusal Chrome answers a capture start with is read from the shared constant both this classifier and the capture module import, rather than re-typed here,
  * so a wording change in the extension's answer cannot leave the two spellings disagreeing.
  */
-const CAPTURE_INFRASTRUCTURE_PATTERNS = [ "Cannot capture", "Capture queue", CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, "capture extension", "timed out" ] as const;
+const CAPTURE_INFRASTRUCTURE_PATTERNS = [ "Cannot capture", CAPTURE_SOURCE_UNAVAILABLE_MESSAGE, "capture extension" ] as const;
 
 /**
  * Classifies whether an error originates in Chrome's capture infrastructure (the extension, the capture lock, or stream initialization) rather than in a specific
  * site or stream. This is the single source of truth for that judgment, and every reader sits on the establishment's failure paths: the acquisition
  * chokepoint uses it to decide whether a failure is evidence the browser may no longer be capture-ready, and the stream-setup path uses it to decide the
  * client-facing 503 back-off. The judgment is shared; the side effect fires in exactly one of them.
+ *
+ * The rule reads each kind of failure the way it can be told apart. PrismCast's own time limits are read by their type, a TimeLimitError: the capture lock's
+ * turn wait and its deadline, the playback-initialization bound, the navigate step's lapse, an evaluate bound and every bound given no reason of its own. A
+ * protocol command Chrome never answered within the launch's protocol timeout is read by its class name and its message marker, as isProtocolTimeoutError
+ * reads it. Each is read through the cause chain, so a failure a caller wrapped to state it, such as a channel selection that failed on an evaluate's lapse,
+ * reads as what it carries. Text is read only for what no type carries, the signatures in CAPTURE_INFRASTRUCTURE_PATTERNS, in the failure's own message. A page
+ * wait's give-up is none of these, because a page that stopped making progress is the site's failure rather than the capture system's.
  * @param error - The error or message to classify.
- * @returns True when the error is a protocol timeout or its message carries a capture-infrastructure signature.
+ * @returns True when the error carries a time limit of PrismCast's own or a protocol timeout, or its message carries a capture-infrastructure signature.
  */
 export function isCaptureInfrastructureError(error: unknown): boolean {
 
-  if(isProtocolTimeoutError(error)) {
+  if(someInErrorChain(error, (link) => (link instanceof TimeLimitError) || isProtocolTimeoutError(link))) {
 
     return true;
   }

@@ -20,7 +20,7 @@ import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import type { FakePage, FakePageOptions, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
+import { formatProseDuration, initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
@@ -28,6 +28,7 @@ import type { Page } from "puppeteer-core";
 import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
 import { hboProvider } from "./hbo.ts";
+import { isPageWaitError } from "../pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 
 // The site's home page, which has no channel rail, and the hub the navigator enters in place of it.
@@ -314,8 +315,8 @@ describe("HBO Max tune from a cold cache", () => {
   test("a watch page that never loads gives up at the navigation timeout, its answer keeping its prefix", async (t) => {
 
     // The watch page loads on the tune path, so its ceiling is the navigation timeout. A page that never loads and shows no progress gives up there, before the
-    // stall window, and the answer carries the give-up after its own prefix. The rail read's pauses and the load's ceiling together run past the default
-    // settle's cap, so the row settles the tune on a longer one.
+    // stall window, and the answer carries the give-up after its own prefix and the give-up itself as its cause. The rail read's pauses and the load's ceiling
+    // together run past the default settle's cap, so the row settles the tune on a longer one.
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
     const fake = makeColdTunePage(RAIL_READ_ANSWERS, (call): void => {
@@ -328,10 +329,13 @@ describe("HBO Max tune from a cold cache", () => {
 
     await settleOnMockTimers(navigateHbo(fake.page, HOME_URL), { timers: t.mock.timers });
 
-    assert.deepEqual(await settleOnMockTimers(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO")), { maxSteps: 300, timers: t.mock.timers }),
-      { reason: "Failed to navigate to HBO Max watch page: The wait for the page at " + WATCH_URL + " to load reached its " +
-        String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity.", success: false },
-      "the load gave up at the navigation timeout, answered with its prefix and the give-up");
+    const { cause, ...answer } = await settleOnMockTimers(hboProvider.strategy.execute(fake.page, makeHboProfile("HBO")), { maxSteps: 300,
+      timers: t.mock.timers });
+
+    assert.deepEqual(answer, { reason: "Failed to navigate to HBO Max watch page: The wait for the page at " + WATCH_URL + " to load reached its " +
+      formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit; the page showed no activity.", success: false },
+    "the load gave up at the navigation timeout, answered with its prefix and the give-up");
+    assert.ok(isPageWaitError(cause) && (cause.kind === "ceiling"), "and the answer carries the load's give-up as its cause");
   });
 
   test("after a cold tune, invalidating HBO's direct URL leaves the next tune nothing to resolve", async (t) => {

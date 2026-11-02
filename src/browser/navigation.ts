@@ -4,7 +4,7 @@
  */
 import type { DocumentLoadBudget, Nullable } from "../types/index.ts";
 import type { Frame, HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
-import { LOG, isNavigationTimeoutError } from "../utils/index.ts";
+import { LOG, formatProseDuration, isNavigationTimeoutError } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
@@ -254,6 +254,7 @@ async function settleNetwork(page: Page, settleMs: number): Promise<void> {
       throw error;
     }
 
-    LOG.warn("The network on the page at %s did not settle within %sms, so the load continues with the page as it stands.", page.url(), settleMs);
+    LOG.warn("The network on the page at %s did not settle within %s, so the load continues with the page as it stands.", page.url(),
+      formatProseDuration(settleMs));
   }
 }

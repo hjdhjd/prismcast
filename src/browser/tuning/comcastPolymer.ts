@@ -949,7 +949,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
       }
     } catch(error) {
 
-      return { reason: "Failed to switch " + config.label + " channel: " + formatError(error) + ".", success: false };
+      return { cause: error, reason: "Failed to switch " + config.label + " channel: " + formatError(error) + ".", success: false };
     }
 
     LOG.debug(config.debugCategory, "Invoked _watchChannelEventHandler for %s (callSign: %s).", channelName, targetCallSign);
@@ -1075,6 +1075,12 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     // This Polymer SPA has no cacheable direct watch URL - every tune is a full guide-page SPA load with in-page channel switching - so it opts out of the
     // direct-URL tuning optimization; the UI uses this to emit slow-initialization warnings and omit it from the "later tunes skip the guide" description.
     noDirectTuneOptimization: true,
+
+    // The SPA's out-of-home overlay. When a channel switch reaches a channel the account may watch only on its home network and the SPA's in-home check refuses
+    // the viewer's network, the SPA shows this element in the player's place and never launches the player. The element has no box until it shows, so a guide
+    // that keeps it hidden never reads as a refusal. Every provider on this platform runs the same SPA, so the wall is declared here, and its reason names the
+    // site's own code so a shared log line points at the overlay.
+    playbackWalls: [{ reason: "plays this channel only on the account's home network (TVAPP-00101)", selector: "tv-overlay-ooh" }],
 
     // Profile for Comcast Polymer SPA live channels. The channelmap API at xtvapi.cloudtv.comcast.net returns the complete channel lineup. Tuning uses in-page SPA
     // channel switching: after the guide page loads the Polymer SPA, the strategy calls `_watchChannelEventHandler(null, { channel })` on the `TV-APP` element to

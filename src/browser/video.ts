@@ -2,13 +2,14 @@
  *
  * video.ts: Video context and playback handling for PrismCast.
  */
-import type { DocumentLoadBudget, Nullable, ResolvedSiteProfile, TuneResult, VideoSelectorType } from "../types/index.ts";
-import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, pollUntil, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound,
-  withEvaluateBound } from "../utils/index.ts";
+import type { DocumentLoadBudget, Nullable, PlaybackWall, ResolvedSiteProfile, TuneResult, VideoSelectorType } from "../types/index.ts";
+import { EvaluateAbortError, LOG, evaluateWithAbort, extractDomain, formatError, formatProseDuration, pollUntil, startTimer, timeoutSignal, waitWithTimeout,
+  withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { EvaluateOptions, PollOutcome } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import { LoginOnScreenError, withTabSelected } from "./tabSelection.ts";
 import { ProfilePickerError, passProfilePicker, watchForProfilePicker } from "./profilePicker.ts";
+import { classifyBlockedPage, isDeclaredMarkerRendered } from "./blockedPage.ts";
 import { documentReloadCeilingMs, loadDocument, reloadDocument } from "./navigation.ts";
 import { getProvidersForDomain, getStrategyNavigator, getStrategyPreparer, invalidateDirectUrl, resolveDirectUrl, selectChannel } from "./channelSelection.ts";
 import { getStreamSignal, untilRead, untilSelector, waitOnTunePage } from "./tuning/shared.ts";
@@ -19,7 +20,6 @@ import type { DeclaredProfilePicker } from "../config/services.ts";
 import type { DocumentReadiness } from "./navigation.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { ProfilePickerOutcome } from "./profilePicker.ts";
-import { classifyBlockedPage } from "./blockedPage.ts";
 import { getProfilePicker } from "../config/services.ts";
 import { isChannelSelectionProfile } from "../types/index.ts";
 import { isPageWaitError } from "./pageWait.ts";
@@ -720,7 +720,7 @@ function pageOf(context: Frame | Page): Page {
  */
 function warnVideoNotReady(lapse: VideoReadyLapse): void {
 
-  LOG.warn("The video did not become playable within %sms: %s.", lapse.timeoutMs, lapse.phrase);
+  LOG.warn("The video did not become playable within %s: %s.", formatProseDuration(lapse.timeoutMs), lapse.phrase);
 }
 
 /**
@@ -1945,7 +1945,7 @@ export async function restoreVideoFullscreen(page: Page, context: Frame | Page, 
 
   const { promise, resolve } = Promise.withResolvers<FullscreenRestore>();
   const options: EvaluateOptions = { clock: deps.clock, timeoutMs: FULLSCREEN_EVALUATE_TIMEOUT_MS };
-  const lapse = new Error("The fullscreen correction did not finish within " + String(FULLSCREEN_QUEUE_TIMEOUT) + "ms.");
+  const lapse = new Error("The fullscreen correction did not finish within " + formatProseDuration(FULLSCREEN_QUEUE_TIMEOUT) + ".");
 
   // Whether the video sits in a frame, whose chain runs through documents above it, rather than in the page, whose one document is the whole chain.
   const inFrame = "parentFrame" in context;
@@ -2358,10 +2358,15 @@ const defaultVideoTuneDeps: VideoTuneDeps = { classifyBlockedPage, clock: system
  * marking (there is no channel-table row to point at, and an unmarked ad-hoc entry would have no clearing path); a consent overlay answers the standing
  * detect-and-guide text; anything unrecognized - including a classification that outruns its own time budget - answers null, which leaves the failure as it
  * stands. The classification is apart from the throw because a first tune's lapsed wait reads it before deciding whether an unrecognized page earns a reload.
+ *
+ * A playback wall the provider declares is read first, ahead of the blocked-page classification. The wall is the provider's own statement of why a signed-in
+ * viewer's channel does not play, so a shown wall answers its reason and marks nothing, while the rest of such a page can carry what the classifier reads as a
+ * sign-in form, as the Comcast SPA's hidden password forms are. A wall shows only once a tune has switched to its channel, so it is read here rather than by the
+ * classifier, which the discovery walks and the session renewal read as well.
  * @param page - The Puppeteer page object, still open at the point of failure.
  * @param requestedUrl - The URL this tune navigated to; its registrable domain selects the provider and receives any needs-sign-in mark.
  * @param deps - The injected tune collaborators used to resolve the provider and classify the blocked page.
- * @returns The actionable error for a sign-in wall or a consent overlay, or null for an unrecognized page.
+ * @returns The actionable error for a playback wall, a sign-in wall or a consent overlay, or null for an unrecognized page.
  */
 export async function classifyBlockedTune(page: Page, requestedUrl: string, deps: VideoTuneDeps): Promise<Nullable<Error>> {
 
@@ -2370,6 +2375,33 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
   // Resolve the provider whose guide lives on this domain, when one is registered. Its declared auth wall indicators (when defined) sharpen the classification,
   // and a provider match is what authorizes the needs-sign-in mark below.
   const provider = deps.getProvidersForDomain(domain)[0];
+
+  /* The provider's playback walls, read in declared order with one declared-marker read each, the first wall shown answering. A read that fails ends the wall
+   * reads, since a page that could not answer one read is no likelier to answer the next, and the classification goes on as it would have, so a hung renderer
+   * costs the wall reads one bound however many walls the provider declares.
+   */
+  const readWalls = async (): Promise<Nullable<PlaybackWall>> => {
+
+    for(const wall of provider?.playbackWalls ?? []) {
+
+      // eslint-disable-next-line no-await-in-loop
+      if(await isDeclaredMarkerRendered(page, [wall.selector], deps.clock)) {
+
+        return wall;
+      }
+    }
+
+    return null;
+  };
+
+  const wall = await readWalls().catch((): null => null);
+
+  if(wall && provider) {
+
+    LOG.warn("The tune failed because %s %s.", provider.label, wall.reason);
+
+    return new Error("Tune failed: " + provider.label + " " + wall.reason + ".");
+  }
 
   // classifyBlockedPage is never-throwing and self-bounded, so the call needs no timeout wrapper and no fallback catch: a timed-out or unreadable page classifies
   // unknown internally, and the original failure stands.
@@ -2412,8 +2444,8 @@ export async function classifyBlockedTune(page: Page, requestedUrl: string, deps
 }
 
 /**
- * Diagnoses a failed tune by classifying the still-open page: the actionable error classifyBlockedTune answers for a sign-in wall or a consent overlay replaces
- * the failure, and an unrecognized page rethrows the original failure unchanged.
+ * Diagnoses a failed tune by classifying the still-open page: the actionable error classifyBlockedTune answers for a playback wall, a sign-in wall or a consent
+ * overlay replaces the failure, and an unrecognized page rethrows the original failure unchanged.
  * @param page - The Puppeteer page object, still open at the point of failure.
  * @param requestedUrl - The URL this tune navigated to; its registrable domain selects the provider and receives any needs-sign-in mark.
  * @param originalError - The failure that triggered the diagnosis, rethrown as-is when the page classifies as unknown.
@@ -2695,7 +2727,7 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
         if(!channelResult.success) {
 
-          const selectionError = new Error("Channel selection failed: " + (channelResult.reason ?? "Unknown reason."));
+          const selectionError = new Error("Channel selection failed: " + (channelResult.reason ?? "Unknown reason."), { cause: channelResult.cause });
 
           // With the requested URL in hand, diagnose the still-open page before failing - the selection may have failed because a sign-in wall or consent prompt is
           // where the guide should be. An unknown classification rethrows this same error, so the undiagnosed outcome is identical to the plain throw below.
@@ -2943,8 +2975,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
 
       case "refused": {
 
-        LOG.warn("The service refused this tune's first stream manifest with HTTP %s, and the video is still not playing %s seconds later, so the page is " +
-          "reloaded once.", outcome.status, MANIFEST_REFUSAL_GRACE_MS / 1000);
+        LOG.warn("The service refused this tune's first stream manifest with HTTP %s, and the video is still not playing %s later, so the page is " +
+          "reloaded once.", outcome.status, formatProseDuration(MANIFEST_REFUSAL_GRACE_MS));
 
         context = await reloadOnce(reload);
 
@@ -2992,8 +3024,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
     // Stop the overlay poll before probing the page, so it cannot keep clicking mid-classification. The finally below remains the safety net for every exit.
     overlayController.abort();
 
-    // Classify the still-open page first - a sign-in wall or a still-blocking consent prompt found there replaces the cryptic selector timeout with an actionable
-    // error, and is never reloaded.
+    // Classify the still-open page first - a provider's playback wall, a sign-in wall or a still-blocking consent prompt found there replaces the cryptic selector
+    // timeout with an actionable error, and is never reloaded.
     const blocked = await classifyBlockedTune(page, requestedUrl, deps);
 
     if(blocked) {
@@ -3013,7 +3045,8 @@ export async function initializePlayback(page: Page, profile: ResolvedSiteProfil
       throw videoError;
     }
 
-    LOG.warn("The video did not become playable within %sms on this tune's first load (%s), so the page is reloaded once.", lapse.timeoutMs, lapse.phrase);
+    LOG.warn("The video did not become playable within %s on this tune's first load (%s), so the page is reloaded once.", formatProseDuration(lapse.timeoutMs),
+      lapse.phrase);
 
     // The second wait's own failure is diagnosed and thrown, with no third wait; a second wait that resolves falls through to the playback step below, as every
     // other route through the wait does.

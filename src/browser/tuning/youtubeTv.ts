@@ -395,7 +395,7 @@ async function youtubeGridStrategy(page: Page, profile: ChannelSelectionProfile)
     await loadDocument(page, watchUrl, { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
   } catch(error) {
 
-    return { reason: "Failed to navigate to YouTube TV watch page: " + formatError(error) + ".", success: false };
+    return { cause: error, reason: "Failed to navigate to YouTube TV watch page: " + formatError(error) + ".", success: false };
   }
 
   return { success: true };

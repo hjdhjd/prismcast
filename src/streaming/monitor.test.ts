@@ -26,7 +26,7 @@
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { FullscreenOwner, FullscreenRestore } from "../browser/video.ts";
-import { LOG, formatError, getStreamId } from "../utils/index.ts";
+import { LOG, formatError, formatProseDuration, getStreamId, registerAbortController, unregisterAbortController } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { collectStreamStatuses, flushMicrotasks, makeFakePage } from "../testing.helpers.ts";
@@ -675,7 +675,7 @@ describe("monitorPlaybackHealth", () => {
       await flushMicrotasks();
     }
 
-    assert.deepEqual(warnings.find(isDegradedWarning)?.args, [ "480x270", "1280x720", (degradedThreshold * intervalMs) / 1000, "page navigation" ],
+    assert.deepEqual(warnings.find(isDegradedWarning)?.args, [ "480x270", "1280x720", formatProseDuration(degradedThreshold * intervalMs), "page navigation" ],
       "the warning carries the degraded time at this stream's interval beside the resolutions and the recovery it attempts");
 
     await flushMicrotasks();
@@ -935,6 +935,64 @@ describe("monitorPlaybackHealth", () => {
 
     assert.equal(fake.evaluations.length, 1, "no re-search followed the protocol failure");
     assert.equal(countMessages(messages, "Monitor check failed"), 1, "the failure went to the tick's general error handling");
+
+    handle.dispose();
+  });
+
+  test("logs a check that failed because its stream was stopped at debug level, though termination has unregistered the stream's signal", async (t) => {
+
+    // Termination aborts the stream's signal and then unregisters it, as disposeStreamResources does, while the check's read is in flight. The tick reads the
+    // signal it held from its start, so the failure that follows is the stopped stream's, logged at debug level with no error line.
+    const clock = new TestClock();
+    const stream = new AbortController();
+
+    registerAbortController("stopped-1", stream);
+    t.after(() => { unregisterAbortController("stopped-1"); });
+
+    const messages = captureLogs(t);
+    const debug = t.mock.method(LOG, "debug", () => { /* Read below. */ });
+    const fake = makeFakePage({ onEvaluate: (call, index) => {
+
+      if(index === 0) {
+
+        stream.abort();
+        unregisterAbortController("stopped-1");
+        call.reject(new Error("Protocol error: something unrelated"));
+      }
+    } });
+
+    const handle = startMonitor(fake.page, "stopped-1", 9007, clock);
+
+    await advance(clock, MONITOR_INTERVAL);
+
+    assert.equal(countMessages(messages, "Monitor check failed"), 0, "the stopped stream's failure wrote no error line");
+    assert.equal(debug.mock.calls.filter((call) => call.arguments[1] === "Monitor check aborted: %s.").length, 1, "and was logged at debug level once");
+
+    handle.dispose();
+  });
+
+  test("logs a check that failed on a stream still live at error level, even when its failure says it was aborted", async (t) => {
+
+    // The stream's own signal never aborts, so a failure whose words name an abort is still a live stream's failure, logged at error level.
+    const clock = new TestClock();
+
+    registerAbortController("live-1", new AbortController());
+    t.after(() => { unregisterAbortController("live-1"); });
+
+    const messages = captureLogs(t);
+    const fake = makeFakePage({ onEvaluate: (call, index) => {
+
+      if(index === 0) {
+
+        call.reject(new Error("The request was aborted by the page."));
+      }
+    } });
+
+    const handle = startMonitor(fake.page, "live-1", 9008, clock);
+
+    await advance(clock, MONITOR_INTERVAL);
+
+    assert.equal(countMessages(messages, "Monitor check failed"), 1, "the live stream's failure went to the error line");
 
     handle.dispose();
   });
@@ -1734,7 +1792,7 @@ describe("monitorPlaybackHealth: a page navigation's page listings", () => {
     await advanceSettled({ clock, totalMs: 108000 });
 
     assert.ok(warnings.some(([ message, detail ]) => (message === "Failed to reinitialize video after page navigation: %s.") &&
-      (detail === "Evaluate timed out after " + String(BOUND_MS) + "ms")), "the listing was given up at its bound, which failed the navigation");
+      (detail === "Evaluate timed out after " + formatProseDuration(BOUND_MS))), "the listing was given up at its bound, which failed the navigation");
     assert.ok(warnings.some(([message]) => message === "Page navigation did not restore playback."), "and the ladder counted the failure and carried on");
     assert.equal(fake.navigations.length, 0, "with no navigation issued behind the listing");
 

@@ -2,7 +2,7 @@
  *
  * fmp4Segmenter.ts: fMP4 HLS segmentation for PrismCast.
  */
-import { LOG, isCategoryEnabled, toError } from "../utils/index.ts";
+import { LOG, isCategoryEnabled, logCaptureLoad, toError } from "../utils/index.ts";
 import { buildPrerollEntries, buildPrerollInitUri, computePrerollWindow, getPrerollTotalDurationSec } from "./preroll.ts";
 import { computeTimelinePosition, createMP4BoxParser, detectMoofKeyframe, offsetMoofTimestamps, parseInitSegmentTrackInfo, parseMoovCodecConfig,
   parseMoovTrackInfo } from "./mp4Parser.ts";
@@ -249,14 +249,31 @@ export interface FMP4SegmenterResult {
 }
 
 /**
- * The input stream a segmenter was piped to and the listeners pipe attached there, each bound to the context pipe ran in.
+ * The input stream a segmenter was piped to, the listeners pipe attached there, and the writer of the spread episode's close report, each bound to the context
+ * pipe ran in.
  */
 interface PipedInput {
 
   readonly data: (chunk: Buffer) => void;
   readonly end: () => void;
   readonly error: (error: Error) => void;
+  readonly reportEpisode: () => void;
   readonly stream: Readable;
+}
+
+/**
+ * An inter-track spread episode in progress: the spread the latest segment boundary measured, the track behind at that boundary, and the episode's worst spread.
+ */
+interface SyncSpreadEpisode {
+
+  // The track whose timeline trails the other's at the latest boundary.
+  readonly behind: "audio" | "video";
+
+  // The latest boundary's spread, in milliseconds.
+  readonly latestMs: number;
+
+  // The episode's worst spread, in milliseconds.
+  readonly maxMs: number;
 }
 
 /**
@@ -370,12 +387,17 @@ interface SegmenterState {
   // Whether the segmenter has been stopped.
   stopped: boolean;
 
-  // The worst inter-track spread, in milliseconds, of the episode in progress, and null outside one. It is this segmenter's own rather than part of the session
-  // statistics, so a tab replacement's successor starts outside an episode and a spread that persists across the replacement is warned about afresh there.
-  syncSpreadEpisodeMaxMs: Nullable<number>;
+  // The inter-track spread episode in progress, and null outside one. It is this segmenter's own rather than part of the session statistics, so a tab
+  // replacement's successor starts outside an episode, and a spread that persists across the replacement is reported closed at the outgoing segmenter's stop
+  // and warned about afresh by its successor.
+  syncSpreadEpisode: Nullable<SyncSpreadEpisode>;
 
   // Running total of keyframe intervals in milliseconds. Used with keyframeCount to compute the average.
   totalKeyframeIntervalMs: number;
+
+  // Per-track handler types parsed from the moov box, keyed by track_ID: "vide" for the video track and "soun" for the audio track. Populated once when the
+  // moov box is received. The spread evaluation reads them to name the track behind.
+  trackHandlers: Map<number, string>;
 
   // Per-track constant offsets applied to the capture's original tfdt values. Zero when the segmenter continues no counters and has no preroll (pure pass-through).
   // Otherwise derived from normalizedReferencePositionSec, the earliest of the tracks first seen together anchored at that position and every other kept at its
@@ -699,8 +721,9 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
         tabReplacementCount: 0 },
     startingSegmentIndex: startingSegmentIndex ?? 0,
     stopped: false,
-    syncSpreadEpisodeMaxMs: null,
+    syncSpreadEpisode: null,
     totalKeyframeIntervalMs: 0,
+    trackHandlers: new Map(),
     trackOffsets: new Map(),
     trackOffsetsInitialized: new Set(),
     trackTimescales: new Map(),
@@ -904,6 +927,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
       let minPos = Infinity;
       let maxPos = -Infinity;
       let validCount = 0;
+      let behindHandler: string | undefined;
 
       for(const [ trackId, timestamp ] of state.trackTimestamps) {
 
@@ -916,6 +940,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           if(positionSec < minPos) {
 
             minPos = positionSec;
+            behindHandler = state.trackHandlers.get(trackId);
           }
 
           if(positionSec > maxPos) {
@@ -944,27 +969,31 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
           state.sessionStats.syncSpreadMaxMs = spreadMs;
         }
 
-        // A spread at or past the bound opens an episode with one warning, the boundaries after it only raise the episode's worst spread, and the first boundary
-        // back under the bound closes it with one line...so a drift that persists for minutes writes a line at each end rather than one per segment.
+        /* A spread at or past the bound opens an episode with one warning, the boundaries after it only record their spread and raise the episode's worst, and the
+         * first boundary back under the bound closes it with one line...so a drift that persists for minutes writes a line at each end rather than one per
+         * segment. A capture that ends with the episode still open writes the close report instead, from the latest boundary's record. The track behind is the
+         * one whose timeline trails, and the capture carries one video track and one sound track, so a trailing track that is not the sound track is the video.
+         */
         if(spreadMs >= SYNC_SPREAD_WARN_MS) {
 
-          if(state.syncSpreadEpisodeMaxMs === null) {
+          if(state.syncSpreadEpisode === null) {
 
             LOG.warn("This stream's audio and video timestamps are %dms apart at segment %d, beyond the %dms limit, so its sound may fall out of step with " +
               "its picture.", Math.round(spreadMs), state.segmentIndex, SYNC_SPREAD_WARN_MS);
 
-            state.sessionStats.syncSpreadEpisodeCount++;
-            state.syncSpreadEpisodeMaxMs = spreadMs;
-          } else {
+            logCaptureLoad();
 
-            state.syncSpreadEpisodeMaxMs = Math.max(state.syncSpreadEpisodeMaxMs, spreadMs);
+            state.sessionStats.syncSpreadEpisodeCount++;
           }
-        } else if(state.syncSpreadEpisodeMaxMs !== null) {
+
+          state.syncSpreadEpisode = { behind: (behindHandler === "soun") ? "audio" : "video", latestMs: spreadMs,
+            maxMs: Math.max(state.syncSpreadEpisode?.maxMs ?? spreadMs, spreadMs) };
+        } else if(state.syncSpreadEpisode !== null) {
 
           LOG.info("This stream's audio and video timestamps are back within %dms of each other at segment %d, after drifting %dms apart at worst.",
-            SYNC_SPREAD_WARN_MS, state.segmentIndex, Math.round(state.syncSpreadEpisodeMaxMs));
+            SYNC_SPREAD_WARN_MS, state.segmentIndex, Math.round(state.syncSpreadEpisode.maxMs));
 
-          state.syncSpreadEpisodeMaxMs = null;
+          state.syncSpreadEpisode = null;
         }
       }
     }
@@ -1106,14 +1135,16 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
             state.initVersion++;
           }
 
-          // Extract the per-track timescales from the moov box, for media-time EXTINF values. Wrapped in try/catch so a malformed moov never prevents stream
-          // startup - EXTINF falls back to wall-clock time if parsing fails.
+          // Extract the per-track timescales and handler types from the moov box: the timescales for media-time EXTINF values, the handler types to name the
+          // track behind in a spread episode. Wrapped in try/catch so a malformed moov never prevents stream startup - EXTINF falls back to wall-clock time if
+          // parsing fails.
           try {
 
             const trackInfo = parseMoovTrackInfo(box.data);
 
             for(const [ trackId, info ] of trackInfo) {
 
+              state.trackHandlers.set(trackId, info.handlerType);
               state.trackTimescales.set(trackId, info.timescale);
             }
 
@@ -1390,6 +1421,26 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
   }
 
   /**
+   * Writes the close report when the segmenter's capture ends with a spread episode open, from the latest boundary's record, and ends the episode, so whichever
+   * end reaches it first writes the report and no later one repeats it. Every end calls it through the piped input's bound writer, which carries the stream the
+   * segmenter was piped for even from a stop that runs outside any stream's context, as the dispose at every termination does.
+   */
+  function reportOpenEpisode(): void {
+
+    const episode = state.syncSpreadEpisode;
+
+    if(episode === null) {
+
+      return;
+    }
+
+    state.syncSpreadEpisode = null;
+
+    LOG.info("This stream's audio and video timestamps were still %dms apart when its capture ended, %dms at worst, with its %s behind.",
+      Math.round(episode.latestMs), Math.round(episode.maxMs), episode.behind);
+  }
+
+  /**
    * Handles the end of the input stream.
    */
   function handleEnd(): void {
@@ -1399,7 +1450,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
       return;
     }
 
-    // Output any remaining data as a final segment.
+    // Output any remaining data as a final segment, whose boundary measures the spread once more before the close report reads the episode.
     if(state.fragmentBuffer.length > 0) {
 
       outputSegment();
@@ -1407,6 +1458,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
     state.stopped = true;
     parser.flush();
+    input?.reportEpisode();
     onStop();
   }
 
@@ -1422,6 +1474,7 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
     state.stopped = true;
     parser.flush();
+    input?.reportEpisode();
     onError(error);
   }
 
@@ -1491,9 +1544,11 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
       /* Each input listener is bound to the context pipe runs in, as the capture session binds its own readers, because the capture stream emits from its
        * recording socket's callbacks, outside any stream's context, and every line the segmenter writes from its input belongs to the stream it was piped for.
-       * The bound references are the ones attached, so they are the ones stop removes.
+       * The bound references are the ones attached, so they are the ones stop removes. The close report's writer takes the same bind, because stop runs from
+       * the session's dispose, which every termination runs outside the stream's context.
        */
-      input = { data: AsyncLocalStorage.bind(handleData), end: AsyncLocalStorage.bind(handleEnd), error: AsyncLocalStorage.bind(handleError), stream };
+      input = { data: AsyncLocalStorage.bind(handleData), end: AsyncLocalStorage.bind(handleEnd), error: AsyncLocalStorage.bind(handleError),
+        reportEpisode: AsyncLocalStorage.bind(reportOpenEpisode), stream };
 
       stream.on("data", input.data);
       stream.on("end", input.end);
@@ -1519,6 +1574,9 @@ export function createFMP4Segmenter(options: FMP4SegmenterOptions): FMP4Segmente
 
       // Flush the parser.
       parser.flush();
+
+      // A segmenter never piped measured nothing, so only a piped one can hold an episode to report.
+      input?.reportEpisode();
     }
   };
 }

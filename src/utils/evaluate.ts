@@ -3,10 +3,11 @@
  * evaluate.ts: Puppeteer evaluate wrapper with abort and timeout support.
  */
 import type { Frame, Page } from "puppeteer-core";
+import { TimeLimitError, timeoutSignal } from "./delay.ts";
 import { composeSignals, waitWithSignal } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
+import { formatProseDuration } from "./format.ts";
 import { getStreamId } from "./streamContext.ts";
-import { timeoutSignal } from "./delay.ts";
 
 /* This module bounds the CDP calls PrismCast makes into a page. It keeps each stream's AbortController, keyed by the stream's id, and withEvaluateBound is the
  * one bound those calls wait under: evaluateWithAbort's evaluate runs through it, and so does any other per-page call that has to end with its stream, such as the
@@ -59,13 +60,14 @@ export function getAbortController(streamIdStr: string): AbortController | undef
 }
 
 /**
- * Custom error class for timeout errors. This allows callers to distinguish timeout errors from other errors.
+ * Custom error class for timeout errors. This allows callers to distinguish timeout errors from other errors, and as a TimeLimitError it reads as one of
+ * PrismCast's own time limits wherever a failure is classified.
  */
-export class EvaluateTimeoutError extends Error {
+export class EvaluateTimeoutError extends TimeLimitError {
 
   constructor(timeoutMs: number) {
 
-    super("Evaluate timed out after " + String(timeoutMs) + "ms.");
+    super("Evaluate timed out after " + formatProseDuration(timeoutMs) + ".");
 
     this.name = "EvaluateTimeoutError";
   }

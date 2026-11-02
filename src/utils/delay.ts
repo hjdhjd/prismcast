@@ -29,6 +29,22 @@
 import { runWithAbort, systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
+import { formatProseDuration } from "./format.ts";
+
+/**
+ * A time limit PrismCast set that ran out. A bound given no reason of its own lapses with one, and the limits whose lapse a stream's failure classification reads
+ * as a capture fault extend it, so the classification asks for one by its type rather than by its wording. Its name stays apart from Puppeteer's TimeoutError,
+ * which the browser library raises for a wait of its own.
+ */
+export class TimeLimitError extends Error {
+
+  public constructor(message: string, options?: ErrorOptions) {
+
+    super(message, options);
+
+    this.name = "TimeLimitError";
+  }
+}
 
 /**
  * A timeout expressed as an abort signal, paired with the disposal its consumer owes. The signal aborts with the caller's own error object as its reason, which
@@ -52,7 +68,7 @@ export interface BoundOptions {
   // advances past its deadline, so a bound is asserted rather than waited out.
   readonly clock?: Clock;
 
-  // The error the bound carries when it lapses: thrown by waitWithTimeout, set as the abort reason by timeoutSignal. Defaults to a generic Error naming the
+  // The error the bound carries when it lapses: thrown by waitWithTimeout, set as the abort reason by timeoutSignal. Defaults to a TimeLimitError naming the
   // duration.
   readonly reason?: Error;
 }
@@ -84,7 +100,7 @@ export function timeoutSignal(ms: number, options: BoundOptions = {}): TimeoutSi
   // built when the bound fires, so a wait that finishes in time allocates nothing.
   const timer = clock.schedule((): void => {
 
-    controller.abort(reason ?? new Error("Operation timed out after " + String(ms) + "ms."));
+    controller.abort(reason ?? new TimeLimitError("Operation timed out after " + formatProseDuration(ms) + "."));
   }, ms);
 
   return { cancel: (): void => { timer[Symbol.dispose](); }, signal: controller.signal };

@@ -2,11 +2,11 @@
  *
  * fileLogger.ts: File-based logging with automatic size-based rotation for PrismCast.
  */
+import { formatProseDuration, formatTimestamp } from "./format.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { assertNever } from "./never.ts";
 import { boundedWait } from "./delay.ts";
-import { formatTimestamp } from "./format.ts";
 import fs from "node:fs";
 import { isAnyDebugEnabled } from "./debugFilter.ts";
 import path from "node:path";
@@ -408,8 +408,8 @@ export async function flushLogBuffer(): Promise<void> {
 
         // Log to console as fallback.
         // eslint-disable-next-line no-console
-        console.error("Failed to write to log file: %s. File logging disabled for %s seconds.",
-          (error instanceof Error) ? error.message : String(error), ERROR_RETRY_DELAY_MS / 1000);
+        console.error("Failed to write to log file: %s. File logging disabled for %s.",
+          (error instanceof Error) ? error.message : String(error), formatProseDuration(ERROR_RETRY_DELAY_MS));
       } else {
 
         // Log to console as fallback.

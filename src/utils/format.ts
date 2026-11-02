@@ -65,6 +65,42 @@ export function formatDuration(value: number, unit: "ms" | "s" = "ms"): string {
 }
 
 /**
+ * Options for formatProseDuration.
+ */
+export interface ProseDurationOptions {
+
+  // Whether the duration stands before the noun it measures, as in "a 10 second limit", where the unit reads singular whatever the value. Defaults to false,
+  // the form a duration takes standing on its own, as in "within 10 seconds".
+  readonly beforeNoun?: boolean;
+}
+
+/**
+ * Formats a duration the way a sentence states it, the one form every warning, info line and error message uses for a limit or a wait. A value whose rounded
+ * milliseconds are under a second reads in milliseconds attached to the number, "450ms", in both forms. Any other reads in seconds to one decimal, the decimal
+ * dropped on a whole number, so "10 seconds" and "1.5 seconds", with "1 second" singular. Before a noun the unit reads singular, "10 second limit" and "1.5
+ * second limit", as English writes a measure that modifies a noun. The branch reads the rounded value, so a value just short of a second that rounds to one reads
+ * in seconds rather than as "1000ms".
+ * @param ms - The duration in milliseconds.
+ * @param options - Whether the duration stands before a noun. See ProseDurationOptions.
+ * @returns The duration as prose.
+ */
+export function formatProseDuration(ms: number, options: ProseDurationOptions = {}): string {
+
+  const { beforeNoun = false } = options;
+  const rounded = Math.round(ms);
+
+  if(rounded < 1000) {
+
+    return String(rounded) + "ms";
+  }
+
+  // Seconds to one decimal: the rounded milliseconds are taken to tenths of a second, and a whole number prints with no decimal at all.
+  const seconds = Math.round(rounded / 100) / 10;
+
+  return String(seconds) + ((beforeNoun || (seconds === 1)) ? " second" : " seconds");
+}
+
+/**
  * Formats a Unix millisecond timestamp as a human-readable relative time string (e.g., "2 minutes ago", "3 hours ago", "5 days ago"). Used for health indicator
  * tooltips where absolute timestamps would be harder to interpret at a glance.
  * @param timestamp - Unix millisecond timestamp.

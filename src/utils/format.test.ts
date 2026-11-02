@@ -5,8 +5,8 @@
  * stringifySorted is the SSOT for sorted-key JSON serialization across all persisted and exported files; an unverified change here would alter on-disk file
  * shape without warning, so it earns the heaviest boundary coverage.
  */
-import { capitalize, extractDomain, extractPathname, formatCaptureRate, formatDuration, formatMegabits, formatResolution, formatResolutionLabel,
-  formatTimeAgo, formatTimestamp, resolveUrl, stringifySorted } from "./format.ts";
+import { capitalize, extractDomain, extractPathname, formatCaptureRate, formatDuration, formatMegabits, formatProseDuration, formatResolution,
+  formatResolutionLabel, formatTimeAgo, formatTimestamp, resolveUrl, stringifySorted } from "./format.ts";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -118,6 +118,46 @@ describe("formatDuration", () => {
     // passing pre-converted seconds get an exact pass-through (whereas ms input rounds to whole seconds).
     assert.equal(formatDuration(0.4, "s"), "0.4s", "fractional seconds survive without rounding");
     assert.equal(formatDuration(120, "s"), "2m", "exact-minute boundary in s unit");
+  });
+});
+
+describe("formatProseDuration", () => {
+
+  test("reads a duration under a second in milliseconds attached to the number, in both forms", () => {
+
+    assert.equal(formatProseDuration(450), "450ms", "standing alone");
+    assert.equal(formatProseDuration(450, { beforeNoun: true }), "450ms", "and before a noun");
+    assert.equal(formatProseDuration(0), "0ms", "a zero duration");
+    assert.equal(formatProseDuration(30.4), "30ms", "a fractional millisecond rounds to the whole one");
+  });
+
+  test("reads a duration of a second or more in seconds, the decimal dropped on a whole number and one second singular", () => {
+
+    assert.equal(formatProseDuration(10000), "10 seconds", "a whole number of seconds");
+    assert.equal(formatProseDuration(1500), "1.5 seconds", "one decimal");
+    assert.equal(formatProseDuration(1000), "1 second", "one second singular");
+    assert.equal(formatProseDuration(52000), "52 seconds", "a deadline in whole seconds");
+  });
+
+  test("reads one decimal at most, rounded to the nearest tenth, and a tenth that rounds whole drops its decimal", () => {
+
+    assert.equal(formatProseDuration(1449), "1.4 seconds", "rounded down to the tenth");
+    assert.equal(formatProseDuration(1450), "1.5 seconds", "rounded up to the tenth");
+    assert.equal(formatProseDuration(2960), "3 seconds", "a tenth that rounds whole reads with no decimal");
+    assert.equal(formatProseDuration(1049), "1 second", "and a value that rounds to one second is singular");
+  });
+
+  test("branches on the rounded milliseconds, so a value just short of a second that rounds to one reads in seconds", () => {
+
+    assert.equal(formatProseDuration(999.4), "999ms", "a value that rounds under a second stays in milliseconds");
+    assert.equal(formatProseDuration(999.5), "1 second", "and one that rounds to a second reads in seconds, never as 1000ms");
+  });
+
+  test("reads the unit singular before a noun, whatever the value", () => {
+
+    assert.equal(formatProseDuration(10000, { beforeNoun: true }), "10 second", "a whole number before a noun");
+    assert.equal(formatProseDuration(1500, { beforeNoun: true }), "1.5 second", "a decimal before a noun");
+    assert.equal(formatProseDuration(1000, { beforeNoun: true }), "1 second", "one second before a noun");
   });
 });
 

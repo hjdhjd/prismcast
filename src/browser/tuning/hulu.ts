@@ -6,7 +6,7 @@ import { BROADCAST_NETWORKS, installOrReplaceOnNewDocument, logAvailableChannels
   walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, DiscoveredChannel, DocumentLoadBudget, Nullable, ProviderModule } from "../../types/index.ts";
 import type { ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
-import { LOG, delay, evaluateWithAbort, formatError, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
+import { LOG, delay, evaluateWithAbort, formatError, formatProseDuration, withDisposingBound, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
 import { clickAtPoint, clickSelectorByCoordinate } from "../pointerClick.ts";
 import { isPageWaitError, waitForPage } from "../pageWait.ts";
@@ -907,11 +907,11 @@ async function enterHuluGuide(page: Page, budget: DocumentLoadBudget = {}): Prom
 
   await loadDocument(page, HULU_HUB_URL, { ...HULU_DOCUMENT_LOAD, ...budget });
 
-  /* A give-up on any of the route's waits below is the route's own lapse, its give-up carried as the cause: the page wait's wording says nothing about the
-   * route, and the capture-fault classifier on this failure path matches the wording of a lapsed wait, which a page-level wait must never supply. A give-up
-   * the page wait reads as its ceiling would also end the navigate step at once, while the route's lapse is retried like any other stall, so a hub whose Live
-   * link never shows is navigated again while the step's deadline lasts. A profile screen the pass could not answer, and a link laid out nowhere to click,
-   * leave as raised.
+  /* A give-up on any of the route's waits below is the route's own lapse, which states the give-up after its own sentence and carries it as the cause, because
+   * the page wait's wording alone says nothing about the route. The lapse is a plain Error rather than a TimeLimitError, because a hub that will not route is
+   * the site's failure rather than a capture fault, and the capture-fault classifier reads PrismCast's time limits by that type. A give-up the page wait reads
+   * as its ceiling would also end the navigate step at once, while the route's lapse is retried like any other stall, so a hub whose Live link never shows is
+   * navigated again while the step's deadline lasts. A profile screen the pass could not answer, and a link laid out nowhere to click, leave as raised.
    */
   try {
 
@@ -942,7 +942,8 @@ async function enterHuluGuide(page: Page, budget: DocumentLoadBudget = {}): Prom
 
     if(isPageWaitError(error)) {
 
-      throw new Error("Hulu's home hub did not route to the live guide within " + String(CONFIG.streaming.navigationTimeout) + "ms.", { cause: error });
+      throw new Error("Hulu's home hub did not route to the live guide within " + formatProseDuration(CONFIG.streaming.navigationTimeout) + ": " +
+        formatError(error) + ".", { cause: error });
     }
 
     throw error;

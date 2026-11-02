@@ -23,7 +23,7 @@ import type { FakePage, PauseSettle, PendingPageCall } from "../../testing.helpe
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { findCurrentEabFromPrograms, huluProvider } from "./hulu.ts";
 import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
-import { initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
+import { formatProseDuration, initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { HuluListingProgram } from "./hulu.ts";
@@ -916,11 +916,10 @@ describe("live guide entry", () => {
 
   test("fails the navigation in the route's own words when the route never lands, its frame wait given up at the navigation timeout", async (t) => {
 
-    /* The frame wait runs through the page wait, which gives it up at the navigation timeout. The page wait's give-up names only the frame wait, and the
-     * capture-fault classifier reads a "timed out" substring off this failure path, answers the client a 503 and notes the browser impaired. So the route names
-     * what did not happen, in words no classifier matches, and carries the page wait's give-up as the cause for anyone reading the chain. The hub's document is
-     * still loading, as Hulu's documents always are, so the ceiling alone ends the wait. The clock steps past the navigation timeout, so the settle takes twice
-     * its default steps.
+    /* The frame wait runs through the page wait, which gives it up at the navigation timeout. The page wait's give-up names only the frame wait, so the route
+     * names what did not happen and states the give-up after its own sentence, carrying it as the cause, as a plain failure the capture-fault classifier reads
+     * as the site's rather than as a time limit of PrismCast's own. The hub's document is still loading, as Hulu's documents always are, so the ceiling alone
+     * ends the wait. The clock steps past the navigation timeout, so the settle takes twice its default steps.
      */
     mockPagePauses(t);
 
@@ -929,10 +928,10 @@ describe("live guide entry", () => {
     await assert.rejects(settleOnMockTimers(navigateHulu(hulu.fake.page, HULU_LIVE_URL), { maxSteps: 200, timers: t.mock.timers }), (error: unknown) => {
 
       assert.ok(error instanceof Error, "the failure is an Error");
-      assert.equal(error.message, "Hulu's home hub did not route to the live guide within " + String(CONFIG.streaming.navigationTimeout) + "ms.",
-        "the route names what did not happen");
+      assert.ok(isPageWaitError(error.cause), "which carries the page wait's give-up as the cause");
+      assert.equal(error.message, "Hulu's home hub did not route to the live guide within " + formatProseDuration(CONFIG.streaming.navigationTimeout) + ": " +
+        error.cause.message, "the route names what did not happen and states the page wait's give-up after it");
       assert.doesNotMatch(error.message, /timed out/i, "in words the capture-fault classifier does not read as an infrastructure failure");
-      assert.ok(isPageWaitError(error.cause), "and carries the page wait's give-up as the cause");
       assert.equal(error.cause.describe, "Hulu's route to the live guide", "named for the route");
       assert.equal(error.cause.elapsedMs, CONFIG.streaming.navigationTimeout, "which gave the frame wait up at the navigation timeout");
 
@@ -954,12 +953,12 @@ describe("live guide entry", () => {
     await assert.rejects(settleOnMockTimers(navigateHulu(hulu.fake.page, HULU_LIVE_URL), { maxSteps: 200, timers: t.mock.timers }), (error: unknown) => {
 
       assert.ok(!isPageWaitError(error), "the route fails with its own lapse rather than the page wait's give-up");
-      assert.equal((error as Error).message, "Hulu's home hub did not route to the live guide within " + String(CONFIG.streaming.navigationTimeout) + "ms.",
-        "worded as the route's");
 
       const giveUp = (error as Error).cause;
 
       assert.ok(isPageWaitError(giveUp), "carrying the page wait's give-up as its cause");
+      assert.equal((error as Error).message, "Hulu's home hub did not route to the live guide within " +
+        formatProseDuration(CONFIG.streaming.navigationTimeout) + ": " + giveUp.message, "worded as the route's, stating the link wait's give-up after it");
       assert.equal(giveUp.describe, "Hulu's Live link", "named for the link");
       assert.equal(giveUp.elapsedMs, CONFIG.streaming.navigationTimeout, "at the navigation timeout");
 

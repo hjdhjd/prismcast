@@ -15,14 +15,15 @@
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
+import { LOG, formatProseDuration } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
 import { loadedUrlsOf, makeFakePage, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
-import { LOG } from "../../utils/index.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
+import { isPageWaitError } from "../pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { spectrumProvider } from "./spectrum.ts";
 
@@ -135,7 +136,7 @@ describe("watch address construction", () => {
   test("a watch page that never loads gives up at the navigation timeout, its answer keeping its prefix", async (t) => {
 
     // The watch page loads on the tune path, so its ceiling is the navigation timeout. A page that never loads and shows no progress gives up there, before
-    // the stall window, and the answer carries the give-up after its own prefix.
+    // the stall window, and the answer carries the give-up after its own prefix and the give-up itself as its cause.
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
     const guide = makeGuidePage(LINEUP, { onGoto: () => { /* The watch page never loads. */ } });
@@ -149,9 +150,12 @@ describe("watch address construction", () => {
 
     t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
 
-    assert.deepEqual(await result, { reason: "Failed to navigate to Spectrum watch page: The wait for the page at " + ESPN_WATCH_URL + " to load reached its " +
-      String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity.", success: false },
+    const { cause, ...answer } = await result;
+
+    assert.deepEqual(answer, { reason: "Failed to navigate to Spectrum watch page: The wait for the page at " + ESPN_WATCH_URL + " to load reached its " +
+      formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit; the page showed no activity.", success: false },
     "the load gave up at the navigation timeout, answered with its prefix and the give-up");
+    assert.ok(isPageWaitError(cause) && (cause.kind === "ceiling"), "and the answer carries the load's give-up as its cause");
   });
 
   test("all three consumers produce the identical address for one channel", async () => {

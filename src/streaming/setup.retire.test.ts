@@ -87,7 +87,7 @@ describe("retireRawStream", () => {
     const warnings = captured.filter((entry) => entry.level === "warn");
 
     assert.equal(warnings.length, 1, "exactly one warning");
-    assert.match(warnings[0]?.message ?? "", /did not confirm the recording stopped within 3000ms/, "the warning names the bound that ended the wait");
+    assert.match(warnings[0]?.message ?? "", /did not confirm the recording stopped within 3 seconds/, "the warning names the bound that ended the wait");
     assert.match(warnings[0]?.message ?? "", /closing the page regardless/, "and says what happens next");
   });
 });

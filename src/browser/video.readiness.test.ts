@@ -16,7 +16,7 @@
  * iframe wait the video timeout, whose give-up rejects the search, and the frame search the iframe delay, which the stream's end cuts short to the main-page
  * fallback.
  */
-import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
+import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { PageWaitError, isPageWaitError } from "./pageWait.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
@@ -33,7 +33,7 @@ const VIDEO_TIMEOUT = 10000;
 const ELEMENT_WAIT_MS = 3000;
 
 // The warning's format string, the line every lapse writes.
-const LAPSE_WARNING = "The video did not become playable within %sms: %s.";
+const LAPSE_WARNING = "The video did not become playable within %s: %s.";
 
 /**
  * Reads the options a wait was issued with, the second argument Puppeteer's waits take.
@@ -105,7 +105,7 @@ describe("waitForVideoReady - one deadline across its waits", () => {
 
     assert.equal(fake.functionWaits.length, 0, "precondition: the playable wait was never issued");
     assert.equal(warn.mock.callCount(), 1, "the lapse warns once");
-    assert.deepEqual(warn.mock.calls[0]?.arguments, [ LAPSE_WARNING, VIDEO_TIMEOUT, "no video player appeared on the page" ],
+    assert.deepEqual(warn.mock.calls[0]?.arguments, [ LAPSE_WARNING, formatProseDuration(VIDEO_TIMEOUT), "no video player appeared on the page" ],
       "naming the element phase and the whole timeout");
   });
 
@@ -127,7 +127,7 @@ describe("waitForVideoReady - one deadline across its waits", () => {
       "the lapse rethrows the page wait's give-up");
 
     assert.equal(warn.mock.callCount(), 1, "the lapse warns once");
-    assert.deepEqual(warn.mock.calls[0]?.arguments, [ LAPSE_WARNING, VIDEO_TIMEOUT, "the video player appeared but never buffered enough to play" ],
+    assert.deepEqual(warn.mock.calls[0]?.arguments, [ LAPSE_WARNING, formatProseDuration(VIDEO_TIMEOUT), "the video player appeared but never buffered enough to play" ],
       "naming the playable phase and the whole timeout");
 
     const stateLines = debug.mock.calls.filter((call) => call.arguments[1] === "Video state at timeout: %s.");

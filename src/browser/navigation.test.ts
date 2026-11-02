@@ -15,6 +15,7 @@
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS, documentReloadCeilingMs, loadDocument, reloadDocument } from "./navigation.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { assertNoUnhandledRejections, makeDocumentResponse, makeFakePage, makePageRequest, nthOf } from "../testing.helpers.ts";
+import { formatProseDuration, subscribeToLogs } from "../utils/index.ts";
 import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { FakePage } from "../testing.helpers.ts";
@@ -26,7 +27,6 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isPageWaitError } from "./pageWait.ts";
-import { subscribeToLogs } from "../utils/index.ts";
 
 // The readinesses the rows drive, named once so a row reads as the readiness it is testing rather than as an object literal.
 const LOAD_WAIT = { readiness: "load" } as const;
@@ -463,8 +463,8 @@ describe("loadDocument - the network settle", () => {
     await tick(t, 1);
 
     assert.equal(outcome(), "resolved", "and the load returns when the bound lapses, 12 seconds in, inside its 30 second ceiling");
-    assert.deepEqual(warnings, ["The network on the page at " + PAGE_URL + " did not settle within " + String(CONFIG.streaming.navigationTimeout) +
-      "ms, so the load continues with the page as it stands."], "with one warning naming the page and the window");
+    assert.deepEqual(warnings, ["The network on the page at " + PAGE_URL + " did not settle within " + formatProseDuration(CONFIG.streaming.navigationTimeout) +
+      ", so the load continues with the page as it stands."], "with one warning naming the page and the window");
   });
 
   test("bounds the settle at what is left of the ceiling and at the stall window when either is shorter", async (t) => {

@@ -2,7 +2,7 @@
  *
  * retry.ts: PrismCast's retry policy over the library's retry loop. homebridge-plugin-utils owns the attempt loop, the attempt budget, and the between-attempt
  * wait, together with the exponential ladder that wait is measured by; this file owns what one attempt is - the abort gate, the per-attempt bound, the
- * pass-through of a closed session and of a failure the caller names, the early-success check, the ladder's ceiling and jitter, and the logging - and the
+ * pass-through of a closed session and of a failure the caller names, the ladder's ceiling and jitter, and the logging - and the
  * closed-form estimate of a run's worst-case duration. The loop and the wait policies both run on the library's Clock, so a test drives an entire retry - every
  * per-attempt bound and every backoff - from one TestClock and asserts the schedule rather than waiting it out.
  */
@@ -46,10 +46,6 @@ export interface RetryOptions<T> {
   // Human-readable description for logging purposes.
   description: string;
 
-  // Optional async function called after timeout errors. If it returns a truthy value, the operation is considered successful and retrying stops. Useful for
-  // cases where the operation succeeded but took too long (e.g., the video started playing while a wait for something else on the page ran out).
-  earlySuccessCheck?: () => Promise<boolean>;
-
   // Maximum number of attempts before giving up.
   maxAttempts: number;
 
@@ -81,15 +77,15 @@ export interface RetryOptions<T> {
  * attempts to avoid overwhelming failing services. The exponential backoff with jitter prevents thundering herd problems where many clients retry simultaneously.
  * The library's retry loop owns the attempt budget and the backoff wait; this policy owns the backoff ladder the loop waits on (seeded at one second, doubling,
  * capped, and jittered) and what one attempt is: the abort gate, the per-attempt bound, the pass-through of a closed session and of a failure the caller names,
- * the early-success check, and the logging.
+ * and the logging.
  * @param options - Retry configuration including the operation, attempt limits, timeouts, and optional backoff tuning.
- * @returns The result of the operation if successful, or undefined when earlySuccessCheck reports the operation already succeeded after a timeout-shaped error.
+ * @returns The result of the operation's first successful attempt.
  * @throws The last error encountered if all attempts fail, or at once a failure that passes through.
  */
-export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | undefined> {
+export async function retryOperation<T>(options: RetryOptions<T>): Promise<T> {
 
-  const { backoffJitter = DEFAULT_BACKOFF_JITTER, clock = systemClock, description, earlySuccessCheck, maxAttempts, maxBackoffDelay = DEFAULT_MAX_BACKOFF_DELAY,
-    operation, shouldAbort, shouldPassThrough, timeoutMs, timeoutReason } = options;
+  const { backoffJitter = DEFAULT_BACKOFF_JITTER, clock = systemClock, description, maxAttempts, maxBackoffDelay = DEFAULT_MAX_BACKOFF_DELAY, operation,
+    shouldAbort, shouldPassThrough, timeoutMs, timeoutReason } = options;
 
   // The ladder is the library's exponential backoff at the configured ceiling; the jitter added to each wait is PrismCast's, so concurrent retries never synchronize.
   const ladder = exponentialBackoff({ ceilingMs: maxBackoffDelay });
@@ -101,7 +97,7 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | u
   // The attempt number the log lines report, advanced as each attempt starts; the loop that runs the attempts is the library's.
   let attempt = 0;
 
-  return retry(async (): Promise<T | undefined> => {
+  return retry(async (): Promise<T> => {
 
     attempt++;
 
@@ -121,8 +117,7 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | u
       return await waitWithTimeout(operation(), (typeof timeoutMs === "number") ? timeoutMs : timeoutMs(attempt), { clock, reason: timeoutReason });
     } catch(error) {
 
-      // A failure no retry can change leaves immediately without a warning, since we're not going to retry it, and ahead of the early-success check, since it is
-      // no timeout of an operation that might have succeeded. Each kind says so in its own debug line.
+      // A failure no retry can change leaves immediately without a warning, since we're not going to retry it. Each kind says so in its own debug line.
       if(passesThrough(error)) {
 
         if(isSessionClosedError(error)) {
@@ -134,22 +129,6 @@ export async function retryOperation<T>(options: RetryOptions<T>): Promise<T | u
         }
 
         throw error;
-      }
-
-      // For timeout errors, check if the operation actually succeeded despite the timeout. This handles cases where the video started playing, but some other
-      // wait condition never completed. We check this before logging a warning because if early success passes, there's nothing to warn about.
-      if(earlySuccessCheck && formatError(error).includes("timed out")) {
-
-        try {
-
-          if(await earlySuccessCheck()) {
-
-            return undefined;
-          }
-        } catch(_checkError) {
-
-          // Early success check failed, continue with retry logic.
-        }
       }
 
       // Every failed attempt is an actual issue to report, the last one included, so the warning is logged here rather than by the retry veto, which the loop
@@ -194,8 +173,7 @@ export interface RetryDurationTiming {
  * after the first, each taken at its ceiling (the backoff cap plus the full jitter). The estimate reads the same default constants the policy reads, so it cannot
  * drift from the policy's arithmetic. The policy seeds each backoff at one second and doubles, capped at maxBackoffDelay, so every gap is at or below
  * maxBackoffDelay + backoffJitter; taking that ceiling for each gap makes the result an upper bound - a leak bound for a caller sizing a window that must outlive
- * the retries, never an under-count. The closed form holds only for configurations whose operation carries no unbounded callback: earlySuccessCheck runs awaited
- * on the timeout path and can add time beyond the per-attempt timeout, so a caller relying on the bound must pass a configuration without one.
+ * the retries, never an under-count.
  *
  * @param timing - The attempt count, per-attempt timeout, and optional backoff tuning.
  * @returns The worst-case duration in milliseconds.

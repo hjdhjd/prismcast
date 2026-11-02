@@ -6,7 +6,7 @@ import { CAPTURE_BASELINE_CODEC, RECOGNIZED_CODECS, sameSize } from "../types/in
 import type { ChangeRejection, ConfigChange, ConfigChangeHandler } from "../config/reactivity.ts";
 import type { Config, Nullable, PixelSize } from "../types/index.ts";
 import type { Express, Request, Response } from "express";
-import { LOG, formatResolution, resolvePrerollFFmpegPath, runOutsideStreamContext, timeoutSignal } from "../utils/index.ts";
+import { LOG, formatProseDuration, formatResolution, resolvePrerollFFmpegPath, runOutsideStreamContext, timeoutSignal } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { createMP4BoxParser, offsetMoofTimestamps, parseMoovTrackInfo } from "./mp4Parser.ts";
 import { deriveCodecLevel, getCaptureProfileArguments, getEffectiveCaptureCodec, keyFrameIntervalSecondsFor } from "./codec.ts";
@@ -872,7 +872,7 @@ export async function spawnAndCollect(ffmpegBin: string, args: string[], options
    * anyway, and the encode holds no temp files or child processes needing a graceful teardown.
    */
   const bound = timeoutSignal(timeoutMs, { clock });
-  const timeoutMessage = "FFmpeg timed out after " + String(timeoutMs) + "ms and was killed.";
+  const timeoutMessage = "FFmpeg timed out after " + formatProseDuration(timeoutMs) + " and was killed.";
 
   const ffmpeg = spawn(ffmpegBin, args, { killSignal: "SIGKILL", signal: bound.signal, stdio: [ "ignore", "pipe", "pipe" ] });
 

@@ -296,7 +296,7 @@ async function hboGridStrategy(page: Page, profile: ChannelSelectionProfile): Pr
     await loadDocument(page, watchUrl, { ...HBO_DOCUMENT_LOAD, ceilingMs: CONFIG.streaming.navigationTimeout });
   } catch(error) {
 
-    return { reason: "Failed to navigate to HBO Max watch page: " + formatError(error) + ".", success: false };
+    return { cause: error, reason: "Failed to navigate to HBO Max watch page: " + formatError(error) + ".", success: false };
   }
 
   return { success: true };

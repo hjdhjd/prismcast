@@ -245,7 +245,7 @@ export const DEBUG_CATEGORIES: readonly DebugCategory[] = [
   { category: "recovery:tab", description: "Tab replacement: old tab cleanup, new tab creation, retries." },
   { category: "retry", description: "Retry attempts, page-closed aborts." },
   { category: "streaming:capture", description: "Capture pipeline: audio input gaps and the silence inserted for them, video input pauses, samples dropped " +
-    "for a repeated timestamp, and the frame rate the video encoder settles on." },
+    "for a repeated timestamp, the frame rate the video encoder settles on, and the machine's load beside an audio gap or audio-video drift warning." },
   { category: "streaming:ffmpeg", description: "FFmpeg stderr output, pipe errors." },
   { category: "streaming:hls", description: "HLS segment storage, page close errors." },
   { category: "streaming:logos", description: "Channel logo cache: DVR device extraction, TMS station lookups, cache population." },

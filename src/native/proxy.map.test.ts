@@ -12,6 +12,7 @@
  * Assertions are made on observable output only - playlists read back from the registry, segment and initialization names and bytes read through the hlsSegments
  * getters, and request counts read from the router. No internal proxy state is inspected.
  */
+import { LOG, TimeLimitError } from "../utils/index.ts";
 import { TestClock, waitUntil } from "homebridge-plugin-utils/testing";
 import { afterEach, describe, test } from "node:test";
 import { getNamedInitSegment, getSegment } from "./../streaming/hlsSegments.ts";
@@ -818,6 +819,48 @@ describe("fMP4 relay: init fetch failure handling", () => {
     assert.equal(harness.proxy.hasErrored(), false, "the stream is not torn down while it is still delivering");
     assert.ok(router.countMatching("initB.cmfv") >= 6, "the failing init keeps being retried every cycle rather than being swallowed");
     assert.equal(harness.initNames().video, "init-v0.mp4", "the working initialization remains adopted throughout");
+  });
+});
+
+describe("manifest poll failures: the lines that name them", () => {
+
+  // The failure every failing poll below meets: the poll's own bound lapsing, a time limit of PrismCast's own, whose class name no line writes.
+  const lapse = (): Error => new TimeLimitError("Operation timed out after 10 seconds.");
+
+  afterEach(() => {
+
+    unregisterStream(0);
+  });
+
+  test("writes a failed video manifest poll in its own words, in each attempt's debug line and in the escalation", async (t) => {
+
+    // Every poll of the video manifest fails on its bound's lapse, so each failure writes its debug line and the one that crosses the network threshold escalates.
+    const debug = t.mock.method(LOG, "debug", () => { /* Read below. */ });
+    const errors: string[] = [];
+
+    await runRelay({ bodyForCycle: () => "", proxyOverrides: { onError: (error: string): void => { errors.push(error); } },
+      routes: { [VARIANT_URL]: (): Response => { throw lapse(); } }, targetCycles: 1 });
+
+    const failures = debug.mock.calls.filter((call) => call.arguments[1] === "Manifest poll failed for %s: %s (%s/%s).").map((call) => call.arguments[3]);
+
+    assert.ok(failures.length > 0, "precondition: the failing polls wrote their debug lines");
+    assert.ok(failures.every((text) => text === "Operation timed out after 10 seconds"), "each naming the lapse in its own words, with no class name");
+    assert.deepEqual(errors, ["manifest poll error: Operation timed out after 10 seconds"], "and the escalation names it the same way");
+  });
+
+  test("writes a failed audio manifest poll in its own words in its debug line", async (t) => {
+
+    // The video manifest answers every poll while the audio manifest's poll fails on its bound's lapse, until the video route ends the run at its third cycle.
+    const debug = t.mock.method(LOG, "debug", () => { /* Read below. */ });
+
+    await runRelay({ bodyForCycle: (cycle: number) => fmp4Manifest("https://cdn.test/vinit.cmfv", 100 + cycle, ["sv100.cmfv"]),
+      proxyOverrides: { audioVariantUrl: AUDIO_VARIANT_URL }, routes: { [AUDIO_VARIANT_URL]: (): Response => { throw lapse(); },
+        "https://cdn.test/sv1": fragmentRoute, "https://cdn.test/vinit.cmfv": initRoute("VIDEO-INIT") }, targetCycles: 3 });
+
+    const failures = debug.mock.calls.filter((call) => call.arguments[1] === "Audio manifest poll failed for %s: %s (%s/%s).").map((call) => call.arguments[3]);
+
+    assert.ok(failures.length > 0, "precondition: the failing audio polls wrote their debug lines");
+    assert.ok(failures.every((text) => text === "Operation timed out after 10 seconds"), "each naming the lapse in its own words, with no class name");
   });
 });
 

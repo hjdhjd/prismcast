@@ -7,7 +7,7 @@
  */
 import type { PollOutcome, PollSettled } from "./delay.ts";
 import { TestClock, advanceThroughSchedule, drainClock, settle } from "homebridge-plugin-utils/testing";
-import { boundedWait, delay, pollUntil, timeoutSignal, waitWithTimeout } from "./delay.ts";
+import { TimeLimitError, boundedWait, delay, pollUntil, timeoutSignal, waitWithTimeout } from "./delay.ts";
 import { describe, test } from "node:test";
 import type { Clock } from "homebridge-plugin-utils";
 import assert from "node:assert/strict";
@@ -42,7 +42,7 @@ describe("timeoutSignal", () => {
     assert.equal(clock.pending, 0, "the one-shot leaves the timeline when it fires");
   });
 
-  test("aborts with a default error naming the duration when no reason is supplied", () => {
+  test("aborts with a default error naming the duration when no reason is supplied, a time limit of PrismCast's own", () => {
 
     const clock = new TestClock();
     const timeout = timeoutSignal(250, { clock });
@@ -52,6 +52,8 @@ describe("timeoutSignal", () => {
     clock.advance(250);
 
     assert.match((timeout.signal.reason as Error).message, /Operation timed out after 250ms\./, "the default reason names the duration");
+    assert.ok(timeout.signal.reason instanceof TimeLimitError, "and is a TimeLimitError");
+    assert.equal(timeout.signal.reason.name, "TimeLimitError", "named as one");
   });
 
   test("a cancelled handle leaves nothing registered and never aborts, even well past its duration", () => {

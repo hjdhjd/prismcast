@@ -16,16 +16,16 @@
  * the new tail, before any await, so concurrent calls establish a deterministic same-tick order. A waiter that gives up on its turn-wait bound forwards its
  * settlement to its predecessor's own settlement rather than resolving it directly, so a give-up never advances the chain past an operation that is still running.
  */
+import { TimeLimitError, waitWithTimeout } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import { systemClock } from "homebridge-plugin-utils";
-import { waitWithTimeout } from "../utils/index.ts";
 
-// Error classes. The messages of the turn-timeout and deadline errors are part of the compatibility contract: isCaptureInfrastructureError (recovery.ts) classifies
-// by substring, so callers rely on the exact text. Each class carries its narrative comment above it.
+// Error classes. The turn-timeout and deadline errors are TimeLimitErrors, the type isCaptureInfrastructureError (recovery.ts) reads PrismCast's own time limits
+// by, so their messages are free to state what ran out. Each class carries its narrative comment above it.
 
 // Raised when a waiter's turn-wait bound elapses before its predecessor settles. The message is fixed here so both the primitive and its assertion test read from one
 // place; "queue" remains accurate vocabulary because the lock still maintains a FIFO of waiting turns.
-export class CaptureTurnTimeoutError extends Error {
+export class CaptureTurnTimeoutError extends TimeLimitError {
 
   public constructor() {
 
@@ -35,8 +35,9 @@ export class CaptureTurnTimeoutError extends Error {
 }
 
 // Raised when a task holds its turn past the caller-supplied deadline. The message is supplied per call site (CaptureRunOptions.deadlineMessage) because the stream
-// path and the probe path surface different, individually-asserted strings, both of which must keep matching the capture-infrastructure classifier.
-export class CaptureDeadlineError extends Error {
+// path and the probe path surface different, individually-asserted strings, which the capture-infrastructure classifier reads through this class rather than
+// through their wording.
+export class CaptureDeadlineError extends TimeLimitError {
 
   public constructor(message: string) {
 
@@ -80,7 +81,7 @@ export interface CaptureLockOptions {
  */
 export interface CaptureRunOptions {
 
-  // The message the CaptureDeadlineError carries when the task deadline fires. Supplied per site so each call's timeout keeps its own asserted, classifier-matching text.
+  // The message the CaptureDeadlineError carries when the task deadline fires. Supplied per site so each call's timeout keeps its own asserted text.
   readonly deadlineMessage: string;
 
   // The maximum time the task itself may run once it holds the turn, before the caller is rejected with a CaptureDeadlineError. The turn is not released on this

@@ -3,11 +3,15 @@
  * setup.classification.test.ts: Setup-tier tests for how a capture-infrastructure failure from each of the establishment's failure phases reaches the client.
  *
  * A failure from any phase leaves createPageWithCapture through its one hand-off to the capture verdict, and each rethrow point can quietly lose a phase: a rethrow
- * that converts the error takes its signature with it. So every phase is driven here, each with a failure the pattern list recognises, and each is read through
- * setupStream's status mapping - the 503 that tells Channels DVR to back off rather than the 500 it would retry straight into. What is asserted here is that the
- * failure survives the rethrows with its signature intact and reaches that mapping as a 503. The hand-off answers with no verdict unless a row scripts one, so
- * no row waits on a probe, and it records each failure it is handed, so the rows assert which failures were handed off and that each was handed off once. The
- * stub page counts its navigations, so the site-failure row asserts that its failure came from the one navigation the establishment made.
+ * that converts the error takes its signature with it. So every phase is driven here, each with a failure the classifier recognises, by its type for a time limit
+ * of PrismCast's own and by its text for Chrome's, and each is read through setupStream's status mapping - the 503 that tells Channels DVR to back off rather
+ * than the 500 it would retry straight into. What is asserted here is that the failure survives the rethrows with its signature intact and reaches that mapping
+ * as a 503. The hand-off answers with no verdict unless a row scripts one, so no row waits on a probe, and it records each failure it is handed, so the rows
+ * assert which failures were handed off and that each was handed off once. The stub page counts its navigations, so the site-failure row asserts that its
+ * failure came from the one navigation the establishment made.
+ *
+ * Whether a setup failure is logged is read from the stream's own state, so the log rows stop the stream, or leave it live, around failures whose wording
+ * would have read either way, and assert the error line from that state alone.
  *
  * The hand-off's own contract has rows of its own: a failure at a page-setup step ahead of the capture lock is handed off like any other, a re-entry's failure is
  * handed off once, by the re-entry's own failure, and the failures the establishment answers itself - a refusal whose verdict it waited on, the stream's own
@@ -24,7 +28,7 @@
 import type { Browser, Page } from "puppeteer-core";
 import type { CaptureProbeOutcome, CreatePageWithCaptureDeps, StreamSetupOptions } from "./setup.ts";
 import { DirectUrlEstablishmentError, StreamSetupError, createPageWithCapture, setupStream } from "./setup.ts";
-import { EvaluateTimeoutError, LOG, getAbortController } from "../utils/index.ts";
+import { EvaluateTimeoutError, LOG, TimeLimitError, formatError, getAbortController } from "../utils/index.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { assertNoUnhandledRejections, driveProtocolTimeout, settleOnMockTimers } from "../testing.helpers.ts";
@@ -306,11 +310,11 @@ describe("setupStream - capture-infrastructure classification across each establ
 
   test("an establishment-phase capture failure is classified too, and reaches the client the same way", async () => {
 
-    /* The phase that is easiest to lose. The playback-initialization safety net and the capability probe both surface here, past acquisition, and the pattern
-     * list names both - but this failure travels through each rethrow point before any caller sees it. The row goes red if a rethrow converts the error into
-     * something the pattern list does not recognise, so the failure no longer reaches setupStream's status mapping as a 503.
+    /* The phase that is easiest to lose. The playback-initialization safety net surfaces here, past acquisition, as a TimeLimitError the classifier reads by its
+     * type - but this failure travels through each rethrow point before any caller sees it. The row goes red if a rethrow converts the error into something the
+     * classifier does not recognise, so the failure no longer reaches setupStream's status mapping as a 503.
      */
-    navigationFailure = new Error("Playback initialization timed out.");
+    navigationFailure = new TimeLimitError("Playback initialization timed out after 45000ms.");
 
     const error = await runFailingTune();
 
@@ -335,8 +339,8 @@ describe("setupStream - capture-infrastructure classification across each establ
   test("a navigate step whose page wait gives up leaves with the navigate lapse, backs the client off and hands the capture verdict its failure", async (t) => {
 
     /* The plain load's page shows no progress, so its page wait gives up as stalled inside the one attempt this suite allows. The step leaves with the navigate
-     * lapse naming the navigation timeout, carrying the give-up as its cause, and that text is what the classification reads as capture infrastructure. The
-     * navigation timeout is raised past the stall window, so the stall rather than the ladder's deadline ends the attempt.
+     * lapse naming the step's deadline and stating the give-up it carries as its cause, and the lapse is a TimeLimitError, which the classification reads as
+     * capture infrastructure by its type. The navigation timeout is raised past the stall window, so the stall rather than the ladder's deadline ends the attempt.
      */
     const navigationTimeout = CONFIG.streaming.navigationTimeout;
 
@@ -350,10 +354,55 @@ describe("setupStream - capture-infrastructure classification across each establ
     const lapse = error.cause as Error;
 
     assert.equal(error.statusCode, 503, "the give-up backs the client off");
-    assert.equal(lapse.message, "Operation timed out after 12000ms.", "through the navigate lapse naming the navigation timeout");
+    assert.ok(lapse instanceof TimeLimitError, "through the navigate lapse, a time limit of PrismCast's own");
+    assert.equal(lapse.message, "The page did not finish loading within 12 seconds: " + formatError(lapse.cause) + ".",
+      "naming the step's deadline and stating the page wait's give-up after it");
     assert.ok(isPageWaitError(lapse.cause) && (lapse.cause.kind === "stalled"), "carrying the page wait's give-up as its cause");
     assert.deepEqual(handedOff, [lapse], "the lapse was handed to the capture verdict once");
     assert.equal(navigations, 1, "after the one navigation the attempt made");
+  });
+
+  test("a failure on a stream that was stopped while it tuned logs no error line, whatever its wording", async (t) => {
+
+    // The stream is stopped while its open waits, and the open then fails with a cancellation, a closed target or a detached frame. Nobody is waiting on a
+    // stopped stream's failure, so the stream's own state keeps the line quiet whichever words the failure carries.
+    const error = t.mock.method(LOG, "error", () => { /* Read below. */ });
+    const failures: Nullable<Error>[] = [ null, new Error("Protocol error (Target.createTarget): Target closed."), new Error("Navigating frame was detached") ];
+
+    for(const failure of failures) {
+
+      openFailure = (signal: AbortSignal | undefined): Error => {
+
+        getAbortController(STREAM_ID)?.abort();
+
+        return failure ?? (signal?.reason as Error);
+      };
+
+      // eslint-disable-next-line no-await-in-loop -- Each failure runs its own tune in turn.
+      await runFailingTune();
+    }
+
+    assert.equal(error.mock.callCount(), 0, "no failure on a stopped stream wrote the setup failure line");
+  });
+
+  test("a failure on a stream still live logs its error line, whatever its wording", async (t) => {
+
+    // A swapped player frame, a redirect's destroyed context, an aborted request and a session a crash closed all fail a stream nobody stopped, so each is
+    // logged, though their words would once have read as a stop.
+    const error = t.mock.method(LOG, "error", () => { /* Read below. */ });
+    const failures = [ new Error("Navigating frame was detached"), new Error("Execution context was destroyed, most likely because of a navigation."),
+      new Error("net::ERR_ABORTED at " + STREAM_URL), new Error("Protocol error (Page.navigate): Session closed. Most likely the page has been closed.") ];
+
+    for(const failure of failures) {
+
+      navigationFailure = failure;
+
+      // eslint-disable-next-line no-await-in-loop -- Each failure runs its own tune in turn.
+      await runFailingTune();
+    }
+
+    assert.deepEqual(error.mock.calls.map((call) => call.arguments), failures.map((failure) => [ "Stream setup failed for %s: %s.", STREAM_URL,
+      formatError(failure) ]), "each failure on a live stream wrote the setup failure line once, with its own words");
   });
 
   test("a launch-gate failure reaches the client as a back-off by its type, with its cause kept", async () => {

@@ -4,7 +4,7 @@
  */
 import { DOCUMENT_LOAD_CEILING_MS, loadDocument, reloadDocument } from "./navigation.ts";
 import type { DiscoveredChannel, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
-import { LOG, assertNever, boundedWait, extractDomain, formatError, runOutsideStreamContext, startTimer, timeoutSignal } from "../utils/index.ts";
+import { LOG, assertNever, boundedWait, extractDomain, formatError, formatProseDuration, runOutsideStreamContext, startTimer, timeoutSignal } from "../utils/index.ts";
 import { classifyBlockedPage, watchForLoginPage } from "./blockedPage.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
@@ -124,7 +124,7 @@ export class DiscoveryWalkTimeoutError extends Error {
 
   constructor(label: string, timeoutMs: number) {
 
-    super("The channel discovery walk for " + label + " did not finish within " + String(timeoutMs / 1000) + " seconds.");
+    super("The channel discovery walk for " + label + " did not finish within " + formatProseDuration(timeoutMs) + ".");
 
     this.name = "DiscoveryWalkTimeoutError";
   }
@@ -1966,8 +1966,8 @@ function deferForHeldPage(provider: ProviderModule, deps: PrecachingDeps): boole
   return true;
 }
 
-// The line a guide page whose load gave up writes, at the level logFailedRead takes from the read's holder, with the seconds the load waited.
-const GUIDE_TIMEOUT_LINE = "%s's guide page was still not ready after %d seconds; the service will be re-attempted.";
+// The line a guide page whose load gave up writes, at the level logFailedRead takes from the read's holder, with how long the load waited.
+const GUIDE_TIMEOUT_LINE = "%s's guide page was still not ready after %s; the service will be re-attempted.";
 
 /**
  * Reports a read of a cycle or a requested run that rejected other than by a stop, which earns the deferred re-attempt. A walk stopped at its budget and a guide
@@ -1986,18 +1986,18 @@ function logFailedRead(provider: ProviderModule, error: unknown, holder: GuardHo
 
   if(error instanceof DiscoveryWalkTimeoutError) {
 
-    LOG.warn("%s's discovery walk exceeded its %d second budget and was stopped; the service will be re-attempted.", provider.label,
-      DISCOVERY_WALK_TIMEOUT / 1000);
+    LOG.warn("%s's discovery walk exceeded its %s budget and was stopped; the service will be re-attempted.", provider.label,
+      formatProseDuration(DISCOVERY_WALK_TIMEOUT, { beforeNoun: true }));
   } else if(isPageWaitError(error)) {
 
-    const seconds = Math.round(error.elapsedMs / 1000);
+    const waited = formatProseDuration(error.elapsedMs);
 
     if(holder === "requested") {
 
-      LOG.warn(GUIDE_TIMEOUT_LINE, provider.label, seconds);
+      LOG.warn(GUIDE_TIMEOUT_LINE, provider.label, waited);
     } else {
 
-      LOG.debug("precache", GUIDE_TIMEOUT_LINE, provider.label, seconds);
+      LOG.debug("precache", GUIDE_TIMEOUT_LINE, provider.label, waited);
     }
   } else {
 
@@ -2523,12 +2523,10 @@ async function runDeferredRetry(deps: PrecachingDeps): Promise<void> {
            */
           if(outcome.error instanceof DiscoveryWalkTimeoutError) {
 
-            LOG.warn("%s's discovery walk exceeded its %d second budget and was stopped.", provider.label, DISCOVERY_WALK_TIMEOUT / 1000);
+            LOG.warn("%s's discovery walk exceeded its %s budget and was stopped.", provider.label, formatProseDuration(DISCOVERY_WALK_TIMEOUT, { beforeNoun: true }));
           } else if(isPageWaitError(outcome.error)) {
 
-            const seconds = Math.round(outcome.error.elapsedMs / 1000);
-
-            LOG.warn("%s's guide page was still not ready after %d seconds on the re-attempt.", provider.label, seconds);
+            LOG.warn("%s's guide page was still not ready after %s on the re-attempt.", provider.label, formatProseDuration(outcome.error.elapsedMs));
           } else {
 
             LOG.warn("The deferred channel discovery re-attempt failed for %s: %s.", provider.label, formatError(outcome.error));

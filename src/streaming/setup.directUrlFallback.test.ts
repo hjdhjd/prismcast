@@ -16,7 +16,7 @@ import type { AcquireCaptureStreamContext, CaptureStream, CaptureStreamOptions }
 import type { Browser, Page } from "puppeteer-core";
 import type { CaptureProbeOutcome, CreatePageWithCaptureDeps } from "./setup.ts";
 import { DirectUrlEstablishmentError, StreamSetupError, createPageWithCapture, setupStream } from "./setup.ts";
-import { LOG, getAbortController, unregisterAbortController } from "../utils/index.ts";
+import { LOG, TimeLimitError, getAbortController, unregisterAbortController } from "../utils/index.ts";
 import type { PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { evictPersistedWatchUrl, getPersistedWatchUrl, persistProviderLineup } from "../config/providerLineups.ts";
@@ -281,7 +281,8 @@ describe("createPageWithCapture - direct watch URL failure classification", () =
     const giveUp = new PageWaitError({ describe: "the page at " + PERSISTED_WATCH_URL + " to load", elapsedMs: 11000, kind: "stalled", lastActivity: null,
       windowMs: 11000 });
 
-    assert.equal(invalidateDirectUrl(profile, new Error("Operation timed out after 10000ms.", { cause: giveUp })), true, "the navigate lapse blames the URL");
+    assert.equal(invalidateDirectUrl(profile, new TimeLimitError("The page did not finish loading within 52 seconds: " + giveUp.message, { cause: giveUp })), true,
+      "the navigate lapse blames the URL");
     assert.equal(getPersistedWatchUrl("hbomax", "HBO"), null, "and evicts the persisted hint");
 
     await persistProviderLineup("hbomax", [{ channelSelector: "HBO", name: "HBO", watchUrl: PERSISTED_WATCH_URL }]);

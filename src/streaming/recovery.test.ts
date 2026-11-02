@@ -5,15 +5,17 @@
  * primitives live in recovery.circuitBreaker.test.ts.
  */
 import { CAPTURE_PROBE_TIMEOUT_MESSAGE, STREAM_INIT_TIMEOUT_MESSAGE } from "./setup.ts";
+import { CaptureDeadlineError, CaptureTurnTimeoutError } from "./captureLock.ts";
 import { DELIVERED_SIZE_WINDOW_MS, RECOVERY_METHODS, classifyNativeSegmentHealth, computeNextRecoveryLevel, deriveStreamHealth, describeResolutionOutcome,
   formatIssueType, getIssueCategory, getIssueDescription, getRecoveryMethod, isCaptureInfrastructureError, isResolutionDegraded, nextNativeIssueRecord,
   observeDeliveredSize, resolutionAreaRatio, shouldTriggerRecovery, updateResolutionPeak } from "./recovery.ts";
+import { EvaluateTimeoutError, TimeLimitError, timeoutSignal } from "../utils/index.ts";
 import type { PixelSize, VideoState } from "../types/index.ts";
 import { TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE } from "../browser/tabSelection.ts";
 import { describe, test } from "node:test";
-import { CaptureTurnTimeoutError } from "./captureLock.ts";
 import type { DeliveredSizeObservation } from "./recovery.ts";
-import { EvaluateTimeoutError } from "../utils/index.ts";
+import { PageWaitError } from "../browser/pageWait.ts";
+import { TestClock } from "homebridge-plugin-utils/testing";
 import assert from "node:assert/strict";
 import { driveProtocolTimeout } from "../testing.helpers.ts";
 
@@ -190,12 +192,11 @@ describe("getIssueCategory", () => {
 
 describe("isCaptureInfrastructureError", () => {
 
-  test("matches each capture-infrastructure signature", () => {
+  test("matches each capture-infrastructure signature in text", () => {
 
-    // The capture-infrastructure signatures the classifier owns - consumed by both the 503 back-off decision and the browser supervisor's readiness detection.
+    // The texts no type carries, which the classifier owns - consumed by both the 503 back-off decision and the browser supervisor's readiness detection: what
+    // Chrome writes when it collides on or refuses a capture start, and the capture boundary's own messages naming the capture extension.
     assert.equal(isCaptureInfrastructureError(new Error("Cannot capture a tab with an active stream")), true);
-    assert.equal(isCaptureInfrastructureError(new Error("Capture queue wait timed out.")), true);
-    assert.equal(isCaptureInfrastructureError(new Error("Stream initialization timed out.")), true);
     assert.equal(isCaptureInfrastructureError(new Error("Could not start video source")), true);
     assert.equal(isCaptureInfrastructureError(new Error("The capture extension is not ready on this browser.")), true);
   });
@@ -211,9 +212,9 @@ describe("isCaptureInfrastructureError", () => {
 
   test("accepts either an Error or a bare string", () => {
 
-    // setup.ts passes a pre-extracted message string; the supervisor may pass an Error. Both normalize to the same judgment.
-    assert.equal(isCaptureInfrastructureError("Capture queue wait timed out."), true);
-    assert.equal(isCaptureInfrastructureError(new Error("Capture queue wait timed out.")), true);
+    // The supervisor may pass an Error or a message it already holds. Both normalize to the same judgment.
+    assert.equal(isCaptureInfrastructureError("Cannot capture a tab with an active stream"), true);
+    assert.equal(isCaptureInfrastructureError(new Error("Cannot capture a tab with an active stream")), true);
   });
 
   test("does not match site- or stream-specific failures", () => {
@@ -224,16 +225,52 @@ describe("isCaptureInfrastructureError", () => {
     assert.equal(isCaptureInfrastructureError(""), false);
   });
 
-  test("the three production capture-timeout messages are exact and classify as capture-infrastructure errors", () => {
+  test("reads every time limit of PrismCast's own by its type, whatever its message says", () => {
 
-    // Assert the actual production constants (not restated literals) so a message change that would silently break the "timed out" classification is caught here. The
-    // turn-timeout message lives on its error class in captureLock.ts; the stream-init and probe messages live on their setup.ts constants.
-    assert.equal(new CaptureTurnTimeoutError().message, "Capture queue wait timed out.");
-    assert.equal(STREAM_INIT_TIMEOUT_MESSAGE, "Stream initialization timed out.");
-    assert.equal(CAPTURE_PROBE_TIMEOUT_MESSAGE, "Capture probe timed out.");
-    assert.equal(isCaptureInfrastructureError(new CaptureTurnTimeoutError().message), true);
-    assert.equal(isCaptureInfrastructureError(STREAM_INIT_TIMEOUT_MESSAGE), true);
-    assert.equal(isCaptureInfrastructureError(CAPTURE_PROBE_TIMEOUT_MESSAGE), true);
+    /* The capture lock's turn wait and its deadline at each production message, the playback-initialization bound, an evaluate bound, and a bound given no
+     * reason of its own each lapse as a TimeLimitError, and the classifier reads the type rather than the words. The production constants are read rather than
+     * restated, so the row holds whatever the messages come to say.
+     */
+    const clock = new TestClock();
+    const bound = timeoutSignal(1000, { clock });
+
+    clock.advance(1000);
+
+    const limits = [ new CaptureTurnTimeoutError(), new CaptureDeadlineError(STREAM_INIT_TIMEOUT_MESSAGE), new CaptureDeadlineError(CAPTURE_PROBE_TIMEOUT_MESSAGE),
+      new EvaluateTimeoutError(15000), bound.signal.reason as unknown, new TimeLimitError("The wait ran out.") ];
+
+    for(const limit of limits) {
+
+      assert.ok(limit instanceof TimeLimitError, "precondition: " + String(limit) + " is a time limit of PrismCast's own");
+      assert.equal(isCaptureInfrastructureError(limit), true, String(limit) + " reads as capture infrastructure by its type");
+    }
+  });
+
+  test("reads a time limit or a protocol timeout carried down a failure's cause chain", async () => {
+
+    // A caller that wraps a failure to state it, as a channel selection that failed on an evaluate's lapse does, keeps the failure as its cause, and the
+    // classifier reads what the chain carries rather than the wrapper's own words.
+    const lapse = new EvaluateTimeoutError(15000);
+    const selection = new Error("Channel selection failed: Failed to switch Alpha channel.", { cause: lapse });
+
+    assert.equal(isCaptureInfrastructureError(selection), true, "a time limit one link down reads as capture infrastructure");
+    assert.equal(isCaptureInfrastructureError(new Error("The tune failed.", { cause: selection })), true, "and so does one two links down");
+    assert.equal(isCaptureInfrastructureError(new Error("The bypass failed.", { cause: await driveProtocolTimeout("Page.setBypassCSP") })), true,
+      "and so does a protocol timeout one link down");
+  });
+
+  test("reads no time limit from a message that only says so, nor from a page wait's give-up or a route that did not land", () => {
+
+    // A failure whose words say it timed out, or that names the capture queue, is no time limit of PrismCast's unless it is one by type, and a page wait's
+    // give-up is the site's failure, alone or carried by Hulu's route lapse.
+    const giveUp = new PageWaitError({ describe: "Hulu's Live link", elapsedMs: 10000, kind: "ceiling", lastActivity: null, windowMs: 10000 });
+    const routeLapse = new Error("Hulu's home hub did not route to the live guide within 10 seconds: " + giveUp.message, { cause: giveUp });
+
+    assert.equal(isCaptureInfrastructureError(new Error("The upstream request timed out.")), false, "a foreign timed-out text is not a time limit");
+    assert.equal(isCaptureInfrastructureError(new Error("Capture queue wait timed out.")), false, "nor is the turn wait's text without its type");
+    assert.equal(isCaptureInfrastructureError("Operation timed out after 10000ms."), false, "nor a bare string saying it timed out");
+    assert.equal(isCaptureInfrastructureError(giveUp), false, "a page wait's give-up alone is no capture fault");
+    assert.equal(isCaptureInfrastructureError(routeLapse), false, "nor is a route lapse carrying one");
   });
 
   test("a protocol timeout, raised by Puppeteer itself, is a capture-infrastructure error", async () => {
@@ -245,10 +282,10 @@ describe("isCaptureInfrastructureError", () => {
   test("an evaluate bound's lapse is a capture-infrastructure error", () => {
 
     // The lapse of an evaluate bound at DEFAULT_EVALUATE_TIMEOUT is the other face of a stalled page: the bound gives up before the protocol timeout would, and
-    // its EvaluateTimeoutError's message is what is read.
+    // its EvaluateTimeoutError is a TimeLimitError, which is what is read.
     const lapse = new EvaluateTimeoutError(15000);
 
-    assert.equal(lapse.message, "Evaluate timed out after 15000ms.", "precondition: the bound's lapse names itself as the classifier reads it");
+    assert.ok(lapse instanceof TimeLimitError, "precondition: the bound's lapse is a time limit of PrismCast's own");
     assert.equal(isCaptureInfrastructureError(lapse), true);
   });
 });

@@ -2,7 +2,7 @@
  *
  * proxy.ts: Native HLS proxy - manifest polling, segment fetching, and playlist generation.
  */
-import { LOG, chromeFetch, resolveUrl, startTimer, timeoutSignal } from "../utils/index.ts";
+import { LOG, chromeFetch, formatError, resolveUrl, startTimer, timeoutSignal } from "../utils/index.ts";
 import type { MediaContainer, Nullable } from "../types/index.ts";
 import { buildPrerollEntries, buildPrerollInitUri, computePrerollWindow } from "../streaming/preroll.ts";
 import { decryptSegment, deriveIvFromSequence, fetchDecryptionKey, parseExplicitIv } from "./decrypt.ts";
@@ -1390,11 +1390,12 @@ async function pollAudioStream(ctx: ProxyContext, audio: AudioTrackingState, pip
 
     const networkThreshold = manifestFailureThreshold();
 
-    LOG.debug("native:proxy", "Audio manifest poll failed for %s: %s (%s/%s).", ctx.channelName, String(error), audio.consecutiveManifestFailures, networkThreshold);
+    LOG.debug("native:proxy", "Audio manifest poll failed for %s: %s (%s/%s).", ctx.channelName, formatError(error), audio.consecutiveManifestFailures,
+      networkThreshold);
 
     if(audio.consecutiveManifestFailures >= networkThreshold) {
 
-      escalateProxyFailure({ ctx, message: "audio manifest poll error: " + String(error) });
+      escalateProxyFailure({ ctx, message: "audio manifest poll error: " + formatError(error) });
     }
 
     return false;
@@ -1890,11 +1891,11 @@ export function createNativeProxy(options: NativeProxyOptions): NativeProxy {
       const networkThreshold = manifestFailureThreshold();
 
       LOG.debug("native:proxy", "Manifest poll failed for %s: %s (%s/%s).",
-        channelName, String(error), video.consecutiveManifestFailures, networkThreshold);
+        channelName, formatError(error), video.consecutiveManifestFailures, networkThreshold);
 
       if(video.consecutiveManifestFailures >= networkThreshold) {
 
-        escalateProxyFailure({ ctx, message: "manifest poll error: " + String(error) });
+        escalateProxyFailure({ ctx, message: "manifest poll error: " + formatError(error) });
 
         return;
       }

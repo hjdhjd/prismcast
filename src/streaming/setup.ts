@@ -12,13 +12,13 @@ import type { CaptureStream, CaptureStreamOptions } from "../browser/index.ts";
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { FINALIZE_SETTLE_DELAY, installManifestInterceptor } from "../browser/manifestInterceptor.ts";
 import type { FirstTuneReload, InitializePlaybackOptions } from "../browser/video.ts";
-import { LOG, chromeFetch, extractDomain, formatError, getStreamContext, isNavigationTimeoutError, maxRetryDuration, registerAbortController, retryOperation,
-  runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { LOG, TimeLimitError, chromeFetch, extractDomain, formatError, formatProseDuration, getStreamContext, isNavigationTimeoutError, maxRetryDuration,
+  registerAbortController, retryOperation, runOutsideStreamContext, runWithStreamContext, startTimer, timeoutSignal, waitWithTimeout, withDisposingBound,
+  withEvaluateBound } from "../utils/index.ts";
 import { MALFORMED_URL_MESSAGE, URL_REQUIRED_MESSAGE, mutateChannels } from "../config/userChannels.ts";
 import type { ManifestInterceptionResult, ManifestInterceptorHandle } from "../browser/manifestInterceptor.ts";
 import type { MonitorCallbacks, MonitorStreamInfo } from "./monitor.ts";
 import type { Nullable, PixelSize, ResolvedChannel, ResolvedSiteProfile, TuneResult, UrlValidationResult } from "../types/index.ts";
-import { PageWaitError, isPageWaitError } from "../browser/pageWait.ts";
 import { frameRateFloorFor, getCaptureCodecString, keyFrameIntervalSecondsFor, shedBoundFramesFor } from "./codec.ts";
 import { getDomainConfig, getProfileForChannel, getProfileForUrl, resolveProfile } from "../config/profiles.ts";
 import { getProviderByStrategy, invalidateDirectUrl, resolveDirectUrl } from "../browser/channelSelection.ts";
@@ -37,6 +37,7 @@ import { getCachedEncryption } from "../native/probe.ts";
 import { getDomainAuthState } from "../config/health.ts";
 import { isCaptureInfrastructureError } from "./recovery.ts";
 import { isKnownProfile } from "../config/userProfiles.ts";
+import { isPageWaitError } from "../browser/pageWait.ts";
 import { loadDocument } from "../browser/navigation.ts";
 import { monitorPlaybackHealth } from "./monitor.ts";
 import { openSharedWindowTab } from "../browser/tabSelection.ts";
@@ -111,8 +112,8 @@ const PLAYBACK_INIT_TIMEOUT = 45000;
 // a tune that dies without unwinding, not a latency bound - no healthy path waits on it - so its generosity costs nothing.
 const INTERCEPTION_BUDGET_MARGIN_MS = 5000;
 
-// The caller-visible capture-timeout messages, each defined once so the lock's deadline errors and any assertion test read the exact text. Both match
-// isCaptureInfrastructureError via its "timed out" substring, so they are exported for the classification assertion that locks that contract.
+// The caller-visible capture-timeout messages, each defined once so the lock's deadline errors and any assertion test read the exact text. A deadline error
+// carrying one is a TimeLimitError, which isCaptureInfrastructureError reads by its type, so the wording states what ran out and decides no classification.
 export const STREAM_INIT_TIMEOUT_MESSAGE = "Stream initialization timed out.";
 export const CAPTURE_PROBE_TIMEOUT_MESSAGE = "Capture probe timed out.";
 
@@ -137,7 +138,7 @@ export async function retireRawStream(stream: CaptureStream, clock: Clock = syst
     await waitWithTimeout(stream.stopped, STOP_RECORDING_CEILING_MS, { clock, reason: new Error(STOP_RECORDING_CEILING_MESSAGE) });
   } catch {
 
-    LOG.warn("The capture extension did not confirm the recording stopped within %dms; closing the page regardless.", STOP_RECORDING_CEILING_MS);
+    LOG.warn("The capture extension did not confirm the recording stopped within %s; closing the page regardless.", formatProseDuration(STOP_RECORDING_CEILING_MS));
   }
 }
 
@@ -678,7 +679,7 @@ export async function createPageWithCapture(options: CreatePageWithCaptureOption
      * than through this function, so a re-entry's failure reaches this catch as its own and no other, and nothing is offered twice. The stream's own termination
      * reason is no evidence about the browser, so it is not offered either. The classifier behind the hand-off decides what the failure says about the browser:
      * a protocol timeout reads as capture infrastructure by its class name and its message marker, and an evaluate bound's lapse (an EvaluateTimeoutError after
-     * DEFAULT_EVALUATE_TIMEOUT) by the "timed out" its message carries. Nothing waits on the verdict, because the caller answers its client at once.
+     * DEFAULT_EVALUATE_TIMEOUT) by its type, a TimeLimitError. Nothing waits on the verdict, because the caller answers its client at once.
      */
     if(!answered.has(error) && !(options.signal.aborted && (error === options.signal.reason))) {
 
@@ -983,7 +984,7 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
           // Navigate with retry under the step's deadline, the one the interception window above is sized from. The retry ladder is this path's own policy,
           // kept separate from channel selection so its bounds do not race the internal click retry loops in channel selection strategies (guideGrid can take
           // 15-20 seconds for binary search + click retries).
-          navigate: async (): Promise<void> => navigateWithRetry({ deadlineMs: navigateBudgetMs, page, profile, url: navigationUrl })
+          navigate: async (): Promise<void> => navigateWithRetry({ deadlineMs: navigateBudgetMs, page, profile, signal: options.signal, url: navigationUrl })
         });
 
         return { context: tuneResult.context, strategyDirectTune: tuneResult.directTune ?? false };
@@ -1201,6 +1202,9 @@ interface NavigateWithRetryOptions {
   // The site profile whose strategy and wait preference select the route.
   readonly profile: ResolvedSiteProfile;
 
+  // The stream's own signal, which aborts when the stream is stopped.
+  readonly signal: AbortSignal;
+
   // The URL to navigate to.
   readonly url: string;
 }
@@ -1216,30 +1220,34 @@ interface NavigateWithRetryOptions {
  * the ladder overruns its deadline by one backoff at most, which the interception window's margin covers.
  *
  * A profile screen the pass could not answer passes through unretried and unwarned: a navigator that enters its site through the screen (Hulu's hub) meets
- * it inside an attempt, a retry would meet it again, and an attempt warning would repeat the pass's own sentence.
+ * it inside an attempt, a retry would meet it again, and an attempt warning would repeat the pass's own sentence. So does every failure once the stream's own
+ * signal has aborted, whatever it says: a stopped stream has nobody waiting on its tune, and the stream's state rather than a failure's wording is what says
+ * it was stopped.
  *
- * Every give-up leaves as "Operation timed out after <navigationTimeout>ms." carrying the give-up as its cause, because the stream's failure classification
- * reads that text to answer 503 and to hand the capture verdict its failure. A give-up is the page wait's, a Puppeteer wait's timeout, the attempt bound's own
- * lapse, or a route's own lapse carrying one of those as its cause, as Hulu's route names the wait its guide never landed in. The step knows each by its type,
- * its bound's lapse by the reason it hands the bound, and a route's lapse by the give-up it carries, so no message text decides which failures it rewrites;
- * every other failure leaves as it stands.
- * @param options - The page, its URL, its profile and the step's deadline. See NavigateWithRetryOptions.
- * @throws The last attempt's failure, a give-up rethrown as the navigate lapse.
+ * The step's own time limit is one TimeLimitError naming its deadline, the type the stream's failure classification reads PrismCast's own time limits by to
+ * answer 503 and to hand the capture verdict its failure. It is the reason the attempt's bound lapses with and what an attempt starting past the deadline
+ * throws, so a step that ran out of time leaves with it as it stands and names no wait it never watched. Every other give-up leaves as a TimeLimitError of the
+ * same sentence that states the give-up after a colon and carries it as its cause: the page wait's, a Puppeteer wait's timeout, or a route's own lapse
+ * carrying one of those as its cause, as Hulu's route names the wait its guide never landed in. The step knows a give-up by its type and a route's lapse by
+ * the give-up it carries, and its own lapse is neither, so no message text decides which failures it rewrites; every other failure leaves as it stands.
+ * @param options - The page, its URL, its profile, the stream's signal and the step's deadline. See NavigateWithRetryOptions.
+ * @throws The step's lapse when its deadline ran out, a give-up stated in that lapse, or the last attempt's other failure as it stands.
  */
-async function navigateWithRetry({ deadlineMs, page, profile, url }: NavigateWithRetryOptions): Promise<void> {
+async function navigateWithRetry({ deadlineMs, page, profile, signal, url }: NavigateWithRetryOptions): Promise<void> {
 
   const startedAt = systemClock.now();
   const remainingMs = (): number => Math.max(0, deadlineMs - (systemClock.now() - startedAt));
 
-  // The lapse an attempt's bound throws, one object for the whole step, so the rewrite below knows the bound's lapse by reference.
-  const attemptLapse = new Error("The page at " + url + " did not load within the navigate step's " + String(deadlineMs) + "ms deadline.");
+  // The step's own lapse, one object for the whole step, carrying no cause and naming no wait, so it is no give-up of the kinds below and leaves as it stands.
+  const deadline = formatProseDuration(deadlineMs);
+  const stepLapse = new TimeLimitError("The page did not finish loading within " + deadline + ".");
 
   // The failures that end the step unretried: a page wait's ceiling, and any failure once the deadline is spent.
   const endsStep = (error: unknown): boolean => (isPageWaitError(error) && (error.kind === "ceiling")) || (remainingMs() === 0);
 
-  // The give-ups the step leaves as its lapse: the page wait's, a Puppeteer wait's timeout, the bound's own lapse, and a route's lapse carrying one as its cause.
+  // The give-ups the step states in its lapse: the page wait's, a Puppeteer wait's timeout, and a route's lapse carrying one of those as its cause.
   const isWaitGiveUp = (error: unknown): boolean => isPageWaitError(error) || isNavigationTimeoutError(error);
-  const isGiveUp = (error: unknown): boolean => (error === attemptLapse) || isWaitGiveUp(error) || ((error instanceof Error) && isWaitGiveUp(error.cause));
+  const isGiveUp = (error: unknown): boolean => isWaitGiveUp(error) || ((error instanceof Error) && isWaitGiveUp(error.cause));
 
   try {
 
@@ -1256,15 +1264,15 @@ async function navigateWithRetry({ deadlineMs, page, profile, url }: NavigateWit
 
         if(ceilingMs === 0) {
 
-          throw new PageWaitError({ describe: "the page at " + url + " to load", elapsedMs: 0, kind: "ceiling", lastActivity: null, windowMs: deadlineMs });
+          throw stepLapse;
         }
 
         await navigateToPage(page, url, profile, { ceilingMs });
       },
       shouldAbort: () => page.isClosed(),
-      shouldPassThrough: (error: unknown): boolean => (error instanceof ProfilePickerError) || endsStep(error),
+      shouldPassThrough: (error: unknown): boolean => signal.aborted || (error instanceof ProfilePickerError) || endsStep(error),
       timeoutMs: remainingMs,
-      timeoutReason: attemptLapse
+      timeoutReason: stepLapse
     });
   } catch(error) {
 
@@ -1273,7 +1281,7 @@ async function navigateWithRetry({ deadlineMs, page, profile, url }: NavigateWit
       throw error;
     }
 
-    throw new Error("Operation timed out after " + String(CONFIG.streaming.navigationTimeout) + "ms.", { cause: error });
+    throw new TimeLimitError("The page did not finish loading within " + deadline + ": " + formatError(error) + ".", { cause: error });
   }
 }
 
@@ -1359,7 +1367,8 @@ export async function establishChannelPlayback(page: Page, profile: ResolvedSite
     void initPromise.finally(() => onInitSettled()).catch(() => { /* The bounded wait below owns the initialization's failure. */ });
   }
 
-  return waitWithTimeout(initPromise, PLAYBACK_INIT_TIMEOUT, { reason: new Error("Playback initialization timed out after " + String(PLAYBACK_INIT_TIMEOUT) + "ms.") });
+  return waitWithTimeout(initPromise, PLAYBACK_INIT_TIMEOUT,
+    { reason: new TimeLimitError("Playback initialization timed out after " + formatProseDuration(PLAYBACK_INIT_TIMEOUT) + ".") });
 }
 
 /**
@@ -1594,8 +1603,8 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
       // (degraded) or once shutdown has begun with no browser published, BrowserSupersededError when an in-flight launch was abandoned by a readiness-loss. Both are
       // transient "retry me" conditions, so they map to a 503 back-off (Channels DVR honors the Retry-After the route attaches to a 503). We handle them first and
       // WITHOUT an error log: the supervisor raises the loud degraded alarm once on the transition, so the per-request 503s during the cooldown must stay quiet
-      // rather than spam an error on every Channels DVR retry. Their messages carry no capture-infrastructure signature, so without this explicit branch the
-      // classifier below would make them a 500 the client never backs off from. This must precede isCaptureInfrastructureError.
+      // rather than spam an error on every Channels DVR retry. They carry no capture-infrastructure signature, so without this explicit branch the
+      // classifier below would make them a 500 the client never backs off from. This must precede isCaptureFailure.
       if((error instanceof BrowserUnavailableError) || (error instanceof BrowserSupersededError)) {
 
         throw new StreamSetupError("Browser temporarily unavailable.", 503, "The capture system is recovering. Please retry shortly.", { cause: error });
@@ -1612,30 +1621,23 @@ export async function setupStream(options: StreamSetupOptions, onCircuitBreak: M
           "as soon as nothing is using it. Please retry shortly.", { cause: error });
       }
 
-      // createPageWithCapture disposes everything it acquired on failure (the capture session, the interceptor, and the page), so nothing is
-      // left here to clean up.
-      const errorMessage = formatError(error);
-      const lowerMessage = errorMessage.toLowerCase();
-      const benignPatterns = [ "abort", "session closed" ];
-      const isBenign = benignPatterns.some((pattern) => lowerMessage.includes(pattern));
+      /* createPageWithCapture disposes everything it acquired on failure (the capture session, the interceptor, and the page), so nothing is left here to clean
+       * up. Whether the failure is logged is read from the stream's own state rather than from the failure's wording: a stream stopped while it tuned has nobody
+       * waiting on its failure, whatever the failure says, while a failure on a stream still live is logged whatever it says, a swapped frame, a redirect or a
+       * crashed session among them.
+       */
+      if(!abortController.signal.aborted) {
 
-      if(!isBenign) {
-
-        LOG.error("Stream setup failed for %s: %s.", url, errorMessage);
+        LOG.error("Stream setup failed for %s: %s.", url, formatError(error));
       }
 
       /* Capture infrastructure errors should return 503 to signal Channels DVR to back off. These include a browser whose capture system failed a launch gate,
        * Chrome capture state issues, capture-lock turn-wait timeouts, and stream initialization failures. Using 503 with Retry-After prevents retry storms when
-       * there's a systemic issue. A launch-gate failure is answered by its type, a CaptureLaunchError, before the classifier reads any message, so the gate's
-       * messages are free to state what happened. isCaptureInfrastructureError (recovery.ts) is the single source of truth for every other failure, shared with the
-       * browser supervisor's readiness detection.
-       *
-       * The read here is purely for the client-facing status, and it reads the error itself: here as at the verdict, a protocol timeout is recognized by its class
-       * name and its message marker ahead of the message patterns isCaptureInfrastructureError reads in recovery.ts, so its reading rests on none of them. The
-       * side effect that judgment also drives - handing the failure to the passive mid-life capture detector - fires in createPageWithCapture's one hand-off as
-       * the failure leaves it, where every caller of the establishment reaches it rather than only this one.
+       * there's a systemic issue. The read here is purely for the client-facing status, through the one judgment the capture verdict's hand-off reads as well,
+       * isCaptureFailure. The side effect that judgment also drives - handing the failure to the passive mid-life capture detector - fires in
+       * createPageWithCapture's one hand-off as the failure leaves it, where every caller of the establishment reaches it rather than only this one.
        */
-      const isCaptureError = (error instanceof CaptureLaunchError) || isCaptureInfrastructureError(error);
+      const isCaptureError = isCaptureFailure(error);
 
       // A failed tune on a service currently marked needs-sign-in most likely failed AT the auth wall, so the user-facing message leads with the remedy.
       throw new StreamSetupError("Stream error.", isCaptureError ? 503 : 500, withSignInGuidance("Failed to start stream.", channelName, serviceName), { cause: error });
@@ -2203,12 +2205,24 @@ async function probeCaptureSerialized(browser: Browser, timeout: number): Promis
 }
 
 /**
- * Classifies an establishment failure and, when it carries a capture-infrastructure signature, hands it to the passive mid-life detector.
+ * Answers whether a failure is the capture system's: a browser whose capture system failed a launch gate, read by its type, a CaptureLaunchError, so the gate's
+ * messages are free to state what happened, and every other failure as isCaptureInfrastructureError (recovery.ts) reads it. Every reader of the judgment,
+ * setupStream's client-facing status and the capture verdict's hand-off among them, reads it here, so the readers never disagree about a failure.
+ * @param error - The establishment's failure.
+ * @returns True when the failure is the capture system's.
+ */
+function isCaptureFailure(error: unknown): boolean {
+
+  return (error instanceof CaptureLaunchError) || isCaptureInfrastructureError(error);
+}
+
+/**
+ * Classifies an establishment failure and, when it is the capture system's, hands it to the passive mid-life detector.
  *
  * This sits at the acquisition chokepoint rather than in one caller's catch, so every path that establishes a capture gets the detection: a fresh stream's setup,
  * a tab replacement, and anything added later. createPageWithCapture hands it every failure its establishment raises, at any step, which is what extends the
- * coverage across phases - a page-setup call that ran past its bound, a refused capture start, and the playback-initialization timeout, whose message the
- * "timed out" entry of recovery.ts's CAPTURE_INFRASTRUCTURE_PATTERNS also matches.
+ * coverage across phases - a page-setup call that ran past its bound, a refused capture start, and the playback-initialization timeout, a TimeLimitError the
+ * classifier reads by its type.
  *
  * Classification is skipped for the typed direct-URL failure: a failure blamed on a direct watch URL leaves createPageWithCapture wrapped for a retry and
  * classifies nothing, and the standing attempt that follows it classifies for both. The refusal retry is the deliberate exception - the acquisition catch classifies the
@@ -2223,7 +2237,7 @@ async function probeCaptureSerialized(browser: Browser, timeout: number): Promis
  */
 async function noteClassifiedCaptureFailure(error: unknown): Promise<Nullable<CaptureProbeOutcome>> {
 
-  if((error instanceof DirectUrlEstablishmentError) || !isCaptureInfrastructureError(error)) {
+  if((error instanceof DirectUrlEstablishmentError) || !isCaptureFailure(error)) {
 
     return null;
   }

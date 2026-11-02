@@ -4,9 +4,11 @@
  * deadline, the ladder's worst case, whatever route the page takes - the plain load, the network-idle load or a provider's own route - and what the rows guard
  * is how each attempt spends it: an attempt holds while its page makes progress and re-navigates only on a stall, a page still loading at its ceiling ends
  * the step, an attempt that would start past the deadline gives up at once without navigating, and a network-idle load ends at its main frame's
- * DOMContentLoaded and goes on past a network that never quiets. Every give-up, whichever route met it, leaves with the one navigate lapse that names the
- * navigation timeout, the text the stream's failure classification reads as a capture fault. The refresh navigates once, under a ceiling of the navigation
- * timeout, the allowance its observer window is sized from.
+ * DOMContentLoaded and goes on past a network that never quiets. A step that runs out of time leaves with its own lapse naming its deadline, and every other
+ * give-up, whichever route met it, leaves as that lapse stating the give-up after a colon, each a time limit the stream's failure classification reads as a
+ * capture fault by its type, and a stream stopped during an attempt ends the step there, unwarned. The failure line a tune logs states each cause behind its
+ * failure, its step's deadline, the route and the wait the route gave up on. The refresh navigates once, under a ceiling of the navigation timeout, the
+ * allowance its observer window is sized from.
  *
  * The establishment runs through the CreatePageWithCaptureDeps collaborators the sibling setup-tier suites use, so no Chrome and no CDP are involved past the
  * page double: the capture acquisition answers a plain Readable, and the page is the general page double, whose navigations the rows hold open and whose
@@ -16,12 +18,12 @@
 import type { Browser, Page } from "puppeteer-core";
 import { FakeCdpSession, FakeConnection, makeDocumentResponse, makeFakePage, makePageRequest, nthOf } from "../testing.helpers.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../testing.helpers.ts";
-import { createPageWithCapture, reestablishChannelManifest } from "./setup.ts";
+import { LOG, TimeLimitError, formatProseDuration } from "../utils/index.ts";
+import { createPageWithCapture, reestablishChannelManifest, setupStream } from "./setup.ts";
 import { describe, test } from "node:test";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureStream } from "../browser/tabCapture.ts";
 import type { CreatePageWithCaptureDeps } from "./setup.ts";
-import { LOG } from "../utils/index.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../browser/navigation.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
 import type { PixelSize } from "../types/index.ts";
@@ -29,6 +31,7 @@ import { Readable } from "node:stream";
 import type { TestContext } from "node:test";
 import type { VideoClock } from "../capture/index.ts";
 import assert from "node:assert/strict";
+import { format } from "node:util";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isCaptureInfrastructureError } from "./recovery.ts";
 import { isPageWaitError } from "../browser/pageWait.ts";
@@ -40,9 +43,6 @@ const TUNE_URL = "https://navigate.test/watch";
 
 // The capture surface every establishment is handed and the surface stub answers with. No row reads it; the options require one.
 const SURFACE: PixelSize = { height: 1080, width: 1920 };
-
-// The navigate lapse every give-up of the step leaves with, naming the navigation timeout every row's ladder runs at.
-const LAPSE = "Operation timed out after 10000ms.";
 
 // The Hulu hub and its Live link, declared here because the module keeps them private: the route rows observe which URL was loaded and which element was waited
 // for rather than which constant produced it.
@@ -226,10 +226,11 @@ function emitNavigation(fake: FakePage): ReturnType<typeof makePageRequest> {
  * @param t - The row's test context.
  * @param profileOverrides - The profile the tune loads under, the plain load unless the row says otherwise.
  * @param pageOptions - What else the row's page answers.
+ * @param signal - The stream's own signal, which a row stops the stream through, and which never aborts unless a row hands one in.
  * @returns The page double, the establishment's outcome reader and the warnings it logged.
  */
-function startTune(t: TestContext, profileOverrides: Parameters<typeof makeProfile>[0] = {}, pageOptions: FakePageOptions = {}): { fake: FakePage;
-  outcome: () => unknown; warnings: () => unknown[][]; } {
+function startTune(t: TestContext, profileOverrides: Parameters<typeof makeProfile>[0] = {}, pageOptions: FakePageOptions = {},
+  signal: AbortSignal = new AbortController().signal): { fake: FakePage; outcome: () => unknown; warnings: () => unknown[][] } {
 
   t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
@@ -237,8 +238,7 @@ function startTune(t: TestContext, profileOverrides: Parameters<typeof makeProfi
   const fake = makeTuneDouble(pageOptions);
   const page = tunePage(fake);
   const establishing = createPageWithCapture({ bitrateMode: "variable", codecString: "avc1.64002A", profile: makeProfile(profileOverrides),
-    settings: makeStreamSettings(), signal: new AbortController().signal, skipDirectUrl: true, skipManifestInterception: true, surface: SURFACE,
-    url: TUNE_URL }, makeDeps(page));
+    settings: makeStreamSettings(), signal, skipDirectUrl: true, skipManifestInterception: true, surface: SURFACE, url: TUNE_URL }, makeDeps(page));
 
   return { fake, outcome: track(establishing), warnings: (): unknown[][] => warn.mock.calls.map((call) => call.arguments) };
 }
@@ -264,7 +264,7 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
 
     await tick(t, 1);
 
-    assert.equal((outcome() as Error).message, LAPSE, "where the step gives up with the navigate lapse");
+    assert.equal((outcome() as Error).message, "The page did not finish loading within 23 seconds.", "where the step gives up with its own lapse, naming its deadline");
     assert.equal(fake.navigations.length, 1, "after the one navigation, the deadline spent with no second attempt");
   });
 
@@ -292,7 +292,29 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
 
     await tick(t, 1);
 
-    assert.equal((outcome() as Error).message, LAPSE, "and the step gives up there with the navigate lapse");
+    assert.equal((outcome() as Error).message, "The page did not finish loading within 23 seconds.", "and the step gives up there with its own lapse");
+  });
+
+  test("ends the step on the one attempt, unwarned and unretried, when its stream is stopped during that attempt", async (t) => {
+
+    // Two attempts, so a stalled first attempt would warn and re-navigate on a stream still live. The stream is stopped while the first attempt's page shows no
+    // progress, and the stall that follows ends the step at once: a stopped stream's failure passes through whatever it is, with no warning and no retry.
+    useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
+
+    const stream = new AbortController();
+    const { fake, outcome, warnings } = startTune(t, {}, {}, stream.signal);
+
+    await untilNavigations(fake, 1);
+    stream.abort();
+    await tick(t, CONFIG.streaming.videoTimeout);
+    await untilSettled(outcome);
+
+    assert.equal(warnings().length, 0, "the stopped stream's attempt failed with no warning");
+    assert.ok(outcome() instanceof Error, "precondition: the step ended in a failure");
+
+    await tick(t, 3000);
+
+    assert.equal(fake.navigations.length, 1, "and no second attempt followed it");
   });
 
   test("gives up at once on an attempt that would start past the deadline, without navigating, and leaves the ladder there", async (t) => {
@@ -326,8 +348,8 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     const error = outcome() as Error;
     const finishedAt = 26500 + CONFIG.streaming.videoTimeout + 1999;
 
-    assert.equal(error.message, LAPSE, "the attempt past the deadline gave up at once with the navigate lapse");
-    assert.ok(isPageWaitError(error.cause) && (error.cause.kind === "ceiling") && (error.cause.elapsedMs === 0), "its give-up the ceiling's, spending no time");
+    assert.equal(error.message, "The page did not finish loading within 38 seconds.", "the attempt past the deadline gave up at once with the step's own lapse");
+    assert.ok((error instanceof TimeLimitError) && (error.cause === undefined), "a time limit of PrismCast's own stating no give-up, since no wait ran");
     assert.equal(fake.navigations.length, 1, "without navigating, and with no attempt after it");
     assert.ok((finishedAt - 38000) <= (CONFIG.recovery.maxBackoffDelay + CONFIG.recovery.backoffJitter), "overrunning the deadline by one backoff at most");
   });
@@ -351,7 +373,8 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
 
     const error = outcome() as Error;
 
-    assert.equal(error.message, LAPSE, "where the step gives up with the navigate lapse");
+    assert.equal(error.message, "The page did not finish loading within 52 seconds: The wait for the page at " + TUNE_URL + " to load reached its 50 second " +
+      "limit; the page's last activity was 50 seconds earlier, at " + TUNE_URL + ".", "where the step gives up stating the page wait's ceiling after its own lapse");
     assert.ok(isPageWaitError(error.cause) && (error.cause.kind === "ceiling"), "carrying the page wait's ceiling as its cause");
 
     await tick(t, 52000 - PAGE_WAIT_LIMIT_MS);
@@ -382,10 +405,8 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
 
     const error = outcome() as Error;
 
-    assert.equal(error.message, LAPSE, "the step gives up with the navigate lapse");
-    assert.ok(!isPageWaitError(error.cause), "rather than with the page wait's give-up");
-    assert.equal((error.cause as Error).message, "The page at " + TUNE_URL + " did not load within the navigate step's 23000ms deadline.",
-      "carrying the bound's own lapse as its cause");
+    assert.equal(error.message, "The page did not finish loading within 23 seconds.", "the step gives up with its own lapse, naming its deadline");
+    assert.ok((error instanceof TimeLimitError) && (error.cause === undefined), "as it stands, rather than stating the page wait's give-up");
     assert.equal(fake.navigations.length, 1, "after the one navigation");
   });
 
@@ -415,7 +436,7 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
 
     await tick(t, 10000);
 
-    assert.deepEqual(warnings().map((args) => args[0]), ["The network on the page at %s did not settle within %sms, so the load continues with the page as it stands."],
+    assert.deepEqual(warnings().map((args) => args[0]), ["The network on the page at %s did not settle within %s, so the load continues with the page as it stands."],
       "the busy network warned once, and no attempt failed");
     assert.equal(fake.navigations.length, 1, "and the step completed on its one navigation");
   });
@@ -442,7 +463,7 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     // before the next timer.
     await tick(t, 7500);
 
-    assert.deepEqual(warnings().map((args) => args[0]), ["The network on the page at %s did not settle within %sms, so the load continues with the page as it stands."],
+    assert.deepEqual(warnings().map((args) => args[0]), ["The network on the page at %s did not settle within %s, so the load continues with the page as it stands."],
       "the busy network warned once, and the attempt did not fail");
 
     await tick(t, 500);
@@ -460,7 +481,7 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     useLadder(t, { attempts: 2, jitter: 0, maxBackoff: 3000, navigationTimeout: 10000 });
 
     const { fake, outcome, warnings } = startTune(t, { waitForNetworkIdle: true });
-    const settleWarning = "The network on the page at %s did not settle within %sms, so the load continues with the page as it stands.";
+    const settleWarning = "The network on the page at %s did not settle within %s, so the load continues with the page as it stands.";
 
     await untilNavigations(fake, 1);
     await tick(t, CONFIG.streaming.videoTimeout);
@@ -508,7 +529,8 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     assert.deepEqual(fake.navigations.map((call) => call.at), [ 0, 11000 ], "each attempt navigated once, the second after the backoff");
     assert.deepEqual(failures, [ "Navigation timeout of 10000 ms exceeded", "Navigation timeout of 10000 ms exceeded" ],
       "every attempt failed on the navigation's own timeout");
-    assert.equal(error.message, LAPSE, "and the step leaves with the navigate lapse");
+    assert.equal(error.message, "The page did not finish loading within 23 seconds: Navigation timeout of 10000 ms exceeded.",
+      "and the step leaves with its own lapse stating the timeout");
     assert.equal((error.cause as Error).name, "TimeoutError", "carrying the timeout as its cause");
     assert.ok(isCaptureInfrastructureError(error), "which the stream's failure classification reads as a capture fault, its 503 and its verdict");
   });
@@ -545,8 +567,11 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     assert.deepEqual(fake.navigations.map((call) => call.args), [ [ HULU_HUB_URL, { timeout: 23000 + NAVIGATION_RELEASE_MARGIN_MS } ],
       [ HULU_HUB_URL, { timeout: 12000 + NAVIGATION_RELEASE_MARGIN_MS } ] ], "each attempt loaded the route's hub, its timer past what was left of the deadline");
     assert.equal((nthOf(fake.networkIdleWaits, 0, "hub settle").args[0] as { timeout: number }).timeout, 10000, "and settled it within the deadline");
-    assert.equal(error.message, LAPSE, "the step leaves with the navigate lapse");
-    assert.equal(routeLapse.message, "Hulu's home hub did not route to the live guide within 10000ms.", "carrying the route's own lapse as its cause");
+    const routeGiveUp = "Hulu's home hub did not route to the live guide within 10 seconds: The wait for Hulu's route to the live guide reached its 10 second " +
+      "limit; the page showed no activity";
+
+    assert.equal(error.message, "The page did not finish loading within 23 seconds: " + routeGiveUp + ".", "the step leaves with its own lapse stating the route's");
+    assert.equal(routeLapse.message, routeGiveUp + ".", "carrying the route's own lapse as its cause, which states the frame wait's give-up");
     assert.ok(isPageWaitError(routeLapse.cause), "which carries the page wait's give-up on the frame wait");
     assert.equal(routeLapse.cause.describe, "Hulu's route to the live guide", "named for the route");
     assert.ok(isCaptureInfrastructureError(error), "and the stream's failure classification reads it as a capture fault, its 503 and its verdict");
@@ -580,8 +605,11 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
     const routeLapse = error.cause as Error;
 
     assert.deepEqual(fake.navigations.map((call) => call.at), [ 0, 11000 ], "each attempt navigated to the hub, the second after the backoff");
-    assert.equal(error.message, LAPSE, "the step leaves with the navigate lapse");
-    assert.equal(routeLapse.message, "Hulu's home hub did not route to the live guide within 10000ms.", "carrying the route's own lapse as its cause");
+    const routeGiveUp = "Hulu's home hub did not route to the live guide within 10 seconds: The wait for Hulu's Live link reached its 10 second limit; the " +
+      "page showed no activity";
+
+    assert.equal(error.message, "The page did not finish loading within 23 seconds: " + routeGiveUp + ".", "the step leaves with its own lapse stating the route's");
+    assert.equal(routeLapse.message, routeGiveUp + ".", "carrying the route's own lapse as its cause, which states the link wait's give-up");
     assert.ok(isPageWaitError(routeLapse.cause) && (routeLapse.cause.describe === "Hulu's Live link"), "which carries the link wait's give-up");
     assert.ok(isCaptureInfrastructureError(error), "and the stream's failure classification reads it as a capture fault, its 503 and its verdict");
   });
@@ -606,11 +634,67 @@ describe("createPageWithCapture - the navigate step's deadline", () => {
 
     const error = outcome() as Error;
 
-    assert.equal(error.message, LAPSE, "where the step gives up with the navigate lapse");
+    assert.equal(error.message, "The page did not finish loading within 52 seconds: The wait for the page at " + TUNE_URL + " to load reached its 50 second " +
+      "limit; the page's last activity was 50 seconds earlier, at " + TUNE_URL + ".", "where the step gives up stating the route's page wait after its own lapse");
     assert.ok(isPageWaitError(error.cause) && (error.cause.kind === "ceiling") && (error.cause.elapsedMs === PAGE_WAIT_LIMIT_MS),
       "carrying the route's page wait, given up at the ceiling the step handed it");
     assert.ok(isCaptureInfrastructureError(error), "which the stream's failure classification reads as a capture fault, its 503 and its verdict");
     assert.equal(fake.navigations.length, 1, "on the route's one navigation");
+  });
+});
+
+describe("setupStream - the failure line of a tune whose navigate step gave up", () => {
+
+  test("logs a Hulu tune whose Live link never shows with each cause behind its failure, on the default ladder", async (t) => {
+
+    /* The default ladder, four attempts at a 10 second timeout, a 3 second backoff ceiling and a second of jitter: a 52 second deadline. The timing is scripted,
+     * the hub answering at once and the jitter drawn at its floor, so each attempt spends its Live link's 10 second window, the backoffs between them are 1, 2
+     * and 3 seconds, and the fourth attempt's route gives up 46 seconds in, inside the deadline. The step's failure states its deadline, the route's lapse and
+     * the link wait's give-up, each after a colon, and the setup's failure line prints it whole.
+     */
+    useLadder(t, { attempts: 4, jitter: 1000, maxBackoff: 3000, navigationTimeout: 10000 });
+    t.mock.method(Math, "random", () => 0);
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const url = "https://www.hulu.com/live";
+    const errors = t.mock.method(LOG, "error", () => { /* Read below. */ });
+
+    t.mock.method(LOG, "warn", () => { /* Each failed attempt's warning is not what this row measures. */ });
+
+    const linkNeverShows = (call: PendingPageCall<unknown>): void => {
+
+      if(String(call.args[0]) !== HULU_LIVE_LINK) {
+
+        call.resolve({});
+      }
+    };
+    const fake = makeTuneDouble({ ...ROUTED_PAGE, onWaitForSelector: linkNeverShows });
+    const outcome = track(setupStream({ bitrateMode: "variable", codecString: "avc1.64002A", numericStreamId: 9431,
+      probeIdentity: { key: "navigation-failure-line", stamp: "navigation-failure-line" }, settings: makeStreamSettings(), startTime: 0,
+      streamId: "navigation-failure-line", surface: SURFACE, url }, (): void => { /* No circuit break on this path. */ }, makeDeps(tunePage(fake))));
+
+    // Each attempt reaches its hub load, spends its link window, and waits out the backoff that follows it, which the last attempt has none of.
+    const runAttempt = async (attempt: number, backoffMs: number): Promise<void> => {
+
+      await untilNavigations(fake, attempt);
+      await tick(t, 10000);
+      await tick(t, backoffMs);
+    };
+
+    for(const [ index, backoffMs ] of [ 1000, 2000, 3000, 0 ].entries()) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each attempt runs on the clock after the one before it.
+      await runAttempt(index + 1, backoffMs);
+    }
+
+    await untilSettled(outcome);
+
+    assert.deepEqual(fake.navigations.map((call) => call.at), [ 0, 11000, 23000, 36000 ], "every attempt loaded the hub, each after its backoff");
+    const line = "Stream setup failed for " + url + ": The page did not finish loading within 52 seconds: Hulu's home hub did not route to the live guide " +
+      "within 10 seconds: The wait for Hulu's Live link reached its 10 second limit; the page showed no activity.";
+
+    assert.deepEqual(errors.mock.calls.map((call) => format(...call.arguments)), [line],
+      "and the failure line states the step's deadline, the route's lapse and the link wait's give-up");
   });
 });
 
@@ -634,7 +718,8 @@ describe("reestablishChannelManifest - the refresh's load", () => {
     await tick(t, 1);
 
     assert.equal(outcome(), "resolved", "and the refresh answers once the load gives up there");
-    assert.ok(warn.mock.calls.some((call) => String(call.arguments[2]).includes("reached its " + String(CONFIG.streaming.navigationTimeout) + "ms ceiling")),
-      "naming the ceiling it gave up at");
+    const limit = "reached its " + formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit";
+
+    assert.ok(warn.mock.calls.some((call) => String(call.arguments[2]).includes(limit)), "naming the ceiling it gave up at");
   });
 });

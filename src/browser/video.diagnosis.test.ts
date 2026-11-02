@@ -4,23 +4,27 @@
  * sites, and the classifyBlockedTune decision it throws from, read directly where its answer is the subject). initializePlayback accepts its tune collaborators
  * (selectChannel and the overlay poll on the main path; the provider lookup and blocked-page classifier on the failure path) as an injected VideoTuneDeps
  * parameter, so we pass a deps object of stubs through that interface and never drive a browser. The health module is real, so marking assertions go through
- * getDomainAuthState, and each test uses its own domain to keep the shared in-memory auth state isolated.
+ * getDomainAuthState, and each test uses its own domain to keep the shared in-memory auth state isolated. A provider's playback walls are read from the page
+ * itself rather than through an injected collaborator, so the wall rows hand the classification a page whose evaluate answers the shared shown-marker check.
  */
 import type { BlockedPageClassification, ClassifyBlockedPageOptions } from "./blockedPage.ts";
-import type { ChannelSelectorResult, ProviderModule } from "../types/index.ts";
+import type { ChannelSelectorResult, PlaybackWall, ProviderModule } from "../types/index.ts";
+import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { classifyBlockedTune, initializePlayback } from "./video.ts";
 import { LOG } from "../utils/index.ts";
 import type { OverlayPhase } from "./consent.ts";
 import type { Page } from "puppeteer-core";
-import { TestClock } from "homebridge-plugin-utils/testing";
 import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
+import { coxProvider } from "./tuning/cox.ts";
 import { getDomainAuthState } from "../config/health.ts";
 import { setImmediate as immediate } from "node:timers/promises";
+import { isCaptureInfrastructureError } from "../streaming/recovery.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
+import { xfinityProvider } from "./tuning/xfinity.ts";
 
 // The teardown for the health store establishment each describe below holds, assigned by that describe's setup.
 let disposeHealthStore: () => Promise<void>;
@@ -116,6 +120,42 @@ function makeStubPage(waitForSelector?: (selector: string, options?: unknown) =>
     url: (): string => "https://www.stub-tune.test/landed",
     waitForSelector: waitForSelector ?? (async (): Promise<unknown> => ({}))
   } as unknown as Page;
+}
+
+/* Builds a stub Page whose evaluate answers the shared shown-marker check for the selectors a read hands it, through the row's own answer per selector, which may
+ * reject or never settle. Every read of the check is recorded with the selectors it named, in order, so a row asserts which walls were read, one selector each,
+ * and in what order. Any other evaluate answers undefined.
+ */
+function makeWallPage(shown: (selector: string) => Promise<boolean>): { page: Page; reads: string[][] } {
+
+  const reads: string[][] = [];
+  const page = {
+
+    evaluate: async (fn: { name: string }, selectors?: readonly string[]): Promise<unknown> => {
+
+      if(fn.name !== "isAnySelectorRendered") {
+
+        return undefined;
+      }
+
+      reads.push([...(selectors ?? [])]);
+
+      return shown(selectors?.[0] ?? "");
+    },
+    isClosed: (): boolean => false,
+    url: (): string => "https://www.stub-wall.test/landed"
+  } as unknown as Page;
+
+  return { page, reads };
+}
+
+/* Builds a provider for the provider lookup to answer, carrying only the fields a failed tune's classification reads: its declared sign-in marker, its label and,
+ * when the row hands any, its playback walls.
+ */
+function makeWallProvider(playbackWalls?: readonly PlaybackWall[]): ProviderModule {
+
+  return { authWallIndicators: { selectors: ["#stub-sign-in"] }, guideUrl: "https://www.stub-wall.test/guide", label: "Stub Provider",
+    ...(playbackWalls ? { playbackWalls } : {}) } as unknown as ProviderModule;
 }
 
 describe("initializePlayback - failed-tune blocked-page diagnosis", () => {
@@ -467,5 +507,186 @@ describe("initializePlayback - phase-scoped overlay poll lifecycle", () => {
     assert.equal(third.phase, "postReload", "the post-reload span runs under the postReload phase");
     assert.equal(third.abortedAtCall, false, "the postReload poll starts un-aborted");
     assert.equal(third.signal?.aborted, true, "the postReload poll is aborted once the second wait settles");
+  });
+});
+
+describe("classifyBlockedTune - provider playback walls", () => {
+
+  // The bound blockedPage.ts gives each declared-marker read, restated as its own suite restates it, so a wall read bounded at any other window changes what
+  // the hung-read row reads.
+  const WALL_READ_BOUND_MS = 4000;
+
+  // The home-network reason every Comcast SPA provider declares, the text a refused Cox or Xfinity tune answers.
+  const HOME_NETWORK_REASON = "plays this channel only on the account's home network (TVAPP-00101)";
+
+  beforeEach(async () => {
+
+    classifyCalls = [];
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ kind: "unknown" });
+    mockDomainProviders = [];
+    mockSelectResult = { success: true };
+    overlayCalls = [];
+    classifyTuneSetupAborted = [];
+
+    disposeHealthStore = await useHealthStoreOnClock(new TestClock());
+  });
+
+  afterEach(async () => {
+
+    await disposeHealthStore();
+  });
+
+  test("a shown home-network overlay on a Cox tune answers the wall's reason and warns once, marking nothing and classifying nothing", async (t) => {
+
+    /* Traced path: the wall read ahead of the classification in classifyBlockedTune, on the Cox provider's own declaration. The classifier is stubbed to answer
+     * the login form the live page's hidden password forms drew, so an answer read after the classification, or a needs-sign-in mark, fails here.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    mockDomainProviders = [coxProvider];
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a login form is present at watchtv.cox.com/listings", kind: "authWall" });
+
+    const { page, reads } = makeWallPage(async (selector) => selector === "tv-overlay-ooh");
+    const answer = await classifyBlockedTune(page, "https://watchtv.cox.com/listings", deps);
+
+    assert.equal(answer?.message, "Tune failed: Cox Contour TV " + HOME_NETWORK_REASON + ".", "the answer names the provider and the wall's reason");
+    assert.deepEqual(reads, [["tv-overlay-ooh"]], "the wall was read once, by its own selector");
+    assert.equal(classifyCalls.length, 0, "the shown wall answered before the blocked-page classification ran");
+    assert.equal(getDomainAuthState("cox.com"), null, "a playback wall never marks the domain needs-sign-in");
+    assert.equal(warn.mock.callCount(), 1, "the wall is reported once at WARN");
+    assert.deepEqual(warn.mock.calls[0]?.arguments, [ "The tune failed because %s %s.", "Cox Contour TV", HOME_NETWORK_REASON ],
+      "the WARN names the provider and the wall's reason");
+  });
+
+  test("the home-network answer on an Xfinity tune reads as neither a stream's own end nor a capture failure", async (t) => {
+
+    /* Traced path: the answer the wall read returns, as stream setup reads it. Setup keeps a message carrying one of its benign patterns, "abort" and "session
+     * closed", out of the error log, and answers a capture-infrastructure failure with a 503 back-off, so a home-network refusal carrying such a pattern would be
+     * hidden or retried rather than reported as the tune's failure.
+     */
+    t.mock.method(LOG, "warn", () => { /* Silenced. */ });
+
+    mockDomainProviders = [xfinityProvider];
+
+    const { page } = makeWallPage(async (selector) => selector === "tv-overlay-ooh");
+    const answer = await classifyBlockedTune(page, "https://www.xfinity.com/stream/listings", deps);
+
+    assert.ok(answer, "the shown wall answers");
+    assert.equal(answer.message, "Tune failed: Xfinity Stream " + HOME_NETWORK_REASON + ".", "the answer names the provider and the wall's reason");
+    assert.equal([ "abort", "session closed" ].some((pattern) => answer.message.toLowerCase().includes(pattern)), false,
+      "the answer carries no pattern stream setup reads as a stream's own end");
+    assert.equal(isCaptureInfrastructureError(answer), false, "the answer carries no capture-infrastructure signature");
+    assert.equal(getDomainAuthState("xfinity.com"), null, "a playback wall never marks the domain needs-sign-in");
+  });
+
+  test("a hidden overlay falls through to the classification, whose answer stands as it would without the wall", async (t) => {
+
+    /* Traced path: the wall read answering no wall shown. The page keeps the overlay hidden, as the SPA does until it refuses a channel, so the classification
+     * runs once with the provider's own indicators and its answer is the tune's.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    mockDomainProviders = [coxProvider];
+
+    const { page, reads } = makeWallPage(async () => false);
+    const answer = await classifyBlockedTune(page, "https://watchtv.cox.com/listings", deps);
+
+    assert.equal(answer, null, "the classification's unknown answer stands");
+    assert.deepEqual(reads, [["tv-overlay-ooh"]], "the wall was read once, by its own selector");
+    assert.equal(classifyCalls.length, 1, "the classification ran once");
+    assert.equal(classifyCalls[0]?.indicators, coxProvider.authWallIndicators, "the provider's sign-in indicators reached the classification");
+    assert.equal(warn.mock.callCount(), 0, "a hidden wall reports nothing");
+  });
+
+  test("a provider with no walls reads no wall and goes to the classification", async () => {
+
+    /* Traced path: the wall read over an empty list. A provider declaring no walls costs the failed tune no page read, and the classification's answer stands.
+     */
+    mockDomainProviders = [makeWallProvider()];
+    classifyResult = async (): Promise<BlockedPageClassification> => ({ evidence: "a provider login page selector matched at stub-wall-none.test/login",
+      kind: "authWall" });
+
+    const { page, reads } = makeWallPage(async () => true);
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-none.test/guide", deps);
+
+    assert.deepEqual(reads, [], "no wall was read");
+    assert.equal(classifyCalls.length, 1, "the classification ran once");
+    assert.ok(answer?.message.startsWith("Tune failed: Stub Provider needs you to log in"), "the classification's login answer stands");
+    assert.equal(getDomainAuthState("stub-wall-none.test")?.status, "needsLogin", "the classification's mark stands");
+  });
+
+  test("walls are read in declared order, one selector each, and the first one shown answers", async (t) => {
+
+    /* Traced path: the declared-order loop. The first wall is hidden and the later walls are shown, so the second answers and the third is never read.
+     */
+    t.mock.method(LOG, "warn", () => { /* Silenced. */ });
+
+    mockDomainProviders = [makeWallProvider([ { reason: "refuses wall a", selector: ".wall-a" }, { reason: "refuses wall b", selector: ".wall-b" },
+      { reason: "refuses wall c", selector: ".wall-c" } ])];
+
+    const { page, reads } = makeWallPage(async (selector) => selector !== ".wall-a");
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-order.test/guide", deps);
+
+    assert.equal(answer?.message, "Tune failed: Stub Provider refuses wall b.", "the first shown wall answers");
+    assert.deepEqual(reads, [ [".wall-a"], [".wall-b"] ], "the walls were read in declared order until one showed");
+    assert.equal(classifyCalls.length, 0, "a shown wall leaves the classification unrun");
+  });
+
+  test("a wall read that fails ends the wall reads and goes on to the classification", async (t) => {
+
+    /* Traced path: the reads' catch. The first wall's read rejects, as one on a page navigating mid-read does, so the shown wall after it is never read and the
+     * classification answers the tune.
+     */
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    mockDomainProviders = [makeWallProvider([ { reason: "refuses wall a", selector: ".wall-a" }, { reason: "refuses wall b", selector: ".wall-b" } ])];
+
+    const { page, reads } = makeWallPage(async (selector) => {
+
+      if(selector === ".wall-a") {
+
+        throw new Error("Execution context was destroyed, most likely because of a navigation.");
+      }
+
+      return true;
+    });
+
+    const answer = await classifyBlockedTune(page, "https://www.stub-wall-failed.test/guide", deps);
+
+    assert.equal(answer, null, "the classification's unknown answer stands");
+    assert.deepEqual(reads, [[".wall-a"]], "the failed read ended the wall reads");
+    assert.equal(classifyCalls.length, 1, "the classification ran once");
+    assert.equal(warn.mock.callCount(), 0, "a failed read reports no wall");
+  });
+
+  test("a wall read that never settles ends at the declared-marker read's bound, on the tune's clock, and goes on to the classification", async (t) => {
+
+    /* Traced path: the declared-marker read's bound. The first wall's read never settles, as on a hung renderer, so the read holds until its bound lapses on the
+     * clock the tune hands the classification, and the lapse ends the wall reads, so the wall after it arms no bound of its own.
+     */
+    t.mock.method(LOG, "warn", () => { /* Silenced. */ });
+
+    const clock = new TestClock();
+
+    mockDomainProviders = [makeWallProvider([ { reason: "refuses wall a", selector: ".wall-a" }, { reason: "refuses wall b", selector: ".wall-b" } ])];
+
+    const { page, reads } = makeWallPage(async (selector) => (selector === ".wall-a") ? Promise.withResolvers<boolean>().promise : true);
+    const pending = classifyBlockedTune(page, "https://www.stub-wall-hung.test/guide", { ...deps, clock });
+
+    await settle();
+
+    assert.deepEqual(clock.requested, [WALL_READ_BOUND_MS], "the read armed the declared-marker read's bound on the tune's clock");
+
+    clock.advance(WALL_READ_BOUND_MS - 1);
+    await settle();
+
+    assert.equal(classifyCalls.length, 0, "the read holds the classification until its bound lapses");
+
+    clock.advance(1);
+
+    assert.equal(await pending, null, "the classification's unknown answer stands");
+    assert.deepEqual(reads, [[".wall-a"]], "the lapse ended the wall reads");
+    assert.equal(classifyCalls.length, 1, "the classification ran once the read lapsed");
+    assert.deepEqual(clock.requested, [WALL_READ_BOUND_MS], "no later wall armed a bound of its own");
   });
 });

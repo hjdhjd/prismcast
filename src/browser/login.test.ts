@@ -16,6 +16,7 @@ import { CONFIG } from "../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
+import { formatProseDuration } from "../utils/index.ts";
 import { setImmediate as immediate } from "node:timers/promises";
 import { subscribeToLogs } from "../utils/logEmitter.ts";
 
@@ -486,8 +487,9 @@ describe("startLoginMode", () => {
     t.mock.timers.tick(1);
     await immediate();
 
-    assert.deepEqual(outcome, { error: "The wait for the page at https://example.test/login to load reached its " + String(DOCUMENT_LOAD_CEILING_MS) +
-      "ms ceiling; the page showed no activity", success: false }, "and the start fails with the give-up at the default ceiling");
+    assert.deepEqual(outcome, { error: "The wait for the page at https://example.test/login to load reached its " +
+      formatProseDuration(DOCUMENT_LOAD_CEILING_MS, { beforeNoun: true }) + " limit; the page showed no activity", success: false },
+    "and the start fails with the give-up at the default ceiling");
   });
 
   test("returns failure when login mode is already active (refuses to start a second session)", async () => {

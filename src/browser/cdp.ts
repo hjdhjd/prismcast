@@ -3,7 +3,7 @@
  * cdp.ts: Chrome DevTools Protocol helpers for PrismCast.
  */
 import type { CDPSession, Page } from "puppeteer-core";
-import { EvaluateAbortError, LOG, delay, formatError, pollUntil, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { EvaluateAbortError, LOG, delay, formatError, formatProseDuration, pollUntil, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
 import type { Nullable } from "../types/index.ts";
 import { systemClock } from "homebridge-plugin-utils";
@@ -207,8 +207,8 @@ export async function unminimizeWindow(page: Page, clock: Clock = systemClock): 
        * will not report itself restored would convert a presentation fault into a stream failure, which is strictly worse than capturing against a window whose
        * state we have named in the log.
        */
-      LOG.warn("The browser window did not report a completed restore within %dms, so capture continues with the window in its reported state of %s.",
-        WINDOW_RESTORE_CEILING_MS, outcome.value ?? "unknown");
+      LOG.warn("The browser window did not report a completed restore within %s, so capture continues with the window in its reported state of %s.",
+        formatProseDuration(WINDOW_RESTORE_CEILING_MS), outcome.value ?? "unknown");
     } else {
 
       LOG.debug("browser:lifecycle", "The window reported its restore complete after %dms (%d reads).", clock.now() - startedAt, outcome.reads);

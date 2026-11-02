@@ -27,6 +27,7 @@ import { keyFrameIntervalSecondsFor } from "./codec.ts";
 import { makeBox } from "../testing.helpers.ts";
 import { makeRegistryEntry } from "./registry.helpers.ts";
 import { makeStreamSettings } from "../config/streamSettings.helpers.ts";
+import os from "node:os";
 import { presetVariantKey } from "./preroll.helpers.ts";
 
 // The preroll variant the resumed-preroll rows' segmenters list, whose codec, surface, cadence and level their preroll URLs name. Its surface is not the default
@@ -649,26 +650,21 @@ function makeSyncMoof(videoEndMs: number, audioEndMs: number): Buffer {
 }
 
 /**
- * Drives a fresh segmenter on the track-declaring moov through one segment per spread it is handed, the boundary closing segment N reading the audio timeline
- * the Nth spread's milliseconds past the video timeline, and cuts the last of them with one more moof whose tracks agree. The video timeline and the injected
- * clock advance one segment duration per segment, so every moof after the first cuts the segment before it.
- * @param streamId - The registered stream the segmenter stores its segments against.
- * @param spreadsMs - The spread at each boundary, in milliseconds, in segment order.
- * @returns The segmenter, every boundary already cut.
+ * Feeds a segmenter's input the track-declaring moov and one segment per spread it is handed, each moof placing the audio timeline that many milliseconds past
+ * the video timeline, so a negative spread puts the audio behind. The video timeline and the clock advance one segment duration per segment, so every moof after
+ * the first cuts the segment before it, and the boundary closing segment N reads the Nth spread. The last moof stays in the segment being gathered.
+ * @param readable - The input the segmenter was piped to.
+ * @param clock - The clock the segmenter was created with.
+ * @param spreadsMs - The spread of each segment, in milliseconds, in segment order.
  */
-function driveSpreads(streamId: number, spreadsMs: readonly number[]): FMP4SegmenterResult {
+function feedSpreads(readable: PassThrough, clock: TestClock, spreadsMs: readonly number[]): void {
 
-  const clock = new TestClock(1700000000000);
   const { segmentDuration } = makeStreamSettings();
-  const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration, streamId });
-  const readable = new PassThrough();
-
-  segmenter.pipe(readable);
 
   readable.write(makeFtyp());
   readable.write(makeTrackMoov());
 
-  for(const [ index, spreadMs ] of [ ...spreadsMs, 0 ].entries()) {
+  for(const [ index, spreadMs ] of spreadsMs.entries()) {
 
     const videoEndMs = (index + 1) * segmentDuration * 1000;
 
@@ -676,8 +672,37 @@ function driveSpreads(streamId: number, spreadsMs: readonly number[]): FMP4Segme
     readable.write(makeSyncMoof(videoEndMs, videoEndMs + spreadMs));
     readable.write(makeMdat("m" + String(index)));
   }
+}
 
-  return segmenter;
+/**
+ * Pipes a fresh segmenter to an input fed one segment per spread it is handed, and leaves the input open for the row to end, fail or stop.
+ * @param streamId - The registered stream the segmenter stores its segments against.
+ * @param spreadsMs - The spread of each segment, in milliseconds, in segment order.
+ * @returns The segmenter and its input, every boundary but the last segment's already cut.
+ */
+function pipeSpreads(streamId: number, spreadsMs: readonly number[]): { readable: PassThrough; segmenter: FMP4SegmenterResult } {
+
+  const clock = new TestClock(1700000000000);
+  const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration: makeStreamSettings().segmentDuration,
+    streamId });
+  const readable = new PassThrough();
+
+  segmenter.pipe(readable);
+  feedSpreads(readable, clock, spreadsMs);
+
+  return { readable, segmenter };
+}
+
+/**
+ * Drives a fresh segmenter through one segment per spread it is handed, the boundary closing segment N reading the Nth spread, and cuts the last of them with one
+ * more moof whose tracks agree.
+ * @param streamId - The registered stream the segmenter stores its segments against.
+ * @param spreadsMs - The spread at each boundary, in milliseconds, in segment order.
+ * @returns The segmenter, every boundary already cut.
+ */
+function driveSpreads(streamId: number, spreadsMs: readonly number[]): FMP4SegmenterResult {
+
+  return pipeSpreads(streamId, [ ...spreadsMs, 0 ]).segmenter;
 }
 
 /* syncLines renders the calls a mocked LOG method recorded that report on the spread between a stream's audio and video timelines, each interpolated as the
@@ -1089,17 +1114,7 @@ describe("createFMP4Segmenter", () => {
 
     assert.equal(getStreamId(), undefined, "precondition: the input is fed outside any stream context");
 
-    readable.write(makeFtyp());
-    readable.write(makeTrackMoov());
-
-    for(const [ index, spreadMs ] of [ 600, 0 ].entries()) {
-
-      const videoEndMs = (index + 1) * segmentDuration * 1000;
-
-      clock.advance(segmentDuration * 1000);
-      readable.write(makeSyncMoof(videoEndMs, videoEndMs + spreadMs));
-      readable.write(makeMdat("m" + String(index)));
-    }
+    feedSpreads(readable, clock, [ 600, 0 ]);
 
     const spreadWarnings = warnings.filter((warning) => warning.message.startsWith("This stream's audio and video timestamps"));
 
@@ -1322,6 +1337,25 @@ describe("createFMP4Segmenter", () => {
       assert.equal(segmenter.getSessionStats().syncSpreadEpisodeCount, 2, "and the statistics count each episode once");
     });
 
+  test("follows each episode's opening warning with the machine's load at debug level under streaming:capture while the category is on", (t) => {
+
+    // The same two episodes as above: the load line follows each opening warning, and the boundaries that only extend or close an episode read no load.
+    t.mock.method(LOG, "warn", () => undefined);
+    t.mock.method(LOG, "info", () => undefined);
+    t.mock.method(os, "loadavg", (): number[] => [ 4.257, 3, 2 ]);
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+
+    initDebugFilter("streaming:capture");
+    t.after(() => { initDebugFilter(""); });
+    driveSpreads(streamId, [ 600, 900, 700, 20, 10, 650 ]);
+
+    const loads = debug.mock.calls.filter((call) => call.arguments[0] === "streaming:capture").map((call) => format(...call.arguments.slice(1)));
+
+    assert.deepEqual(loads, [ "Machine load at this warning: 4.26 (one-minute average).", "Machine load at this warning: 4.26 (one-minute average)." ],
+      "one load line per episode opening");
+  });
+
   test("writes nothing at boundaries whose spread stays under the bound", (t) => {
 
     // The spreads run up to a millisecond short of the bound, so the measurement is live at every boundary and only the bound keeps the log quiet.
@@ -1336,6 +1370,104 @@ describe("createFMP4Segmenter", () => {
     assert.equal(warn.mock.calls.length, 0, "no warning is written");
     assert.equal(info.mock.calls.length, 0, "and no information line");
     assert.equal(stats.syncSpreadEpisodeCount, 0, "and no episode is counted");
+  });
+
+  test("a stop with an episode open writes the close report once, from the latest boundary's spread and the episode's worst, naming the video behind", (t) => {
+
+    // The boundaries read 600, 900 and 700, and the fourth segment is still gathering when the segmenter stops, so the latest spread is the third boundary's.
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const { segmenter } = pipeSpreads(streamId, [ 600, 900, 700, 650 ]);
+
+    assert.deepEqual(syncLines(info.mock.calls), [], "precondition: the episode is open, with no line closing it");
+
+    segmenter.stop();
+    segmenter.stop();
+
+    assert.deepEqual(syncLines(info.mock.calls),
+      ["This stream's audio and video timestamps were still 700ms apart when its capture ended, 900ms at worst, with its video behind."],
+      "one close report, however often the segmenter stops");
+  });
+
+  test("an input that ends with an episode open writes the close report once, after the final segment's boundary measures the spread again", async (t) => {
+
+    // The boundaries read 600 and 900, and the end cuts the gathering segment as a final one whose boundary reads 750, which keeps the episode open.
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const { readable, segmenter } = pipeSpreads(streamId, [ 600, 900, 750 ]);
+
+    readable.end();
+
+    // The "end" event fires on a later tick than the end() call itself, so waiting one macrotask lets handleEnd() run before the stop and the assertions.
+    await immediate();
+
+    segmenter.stop();
+
+    assert.deepEqual(syncLines(info.mock.calls),
+      ["This stream's audio and video timestamps were still 750ms apart when its capture ended, 900ms at worst, with its video behind."],
+      "one close report, from the final boundary's spread, and none from the stop after it");
+  });
+
+  test("an input that errors with an episode open writes the close report once", (t) => {
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const { readable, segmenter } = pipeSpreads(streamId, [ 600, 900, 700, 650 ]);
+
+    readable.emit("error", new Error("The capture's recording failed."));
+    segmenter.stop();
+
+    assert.deepEqual(syncLines(info.mock.calls),
+      ["This stream's audio and video timestamps were still 700ms apart when its capture ended, 900ms at worst, with its video behind."],
+      "one close report, and none from the stop after the error");
+  });
+
+  test("a stop after the episode closed writes no close report", (t) => {
+
+    // The third boundary comes back within the bound and closes the episode, so the stop finds none open.
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const { segmenter } = pipeSpreads(streamId, [ 600, 900, 20, 10 ]);
+
+    segmenter.stop();
+
+    assert.deepEqual(syncLines(info.mock.calls),
+      ["This stream's audio and video timestamps are back within 500ms of each other at segment 2, after drifting 900ms apart at worst."],
+      "the line that closed the episode, and no close report after it");
+  });
+
+  test("the close report names the audio as the track behind when the audio timeline trails", (t) => {
+
+    const info = t.mock.method(LOG, "info", () => undefined);
+    const { segmenter } = pipeSpreads(streamId, [ -600, -800, -700, -650 ]);
+
+    segmenter.stop();
+
+    assert.deepEqual(syncLines(info.mock.calls),
+      ["This stream's audio and video timestamps were still 700ms apart when its capture ended, 800ms at worst, with its audio behind."],
+      "the close report names the audio behind");
+  });
+
+  test("a stop called outside any stream context writes the close report under the stream ID the segmenter was piped under", async (t) => {
+
+    // A termination disposes the capture session outside the stream's context, so the row pipes inside a stream's context and stops from outside it.
+    const reports: { message: string; streamId: string | undefined }[] = [];
+
+    t.mock.method(LOG, "info", (message: string) => { reports.push({ message, streamId: getStreamId() }); });
+
+    const clock = new TestClock(1700000000000);
+    const segmenter = createFMP4Segmenter({ clock, onError: mock.fn(), onStop: mock.fn(), prerollVariant: null, segmentDuration: makeStreamSettings().segmentDuration,
+      streamId });
+    const readable = new PassThrough();
+
+    await runWithStreamContext({ streamId: "nbc-closed" }, async () => { segmenter.pipe(readable); });
+
+    feedSpreads(readable, clock, [ 600, 700 ]);
+
+    assert.equal(getStreamId(), undefined, "precondition: the stop runs outside any stream context");
+
+    segmenter.stop();
+
+    const closeReports = reports.filter((report) => report.message.startsWith("This stream's audio and video timestamps were still"));
+
+    assert.equal(closeReports.length, 1, "precondition: the stop wrote the close report");
+    assert.equal(closeReports[0]?.streamId, "nbc-closed", "under the stream ID the segmenter was piped under");
   });
 
   test("the continuity snapshot reports what a successor needs, read live", () => {

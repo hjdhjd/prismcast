@@ -2,16 +2,18 @@
  *
  * errors.test.ts: Unit tests for the error formatting helpers in errors.ts. Every export in this module is a pure function; the tests cover the
  * input-shape branches in formatError (Error instance, duck-typed message, fallback to String()), the cause chain formatErrorChain joins (its named links, its
- * skipped empty links and a cause that is no Error), the pass-through and the cause toError keeps, the documented unrecoverable patterns in
+ * skipped empty links, a cause that is no Error and a time limit written without its class name), the chain someInErrorChain walks, the pass-through and the
+ * cause toError keeps, the documented unrecoverable patterns in
  * isSessionClosedError, the exact-phrase matching in isPageDeathError - including the errors carrying a page-death word in an unrelated sense, which are
  * what prove the phrase matching is not a word search - the error names isNavigationTimeoutError and isAbortError read, and the class and message
  * isProtocolTimeoutError reads together, against Puppeteer's own protocol timeout and the look-alikes that carry only one of the two.
  */
 import { describe, test } from "node:test";
 import { formatError, formatErrorChain, isAbortError, isNavigationTimeoutError, isPageDeathError, isProtocolTimeoutError, isSessionClosedError,
-  toError } from "./errors.ts";
+  someInErrorChain, toError } from "./errors.ts";
 import { EvaluateTimeoutError } from "./evaluate.ts";
 import { ProtocolError } from "puppeteer-core";
+import { TimeLimitError } from "./delay.ts";
 import assert from "node:assert/strict";
 import { driveProtocolTimeout } from "../testing.helpers.ts";
 
@@ -137,6 +139,43 @@ describe("formatErrorChain", () => {
   test("reads an error with no cause as its own text", () => {
 
     assert.equal(formatErrorChain(new Error("The capture extension did not connect.")), "The capture extension did not connect");
+  });
+
+  test("writes a time limit of PrismCast's own as its text alone, whichever class of limit it is", () => {
+
+    // A TimeLimitError's sentence already says what ran out, so a launch failure naming one, as its handshake's lapse or an evaluate bound's, reads in
+    // PrismCast's voice with no class name in it.
+    assert.equal(formatErrorChain(new Error("The capture extension did not connect.", { cause: new TimeLimitError("The handshake ran past its limit.") })),
+      "The capture extension did not connect: The handshake ran past its limit");
+    assert.equal(formatErrorChain(new EvaluateTimeoutError(15000)), formatError(new EvaluateTimeoutError(15000)), "and a subclass of one reads the same way");
+  });
+});
+
+describe("someInErrorChain", () => {
+
+  test("answers true when the error itself, or any cause behind it, meets the predicate", () => {
+
+    const lapse = new TimeLimitError("The wait ran out.");
+    const isLimit = (link: unknown): boolean => link instanceof TimeLimitError;
+
+    assert.equal(someInErrorChain(lapse, isLimit), true, "the error itself");
+    assert.equal(someInErrorChain(new Error("The tune failed.", { cause: lapse }), isLimit), true, "one link down");
+    assert.equal(someInErrorChain(new Error("The setup failed.", { cause: new Error("The tune failed.", { cause: lapse }) }), isLimit), true, "two links down");
+  });
+
+  test("answers false when no link meets the predicate, and asks a cause that is no Error once without following it", () => {
+
+    const asked: unknown[] = [];
+    const carrier = { cause: new TimeLimitError("A limit behind a carrier that is no Error."), message: "The extension refused." };
+
+    assert.equal(someInErrorChain(new Error("The launch failed.", { cause: carrier }), (link) => {
+
+      asked.push(link);
+
+      return link instanceof TimeLimitError;
+    }), false, "a limit behind a carrier that is no Error is not followed");
+    assert.equal(asked.length, 2, "the error and its carrier were each asked once");
+    assert.equal(someInErrorChain("a bare string", (link) => link instanceof Error), false, "a value that is no Error is asked as itself and nothing more");
   });
 });
 

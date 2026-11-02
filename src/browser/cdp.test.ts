@@ -411,7 +411,7 @@ describe("withCDPSession", () => {
     });
 
     assert.equal(warnings.length, 1, "exactly one warning");
-    assert.match(warnings[0]?.message ?? "", /Evaluate timed out after 15000ms/, "naming the bound's lapse");
+    assert.match(warnings[0]?.message ?? "", /Evaluate timed out after 15 seconds/, "naming the bound's lapse");
     assert.deepEqual(cdpStub.detaches, [1], "and the session is released after the one send");
   });
 
@@ -661,7 +661,7 @@ describe("unminimizeWindow", () => {
     assert.equal(clock.now(), WINDOW_RESTORE_CEILING_MS, "virtual time advanced by exactly the cadences the ceiling afforded");
     assert.equal(router.reads(), Math.floor(WINDOW_RESTORE_CEILING_MS / WINDOW_STATE_POLL_MS) + 1, "the ceiling affords one read plus one per cadence");
     assert.equal(warnings.length, 1, "exactly one warning");
-    assert.match(warnings[0]?.message ?? "", /did not report a completed restore within 2000ms/, "the warning names the restore and its bound");
+    assert.match(warnings[0]?.message ?? "", /did not report a completed restore within 2 seconds/, "the warning names the restore and its bound");
     assert.match(warnings[0]?.message ?? "", /minimized/, "the warning carries the state Chrome is reporting");
   });
 

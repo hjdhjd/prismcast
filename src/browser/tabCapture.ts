@@ -18,7 +18,7 @@
  * establishment's question, settled by its capture probe, so this layer holds no retry policy of its own.
  */
 import type { CaptureStream, RecordingSettings } from "../capture/index.ts";
-import { LOG, formatError, startTimer } from "../utils/index.ts";
+import { LOG, formatError, formatProseDuration, startTimer } from "../utils/index.ts";
 import { getCaptureExtension, startTabCapture } from "../capture/index.ts";
 import { CAPTURE_SOURCE_UNAVAILABLE_MESSAGE } from "../types/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -69,18 +69,20 @@ export interface AcquireCaptureStreamContext {
 
 /**
  * A start Chrome refused, carrying the window state read the moment the refusal arrived, which is the state that explains it. Chrome's own refusal text is the
- * message, so the capture-infrastructure classifier and the establishment's refusal test keep matching on it.
+ * message, so the capture-infrastructure classifier and the establishment's refusal test keep matching on it, and the rejection itself is its cause, so a time
+ * limit that ended the start is read as one rather than from its text.
  *
- * Module-private on purpose: the judgment "this is a capture-infrastructure failure" belongs to one mechanism, the pattern list in streaming/recovery.ts, which
- * reads the message. This class is the internal typed carrier for the diagnostics that travel alongside it, not a second way to ask the same question.
+ * Module-private on purpose: the judgment "this is a capture-infrastructure failure" belongs to one mechanism, isCaptureInfrastructureError in
+ * streaming/recovery.ts, which reads the message and the cause. This class is the internal typed carrier for the diagnostics that travel alongside it, not a
+ * second way to ask the same question.
  */
 class CaptureStartRefusedError extends Error {
 
   readonly diagnostics: { windowState: Nullable<string> };
 
-  constructor(message: string, diagnostics: { windowState: Nullable<string> }) {
+  constructor(message: string, diagnostics: { windowState: Nullable<string> }, options?: ErrorOptions) {
 
-    super(message);
+    super(message, options);
 
     this.diagnostics = diagnostics;
     this.name = "CaptureStartRefusedError";
@@ -130,13 +132,14 @@ export async function acquireCaptureStream(page: Page, options: CaptureStreamOpt
      * string still reaches the caller as an Error carrying Chrome's text. The window state is read at the moment of the refusal, and the read is best-effort by
      * construction, so a diagnostic can never replace the failure it describes.
      */
-    const refusal = new CaptureStartRefusedError(formatError(error), { windowState: await readWindowState(page) });
+    const refusal = new CaptureStartRefusedError(formatError(error), { windowState: await readWindowState(page) }, { cause: error });
 
     // Chrome's refusal earns a line of its own, because the window state it was read under is recoverable nowhere else. The line reports and nothing more - the
     // acquisition draws no conclusion about the browser from a single refusal.
     if(refusal.message.includes(CAPTURE_SOURCE_UNAVAILABLE_MESSAGE)) {
 
-      LOG.warn("Chrome refused to start the tab capture after %dms (window state: %s).", acquisitionElapsed(), refusal.diagnostics.windowState ?? "unreported");
+      LOG.warn("Chrome refused to start the tab capture after %s (window state: %s).", formatProseDuration(acquisitionElapsed()),
+        refusal.diagnostics.windowState ?? "unreported");
     }
 
     throw refusal;

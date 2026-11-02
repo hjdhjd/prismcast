@@ -31,6 +31,11 @@ export function isChannelSelectionProfile(profile: ResolvedSiteProfile): profile
  */
 export interface ChannelSelectorResult {
 
+  // The error a failed selection was built from, when the strategy caught one, present only when success is false. The reason states it in words for the log,
+  // and the tune's failure carries this as its cause, so what the error is - a time limit of PrismCast's above all - is read from the error rather than rebuilt
+  // from its text.
+  cause?: unknown;
+
   // True when the tune succeeded via API interception rather than DOM interaction.
   directTune?: boolean;
 
@@ -169,6 +174,20 @@ export interface AuthWallIndicators {
 }
 
 /**
+ * A provider's own refusal to play a channel for a signed-in viewer, shown in the player's place once the tune switches to the channel, such as an overlay saying the
+ * channel plays only on the account's home network. A failed tune whose page shows the wall answers the wall's reason, because signing in again would not help.
+ */
+export interface PlaybackWall {
+
+  // Why the provider refuses the channel, worded to follow the provider's label in the tune's answer, "Tune failed: <label> <reason>.".
+  readonly reason: string;
+
+  // CSS selector for the element the provider shows in the player's place. It counts only when an element it matches is rendered, so the wall a page keeps hidden
+  // until it refuses a channel never reads as shown.
+  readonly selector: string;
+}
+
+/**
  * Unified provider contract that bundles identity metadata, tuning strategy, and channel discovery into a single registry entry. Each provider tuning file
  * exports one ProviderModule. The coordinator builds its strategy dispatch lookup from provider modules at evaluation time. Generic strategies (thumbnailRow,
  * tileClick) remain bare ChannelStrategyEntry objects - they are not providers.
@@ -224,6 +243,10 @@ export interface ProviderModule {
   // When true, this provider does not benefit from cached direct-URL tuning optimization. Each tune requires a full page load of the provider's player SPA.
   // Used by the UI to exclude these providers from the "subsequent tunes skip guide navigation" description and to generate slow-initialization warnings.
   noDirectTuneOptimization?: boolean;
+
+  // The provider's own refusals to play a channel, read in declared order by a failed tune's classification ahead of the blocked-page classifier, the first one
+  // shown answering the tune. Omitted for every provider whose site shows none.
+  playbackWalls?: readonly PlaybackWall[];
 
   // The site profile definition for this provider. Contains behavior flags, channel selection strategy configuration, and other provider-specific settings.
   // When defined, this profile is registered in the provider profile namespace and can be referenced by DOMAIN_CONFIG entries and channel definitions.

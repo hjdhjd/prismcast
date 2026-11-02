@@ -19,8 +19,8 @@
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
+import { formatProseDuration, runWithStreamContext, subscribeToLogs } from "../../utils/index.ts";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers } from "../../testing.helpers.ts";
-import { runWithStreamContext, subscribeToLogs } from "../../utils/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import type { FakePage } from "../../testing.helpers.ts";
@@ -28,6 +28,7 @@ import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import { ProfilePickerError } from "../profilePicker.ts";
 import assert from "node:assert/strict";
 import { getProfilePicker } from "../../config/services.ts";
+import { isPageWaitError } from "../pageWait.ts";
 import { makeProfile } from "../../config/profiles.helpers.ts";
 import { slingProvider } from "./sling.ts";
 
@@ -635,7 +636,7 @@ describe("Sling's direct loads", () => {
   test("the fast path loads the player under the navigation timeout to its DOMContentLoaded, answering a give-up with its prefix", async (t) => {
 
     // The fast path's player load runs while a tune waits, so its ceiling is the navigation timeout, and it ends at the player's own DOMContentLoaded. A player
-    // that never loads and shows no progress gives up at that ceiling, before the stall window.
+    // that never loads and shows no progress gives up at that ceiling, before the stall window, and the answer carries that give-up as its cause.
     t.mock.method(globalThis, "fetch", async (): Promise<Response> => Response.json({ "playback_info": { asset: { guid: "asset-alpha" } } }));
     t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
 
@@ -658,8 +659,12 @@ describe("Sling's direct loads", () => {
 
     t.mock.timers.tick(CONFIG.streaming.navigationTimeout);
 
-    assert.match((await result).reason ?? "", new RegExp("^Sling TV API fast path navigation failed: The wait for the page at \\S+ to load reached its " +
-      String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity\\.$"), "the give-up came at the navigation timeout, after the prefix");
+    const answer = await result;
+
+    assert.match(answer.reason ?? "", new RegExp("^Sling TV API fast path navigation failed: The wait for the page at \\S+ to load reached its " +
+      formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit; the page showed no activity\\.$"),
+    "the give-up came at the navigation timeout, after the prefix");
+    assert.ok(isPageWaitError(answer.cause) && (answer.cause.kind === "ceiling"), "and the answer carries the load's give-up as its cause");
   });
 
   test("a walk's guide load that never finishes holds past the navigation timeout and gives up at the stall window, failing the walk", async (t) => {
@@ -680,7 +685,7 @@ describe("Sling's direct loads", () => {
 
     t.mock.timers.tick(CONFIG.streaming.videoTimeout - CONFIG.streaming.navigationTimeout);
 
-    await assert.rejects(walk, { message: "The page made no progress for " + String(CONFIG.streaming.videoTimeout) + "ms while waiting for the page at " +
+    await assert.rejects(walk, { message: "The page made no progress for " + formatProseDuration(CONFIG.streaming.videoTimeout) + " while waiting for the page at " +
       SLING_GUIDE_URL + " to load; the page showed no activity.", name: "PageWaitError" }, "the walk fails with the load's give-up at the stall window");
   });
 });

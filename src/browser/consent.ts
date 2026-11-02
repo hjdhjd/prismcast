@@ -369,9 +369,9 @@ export function logAutoDismiss(kind: AutoDismissKind, detail: AutoDismissDetail 
  * Each selector is queried on its own, so one the page rejects as invalid matches nothing without voiding the others.
  *
  * This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only its argument and the page's document
- * global. It is the one in-page check of a shown marker: consentOverlayPresent reads the CMP registry's banner markers through it, and the blocked-page classifier
- * and the guide read's login watch in blockedPage.ts read a provider's declared sign-in markers through it. Exported for that module and so unit tests can run
- * it against a synthetic DOM.
+ * global. It is the one in-page check of a shown marker: consentOverlayPresent reads the CMP registry's banner markers through it, and blockedPage.ts's
+ * declared-marker read, which the blocked-page classifier, the guide read's login watch and a failed tune's playback-wall read share, reads a provider's
+ * declared markers through it. Exported for that module and so unit tests can run it against a synthetic DOM.
  * @param selectors - The CSS selectors whose matches to check.
  * @returns True when an element matching any of the selectors is shown.
  */

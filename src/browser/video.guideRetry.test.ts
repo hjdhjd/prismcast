@@ -12,7 +12,7 @@
  * selection was taken as successful, and a tune whose selection ultimately failed never gets there.
  */
 import type { ChannelSelectionStrategy, ChannelSelectorResult, ResolvedSiteProfile } from "../types/index.ts";
-import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
+import { EvaluateTimeoutError, LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { TestClock, drainClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { isDocumentReadinessRead, makeDocumentResponse, makeFakePage, settleOnMockTimers } from "../testing.helpers.ts";
@@ -23,6 +23,7 @@ import { ProfilePickerError } from "./profilePicker.ts";
 import type { VideoTuneDeps } from "./video.ts";
 import assert from "node:assert/strict";
 import { initializePlayback } from "./video.ts";
+import { isCaptureInfrastructureError } from "../streaming/recovery.ts";
 import { makeProfile } from "../config/profiles.helpers.ts";
 import { systemClock } from "homebridge-plugin-utils";
 import { useHealthStoreOnClock } from "../config/health.helpers.ts";
@@ -290,6 +291,25 @@ describe("initializePlayback - the guide-unavailable retry", () => {
     assert.deepEqual(pageEvents, [ "mute", "select" ], "nothing was reloaded");
   });
 
+  test("fails a tune whose selection failed on a caught error with that error as the failure's cause", async () => {
+
+    // The strategy states its failure in the reason for the log and hands back the error it caught, so the tune's failure reads what that error is, a time limit
+    // of PrismCast's own here, by its type rather than from the reason's text.
+    const lapse = new EvaluateTimeoutError(15000);
+
+    selectResults = [{ cause: lapse, reason: "Failed to switch Xfinity channel: " + lapse.message, success: false }];
+
+    await assert.rejects(initializePlayback(makeStubPage(), makeGuideProfile(), {}, deps), (error: unknown) => {
+
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, "Channel selection failed: Failed to switch Xfinity channel: " + lapse.message, "the failure states the strategy's reason");
+      assert.equal(error.cause, lapse, "and carries the error the strategy caught as its cause");
+      assert.ok(isCaptureInfrastructureError(error), "so it reads as the time limit it carries");
+
+      return true;
+    }, "the tune fails on the selection");
+  });
+
   test("declines a guide-grid failure that carries no guide-unavailable signal", async () => {
 
     /* The narrowing, asserted at the coordinator rather than by the absence of a provider's own wrapper. A guideGrid provider whose channel is simply not in the
@@ -341,8 +361,8 @@ describe("initializePlayback - the guide-unavailable retry", () => {
 
     assert.deepEqual(pageEvents, [ "mute", "select", "reload", "mute", "select" ], "the tune reloaded once and selected again on the page as it stood");
     assert.equal(reloadWarnings.length, 1, "with one warning");
-    assert.ok(reloadWarnings[0]?.startsWith("The wait for the page to reload reached its " + String(CONFIG.streaming.navigationTimeout) + "ms ceiling"),
-      "naming the reload's give-up at the navigation timeout");
+    assert.ok(reloadWarnings[0]?.startsWith("The wait for the page to reload reached its " +
+      formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit"), "naming the reload's give-up at the navigation timeout");
   });
 
   test("bounds a provider route's reload at the navigation timeout too, going on as a plain reload does when it gives up", async (t) => {
@@ -361,7 +381,7 @@ describe("initializePlayback - the guide-unavailable retry", () => {
 
     assert.deepEqual(pageEvents, [ "mute", "select", "goto", "mute", "select" ], "the route loaded once in the reload's place and selection ran again");
     assert.equal(reloadWarnings.length, 1, "with one warning");
-    assert.match(reloadWarnings[0] ?? "", new RegExp("to load reached its " + String(CONFIG.streaming.navigationTimeout) + "ms ceiling"),
+    assert.match(reloadWarnings[0] ?? "", new RegExp("to load reached its " + formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit"),
       "naming the route's load given up at the navigation timeout");
   });
 
@@ -429,7 +449,8 @@ describe("initializePlayback - the guide-unavailable retry", () => {
     selectResults = [ { guideUnavailable: true, reason: "Hulu guide grid did not load.", success: false }, { success: true } ];
 
     await assert.rejects(settleOnMockTimers(initializePlayback(page, makeGuideProfile("guideGrid"), {}, deps), { stepMs: 500, timers: t.mock.timers }),
-      { message: "Hulu's home hub did not route to the live guide within " + String(CONFIG.streaming.navigationTimeout) + "ms." },
+      { message: "Hulu's home hub did not route to the live guide within " + formatProseDuration(CONFIG.streaming.navigationTimeout) + ": The wait for Hulu's " +
+        "Live link reached its " + formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit; the page showed no activity." },
       "the route's own lapse leaves the tune");
 
     assert.deepEqual(pageEvents, [ "mute", "select", "goto" ], "after the route's one hub load, with no second selection");
@@ -728,7 +749,7 @@ describe("initializePlayback - the click-to-play wait on the shared page wait", 
     assert.equal((outcome() as Error).message, VIDEO_WAIT_FAILURE, "then the tune goes on to its video wait");
     assert.equal(clickWarnings.length, 1, "having warned once that it could not click");
     assert.equal(clickWarnings.at(0)?.arguments[1], "button.play", "naming the target");
-    assert.match(String(clickWarnings.at(0)?.arguments[2]), /the click-to-play target button\.play reached its \d+ms ceiling/, "and the page wait's give-up");
+    assert.match(String(clickWarnings.at(0)?.arguments[2]), /the click-to-play target button\.play reached its \d+ second limit/, "and the page wait's give-up");
   });
 
   test("ends the click target's wait at once when the stream ends, and the tune ends with the stream", async (t) => {

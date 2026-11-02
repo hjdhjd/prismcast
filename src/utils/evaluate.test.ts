@@ -93,7 +93,7 @@ describe("EvaluateTimeoutError", () => {
     const error = new EvaluateTimeoutError(5000);
 
     assert.equal(error.name, "EvaluateTimeoutError");
-    assert.match(error.message, /5000ms/, "duration in milliseconds appears in the message");
+    assert.match(error.message, /after 5 seconds\./, "the duration appears in the message in seconds");
   });
 
   test("is an instance of Error", () => {

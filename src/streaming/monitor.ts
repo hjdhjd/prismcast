@@ -4,7 +4,7 @@
  */
 import type { CircuitBreakerState, DeliveredSizeEvent, DeliveredSizeObservation, MonitorHandle, RecoveryMetrics, ResolutionPeak,
   TabReplacementResult } from "./recovery.ts";
-import { EvaluateTimeoutError, LOG, capitalize, formatError, formatResolution, getAbortSignal, isPageDeathError, isSessionClosedError,
+import { EvaluateTimeoutError, LOG, capitalize, formatError, formatProseDuration, formatResolution, getAbortSignal, isPageDeathError, isSessionClosedError,
   runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
@@ -571,9 +571,9 @@ export function monitorPlaybackHealth(
    */
   let deliveredSizeObservation: DeliveredSizeObservation = { phase: "pending" };
 
-  // How long the current degradation has lasted, in seconds: the consecutive degraded readings times this stream's own monitor interval. The figure is a lower
+  // How long the current degradation has lasted, as prose: the consecutive degraded readings times this stream's own monitor interval. The figure is a lower
   // bound when a tick is skipped while a read is still outstanding, because a skipped tick takes no reading.
-  const degradedSeconds = (): number => Math.round((resolutionState.consecutiveDegradedReadings * streamInfo.settings.monitorInterval) / 1000);
+  const degradedFor = (): string => formatProseDuration(resolutionState.consecutiveDegradedReadings * streamInfo.settings.monitorInterval);
 
   /**
    * Checks segment delivery health for native streams. Detects stalled streams by comparing the proxy's segment index and last segment timestamp against thresholds.
@@ -2010,8 +2010,8 @@ export function monitorPlaybackHealth(
        */
       if((resolutionState.consecutiveDegradedReadings > 0) && (resolutionState.degradedReading !== null) && !peak.accepted && (resolutionState.recoveryAttempt === 0)) {
 
-        LOG.info("Video resolution recovered on its own to %s after %d seconds at %s (peak %s).", formatResolution(state.videoWidth, state.videoHeight),
-          degradedSeconds(), formatResolution(resolutionState.degradedReading.width, resolutionState.degradedReading.height), formatResolution(peak.width, peak.height));
+        LOG.info("Video resolution recovered on its own to %s after %s at %s (peak %s).", formatResolution(state.videoWidth, state.videoHeight),
+          degradedFor(), formatResolution(resolutionState.degradedReading.width, resolutionState.degradedReading.height), formatResolution(peak.width, peak.height));
       }
 
       // A reading above the degradation threshold ends any run of degraded readings, so the count stays one of consecutive readings and dips that heal on their
@@ -2073,8 +2073,8 @@ export function monitorPlaybackHealth(
     // (RESOLUTION_DEGRADED_COUNT_THRESHOLD consecutive readings) to let transient ABR dips self-heal.
     if((resolutionState.consecutiveDegradedReadings >= RESOLUTION_DEGRADED_COUNT_THRESHOLD) && (resolutionState.recoveryAttempt === 0)) {
 
-      LOG.warn("Video resolution has been degraded to %s from its peak of %s for %d seconds, so recovery will be attempted by %s.",
-        formatResolution(state.videoWidth, state.videoHeight), formatResolution(peak.width, peak.height), degradedSeconds(), RECOVERY_METHODS.pageNavigation);
+      LOG.warn("Video resolution has been degraded to %s from its peak of %s for %s, so recovery will be attempted by %s.",
+        formatResolution(state.videoWidth, state.videoHeight), formatResolution(peak.width, peak.height), degradedFor(), RECOVERY_METHODS.pageNavigation);
 
       beginDisruption();
 
@@ -2146,8 +2146,8 @@ export function monitorPlaybackHealth(
 
       if(canReplaceTab()) {
 
-        LOG.warn("Video resolution is still degraded at %s after %d seconds, so recovery will be attempted again by %s.",
-          formatResolution(state.videoWidth, state.videoHeight), degradedSeconds(), RECOVERY_METHODS.tabReplacement);
+        LOG.warn("Video resolution is still degraded at %s after %s, so recovery will be attempted again by %s.",
+          formatResolution(state.videoWidth, state.videoHeight), degradedFor(), RECOVERY_METHODS.tabReplacement);
 
         // Count the tab replacement the ladder's second step issues, before the await as the page reload is counted.
         metrics.resolution.tabReplacements++;
@@ -2958,11 +2958,13 @@ export function monitorPlaybackHealth(
     // Re-establish stream context for this interval tick. AsyncLocalStorage context is lost when entering the callback timer.
     dispatchSerializedTick(() => runWithStreamContext(streamContext, async () => {
 
+      // The stream's abort signal, read once as the tick starts. Termination aborts the signal and then unregisters it, so a tick reading it again after a failure
+      // would find nothing registered; the signal held from here still reads as aborted for the rest of the tick.
+      const abortSignal = getAbortSignal(streamId);
+
       try {
 
         // Early exit if the stream's abort signal has been triggered. This prevents wasted work when the stream is being terminated.
-        const abortSignal = getAbortSignal(streamId);
-
         if(abortSignal?.aborted) {
 
           stopMonitoring();
@@ -3328,23 +3330,21 @@ export function monitorPlaybackHealth(
           return;
         }
 
-        // Log abort errors at debug level since they're expected during stream termination. Log other errors at error level.
-        const errorMessage = formatError(error);
+        /* A check that failed because its stream was stopped is expected during termination, so it is logged at debug level, and a check that failed on a stream
+         * still live is logged at error level whatever its failure says. The stream's own signal is what tells the two apart rather than the failure's wording.
+         * Only a live stream's failure emits a status, so SSE clients stay current, because a stopped stream's termination is already in progress and the next
+         * tick's abort check cleans up.
+         */
+        if(abortSignal?.aborted) {
 
-        if(errorMessage.includes("aborted")) {
+          LOG.debug("recovery:general", "Monitor check aborted: %s.", formatError(error));
 
-          LOG.debug("recovery:general", "Monitor check aborted: %s.", errorMessage);
-        } else {
-
-          LOG.error("Monitor check failed: %s.", errorMessage);
+          return;
         }
 
-        // Emit status for non-abort errors so SSE clients stay current. Abort errors don't need this because termination is already in progress and the next
-        // tick's abort check will clean up.
-        if(!errorMessage.includes("aborted")) {
+        LOG.error("Monitor check failed: %s.", formatError(error));
 
-          emitStatusUpdate();
-        }
+        emitStatusUpdate();
       }
     }).catch((outerError: unknown) => {
 

@@ -419,61 +419,6 @@ describe("retryOperation over the library's retry loop", () => {
     assert.deepEqual(clock.requested, [ 1000, 100 ], "one backoff ran before the gate fired, and nothing after it");
   });
 
-  test("returns undefined when earlySuccessCheck signals success after a timeout", async () => {
-
-    const clock = new TestClock();
-
-    const result: string | undefined = await retryOperation({
-
-      clock,
-      description: "early-success",
-      earlySuccessCheck: async () => true,
-      maxAttempts: 3,
-      operation: async (): Promise<string> => {
-
-        throw new Error("Operation timed out after 1000ms.");
-      },
-      timeoutMs: 1000
-    });
-
-    assert.equal(result, undefined, "early-success path returns undefined (no value to surface)");
-    assert.deepEqual(clock.requested, [1000], "no backoff follows an early success");
-  });
-
-  test("ignores earlySuccessCheck failures and continues retrying", async () => {
-
-    const clock = new TestClock();
-    let attempts = 0;
-
-    const running = retryOperation({
-
-      backoffJitter: 0,
-      clock,
-      description: "early-success-throws",
-      earlySuccessCheck: async () => {
-
-        throw new Error("check failed");
-      },
-      maxAttempts: 2,
-      maxBackoffDelay: 100,
-      operation: async () => {
-
-        attempts++;
-
-        throw new Error("Operation timed out after 1000ms.");
-      },
-      timeoutMs: 1000
-    });
-
-    const rejection = assert.rejects(running, /timed out/, "outer rejection surfaces the operation error, not the early-check error");
-
-    await drainClock(clock);
-    await rejection;
-
-    assert.equal(attempts, 2, "retry continued normally after the early-check throw");
-    assert.deepEqual(clock.requested, [ 1000, 100, 1000 ], "one backoff between the two attempts");
-  });
-
   test("the per-attempt bound lapses on the clock when the operation hangs, and the loop moves to the next attempt", async () => {
 
     const clock = new TestClock();
@@ -496,7 +441,7 @@ describe("retryOperation over the library's retry loop", () => {
       timeoutMs: 1000
     });
 
-    const rejection = assert.rejects(running, /timed out after 1000ms/, "the bound's default reason is the error the loop ultimately throws");
+    const rejection = assert.rejects(running, /timed out after 1 second/, "the bound's default reason is the error the loop ultimately throws");
 
     await settle();
     assert.equal(clock.nextDeadline, 1000, "the first bound is armed at timeoutMs");

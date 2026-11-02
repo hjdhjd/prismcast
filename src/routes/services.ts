@@ -7,7 +7,7 @@ import { DiscoveryWalkStoppedError, armDeferredRetry, awaitProviderPageNotice, d
   recordDiscoveryOutcome, withProviderGuidePage } from "../browser/precaching.ts";
 import type { Express, Request, Response } from "express";
 import type { GuideRead, LoginVerdict, PrecachingDeps } from "../browser/precaching.ts";
-import { LOG, formatError } from "../utils/index.ts";
+import { LOG, formatError, formatProseDuration } from "../utils/index.ts";
 import { getChannelListing, getChannelLogo, isPredefinedChannel } from "../config/userChannels.ts";
 import { getChannelServiceLabel, getResolvedChannel, getServiceGroup, getServiceTagForChannel, hasAlternativeService, hasPredefinedSuffix,
   resolveServiceKey } from "../config/services.ts";
@@ -53,7 +53,7 @@ class ProviderPageBusyError extends Error {
 
   constructor(label: string, waitMs: number) {
 
-    super("Another page of " + label + " stayed open for " + String(waitMs / 1000) + " seconds.");
+    super("Another page of " + label + " stayed open for " + formatProseDuration(waitMs) + ".");
     this.name = "ProviderPageBusyError";
   }
 }

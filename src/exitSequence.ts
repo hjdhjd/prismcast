@@ -2,7 +2,7 @@
  *
  * exitSequence.ts: The one sequence that ends the PrismCast process, and the exit latch, the main HTTP server and the background services it drains.
  */
-import { LOG, boundedWait, formatError } from "./utils/index.ts";
+import { LOG, boundedWait, formatError, formatProseDuration } from "./utils/index.ts";
 import { closeBrowser, setGracefulShutdown } from "./browser/index.ts";
 import { getAllStreams, isCaptureIdentity } from "./streaming/registry.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -320,7 +320,7 @@ export async function runExitSequence({ message, relaunch = false }: { message: 
 
       if((await boundedWait(promise, EXIT_STEP_BOUND_MS, { clock: deps.clock })) === null) {
 
-        LOG.warn("The %s did not finish within %dms, so shutdown continues.", name, EXIT_STEP_BOUND_MS);
+        LOG.warn("The %s did not finish within %s, so shutdown continues.", name, formatProseDuration(EXIT_STEP_BOUND_MS));
       }
     } catch(error) {
 

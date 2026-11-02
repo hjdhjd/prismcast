@@ -33,7 +33,7 @@ import type { DiscoveredChannel, Nullable, ProviderModule } from "../types/index
 import { DiscoveryWalkStoppedError, DiscoveryWalkTimeoutError, applyServiceFilterPicks, armDeferredRetry, awaitProviderPageNotice, heldPageWaitMs,
   isProviderPageHeld, joinBackgroundRead, precacheService, recordDiscoveryOutcome, requestLoginCheck, requestServiceReads, resumeRequestedReads,
   setLoginCheckObserver, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage, withdrawServiceReads } from "./precaching.ts";
-import { LOG, extractDomain, getStreamId, runWithStreamContext } from "../utils/index.ts";
+import { LOG, extractDomain, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { LoginCheck, PrecachingDeps } from "./precaching.ts";
 import { TMPDIR_PREFIX, makeFakePage } from "../testing.helpers.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
@@ -1217,7 +1217,8 @@ describe("the deferred discovery re-attempt", () => {
     const lapseCall = warn.mock.calls.find((call) => String(call.arguments[0]).includes("discovery walk exceeded"));
 
     assert.ok(lapseCall, "the lapse is reported as its own line rather than as a general precache failure");
-    assert.deepEqual(lapseCall.arguments.slice(1), [ "deferred-wedged", WALK_BUDGET / 1000 ], "and names the service and the budget in seconds");
+    assert.deepEqual(lapseCall.arguments.slice(1), [ "deferred-wedged", formatProseDuration(WALK_BUDGET, { beforeNoun: true }) ],
+      "and names the service and the budget");
     assert.ok(completionLine(info.mock.calls)?.includes("1 failed and will be re-attempted"),
       "the completion line counts the stopped walk among the services the re-attempt will read");
 
@@ -1300,9 +1301,10 @@ describe("the deferred discovery re-attempt", () => {
     const timeoutCall = naming[0];
 
     assert.ok(timeoutCall, "the cycle reported the give-up");
-    assert.equal(timeoutCall.arguments[1], "%s's guide page was still not ready after %d seconds; the service will be re-attempted.",
+    assert.equal(timeoutCall.arguments[1], "%s's guide page was still not ready after %s; the service will be re-attempted.",
       "in the guide give-up's own line, promising the re-attempt the service is queued for");
-    assert.deepEqual(timeoutCall.arguments.slice(2), [ "deferred-slow", CONFIG.streaming.videoTimeout / 1000 ], "and names the service and the seconds the load waited");
+    assert.deepEqual(timeoutCall.arguments.slice(2), [ "deferred-slow", formatProseDuration(CONFIG.streaming.videoTimeout) ],
+      "and names the service and the seconds the load waited");
     assert.equal(warn.mock.calls.filter((call) => call.arguments.map((argument) => String(argument)).includes("deferred-slow")).length, 0,
       "and no warning names the service, the general precache failure's included");
     assert.ok(completionLine(info.mock.calls)?.includes("1 failed and will be re-attempted"),
@@ -1355,9 +1357,10 @@ describe("the deferred discovery re-attempt", () => {
     const passCall = naming[0];
 
     assert.ok(passCall, "the pass reports the give-up");
-    assert.equal(passCall.arguments[0], "%s's guide page was still not ready after %d seconds on the re-attempt.",
+    assert.equal(passCall.arguments[0], "%s's guide page was still not ready after %s on the re-attempt.",
       "in the re-attempt's own give-up line rather than the general re-attempt failure line, promising no attempt it will never make");
-    assert.deepEqual(passCall.arguments.slice(1), [ "deferred-slow", CONFIG.streaming.videoTimeout / 1000 ], "naming the service and the seconds the load waited");
+    assert.deepEqual(passCall.arguments.slice(1), [ "deferred-slow", formatProseDuration(CONFIG.streaming.videoTimeout) ],
+      "naming the service and the seconds the load waited");
     assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "the pass armed nothing past the cycle's one re-attempt");
 
     // Nothing was re-armed, so advancing another full delay walks nothing at all, even with a guide that loads.
@@ -3168,7 +3171,8 @@ describe("the deferred discovery re-attempt", () => {
 
         assert.equal(timeouts.length, 1, "one warning reports the give-up");
         assert.ok(String(timeouts[0]?.arguments[0]).includes("will be re-attempted"), "promising the re-attempt the service is queued for");
-        assert.deepEqual(timeouts[0]?.arguments.slice(1), [ "req-slow", CONFIG.streaming.videoTimeout / 1000 ], "naming the service and the seconds the load waited");
+        assert.deepEqual(timeouts[0]?.arguments.slice(1), [ "req-slow", formatProseDuration(CONFIG.streaming.videoTimeout) ],
+          "naming the service and the seconds the load waited");
         assert.equal(debug.mock.calls.filter((call) => String(call.arguments[1]).includes("was still not ready")).length, 0, "with no debug copy of the line");
         assert.equal(armed(PRECACHE_RETRY_DELAY), 1, "and the failed read armed the re-attempt");
       });
@@ -4122,7 +4126,7 @@ describe("the deferred discovery re-attempt", () => {
            */
           const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
           const debug = t.mock.method(LOG, "debug", () => { /* Captured via the mock. */ });
-          const TIMEOUT_LINE = "%s's guide page was still not ready after %d seconds; the service will be re-attempted.";
+          const TIMEOUT_LINE = "%s's guide page was still not ready after %s; the service will be re-attempted.";
           const timeoutCalls = (calls: readonly { readonly arguments: readonly unknown[] }[]): (readonly unknown[])[] => {
 
             return calls.filter((call) => call.arguments.includes(TIMEOUT_LINE)).map((call) => call.arguments);
@@ -4137,7 +4141,7 @@ describe("the deferred discovery re-attempt", () => {
           await settle(SETTLE_TURNS);
           await fire(CONFIG.streaming.videoTimeout);
 
-          assert.deepEqual(timeoutCalls(warn.mock.calls), [[ TIMEOUT_LINE, "slow-check", CONFIG.streaming.videoTimeout / 1000 ]],
+          assert.deepEqual(timeoutCalls(warn.mock.calls), [[ TIMEOUT_LINE, "slow-check", formatProseDuration(CONFIG.streaming.videoTimeout) ]],
             "the give-up warns once in its own line, naming the service and the seconds the load waited");
           assert.deepEqual(timeoutCalls(debug.mock.calls), [], "and writes no debug copy of it");
           assert.deepEqual(attempts, {}, "the walk never began");
@@ -5804,7 +5808,7 @@ describe("withProviderGuidePage - the empty-walk retry", () => {
     assert.deepEqual(channels, [], "the session answers the first walk's empty result");
     assert.equal(walks, 1, "and never walks the page that did not reload");
     assert.equal(retryEvents.filter((event) => event === "reload").length, 1, "the reload was issued once");
-    assert.match(String(failed?.arguments[3]), /^The wait for the page to reload reached its \d+ms ceiling/, "the debug line carries the reload's give-up");
+    assert.match(String(failed?.arguments[3]), /^The wait for the page to reload reached its \d+ second limit/, "the debug line carries the reload's give-up");
     assert.equal(recorded.length, 1, "the outcome was recorded once");
     assert.equal(recorded[0]?.classification?.kind, "unknown", "with the first walk's classification");
   });

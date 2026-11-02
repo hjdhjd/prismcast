@@ -250,12 +250,12 @@ describe("acquireCaptureStream", () => {
 
     /* The refusal arrives as a bare string, which is how a rejection that is not an Error crosses from the browser - classifying on .message would miss it
      * entirely. One start is made and its refusal is this acquisition's verdict, carried to the caller unchanged; what the refusal means about the browser is
-     * settled a layer up, by the establishment's probe. The start takes a span of virtual time before Chrome refuses it, and the warning reports the time the
-     * acquisition took beside the window state Chrome reported.
+     * settled a layer up, by the establishment's probe. The start takes a span of virtual time before Chrome refuses it, past a second so the warning's
+     * duration reads in seconds, and the warning reports the time the acquisition took beside the window state Chrome reported.
      */
     const fake = makeFakeCapture();
     const clock = new TestClock();
-    const startSpanMs = 30;
+    const startSpanMs = 1500;
     const page = makeFakePage();
 
     const deps = makeDeps(fake, {
@@ -282,18 +282,20 @@ describe("acquireCaptureStream", () => {
 
     assert.equal(fake.starts.length, 1, "exactly one start is made for the refusal");
     assert.equal(warnings.length, 1, "exactly one warning");
-    assert.equal(warnings[0]?.message, "Chrome refused to start the tab capture after " + String(startSpanMs) + "ms (window state: normal).",
+    assert.equal(warnings[0]?.message, "Chrome refused to start the tab capture after 1.5 seconds (window state: normal).",
       "the warning names the refusal, the time the acquisition took, and the window state Chrome reported");
   });
 
   test("any other refusal fails after a single attempt, with no warning", async () => {
 
     // Negative test: the refusal line exists for one specific answer from Chrome, whose diagnostics live nowhere else. Logging it for every failure would put a
-    // warning in front of the collision the capture lock exists to prevent, which is not a refusal at all.
+    // warning in front of the collision the capture lock exists to prevent, which is not a refusal at all. The rejection itself is carried as the failure's
+    // cause, so what it is, a time limit above all, is read from it rather than from its text.
     const fake = makeFakeCapture();
     const page = makeFakePage();
     const clock = new TestClock();
-    const deps = makeDeps(fake, { onStart: async (): Promise<void> => { throw new Error("Cannot capture a tab with an active stream"); } });
+    const rejection = new Error("Cannot capture a tab with an active stream");
+    const deps = makeDeps(fake, { onStart: async (): Promise<void> => { throw rejection; } });
 
     const warnings = await captureWarnings(async () => {
 
@@ -301,6 +303,7 @@ describe("acquireCaptureStream", () => {
 
         assert.ok(error instanceof Error);
         assert.equal(error.message, "Cannot capture a tab with an active stream");
+        assert.equal(error.cause, rejection, "carrying the start's own rejection as its cause");
 
         return true;
       }, "the rejection travels unchanged");

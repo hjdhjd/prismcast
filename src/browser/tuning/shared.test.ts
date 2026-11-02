@@ -27,7 +27,7 @@ import type { Browser, CDPSession, Frame, NewDocumentScriptEvaluation, Page } fr
 import { DISCOVERY_WALK_TIMEOUT, attemptGuideRecovery, createEmptyDiscoveryGuard, installOncePerPage, installOrReplaceOnNewDocument, installReduxStoreFinder,
   logAvailableChannels, normalizeChannelName, resolveMatchSelector, untilRead, untilSelector, waitOnGuide, waitOnTunePage } from "./shared.ts";
 import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, makePageRequest, nthOf, withDocument } from "../../testing.helpers.ts";
-import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
+import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { CHANNELS } from "../../channels/index.ts";
@@ -1007,7 +1007,7 @@ describe("attemptGuideRecovery", () => {
     const failure = captured.find((line) => line.message.startsWith("Failed to reload Test Provider guide after clearing site data"));
 
     assert.equal(failure?.message, "Failed to reload Test Provider guide after clearing site data: The wait for the page at https://guide.example/guide to load " +
-      "reached its " + String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity.",
+      "reached its " + formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit; the page showed no activity.",
     "the warning carries the give-up at the navigation timeout");
   });
 

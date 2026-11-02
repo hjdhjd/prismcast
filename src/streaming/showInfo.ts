@@ -5,7 +5,7 @@
 import { CONFIG, writeProcessFields } from "../config/index.ts";
 import type { ChangeRejection, ConfigChange } from "../config/reactivity.ts";
 import type { Config, Nullable } from "../types/index.ts";
-import { LOG, formatError, normalizeClientAddress, timeoutSignal } from "../utils/index.ts";
+import { LOG, formatError, formatProseDuration, normalizeClientAddress, timeoutSignal } from "../utils/index.ts";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { clearChannelLogos, getAllChannels, getChannelListing, getChannelLogo, getChannelStationId, setChannelLogo,
   setChannelLogos } from "../config/userChannels.ts";
@@ -669,7 +669,7 @@ export async function fetchFromDvr<T>(host: string, port: number, path: string, 
 
   // The bound carries this error as its abort reason, which is what lets the catch below tell our own lapse apart from every other failure by reference rather
   // than by parsing a name the platform chooses.
-  const lapse = new Error("Channels DVR request to " + host + " timed out after " + String(API_TIMEOUT_MS) + "ms.");
+  const lapse = new Error("Channels DVR request to " + host + " timed out after " + formatProseDuration(API_TIMEOUT_MS) + ".");
   const bound = timeoutSignal(API_TIMEOUT_MS, { clock, reason: lapse });
 
   try {

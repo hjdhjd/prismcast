@@ -15,7 +15,7 @@
  */
 import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, VIDEO_RATE_EVENT } from "../capture/index.ts";
 import type { AudioGap, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap, VideoRate } from "../capture/index.ts";
-import { LOG, getStreamId, runWithStreamContext } from "../utils/index.ts";
+import { LOG, getStreamId, initDebugFilter, runWithStreamContext } from "../utils/index.ts";
 import { describe, test } from "node:test";
 import type { CaptureStream } from "../browser/index.ts";
 import { EventEmitter } from "node:events";
@@ -24,6 +24,7 @@ import type { Nullable } from "../types/index.ts";
 import assert from "node:assert/strict";
 import { createCaptureSession } from "./captureSession.ts";
 import { format } from "node:util";
+import os from "node:os";
 
 // A recording of every teardown operation across the pipeline's resources, shared by a rig's doubles so tests can assert ordering and call counts.
 interface RigCalls {
@@ -569,6 +570,38 @@ describe("createCaptureSession - the audio gaps", () => {
     session.dispose();
 
     assert.equal(info.mock.callCount(), 0, "a capture with no gap writes no closing line");
+  });
+  test("follows a gap that inserted silence with the machine's load at debug level under streaming:capture while the category is on", (t) => {
+
+    // The load is read through the os default export platform.ts holds, so the row fixes the reading there.
+    t.mock.method(os, "loadavg", (): number[] => [ 1.5, 0.75, 0.5 ]);
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const debug = t.mock.method(LOG, "debug", () => undefined);
+    const rig = createRig();
+
+    initDebugFilter("streaming:capture");
+    t.after(() => { initDebugFilter(""); });
+
+    createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+    rig.reportGap({ filledMs: 2400, gapMs: 2412 });
+
+    assert.deepEqual(debug.mock.calls.map((call) => call.arguments), [[ "streaming:capture", "Machine load at this warning: %s (one-minute average).", "1.50" ]],
+      "one load line, to two decimals");
+  });
+
+  test("reads no load beside a gap while streaming:capture is off", (t) => {
+
+    const loadavg = t.mock.method(os, "loadavg", (): number[] => [ 1.5, 0.75, 0.5 ]);
+
+    t.mock.method(LOG, "warn", () => undefined);
+
+    const rig = createRig();
+
+    createCaptureSession({ rawCaptureStream: rig.rawCaptureStream });
+    rig.reportGap({ filledMs: 2400, gapMs: 2412 });
+
+    assert.equal(loadavg.mock.callCount(), 0, "the load is never read");
   });
 });
 

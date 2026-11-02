@@ -249,7 +249,7 @@ async function clickSlingOnNowAndWaitForNavigation(
     return { success: true };
   } catch(error) {
 
-    return { reason: "Navigation to Sling TV player page failed: " + formatError(error) + ".", success: false };
+    return { cause: error, reason: "Navigation to Sling TV player page failed: " + formatError(error) + ".", success: false };
   }
 }
 
@@ -685,7 +685,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
       return { success: true };
     } catch(error) {
 
-      return { reason: "Sling TV API fast path navigation failed: " + formatError(error) + ".", success: false };
+      return { cause: error, reason: "Sling TV API fast path navigation failed: " + formatError(error) + ".", success: false };
     }
   }
 

@@ -16,6 +16,7 @@
 import type { CaptureStreamIdentity, StreamRegistryEntry } from "./streaming/registry.ts";
 import { EXIT_STEP_BOUND_MS, beginExit, closeMainServer, collectResumeEntries, defaultExitSequenceDeps, disposeBackgroundServices, runExitSequence,
   setBackgroundServices, setMainServer } from "./exitSequence.ts";
+import { LOG, formatProseDuration } from "./utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { closeBrowser, setGracefulShutdown } from "./browser/index.ts";
 import { describe, test } from "node:test";
@@ -23,7 +24,6 @@ import { makeNativeIdentity, makeRegistryEntry } from "./streaming/registry.help
 import type { CaptureSession } from "./streaming/captureSession.ts";
 import type { ExitSequenceDeps } from "./exitSequence.ts";
 import type { FMP4SegmenterResult } from "./streaming/fmp4Segmenter.ts";
-import { LOG } from "./utils/index.ts";
 import type { ResumeStreamData } from "./streaming/hlsResume.ts";
 import type { Server } from "node:http";
 import assert from "node:assert/strict";
@@ -58,7 +58,7 @@ type CaughtPort = AsyncPort | "releaseInstanceSlot" | "saveResumeState" | "sched
 
 // The line the runner and the guard each log for a step that throws, and the line the runner logs for a bounded step that lapses.
 const FAILURE_LINE = "The %s failed during shutdown: %s. Shutdown continues.";
-const LAPSE_LINE = "The %s did not finish within %dms, so shutdown continues.";
+const LAPSE_LINE = "The %s did not finish within %s, so shutdown continues.";
 
 // Every step the sequence catches, by the name its lines carry and the port it calls.
 const CAUGHT_STEPS: readonly { readonly name: string; readonly port: CaughtPort }[] = [
@@ -547,7 +547,8 @@ describe("runExitSequence", () => {
       rig.clock.advance(1);
       await settle();
 
-      assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ LAPSE_LINE, name, EXIT_STEP_BOUND_MS ]], "the lapse was logged once with the step's name");
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ LAPSE_LINE, name, formatProseDuration(EXIT_STEP_BOUND_MS) ]],
+        "the lapse was logged once with the step's name");
       assert.equal(callNames(rig).at(-1), "exit", "the sequence ran every later step and reached the exit");
     });
   }
@@ -738,7 +739,7 @@ describe("closeMainServer", () => {
     await settle();
 
     assert.equal(callNames(rig).at(-1), "exit", "the sequence reached the exit once the bound lapsed, with no real time spent");
-    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ LAPSE_LINE, "HTTP server close", EXIT_STEP_BOUND_MS ]],
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ LAPSE_LINE, "HTTP server close", formatProseDuration(EXIT_STEP_BOUND_MS) ]],
       "the runner's lapse was logged once at warn level");
   });
 

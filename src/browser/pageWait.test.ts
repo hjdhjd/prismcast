@@ -8,7 +8,7 @@
  * Teardown is guarded beside the outcome in most rows, because the wait is held on pages that live on after it: a listener left on the page or a timer left on
  * the clock would outlive every wait that ever ran on that page.
  */
-import { LOG, isSessionClosedError } from "../utils/index.ts";
+import { LOG, TimeLimitError, isSessionClosedError } from "../utils/index.ts";
 import { PageWaitError, isPageWaitError, waitForPage } from "./pageWait.ts";
 import type { PageWaitOptions, PageWaitSlice } from "./pageWait.ts";
 import { assertNoUnhandledRejections, makeFakePage, makePageRequest } from "../testing.helpers.ts";
@@ -181,7 +181,7 @@ describe("waitForPage", () => {
     assert.equal(error.kind, "stalled", "of the stalled kind");
     assert.equal(error.elapsedMs, 1000 + STALL_MS, "after the time the wait ran");
     assert.deepEqual(error.lastActivity, { ageMs: STALL_MS, url: "https://cdn.test/app.js" }, "carrying the last activity's URL and age");
-    assert.equal(error.message, "The page made no progress for 11000ms while waiting for " + DESCRIBE + "; the page's last activity was 11000ms earlier, at " +
+    assert.equal(error.message, "The page made no progress for 11 seconds while waiting for " + DESCRIBE + "; the page's last activity was 11 seconds earlier, at " +
       "https://cdn.test/app.js.", "its message names what was awaited and that activity");
     assert.equal(debug.mock.calls.filter((call) => (call.arguments[0] === "browser:pageWait") && (call.arguments[2] === error.message)).length, 1,
       "and the give-up is logged once at debug in the wait's own category");
@@ -245,7 +245,7 @@ describe("waitForPage", () => {
     const error = rejectionOf(wait.outcome()) as PageWaitError;
 
     assert.equal(error.kind, "ceiling", "the give-up is the ceiling's");
-    assert.equal(error.message, "The wait for " + DESCRIBE + " reached its 30000ms ceiling; the page's last activity was 30000ms earlier, at " +
+    assert.equal(error.message, "The wait for " + DESCRIBE + " reached its 30 second limit; the page's last activity was 30 seconds earlier, at " +
       "https://guide.test/listings.", "naming what was awaited, the ceiling and the last activity");
     assertTornDown(fake, clock, "the ceiling");
   });
@@ -504,19 +504,18 @@ describe("waitForPage", () => {
 
 describe("PageWaitError", () => {
 
-  test("reads as neither a capture fault nor a quiet stop, whichever window ran out", () => {
+  test("reads as no capture fault and no time limit of PrismCast's own, whichever window ran out", () => {
 
-    // The setup log's quiet list reads "abort" and "session closed", and the capture classification reads "timed out" among its patterns, so a give-up that
-    // carried one of them would be silenced or answered as a capture fault.
+    // The capture classification reads PrismCast's own time limits by their type, so a give-up that was one would be answered as a capture fault, while a page
+    // that stopped making progress is the site's failure.
     for(const kind of [ "ceiling", "stalled" ] as const) {
 
       for(const lastActivity of [ null, { ageMs: 400, url: "https://cdn.test/app.js" } ]) {
 
         const error = new PageWaitError({ describe: DESCRIBE, elapsedMs: 12000, kind, lastActivity, windowMs: 11000 });
-        const message = error.message.toLowerCase();
 
         assert.ok(!isCaptureInfrastructureError(error), "a " + kind + " give-up is no capture fault");
-        assert.ok([ "abort", "session closed", "timed out" ].every((word) => !message.includes(word)), "and its message carries none of the words those readers match");
+        assert.ok(!(error instanceof TimeLimitError), "and no time limit of PrismCast's own");
         assert.ok(error.message.includes(DESCRIBE), "while naming what was awaited");
       }
     }

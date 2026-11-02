@@ -11,7 +11,7 @@
  */
 import type { Browser, Page, Target, WaitForTargetOptions } from "puppeteer-core";
 import type { CaptureBrowser, CaptureExtension } from "../capture/index.ts";
-import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
+import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../utils/index.ts";
 import { LoginOnScreenError, OPEN_TARGET_WAIT_MS, TAB_NOT_FOUND_MESSAGE, TAB_NOT_SELECTED_MESSAGE, defaultTabSelectionDeps, getCachedTabId, identifyTab,
   installStrayOpenTabReaper, onTabActivation, openSharedWindowTab, withTabSelected } from "./tabSelection.ts";
 import type { SharedWindowTabDeps, TabSelectionDeps } from "./tabSelection.ts";
@@ -979,7 +979,7 @@ describe("withTabSelected", () => {
     const lapseWarnings = warnings.filter((entry) => entry.level === "warn");
 
     assert.equal(lapseWarnings.length, 1, "the lapse is reported once");
-    assert.equal(lapseWarnings[0]?.message, "A tab selection was held past its 10000ms limit, so the held tab stays selected and the next tab request goes " +
+    assert.equal(lapseWarnings[0]?.message, "A tab selection was held past its 10 second limit, so the held tab stays selected and the next tab request goes " +
       "ahead while the slow operation continues.", "naming the limit it was held past and the selection it left");
   });
 
@@ -1798,7 +1798,7 @@ describe("openSharedWindowTab", () => {
     await assert.rejects(opening, (error: unknown) => {
 
       assert.ok(error instanceof Error);
-      assert.equal(error.message, "Evaluate timed out after " + String(BOUND_MS) + "ms.");
+      assert.equal(error.message, "Evaluate timed out after " + formatProseDuration(BOUND_MS) + ".");
 
       return true;
     }, "the turn gives up the create at its bound");

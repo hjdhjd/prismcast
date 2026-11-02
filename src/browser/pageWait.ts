@@ -3,9 +3,9 @@
  * pageWait.ts: The one wait PrismCast holds on a page, ending on the page's readiness or giving up once the page stops making progress.
  */
 import type { Frame, HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
+import { LOG, formatProseDuration } from "../utils/index.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import type { Clock } from "homebridge-plugin-utils";
-import { LOG } from "../utils/index.ts";
 import type { Nullable } from "../types/index.ts";
 import { PAGE_WAIT_LIMIT_MS } from "../types/index.ts";
 
@@ -114,8 +114,8 @@ export interface PageWaitErrorOptions {
 }
 
 /**
- * A page wait that gave up. Its message names what was awaited and the page's last activity, and it carries neither "timed out" nor "abort", because those words
- * are what the stream failure classification and the setup log's quiet list read: a page that stopped making progress is neither a capture fault nor a stop.
+ * A page wait that gave up. Its message names what was awaited and the page's last activity. It is no TimeLimitError, the type the stream failure
+ * classification reads PrismCast's own time limits by, because a page that stopped making progress is the site's failure rather than a capture fault.
  */
 export class PageWaitError extends Error {
 
@@ -129,9 +129,10 @@ export class PageWaitError extends Error {
 
   public constructor({ describe, elapsedMs, kind, lastActivity, windowMs }: PageWaitErrorOptions) {
 
-    const what = (kind === "stalled") ? ("The page made no progress for " + String(windowMs) + "ms while waiting for " + describe) :
-      ("The wait for " + describe + " reached its " + String(windowMs) + "ms ceiling");
-    const activity = lastActivity ? ("the page's last activity was " + String(lastActivity.ageMs) + "ms earlier, at " + lastActivity.url) : "the page showed no activity";
+    const what = (kind === "stalled") ? ("The page made no progress for " + formatProseDuration(windowMs) + " while waiting for " + describe) :
+      ("The wait for " + describe + " reached its " + formatProseDuration(windowMs, { beforeNoun: true }) + " limit");
+    const activity = lastActivity ? ("the page's last activity was " + formatProseDuration(lastActivity.ageMs) + " earlier, at " + lastActivity.url) :
+      "the page showed no activity";
 
     super(what + "; " + activity + ".");
 

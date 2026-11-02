@@ -2,13 +2,17 @@
  *
  * platform.ts: Platform detection and service-related utilities for PrismCast.
  */
+import { LOG } from "./logger.ts";
 import type { Nullable } from "../types/index.ts";
 import fs from "node:fs";
+import { isCategoryEnabled } from "./debugFilter.ts";
+import os from "node:os";
 import path from "node:path";
 import url from "node:url";
 
 /* These utilities provide platform detection and service-related functionality. The isRunningAsService() function checks for an environment variable set by the
- * service definition, allowing the application to adapt its restart behavior based on whether it's managed by a service manager or running standalone.
+ * service definition, allowing the application to adapt its restart behavior based on whether it's managed by a service manager or running standalone. The
+ * machine's load average is read here too, through the platform check that tells a machine with one from Windows, for the capture warnings that log it.
  */
 
 // getPlatform() maps every recognized process.platform value to one of this union's members: "darwin" and "win32" map explicitly, and everything else (Linux,
@@ -45,6 +49,42 @@ export function getPlatform(): Platform {
 
       return "linux";
     }
+  }
+}
+
+/**
+ * Returns the machine's one-minute load average, rounded to two decimals, for a diagnostic line to carry beside a glitch. Windows has no load average, and Node
+ * answers zeros there, so it reads as null rather than as an idle machine.
+ * @returns The one-minute load average, or null on Windows.
+ */
+export function getOneMinuteLoad(): Nullable<number> {
+
+  if(getPlatform() === "windows") {
+
+    return null;
+  }
+
+  return Math.round((os.loadavg()[0] ?? 0) * 100) / 100;
+}
+
+/**
+ * Logs the machine's one-minute load beside a capture warning, at debug under streaming:capture, so a glitch in the log can be read against how busy the
+ * machine was when it happened. Each capture warning that a loaded machine can cause calls this right after its own line: the capture session's audio input
+ * gap, and the segmenter's audio-video timestamp spread at its episode's opening. Nothing is read while the category is off, and nothing is written on a
+ * platform with no load average.
+ */
+export function logCaptureLoad(): void {
+
+  if(!isCategoryEnabled("streaming:capture")) {
+
+    return;
+  }
+
+  const load = getOneMinuteLoad();
+
+  if(load !== null) {
+
+    LOG.debug("streaming:capture", "Machine load at this warning: %s (one-minute average).", load.toFixed(2));
   }
 }
 

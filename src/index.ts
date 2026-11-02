@@ -7,7 +7,7 @@
 // the background-services stack in app.ts and the resource stacks in the stream setup path - reads a global that exists. It must be the first import here, before
 // any module that constructs one evaluates, and every launch path (the bin wrapper, the Docker entrypoint, the platform services) funnels through this file.
 import "homebridge-plugin-utils/polyfills";
-import { LOG, formatError, getPackageVersion, initDebugFilter, setDebugLogging } from "./utils/index.ts";
+import { LOG, formatError, getPackageVersion, initDebugFilter, isSessionClosedError, setDebugLogging } from "./utils/index.ts";
 import { getDebugEnv, getStartupLogFilePath, initializeDataDir } from "./config/paths.ts";
 import { handleStartupFailure, startServer } from "./app.ts";
 import { isGracefulShutdown, killStaleChrome } from "./browser/index.ts";
@@ -26,8 +26,9 @@ import { releaseInstanceSlot } from "./instanceSlot.ts";
 
 process.on("unhandledRejection", (reason: unknown): void => {
 
-  // During graceful shutdown, Chrome is killed while in-flight CDP calls may still be pending. Suppress the resulting "Target closed" rejections.
-  if(isGracefulShutdown() && formatError(reason).includes("Target closed")) {
+  // During graceful shutdown, Chrome is killed while in-flight CDP calls may still be pending. Suppress the resulting rejections from a closed session, target or
+  // frame, read as isSessionClosedError reads them.
+  if(isGracefulShutdown() && isSessionClosedError(reason)) {
 
     return;
   }

@@ -432,7 +432,7 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
     await loadDocument(page, spectrumWatchUrl(entry.tmsid), { ceilingMs: CONFIG.streaming.navigationTimeout, readiness: "load" });
   } catch(error) {
 
-    return { reason: "Failed to navigate to Spectrum watch page: " + formatError(error) + ".", success: false };
+    return { cause: error, reason: "Failed to navigate to Spectrum watch page: " + formatError(error) + ".", success: false };
   }
 
   return { success: true };

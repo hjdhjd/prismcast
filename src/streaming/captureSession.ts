@@ -39,7 +39,7 @@
  */
 import { AUDIO_GAP_EVENT, SAMPLE_REPEAT_EVENT, VIDEO_GAP_EVENT, VIDEO_RATE_EVENT } from "../capture/index.ts";
 import type { AudioGap, RepeatBytes, ResolvedEncoder, SampleRepeat, VideoClock, VideoGap, VideoRate } from "../capture/index.ts";
-import { LOG, formatError } from "../utils/index.ts";
+import { LOG, formatError, logCaptureLoad } from "../utils/index.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { CaptureStream } from "../browser/index.ts";
 import type { FMP4SegmenterResult } from "./fmp4Segmenter.ts";
@@ -226,6 +226,8 @@ export function createCaptureSession(options: CreateCaptureSessionOptions): Capt
 
     LOG.warn("The capture's audio input had a %dms gap, so %dms of silence were inserted to keep the sound in step with the picture.", Math.round(gap.gapMs),
       Math.round(gap.filledMs));
+
+    logCaptureLoad();
   }));
 
   /* Each pause the capture extension's video pump met in its input, one line per pause, counted and summed for the capture's closing lines. The pump reports

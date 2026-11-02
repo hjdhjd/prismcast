@@ -16,7 +16,7 @@
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
-import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
+import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, nthOf, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -399,7 +399,8 @@ describe("DirecTV direct tune outcomes", () => {
     assert.deepEqual(loadedUrlsOf(fake), [DIRECTV_GUIDE_URL], "after one guide load");
     assert.deepEqual(debug.mock.calls.filter((call) => String(call.arguments[1]).startsWith("Guide load for the logo click fallback failed"))
       .map((call) => call.arguments.slice(2)), [[ "Alpha Network", "The wait for the page at " + DIRECTV_GUIDE_URL + " to load reached its " +
-      String(CONFIG.streaming.navigationTimeout) + "ms ceiling; the page showed no activity" ]], "logged at debug with the give-up at the navigation timeout");
+      formatProseDuration(CONFIG.streaming.navigationTimeout, { beforeNoun: true }) + " limit; the page showed no activity" ]],
+    "logged at debug with the give-up at the navigation timeout");
   });
 });
 
@@ -423,7 +424,7 @@ describe("DirecTV discovery's guide load", () => {
 
     t.mock.timers.tick(CONFIG.streaming.videoTimeout - CONFIG.streaming.navigationTimeout);
 
-    await assert.rejects(walk, { message: "The page made no progress for " + String(CONFIG.streaming.videoTimeout) + "ms while waiting for the page at " +
+    await assert.rejects(walk, { message: "The page made no progress for " + formatProseDuration(CONFIG.streaming.videoTimeout) + " while waiting for the page at " +
       DIRECTV_GUIDE_URL + " to load; the page showed no activity.", name: "PageWaitError" }, "the walk fails with the load's give-up at the stall window");
   });
 });

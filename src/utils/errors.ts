@@ -2,6 +2,7 @@
  *
  * errors.ts: Error formatting and handling utilities for PrismCast.
  */
+import { TimeLimitError } from "./delay.ts";
 
 /* These helpers group the error-handling primitives shared across the application: normalizers that turn an arbitrary thrown value into log-ready text or into
  * an Error, and classifiers of browser-state failures, so a retry loop aborts as soon as the session it was retrying against is gone, a caller can tell a page
@@ -40,7 +41,8 @@ export function formatError(error: unknown): string {
 /**
  * Formats an error and its cause chain for logging: the formatError text of the error and of each cause behind it in turn, joined by ": ". A link whose text is
  * empty is skipped, because Puppeteer's closed-target error carries a cause with no message, and a link that is an Error named anything but Error is written as its
- * name ahead of its text, so a ReferenceError thrown in the browser reads as one.
+ * name ahead of its text, so a ReferenceError thrown in the browser reads as one. A TimeLimitError is written as its text alone, because it is one of PrismCast's
+ * own limits, whose sentence already says what ran out.
  * @param error - The error to format.
  * @returns The chain's texts joined, without trailing punctuation.
  */
@@ -56,13 +58,37 @@ export function formatErrorChain(error: unknown): string {
 
     if(text !== "") {
 
-      texts.push(((link instanceof Error) && (link.name !== "Error")) ? (link.name + ": " + text) : text);
+      texts.push(((link instanceof Error) && (link.name !== "Error") && !(link instanceof TimeLimitError)) ? (link.name + ": " + text) : text);
     }
 
     link = (link instanceof Error) ? link.cause : undefined;
   } while(link !== undefined);
 
   return texts.join(": ");
+}
+
+/**
+ * Answers whether an error, or any error behind it in its cause chain, meets a predicate. The chain is walked as formatErrorChain walks it, from the error through
+ * each cause in turn, so a reader asking what a failure carries finds it whether the failure was thrown as it stands or wrapped by a caller that stated it.
+ * @param error - The error to check.
+ * @param predicate - The question asked of each link.
+ * @returns True when the error or one of its causes meets the predicate.
+ */
+export function someInErrorChain(error: unknown, predicate: (link: unknown) => boolean): boolean {
+
+  let link: unknown = error;
+
+  do {
+
+    if(predicate(link)) {
+
+      return true;
+    }
+
+    link = (link instanceof Error) ? link.cause : undefined;
+  } while(link !== undefined);
+
+  return false;
 }
 
 /**

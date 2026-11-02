@@ -5,9 +5,10 @@
  * value in afterEach so cross-test pollution is impossible.
  */
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { getNodeExecutablePath, getPlatform, getPrismCastEntryPoint, getPrismCastWorkingDirectory, getServiceManager, isRunningAsService,
+import { getNodeExecutablePath, getOneMinuteLoad, getPlatform, getPrismCastEntryPoint, getPrismCastWorkingDirectory, getServiceManager, isRunningAsService,
   isRunningInContainer } from "./platform.ts";
 import assert from "node:assert/strict";
+import os from "node:os";
 import path from "node:path";
 
 // Tests stub process.platform via this helper rather than direct assignment, because Node exposes process.platform as an accessor on some builds. The helper
@@ -59,6 +60,35 @@ describe("getPlatform", () => {
 
     setPlatform("aix");
     assert.equal(getPlatform(), "linux");
+  });
+});
+
+describe("getOneMinuteLoad", () => {
+
+  afterEach(() => {
+
+    setPlatform(ORIGINAL_PLATFORM);
+    mock.restoreAll();
+  });
+
+  test("answers the one-minute load average rounded to two decimals", () => {
+
+    // The module reads the load through the os default export, so mock.method on that object substitutes the reading the way the fs rows below substitute
+    // their probe.
+    setPlatform("darwin");
+    mock.method(os, "loadavg", (): number[] => [ 3.14159, 2, 1 ]);
+
+    assert.equal(getOneMinuteLoad(), 3.14);
+  });
+
+  test("answers null on Windows, where Node reports the load as zeros, and reads nothing", () => {
+
+    setPlatform("win32");
+
+    const loadavg = mock.method(os, "loadavg", (): number[] => [ 0, 0, 0 ]);
+
+    assert.equal(getOneMinuteLoad(), null);
+    assert.equal(loadavg.mock.callCount(), 0, "the load is never read there");
   });
 });
 

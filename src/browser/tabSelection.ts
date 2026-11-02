@@ -33,7 +33,8 @@
  * for, and a marked tab no pass is waiting for belongs to nobody, which is the whole of what installStrayOpenTabReaper closes.
  */
 import type { Browser, Page, Target } from "puppeteer-core";
-import { LOG, evaluateWithAbort, formatError, runOutsideStreamContext, timeoutSignal, waitWithTimeout, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
+import { LOG, evaluateWithAbort, formatError, formatProseDuration, runOutsideStreamContext, timeoutSignal, waitWithTimeout, withDisposingBound,
+  withEvaluateBound } from "../utils/index.ts";
 import { systemClock, waitWithSignal } from "homebridge-plugin-utils";
 import { CONFIG } from "../config/index.ts";
 import type { CaptureExtension } from "../capture/index.ts";
@@ -472,7 +473,7 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
    * A wedged extension evaluate anywhere in the hold ends at the ceiling rather than holding the chain, and a slow selection spends the body's budget rather than
    * extending the hold. The lapse error is this hold's own object, so a lapse is told from any other rejection by identity rather than by message.
    */
-  const lapse = new Error("The tab selection was held longer than " + String(ceilingMs) + " ms.");
+  const lapse = new Error("The tab selection was held longer than " + formatProseDuration(ceilingMs) + ".");
   const ceiling = timeoutSignal(ceilingMs, { clock, reason: lapse });
 
   try {
@@ -544,8 +545,8 @@ async function hold<T>(page: Page, body: () => Promise<T>, context: WithTabSelec
           throw error;
         }
 
-        LOG.warn("A tab selection was held past its %dms limit, so the held tab stays selected and the next tab request goes ahead while the slow operation " +
-          "continues.", ceilingMs);
+        LOG.warn("A tab selection was held past its %s limit, so the held tab stays selected and the next tab request goes ahead while the slow operation " +
+          "continues.", formatProseDuration(ceilingMs, { beforeNoun: true }));
 
         /* The body keeps running detached and its result still reaches the caller...what ends here is the hold, so the next open or fullscreen request is not
          * queued behind work this module cannot bound. The promise is returned unawaited on purpose: awaiting it here would put the wait INSIDE the try,
@@ -678,7 +679,7 @@ async function openTurn(browser: Browser, context: OpenSharedWindowTabContext, r
    * belongs to its caller and is left to finish, while a detached open could still land its tab, give the selection back, or close a tab after the queue had
    * already moved on to the next holder - the alternating-holders race this executor exists to make unrepresentable.
    */
-  const lapse = new Error("The capture extension's window did not take a new tab within " + String(ceilingMs) + " ms.");
+  const lapse = new Error("The capture extension's window did not take a new tab within " + formatProseDuration(ceilingMs) + ".");
   const deadline = clock.now() + ceilingMs;
   const ceiling = timeoutSignal(ceilingMs, { clock, reason: lapse });
   const bounded = async <T>(work: Promise<T>): Promise<T> => waitWithTimeout(work, Math.max(1, deadline - clock.now()), { clock, reason: lapse });

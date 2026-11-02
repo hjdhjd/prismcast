@@ -2,7 +2,7 @@
  *
  * index.ts: Coordinator for native HLS streaming - manifest interception, DRM probe, and proxy lifecycle.
  */
-import { LOG, boundedWait, formatError, startTimer } from "../utils/index.ts";
+import { LOG, boundedWait, formatError, formatProseDuration, startTimer } from "../utils/index.ts";
 import type { MediaContainer, Nullable } from "../types/index.ts";
 import type { MediaFeed, PipelineShape, ProbeCacheIdentity } from "./probe.ts";
 import { clearProbeCache, probeManifest } from "./probe.ts";
@@ -526,7 +526,7 @@ export async function refreshNativeManifest(options: ManifestRefreshOptions): Pr
       const failures = proxy.noteRefreshFailure();
       const retryIn = Math.min(MIN_REFRESH_DELAY * (2 ** (failures - 1)), TOKEN_REFRESH_MARGIN);
 
-      streamLog.warn("The token refresh for %s did not complete. Retrying in %s seconds.", channelName, Math.round(retryIn / 1000));
+      streamLog.warn("The token refresh for %s did not complete. Retrying in %s.", channelName, formatProseDuration(retryIn));
 
       proxy.setTokenRefreshTimer(options.clock.schedule(() => {
 

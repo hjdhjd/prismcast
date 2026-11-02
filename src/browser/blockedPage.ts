@@ -325,15 +325,15 @@ export function decideBlockedPage(signals: BlockedPageSignals): BlockedPageClass
 /**
  * Reads whether the page shows any of a provider's declared marker selectors, in one evaluate of the shared shown-marker check bounded by
  * BLOCKED_PAGE_CLASSIFY_TIMEOUT. A marker counts only when the page shows it: a page can carry a marker it does not show, such as a sign-in button a signed-in
- * page keeps hidden, and counting mere presence would read that signed-in page as a wall. This is the one marker read the classification and the login watch
- * share, and a provider declaring no selectors costs it no page read.
+ * page keeps hidden, and counting mere presence would read that signed-in page as a wall. This is the one marker read the classification, the login watch and
+ * a failed tune's playback-wall read in video.ts share, exported for that read, and a provider declaring no selectors costs it no page read.
  * @param page - The page to read.
  * @param selectors - The provider's declared marker selectors.
  * @param clock - The clock the read's bound arms on.
  * @returns True when the page shows a declared marker.
  * @throws Whatever the evaluate rejects with, a lapse of its bound included.
  */
-async function isDeclaredMarkerRendered(page: Page, selectors: readonly string[], clock: Clock): Promise<boolean> {
+export async function isDeclaredMarkerRendered(page: Page, selectors: readonly string[], clock: Clock): Promise<boolean> {
 
   return (selectors.length > 0) && await evaluateWithAbort(page, isAnySelectorRendered, [selectors], { clock, timeoutMs: BLOCKED_PAGE_CLASSIFY_TIMEOUT });
 }

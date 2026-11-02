@@ -790,3 +790,15 @@ describe("Comcast Polymer channelmap replay", () => {
     }
   });
 });
+
+describe("Comcast Polymer playback walls", () => {
+
+  test("every provider the factory builds declares the SPA's out-of-home overlay as its playback wall, its reason naming the site's code", () => {
+
+    /* Traced path: the factory's returned provider. The wall comes from the factory rather than from a provider's configuration, which this test configuration
+     * leaves without one, so every provider built on the SPA declares it.
+     */
+    assert.deepEqual(makeProvider().playbackWalls, [{ reason: "plays this channel only on the account's home network (TVAPP-00101)", selector: "tv-overlay-ooh" }],
+      "the overlay's tag is the wall's selector, and its reason names the home network and the site's code");
+  });
+});
