@@ -1025,7 +1025,8 @@ async function establishPageWithCapture(options: CreatePageWithCaptureOptions, d
     const urlEvidence = usedDirectUrl && invalidateDirectUrl(profile, error);
 
     // Window presentation is deliberately left alone here. A first tune's failure arrives at the terminate path, which settles the window once the entry is torn
-    // down. A tab replacement's failure leaves its stream running on the existing capture, and the monitor settles the window once the replacement is exhausted.
+    // down. A tab replacement's failure on a page still open leaves its stream running on the existing capture, and the monitor settles the window once the
+    // replacement is exhausted. On a page that already died the monitor ends the stream at that point instead, and its termination settles the window.
     // Resource teardown (capture session, interceptor, page) is handled by the DisposableStack as this throw unwinds the function scope; the capture session
     // disposes first, destroying the capture stream before the page closes, so the stop's ordering is preserved.
 

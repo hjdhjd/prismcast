@@ -273,12 +273,40 @@ const STREAM_END_REASONS = {
   captureStalled: "capture stalled",
   fallbackUnavailable: "capture fallback unavailable",
   recordingEnded: "recording ended",
+  rendererCrashed: "renderer crashed",
   replacementFailed: "tab replacement failed",
   tabClosed: "tab closed",
   tabUnresponsive: "tab stopped responding",
   videoNeverReady: "video never became ready",
   videoNotFound: "video player not found"
 } as const;
+
+/**
+ * What a dead recording's answer writes, which the cause the tick's dead-recording check read decides: the line that announces the death, and the line that ends the
+ * stream when no replacement can start.
+ */
+interface DeadRecordingLines {
+
+  // The error that ends the stream when no replacement can start, formatted with the reason none can.
+  readonly terminating: string;
+
+  // The warning that announces the death, or null for a death another line has already announced.
+  readonly warning: Nullable<string>;
+}
+
+// The lines of a dead recording's answer, keyed by its cause as STREAM_END_REASONS names the ending. A crash announces nothing, because the stream's page logging has
+// already warned of it.
+const DEAD_RECORDING_LINES = {
+
+  recordingEnded: { terminating: "The tab's recording ended and tab replacement is unavailable (%s) - terminating stream.",
+    warning: "The tab's recording ended while the stream still held it, so the capture pipeline is dead." },
+  rendererCrashed: { terminating: "The tab's renderer crashed and tab replacement is unavailable (%s) - terminating stream.", warning: null },
+  tabClosed: { terminating: "The tab closed and tab replacement is unavailable (%s) - terminating stream.",
+    warning: "The tab closed while the stream still held it, so the capture pipeline is dead." }
+} as const satisfies Record<string, DeadRecordingLines>;
+
+// What the tick's dead-recording check can read as a dead recording's cause.
+type DeadRecordingCause = keyof typeof DEAD_RECORDING_LINES;
 
 /**
  * What a page navigation taken for a video the monitor cannot play names, which the cause that sent the stream there decides: the issue the stream's status
@@ -393,6 +421,10 @@ export function monitorPlaybackHealth(
   // The current page reference. This can change after tab replacement recovery, when the old tab is closed and a new one is created. We use a mutable variable so we
   // can update the reference after replacement.
   let currentPage = page;
+
+  // Whether the current page's renderer crashed, which the dead-recording check names as the death ahead of the ended recording and the closed tab the crash's close
+  // leaves. The crash's handler sets it, and the swap or a refused close clears it.
+  let rendererCrashed = false;
 
   /* How many ticks pass between capture-surface re-affirmations, and the count of ticks since this stream's monitor started. Thirty ticks is about a minute at the
    * default cadence, which is the resolution the catch-all is aiming for: fast enough that no disturbance survives long in a recording, slow enough that the
@@ -1407,15 +1439,19 @@ export function monitorPlaybackHealth(
   }
 
   /**
-   * Applies successful tab replacement state. Updates page and context references, moves the fullscreen watch's enrollment to the fresh page, logs recovery
-   * duration, records metrics, and resets all failure/escalation state for the fresh tab. Consolidated here so executeTabReplacement's success path is one,
-   * whichever attempt produced the result: its attempt helper answers a handler's throw as a failed attempt, so a result reaches this one path alone.
+   * Applies successful tab replacement state. Updates page and context references, clears the retired page's crash and arms the crash answer on the fresh page,
+   * moves the fullscreen watch's enrollment to the fresh page, logs recovery duration, records metrics, and resets all failure/escalation state for the fresh tab.
+   * Consolidated here so executeTabReplacement's success path is one, whichever attempt produced the result: its attempt helper answers a handler's throw as a
+   * failed attempt, so a result reaches this one path alone.
    * @param result - The successful tab replacement result containing the new page and context.
    */
   function applyTabReplacementSuccess(result: TabReplacementResult): void {
 
     currentPage = result.page;
     currentContext = result.context;
+    rendererCrashed = false;
+
+    watchPageCrash();
 
     // The fresh page's fullscreen changes report here from now on, and the retired page's no longer do. Nothing runs at the move: the replacement still holds
     // the recovery flag, and the fresh page's first steady tick reads its chain.
@@ -1465,11 +1501,9 @@ export function monitorPlaybackHealth(
     // Clear stale recovery metrics so the deferred-success check does not falsely log "Recovered" from leftover state set by recordRecoveryAttempt.
     clearPendingRecovery(metrics);
 
-    LOG.warn("Tab replacement was unsuccessful. The stream continues on its existing capture.");
-
-    /* Arm the grace window on the way out, the same window a success arms. A failed replacement leaves the stream running on its old pipeline, still exhibiting
-     * whatever condition triggered the attempt - so without this the very next tick re-satisfies that condition and fires again, and a persistently degraded
-     * stream spends its life in a replacement loop. With it, the cadence is one real attempt per window (ten seconds at this level, from the monitor's grace
+    /* Arm the grace window on the way out, the same window a success arms. A failed replacement on a page still open leaves the stream running on its old pipeline,
+     * still exhibiting whatever condition triggered the attempt - so without this the very next tick re-satisfies that condition and fires again, and a persistently
+     * degraded stream spends its life in a replacement loop. With it, the cadence is one real attempt per window (ten seconds at this level, from the monitor's grace
      * table), each true failure counted by the circuit breaker, ending in termination when the breaker's threshold trips. Bounded escalation rather than a tight
      * loop, and no log line per suppressed tick.
      *
@@ -1485,11 +1519,12 @@ export function monitorPlaybackHealth(
 
     const failureOutcome = handleTabReplacementFailure(context);
 
-    /* The safety net for the one state that still strands a stream: termination raced the exhaustion and took the page while this settled. A replacement that
-     * simply failed leaves the old page open and serving, so this does not fire for it - that stream continues on its existing capture with the breaker counting,
-     * which is the designed outcome. When the page really is gone, waiting on a later tick helps nothing: a capture stream's would spend another attempt on the
-     * closed tab once the window lapses, and a native stream's, after a failed capture fallback, would silently clear the interval via currentPage.isClosed()
-     * with no termination log, no status emission, and no cleanup, leaving a zombie entry in the registry. Terminate explicitly instead.
+    /* The safety net for the one state that still strands a stream: the page is gone, because termination raced the exhaustion and took it while this settled, or
+     * because a renderer crash's close or a closed tab took it ahead of the fresh capture. A replacement that simply failed leaves the old page open and serving, so
+     * this does not fire for it - that stream continues on its existing capture with the breaker counting, which is the designed outcome. When the page really is
+     * gone, waiting on a later tick helps nothing: a capture stream's would spend another attempt on the closed tab once the window lapses, and a native stream's,
+     * after a failed capture fallback, would silently clear the interval via currentPage.isClosed() with no termination log, no status emission, and no cleanup,
+     * leaving a zombie entry in the registry. Terminate explicitly instead.
      */
     if((failureOutcome.outcome === "failed") && currentPage.isClosed()) {
 
@@ -1503,9 +1538,12 @@ export function monitorPlaybackHealth(
 
     /* A replacement that failed still opened a tab in the shared window and loaded its page there, each of which restores a minimized window, and its stream
      * continues, so no termination pass follows. Every trigger's failure, the native fallback's included, passes through here, which makes this the one place
-     * that settles the window after a failed replacement. A terminated stream is settled by its termination instead.
+     * that settles the window after a failed replacement. A terminated stream is settled by its termination instead. The warning that the stream continues lives
+     * here too, because this is the one outcome that leaves it continuing: the breaker's trip and the net above each end it.
      */
     if(failureOutcome.outcome === "failed") {
+
+      LOG.warn("Tab replacement was unsuccessful. The stream continues on its existing capture.");
 
       void deps.syncWindowVisibility(currentPage);
     }
@@ -1519,12 +1557,12 @@ export function monitorPlaybackHealth(
    * checks, and state resets.
    *
    * The handler builds the replacement capture before disposing anything: it creates a fresh page, acquires its capture, and tunes it while the existing pipeline
-   * keeps producing, and only then swaps in one synchronous frame. So a failed attempt costs the stream nothing - the old capture is still running and still
-   * serving the recording - and the single retry below is a second chance rather than the last one. The retry runs only while the monitor still runs and the
-   * browser can still start a capture, because a stopped monitor has no stream left to retry for and a marked browser refuses a second capture start as surely as
-   * it refused the first. The retry re-reads continuity from the still-live old segmenter, and its own fresh resources are discarded on failure the same way the
-   * first attempt's were. The attempt helper answers a handler's throw as a failed attempt, while a throw from the bookkeeping around the attempts rejects the
-   * call, which the tick's backstop catches.
+   * keeps producing, and only then swaps in one synchronous frame. So a failed attempt on a page still open costs the stream nothing - the old capture is still
+   * running and still serving the recording - and the single retry below is a second chance rather than the last one. The retry runs only while the monitor still
+   * runs and the browser can still start a capture, because a stopped monitor has no stream left to retry for and a marked browser refuses a second capture start
+   * as surely as it refused the first. The retry re-reads continuity from the outgoing segmenter, which only the swap disposes, and its own fresh resources are
+   * discarded on failure the same way the first attempt's were. The attempt helper answers a handler's throw as a failed attempt, while a throw from the bookkeeping
+   * around the attempts rejects the call, which the tick's backstop catches.
    *
    * Every entry runs through the grace check below, which is what keeps a persistently degraded stream from spending its life re-attempting.
    * @param issueType - Description of what triggered the replacement (for logging and UI display).
@@ -1653,16 +1691,15 @@ export function monitorPlaybackHealth(
    * death is counted through the circuit breaker before the ladder acts, so a fault that recurs on every fresh capture faster than the breaker's rate ends through
    * the breaker. Otherwise the stall path runs: the in-page ladder cannot revive a capture whose recording is gone, so a replacement is the one cure, and a stream
    * no replacement can start for terminates at once.
-   * @param sessionEnded - Whether the session read ended, rather than the tab closing ahead of its recording's socket.
+   * @param cause - What the check read: the renderer crashed, the recording ended, or the tab closed ahead of its recording's socket.
    */
-  async function answerDeadRecording(sessionEnded: boolean): Promise<void> {
+  async function answerDeadRecording(cause: DeadRecordingCause): Promise<void> {
 
-    if(sessionEnded) {
+    const lines = DEAD_RECORDING_LINES[cause];
 
-      LOG.warn("The tab's recording ended while the stream still held it, so the capture pipeline is dead.");
-    } else {
+    if(lines.warning !== null) {
 
-      LOG.warn("The tab closed while the stream still held it, so the capture pipeline is dead.");
+      LOG.warn(lines.warning);
     }
 
     const now = deps.clock.now();
@@ -1678,8 +1715,8 @@ export function monitorPlaybackHealth(
       return;
     }
 
-    // The death the session read, which names the replacement's context and, when no replacement can start, the stream's end.
-    const ending = sessionEnded ? STREAM_END_REASONS.recordingEnded : STREAM_END_REASONS.tabClosed;
+    // The death the check read, which names the replacement's context and, when no replacement can start, the stream's end.
+    const ending = STREAM_END_REASONS[cause];
 
     if(canReplaceTab()) {
 
@@ -1688,13 +1725,7 @@ export function monitorPlaybackHealth(
       return;
     }
 
-    if(sessionEnded) {
-
-      LOG.error("The tab's recording ended and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
-    } else {
-
-      LOG.error("The tab closed and tab replacement is unavailable (%s) - terminating stream.", tabReplacementUnavailableReason());
-    }
+    LOG.error(lines.terminating, tabReplacementUnavailableReason());
 
     stopMonitoring();
     onCircuitBreak(ending);
@@ -2912,6 +2943,44 @@ export function monitorPlaybackHealth(
   }
 
   /**
+   * Arms the crash answer on the current page. Puppeteer raises a page's error event for a renderer crash alone, outside any stream's context, and a crashed renderer
+   * never answers a read, so a tick blocked on one would hold every later firing until the evaluate bound lapsed. The close is what ends that wait: it rejects the read,
+   * the tick ends, and the next firing outside a recovery and its grace answers through the dead-recording check, the one path every dead recording takes. A close that
+   * fails leaves the page open and the crash unrecorded, so the evaluate timeouts replace the hung tab as they would had no crash been reported.
+   *
+   * A stream with no attached segmenter is left alone. A pending one may still turn native, whose monitor a closed page stops with the stream still running, so its
+   * crash takes the timeouts. A native stream has no capture to replace, and no timeouts read its page. A page keeps its listeners until it closes, so this one is
+   * never removed, and the handler asks whether its page is still the stream's.
+   */
+  function watchPageCrash(): void {
+
+    const watched = currentPage;
+
+    watched.on("error", (): void => {
+
+      if(intervalCleared || (watched !== currentPage) || (getStreamSegmenter(getStream(streamInfo.numericStreamId)) === null)) {
+
+        return;
+      }
+
+      rendererCrashed = true;
+
+      void runWithStreamContext(streamContext, async (): Promise<void> => {
+
+        try {
+
+          await watched.close();
+        } catch(error) {
+
+          rendererCrashed = false;
+
+          LOG.debug("recovery:tab", "Could not close the page whose renderer crashed: %s.", formatError(error));
+        }
+      });
+    });
+  }
+
+  /**
    * The backstop: a steady tick's reading of the fullscreen chain, and the move it makes on the episode. The read runs inside the recovery grace too, on the
    * confirmation probe's bound, so a hung ancestor holds a tick no longer than a probe would. A correction that is running when the tick arrives, or that starts
    * while the read is pending, owns the episode, so the tick then reads or applies nothing.
@@ -3081,9 +3150,11 @@ export function monitorPlaybackHealth(
 
     if(tickSession && (getStreamSegmenter(tickEntry) !== null) && (tickSession.ended || currentPage.isClosed()) && !isWithinRecoveryGrace()) {
 
-      const sessionEnded = tickSession.ended;
+      // The crash reads first, because the close that answers it also ends the recording and closes the tab, each of which would otherwise name the death.
+      const sessionCause = tickSession.ended ? "recordingEnded" : "tabClosed";
+      const cause = rendererCrashed ? "rendererCrashed" : sessionCause;
 
-      dispatchSerializedTick(() => runWithStreamContext(streamContext, async () => answerDeadRecording(sessionEnded)));
+      dispatchSerializedTick(() => runWithStreamContext(streamContext, async () => answerDeadRecording(cause)));
 
       return;
     }
@@ -3221,8 +3292,9 @@ export function monitorPlaybackHealth(
             { clock: deps.clock, timeoutMs: (consecutiveTimeouts > 0) ? UNRESPONSIVE_PROBE_TIMEOUT : undefined });
         } catch(stateError) {
 
-          // Classify through the shared page-death predicate: the world the read ran in is gone, so the video may simply live in a context we no longer hold.
-          if(isPageDeathError(stateError)) {
+          // Classify through the shared page-death predicate: the world the read ran in is gone, so the video may simply live in a context we no longer hold. A read
+          // the crash's close rejected found the page gone rather than the video moved, so it ends the tick through the session-closed catch below.
+          if(isPageDeathError(stateError) && !(rendererCrashed && isSessionClosedError(stateError))) {
 
             LOG.debug("recovery:context", "Video context was invalidated (frame detached). Will re-search for video.");
             contextInvalidated = true;
@@ -3611,6 +3683,8 @@ export function monitorPlaybackHealth(
     watchPageFullscreen();
     correctFullscreen("start");
   }
+
+  watchPageCrash();
 
   /* The monitor's teardown: mark the interval cleared (so any in-flight async tick short-circuits), clear it, and remove the fullscreen watch's enrollment, all
    * through stopMonitoring. Self-contained - it owns the interval and that enrollment, and nothing else. Defined as a const so it is exposed as dispose() and as

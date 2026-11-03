@@ -1541,6 +1541,800 @@ describe("monitorPlaybackHealth: a dead pipeline on a browser that can start no 
     });
   });
 
+  describe("a renderer crash on the stream's page", () => {
+
+    // The line the crash's terminate emits, in place of the ended and closed termination lines.
+    const CRASHED_TERMINATION_LINE = "The tab's renderer crashed and tab replacement is unavailable (%s) - terminating stream.";
+
+    // The debug line a refused close leaves, read with its category.
+    const REFUSED_CLOSE_LINE = "recovery:tab Could not close the page whose renderer crashed";
+
+    // The debug line a tick writes as it re-searches for a video after a read found its context gone, read with its category.
+    const SEARCH_LINE = "recovery:context Re-searching for video after context invalidation.";
+
+    // What a read blocked on the page rejects with as the page's session closes.
+    const TARGET_CLOSED = "Protocol error (Runtime.callFunctionOn): Target closed.";
+
+    // Raises the event Puppeteer raises for a renderer crash on the page.
+    const crash = (fake: ReturnType<typeof makeFakePage>): void => { fake.emit("error", new Error("Page crashed!")); };
+
+    /**
+     * Adds to a page double the close a crash's answer calls, counted, because the double has none. A close the double accepts rejects every read still outstanding, as
+     * the page's session closing does, and the page reads closed as the close resolves. A refused close rejects and leaves the page open and its reads outstanding.
+     * @param fake - The page double.
+     * @param options - How the close behaves.
+     * @param options.held - What an accepted close waits on after it rejects the reads, which keeps the page reading open until it settles. Defaults to no wait.
+     * @param options.refused - Whether the close rejects. Defaults to a close the double accepts.
+     * @returns Reads the count of closes asked for.
+     */
+    function addCountedClose(fake: ReturnType<typeof makeFakePage>, options: { held?: Promise<void>; refused?: boolean } = {}): () => number {
+
+      let closes = 0;
+
+      Object.assign(fake.page, { close: async (): Promise<void> => {
+
+        closes++;
+
+        if(options.refused) {
+
+          throw new Error("Protocol error (Target.closeTarget): the double refused the close.");
+        }
+
+        for(const pending of fake.evaluations) {
+
+          pending.reject(new Error(TARGET_CLOSED));
+        }
+
+        await options.held;
+
+        fake.setClosed(true);
+      } });
+
+      return (): number => closes;
+    }
+
+    /**
+     * Captures the monitor's debug lines for the life of a row, each with its category ahead of its message.
+     * @param t - The test context whose mock registry restores the method at row end.
+     * @returns The array the captured lines accumulate into.
+     */
+    function captureDebugLines(t: TestContext): string[] {
+
+      const lines: string[] = [];
+
+      t.mock.method(LOG, "debug", (category: string, message: string) => { lines.push(category + " " + message); });
+
+      return lines;
+    }
+
+    /**
+     * Builds a page double whose first read fails on a detached frame and whose later reads find a video, the failure a page still open can raise, which the
+     * session-closed patterns match as they match a closed target. A tick that takes it as a moved video reads again and writes the search line.
+     * @param clock - The clock the double stamps its issue times from.
+     * @returns The page double.
+     */
+    function makeDetachedFramePage(clock: TestClock): ReturnType<typeof makeFakePage> {
+
+      return makeFakePage({
+
+        clock,
+        onEvaluate: (call, index): void => {
+
+          if(index === 0) {
+
+            call.reject(new Error("Protocol error (Runtime.callFunctionOn): Attempted to use detached Frame 'F1'."));
+
+            return;
+          }
+
+          call.resolve({ found: true, readyState: 4 });
+        }
+      });
+    }
+
+    test("a crash closes the stream's page before any tick fires", async (t) => {
+
+      /* A tick blocked on a dead renderer's read holds every later firing, so the answer cannot wait for a firing to carry it. The close runs from the crash's own
+       * event, and it is what ends that wait.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9371, makeStalledSegmenter());
+      captureLogs(t);
+
+      const fake = makeFakePage({ clock });
+      const closes = addCountedClose(fake);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-close-1", streamInfo(9371, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      crash(fake);
+
+      assert.equal(closes(), 1, "the close was asked for inside the crash's event");
+
+      await settle();
+
+      assert.equal(fake.page.isClosed(), true, "and the page reads closed once it resolves");
+    });
+
+    test("a crash on a page a swap retired closes neither page", async (t) => {
+
+      /* A page keeps its listeners until it closes, so a retired page can still raise the event. It says nothing about the stream that left it, whose current page must
+       * stay open and whose crash value must stay unset, which the row reads through what a later closed tab on the current page is named.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9372, makeStalledSegmenter(), true);
+
+      const messages = captureLogs(t);
+      const retired = makeFakePage({ clock });
+      const current = makeFakePage({ clock });
+      const retiredCloses = addCountedClose(retired);
+      const currentCloses = addCountedClose(current);
+
+      handle = monitorPlaybackHealth(retired.page, retired.page, makeProfile(), "https://two-phase.test/watch", "crash-retired-1", streamInfo(9372, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          // Stands in for the real handler's swap: a live session with its segmenter attached, on a fresh tab.
+          entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeStalledSegmenter()) };
+
+          return { context: current.page, page: current.page };
+        }
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      crash(retired);
+      await settle();
+
+      assert.equal(retiredCloses(), 0, "the retired page's crash closed nothing, the swap owning that page's close");
+      assert.equal(currentCloses(), 0, "and left the stream's page alone");
+
+      current.setClosed(true);
+      await advance(clock, RECOVERY_GRACE_MS + MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, CLOSED_LINE), 1, "and the stream's page reads as a closed tab when it later closes, so the crash value stayed unset");
+    });
+
+    test("a crash after the monitor stopped closes nothing", async (t) => {
+
+      // A stopped monitor's stream has been terminated, and its termination owns the page.
+      const clock = new TestClock();
+
+      registerCapturing(9373, makeStalledSegmenter());
+      captureLogs(t);
+
+      const fake = makeFakePage({ clock });
+      const closes = addCountedClose(fake);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-stopped-1", streamInfo(9373, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      handle.dispose();
+      crash(fake);
+      await settle();
+
+      assert.equal(closes(), 0, "a stopped monitor acts on nothing");
+    });
+
+    test("a crash before the segmenter attaches closes nothing", async (t) => {
+
+      /* The registry reads this stream as a capture stream, and it may still turn native, whose monitor a closed page stops with the stream still running. The attached
+       * segmenter is the read that tells the two apart, so this crash takes the timeouts instead.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9374, null);
+      captureLogs(t);
+
+      const fake = makeFakePage({ clock });
+      const closes = addCountedClose(fake);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-unattached-1", streamInfo(9374, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      crash(fake);
+      await settle();
+
+      assert.equal(closes(), 0, "the page stays open for a stream that may still turn native");
+    });
+
+    test("a crash on a native stream's page closes nothing", async (t) => {
+
+      // A native stream serves no capture from the page, and a closed page would stop this monitor with the stream still running and nothing left watching its relay.
+      const clock = new TestClock();
+
+      entry = { ...makeEntry(9375), identity: makeNativeIdentity({ nativeProxy: makeProxyDouble({ errored: false, lastSegmentTime: clock.now() }).proxy }) };
+      registerStream(entry);
+      captureLogs(t);
+
+      const fake = makeFakePage({ clock });
+      const closes = addCountedClose(fake);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-native-1", streamInfo(9375, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      crash(fake);
+      await settle();
+
+      assert.equal(closes(), 0, "the native stream's page stays open");
+    });
+
+    test("a refused close leaves its debug line, and the timeouts then replace the hung tab", async (t) => {
+
+      /* A close that fails leaves an open page no dead-recording check reads as dead and a renderer that answers no read, which is the hung tab the timeouts exist for.
+       * The row drives each strike's whole bound, so the replacement it reads is the timeouts' own.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9376, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const debugLines = captureDebugLines(t);
+      const fake = makeFakePage({ clock });
+      const fresh = makeFakePage({ clock });
+      const closes = addCountedClose(fake, { refused: true });
+
+      let replacements = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-refused-1", streamInfo(9376, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return { context: fresh.page, page: fresh.page };
+        }
+      }, makeUnmarkedDeps(clock));
+
+      crash(fake);
+      await settle();
+
+      assert.equal(closes(), 1, "the close was asked for");
+      assert.equal(countMessages(debugLines, REFUSED_CLOSE_LINE), 1, "and its refusal was noted at debug");
+
+      await advance(clock, MONITOR_INTERVAL + DEFAULT_EVALUATE_TIMEOUT);
+      await advance(clock, MONITOR_INTERVAL + UNRESPONSIVE_PROBE_TIMEOUT);
+
+      assert.equal(replacements, 0, "precondition: the strikes so far started no replacement");
+
+      await advance(clock, MONITOR_INTERVAL + UNRESPONSIVE_PROBE_TIMEOUT);
+
+      assert.equal(countMessages(messages, "Tab unresponsive - recovering via"), 1, "the hung tab reached the timeouts' own replacement");
+      assert.equal(replacements, 1, "which reached the handler");
+    });
+
+    test("a refused close clears the crash, so a later detached frame still re-searches", async (t) => {
+
+      /* A value a refused close left standing would read every later detached frame on this open page as the crash's close, and each tick would end on it with no search
+       * for the video, however long the page lasted.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9377, makeStalledSegmenter());
+      captureLogs(t);
+
+      const debugLines = captureDebugLines(t);
+      const fake = makeDetachedFramePage(clock);
+
+      addCountedClose(fake, { refused: true });
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-refused-frame", streamInfo(9377, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      crash(fake);
+      await settle();
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(debugLines, SEARCH_LINE), 1, "the tick re-searched");
+      assert.equal(fake.evaluations.length, 2, "through a second read");
+    });
+
+    test("a frame detached on a live page with no crash still re-searches", async (t) => {
+
+      // The state read's exit for a read the crash's close rejected reads the crash value beside the error, so a page no crash touched keeps its search for the video.
+      const clock = new TestClock();
+
+      registerCapturing(9378, makeStalledSegmenter());
+      captureLogs(t);
+
+      const debugLines = captureDebugLines(t);
+      const fake = makeDetachedFramePage(clock);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-live-frame", streamInfo(9378, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(debugLines, SEARCH_LINE), 1, "the tick re-searched");
+      assert.equal(fake.evaluations.length, 2, "through a second read");
+    });
+
+    test("an ended recording on a page the crash closed replaces the tab once, naming the crash", async (t) => {
+
+      /* The close that answers a crash also ends the recording and closes the tab, so the check reads all of them at once. The crash reads first, because it started the
+       * death, and the stream's page logging has already announced it, so no other death's line is written.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9379, makeStalledSegmenter(), true);
+
+      const messages = captureLogs(t);
+      const collector = collectStreamStatuses(9379, createInitialStreamStatus({ channelName: null, numericStreamId: 9379, serviceName: "two-phase-test",
+        startTime: clock.now(), url: "https://two-phase.test/watch" }));
+      const { statuses } = collector;
+
+      let replacements = 0;
+
+      try {
+
+        const fake = makeFakePage({ clock });
+        const fresh = makeFakePage({ clock });
+
+        addCountedClose(fake);
+
+        handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-cause-1", streamInfo(9379, clock), {
+
+          onCircuitBreak: (): void => undefined,
+          onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+            replacements++;
+
+            return { context: fresh.page, page: fresh.page };
+          }
+        }, makeUnmarkedDeps(clock));
+
+        crash(fake);
+        await settle();
+        await advance(clock, MONITOR_INTERVAL);
+      } finally {
+
+        collector[Symbol.dispose]();
+      }
+
+      assert.equal(replacements, 1, "the crash reached the replacement on the next firing");
+      assert.equal(countMessages(messages, ENDED_LINE), 0, "under neither the ended recording's line");
+      assert.equal(countMessages(messages, CLOSED_LINE), 0, "nor the closed tab's");
+      assert.equal(statuses.at(-1)?.lastIssueType, "renderer crashed", "and the stream's latest status names the crash");
+    });
+
+    test("a recording that ends while the crash's close is still held replaces the tab once, naming the crash", async (t) => {
+
+      /* The page closes on the DevTools connection and the recording's socket closes on its own, in no fixed order, so a firing can read the recording ended with the
+       * page still reading open. The crash is named from the value alone, because a name that waited on the page would write the ended recording's warning and issue
+       * here.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9387, makeStalledSegmenter(), true);
+
+      const messages = captureLogs(t);
+      const collector = collectStreamStatuses(9387, createInitialStreamStatus({ channelName: null, numericStreamId: 9387, serviceName: "two-phase-test",
+        startTime: clock.now(), url: "https://two-phase.test/watch" }));
+      const { statuses } = collector;
+      const fake = makeFakePage({ clock });
+      const fresh = makeFakePage({ clock });
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const closing = Promise.withResolvers<void>();
+
+      addCountedClose(fake, { held: closing.promise });
+
+      let replacements = 0;
+
+      try {
+
+        handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-ended-held", streamInfo(9387, clock), {
+
+          onCircuitBreak: (): void => undefined,
+          onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+            replacements++;
+
+            return { context: fresh.page, page: fresh.page };
+          }
+        }, makeUnmarkedDeps(clock));
+
+        crash(fake);
+        await settle();
+        await advance(clock, MONITOR_INTERVAL);
+      } finally {
+
+        collector[Symbol.dispose]();
+      }
+
+      assert.equal(fake.page.isClosed(), false, "precondition: the page still reads open");
+      assert.equal(replacements, 1, "the firing reached the replacement");
+      assert.equal(countMessages(messages, ENDED_LINE), 0, "under no ended recording's line");
+      assert.equal(statuses.at(-1)?.lastIssueType, "renderer crashed", "and the stream's latest status names the crash");
+    });
+
+    test("a read rejected as a detached frame while the crash's close is held ends the tick with no search", async (t) => {
+
+      /* The state read's exit reads the session-closed family rather than one wording, because the session reaches a read in the close's window through more than one
+       * text. This one matches that family and names no closed target, and a search on a page going away would hold the tick.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9388, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const debugLines = captureDebugLines(t);
+      const fake = makeDetachedFramePage(clock);
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const closing = Promise.withResolvers<void>();
+
+      addCountedClose(fake, { held: closing.promise });
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-held-frame", streamInfo(9388, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      crash(fake);
+      await settle();
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(debugLines, SEARCH_LINE), 0, "the tick searched for no video");
+      assert.equal(countMessages(messages, "Monitor check failed"), 0, "and wrote no error line, the session-closed catch having taken the read");
+    });
+
+    test("a read rejected as a destroyed context while the crash's close is held re-searches, as no session closed", async (t) => {
+
+      /* A read issued as the page's session detaches and before its world is disposed fails with this text, which the page-death patterns match and the session-closed
+       * patterns do not. The state read's exit stays with the session-closed family, so this read keeps the search, where an exit on the value alone would write the
+       * error line for every such crash.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9389, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const debugLines = captureDebugLines(t);
+      const fake = makeFakePage({ clock, onEvaluate: (call): void => { call.reject(new Error("Execution context was destroyed")); } });
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const closing = Promise.withResolvers<void>();
+
+      addCountedClose(fake, { held: closing.promise });
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-held-context", streamInfo(9389, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => null
+      }, makeUnmarkedDeps(clock));
+
+      crash(fake);
+      await settle();
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(countMessages(debugLines, SEARCH_LINE), 1, "the tick searched for the video");
+      assert.equal(countMessages(messages, "Monitor check failed"), 0, "and wrote no error line");
+    });
+
+    test("a blocked read rejected inside the close, ahead of the page reading closed, ends the tick and the next firing replaces", async (t) => {
+
+      /* The session rejects a blocked read while the close is still settling, so the page reads open when the read fails. The value is set ahead of the close and the
+       * state read consults it rather than the page, because a search for the video there would hold the tick on a page that is going away. The session-closed catch is
+       * what takes the read, so the row reads the error line too: a text past its patterns would write one on every crash.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9380, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const debugLines = captureDebugLines(t);
+      const fake = makeFakePage({ clock });
+      const fresh = makeFakePage({ clock });
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const closing = Promise.withResolvers<void>();
+
+      addCountedClose(fake, { held: closing.promise });
+
+      let replacements = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-read-inside", streamInfo(9380, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return { context: fresh.page, page: fresh.page };
+        }
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(fake.evaluations.length, 1, "precondition: the tick's read is outstanding");
+
+      crash(fake);
+      await settle();
+
+      assert.equal(fake.page.isClosed(), false, "precondition: the read failed with the page still reading open");
+      assert.equal(countMessages(debugLines, SEARCH_LINE), 0, "the rejected read wrote no search line");
+      assert.equal(countMessages(messages, "Monitor check failed"), 0, "and no error line, the session-closed catch having taken it");
+      assert.equal(fake.evaluations.length, 1, "and issued no other read");
+
+      closing.resolve();
+      await settle();
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(replacements, 1, "the next firing started the replacement");
+    });
+
+    test("a crash during a replacement in flight closes the outgoing page once, and the success clears the crash", async (t) => {
+
+      /* The crash lands on the page a replacement is leaving, while the recovery flag holds every firing. The close runs regardless, as the outgoing page is the one
+       * crashing, and the swap retires the value with that page, so a later closed tab on the fresh page reads as a closed tab.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9381, makeStalledSegmenter(), true);
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+      const fresh = makeFakePage({ clock });
+      const closes = addCountedClose(fake);
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const gate = Promise.withResolvers<void>();
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-inflight-ok", streamInfo(9381, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          await gate.promise;
+
+          // Stands in for the real handler's swap: a live session with its segmenter attached, on a fresh tab.
+          entry.identity = { ...makePendingCaptureIdentity(), captureSession: makeCapturingSession(makeStalledSegmenter()) };
+
+          return { context: fresh.page, page: fresh.page };
+        }
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      crash(fake);
+      await settle();
+
+      assert.equal(closes(), 1, "the crash closed the page the replacement is leaving");
+
+      gate.resolve();
+      await settle();
+
+      fresh.setClosed(true);
+      await advance(clock, RECOVERY_GRACE_MS + MONITOR_INTERVAL);
+
+      assert.equal(closes(), 1, "and closed it once");
+      assert.equal(countMessages(messages, CLOSED_LINE), 1, "the fresh page's closed tab reads as a closed tab, so the swap cleared the crash");
+    });
+
+    test("a crash during a replacement in flight that then fails ends through the failed-replacement net", async (t) => {
+
+      /* The same crash on a replacement that fails every attempt. With the outgoing page closed there is nothing left for the stream to continue on, and the net ends it
+       * rather than leaving a later firing to spend another attempt on the closed tab, so the line saying the stream continues is not written.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9382, makeStalledSegmenter(), true);
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+      const closes = addCountedClose(fake);
+      const reasons: string[] = [];
+      // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Standard pattern for signal promises.
+      const gate = Promise.withResolvers<void>();
+
+      let attempts = 0;
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-inflight-fail", streamInfo(9382, clock), {
+
+        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          attempts++;
+
+          await gate.promise;
+
+          return null;
+        }
+      }, makeUnmarkedDeps(clock));
+
+      await advance(clock, MONITOR_INTERVAL);
+
+      crash(fake);
+      await settle();
+      gate.resolve();
+      await settle();
+
+      assert.equal(closes(), 1, "the crash closed the page once");
+      assert.equal(attempts, 2, "the replacement spent its retry");
+      assert.deepEqual(reasons, ["tab replacement failed"], "and the failure ended through the net");
+      assert.equal(countMessages(messages, "Tab replacement was unsuccessful"), 0, "with no line saying the stream continues");
+    });
+
+    test("after a swap, a closed fresh page writes the closed tab's line", async (t) => {
+
+      // The swap clears the value with the page it described, so what later happens to the fresh page is named for itself.
+      const clock = new TestClock();
+
+      registerCapturing(9383, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+      const fresh = makeFakePage({ clock });
+      const spare = makeFakePage({ clock });
+      const pages = [ fresh, spare ];
+
+      addCountedClose(fake);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-swap-1", streamInfo(9383, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          const next = pages.shift();
+
+          return next ? { context: next.page, page: next.page } : null;
+        }
+      }, makeUnmarkedDeps(clock));
+
+      crash(fake);
+      await settle();
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(pages.length, 1, "precondition: the crash reached a swap onto the fresh page");
+      assert.equal(countMessages(messages, CLOSED_LINE), 0, "precondition: the crash itself wrote no closed tab's line");
+
+      fresh.setClosed(true);
+      await advance(clock, RECOVERY_GRACE_MS + MONITOR_INTERVAL);
+
+      assert.equal(countMessages(messages, CLOSED_LINE), 1, "the closed fresh page reads as a closed tab");
+    });
+
+    test("after a swap, a crash on the fresh page closes it", async (t) => {
+
+      // The answer follows the stream onto each page it holds, so the swap arms it on the fresh one.
+      const clock = new TestClock();
+
+      registerCapturing(9384, makeStalledSegmenter());
+      captureLogs(t);
+
+      const fake = makeFakePage({ clock });
+      const fresh = makeFakePage({ clock });
+      const freshCloses = addCountedClose(fresh);
+
+      addCountedClose(fake);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-fresh-1", streamInfo(9384, clock), {
+
+        onCircuitBreak: (): void => undefined,
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => ({ context: fresh.page, page: fresh.page })
+      }, makeUnmarkedDeps(clock));
+
+      crash(fake);
+      await settle();
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.equal(freshCloses(), 0, "precondition: the first crash left the fresh page open");
+
+      crash(fresh);
+      await settle();
+
+      assert.equal(freshCloses(), 1, "the swap armed the crash answer on the fresh page");
+    });
+
+    test("a crash on a browser that can start no replacement terminates the stream, naming the crash", async (t) => {
+
+      /* The arm that terminates reads the same cause as the replacement's context. The row reads the messages whole, because the crash writes no warning of its own, so
+       * its error line is the one line the monitor writes on this route.
+       */
+      const clock = new TestClock();
+
+      registerCapturing(9385, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const fake = makeFakePage({ clock });
+      const reasons: string[] = [];
+
+      let replacements = 0;
+
+      addCountedClose(fake);
+
+      handle = monitorPlaybackHealth(fake.page, fake.page, makeProfile(), "https://two-phase.test/watch", "crash-marked-1", streamInfo(9385, clock), {
+
+        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+
+          return null;
+        }
+      }, makeMarkedDeps(clock));
+
+      crash(fake);
+      await settle();
+      await advance(clock, MONITOR_INTERVAL);
+
+      assert.deepEqual(messages, [CRASHED_TERMINATION_LINE], "the crash's error line is the one line written");
+      assert.deepEqual(reasons, ["renderer crashed"], "through the breaker, exactly once, naming the crash");
+      assert.equal(replacements, 0, "with no replacement attempted, because none could start");
+    });
+
+    test("a crash after each swap, the threshold's count of times inside the window, ends through the breaker", async (t) => {
+
+      /* The bound on a page that crashes every fresh capture. Each death is counted through the circuit breaker once, by the check, and a swap leaves the count standing,
+       * so the threshold's last crash trips the breaker instead of starting another replacement. Each swap hands back a fresh double, because a page handed back twice
+       * would carry a second listener and close twice for one crash.
+       */
+      const clock = new TestClock();
+      const threshold = CONFIG.recovery.circuitBreakerThreshold;
+      const startedAt = clock.now();
+
+      registerCapturing(9386, makeStalledSegmenter());
+
+      const messages = captureLogs(t);
+      const reasons: string[] = [];
+
+      let current = makeFakePage({ clock });
+      let replacements = 0;
+
+      addCountedClose(current);
+
+      handle = monitorPlaybackHealth(current.page, current.page, makeProfile(), "https://two-phase.test/watch", "crash-recurring-1", streamInfo(9386, clock), {
+
+        onCircuitBreak: (reason: string): void => { reasons.push(reason); },
+        onTabReplacement: async (): Promise<Nullable<TabReplacementResult>> => {
+
+          replacements++;
+          current = makeFakePage({ clock });
+          addCountedClose(current);
+
+          return { context: current.page, page: current.page };
+        }
+      }, makeUnmarkedDeps(clock));
+
+      for(let crashes = 0; (crashes < threshold) && (reasons.length === 0); crashes++) {
+
+        crash(current);
+
+        // Sequential by definition: each crash is answered, and its swap's window closes, before the next crash lands.
+        // eslint-disable-next-line no-await-in-loop
+        await settle();
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, MONITOR_INTERVAL);
+        // eslint-disable-next-line no-await-in-loop
+        await advance(clock, RECOVERY_GRACE_MS);
+      }
+
+      assert.deepEqual(reasons, ["recovery kept failing"], "the recurring crash ended through the breaker, once, naming the failures that tripped it");
+      assert.equal(countMessages(messages, BREAKER_LINE), 1, "under the breaker's own trip line");
+      assert.equal(replacements, threshold - 1, "every crash before the last answered by one replacement, and the last by none");
+      assert.ok((clock.now() - startedAt) < CONFIG.recovery.circuitBreakerWindow, "all inside the breaker's window");
+    });
+  });
+
   describe("the staleness timeout", () => {
 
     test("a segmenter whose index advances every tick is never judged stale across a run longer than the staleness timeout", async (t) => {

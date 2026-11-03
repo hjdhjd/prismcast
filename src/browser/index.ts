@@ -1661,9 +1661,11 @@ onTabActivation((tabId: number): void => {
  * dialog the page opens.
  *
  * Puppeteer emits a page's events from its CDP session's callbacks, outside any stream's context, so each handler is bound to the context the install runs in,
- * the stream's own, and its line carries the stream's prefix. A page keeps its listeners until it closes, and every retirement of a stream's page releases it from
- * management before closing it, so each handler logs only while the page is still managed...a page a replacement swapped out or a teardown retired says nothing
- * about the stream that left it.
+ * the stream's own, and its line carries the stream's prefix. A page keeps its listeners until it closes, and a swap or a teardown releases a stream's page from
+ * management before any close of its own, so each handler logs only while the page is still managed...a page a replacement swapped out or a teardown retired says
+ * nothing about the stream that left it. A renderer crash reverses that order, as the health monitor closes the crashed page while it is still managed and the swap
+ * or the teardown releases it afterward, and nothing depends on the order there: the crash's line is written as the event fires, and a closed page raises nothing
+ * further.
  * @param page - The stream's page, already registered as managed.
  */
 export function installStreamPageLogging(page: Page): void {

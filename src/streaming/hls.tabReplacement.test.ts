@@ -602,7 +602,7 @@ describe("createTabReplacementHandler: a stream terminated during its replacemen
     /* The establishment is handed the stream's own termination signal, which ends it at its verdict wait or its next re-entry once the stream is terminated. The
      * substituted establishment stands in for the termination and the wait at once: it aborts the stream's controller the way terminateStream does and rejects
      * with the signal's reason, the way the bounded wait does. The stream's end is the termination's to log, so the handler notes it at debug and never warns
-     * about a capture that continues.
+     * about a failed replacement.
      */
     const debug = t.mock.method(LOG, "debug", () => undefined);
     const warn = t.mock.method(LOG, "warn", () => undefined);
@@ -623,7 +623,7 @@ describe("createTabReplacementHandler: a stream terminated during its replacemen
     assert.equal(received[0]?.signal, streamTermination.signal, "the establishment was handed the stream's own termination signal");
     assert.equal(result, null, "the handler reports no replacement");
     assert.equal(endedLines.length, 1, "the stream's end is noted once, at debug");
-    assert.equal(warn.mock.calls.length, 0, "with no warning about a capture that continues");
+    assert.equal(warn.mock.calls.length, 0, "with no warning about a failed replacement");
     assert.equal(oldSession.disposals(), 0, "and the handler disposed nothing, the stream's pipeline being its termination's to tear down");
   });
 });

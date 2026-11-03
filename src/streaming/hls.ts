@@ -850,18 +850,21 @@ interface SpliceReplacementCaptureOptions {
  *
  * Keeping it a separate function rather than a block inside the handler is what protects that: an await added here is a syntax error rather than a review catch.
  *
- * The continuity read lives here, at the swap, and not at the top of the replacement. The old segmenter keeps producing throughout the seconds the
- * replacement page spends navigating and tuning, so its segment index, track timestamps, session statistics, and segment history all advance across that window -
- * a read taken before the tune would seed the new segmenter with a stale sequence and rewind the playlist.
+ * The continuity read lives here, at the swap, and not at the top of the replacement. On a page still open, the old segmenter keeps producing throughout the
+ * seconds the replacement page spends navigating and tuning, so its segment index, track timestamps, session statistics, and segment history all advance across
+ * that window - a read taken before the tune would seed the new segmenter with a stale sequence and rewind the playlist.
  * @param options - The entry, the fresh pipeline, the outgoing page, and the codec label carried forward.
  */
 function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): void {
 
   const { captureResult, deps, entry, oldCaptureCodec, oldPage } = options;
 
-  // Read the outgoing segmenter's continuity at the last possible instant, then tear its pipeline down. The CaptureSession destroys the capture stream first -
-  // which MUST happen before the old page closes, so chrome.tabCapture releases and a later acquisition does not fail with "Cannot capture a tab with an active
-  // stream" - then stops the segmenter. The session is null on the capture-pending identity a native fallback arrives with, which is why the read is guarded.
+  /* Read the outgoing segmenter's continuity at the last possible instant, then tear its pipeline down. The CaptureSession destroys the capture stream first, then
+   * stops the segmenter. On a page still open the stream must go before this swap's close below, so chrome.tabCapture releases and a later acquisition does not fail
+   * with "Cannot capture a tab with an active stream". A renderer crash's close may already have taken the page, ahead of this dispose, and Chrome refuses no later
+   * acquisition after one, so the order binds this swap's own close alone. The session is null on the capture-pending identity a native fallback arrives with, which is
+   * why the read is guarded.
+   */
   const oldSession = (entry.identity.mode === "capture") ? entry.identity.captureSession : null;
   const continuity = oldSession?.segmenter?.getContinuitySnapshot();
 
@@ -871,7 +874,7 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
     oldSession.dispose();
   }
 
-  // Release the outgoing page. It has been serving the stream up to this instant, so the close is what ends it.
+  // Release the outgoing page. A page still open has been serving the stream up to this instant, so the close is what ends it.
   if(oldPage) {
 
     deps.unregisterManagedPage(oldPage);
@@ -918,8 +921,10 @@ function spliceReplacementCapture(options: SpliceReplacementCaptureOptions): voi
  * 3. Otherwise swap in one synchronous frame: read the old segmenter's continuity, dispose the old pipeline, close the old page, splice the new one in
  * 4. Return the new page and context for the monitor to continue on
  *
- * Because nothing is disposed until the swap, the monitor's single retry re-reads continuity from the still-live old segmenter on its second attempt, and a
- * stream whose replacement keeps failing keeps serving its recording while the circuit breaker counts.
+ * Because nothing is disposed until the swap, the monitor's single retry re-reads continuity from the outgoing segmenter on its second attempt, and on a page still
+ * open a stream whose replacement keeps failing keeps serving its recording while the circuit breaker counts. A page that already died, taken by a renderer crash's close
+ * or a user's closed tab, has no recording left to serve: these steps run the same, with nothing producing through them, and a failure there loses the recording, so
+ * the monitor's failed-replacement net ends the stream.
  *
  * The handler preserves existing HLS segments and marks a discontinuity so clients know the stream parameters may have changed. The cost of the overlap is a
  * second capture and encoder running for the length of the tune, which the CPU and GPU carry.
@@ -987,7 +992,7 @@ export function createTabReplacementHandler(
     } catch(error) {
 
       // A stream terminated during its replacement ends the establishment through its signal, and the termination logs the stream's end itself, so the failure
-      // is noted at debug rather than warned about as a capture that continues.
+      // is noted at debug rather than warned about as a failed replacement.
       if(signal.aborted) {
 
         LOG.debug("recovery:tab", "The stream ended during its tab replacement: %s.", formatError(error));
@@ -995,7 +1000,7 @@ export function createTabReplacementHandler(
         return null;
       }
 
-      LOG.warn("Could not establish a replacement capture for this stream: %s. The existing capture continues.", formatError(error));
+      LOG.warn("Could not establish a replacement capture for this stream: %s.", formatError(error));
 
       return null;
     }
@@ -1006,7 +1011,7 @@ export function createTabReplacementHandler(
      * stream can have terminated - in which case termination found exactly one pipeline in the registry, the old one, and disposed it - or the fresh recording
      * can have died, which its session reads as ended from the recording's own completion or the stream's error, neither of which waits on anything reading the
      * stream. Until the swap the fresh capture is not the stream yet, so its death must not reach the circuit breaker - the stream it would terminate is the one
-     * still running on the old page. Either way the fresh page and capture are discarded in the teardown order every other site uses (dispose the session first
+     * still on the old page. Either way the fresh page and capture are discarded in the teardown order every other site uses (dispose the session first
      * so chrome.tabCapture releases cleanly, then unregister the managed page, then close it) and the stream is left exactly as it was. Once the swap has
      * committed, the fresh capture IS the stream, and a death after the swap reaches the stream through the monitor's next tick, which reads the session the
      * entry now holds.
@@ -1017,7 +1022,7 @@ export function createTabReplacementHandler(
 
       if(entry) {
 
-        LOG.warn("The replacement capture ended before it took over. The existing capture continues.");
+        LOG.warn("The replacement capture ended before it took over.");
       }
 
       captureResult.captureSession.dispose();
