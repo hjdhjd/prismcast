@@ -99,8 +99,8 @@ interface ChannelEntry {
   // CallSign for SPA channel lookup (e.g., "CNNHD", "ESPND", "CNNHDP").
   callSign: string;
 
-  // Channel number from the channelmap API. Used to resolve ties between multiple local broadcast affiliates sharing the same network (e.g., KCTSD ch 109 vs
-  // KBTCD ch 108 for PBS) - lowest channel number wins.
+  // Channel number from the channelmap API. Used to resolve ties between multiple local broadcast affiliates sharing the same network (e.g., KAAAD ch 168 vs
+  // KBBBD ch 167 for PBS) - lowest channel number wins.
   channelNumber: number;
 
   // Discovery output for the channels API.
@@ -233,7 +233,7 @@ export interface ComcastPolymerProviderConfig {
 
 /**
  * Strips common Comcast callSign suffixes to produce a normalized lookup key. Strips the first matching suffix from the end of the callSign, but only when the
- * remaining string is at least 2 characters. The output is always lowercased: CNNHD->cnn, AESTR->ae, CNNHDP->cnn, BRAVOHP->bravo, STZEAPH->stzea, KNXVDTP->knxv.
+ * remaining string is at least 2 characters. The output is always lowercased: CNNHD->cnn, AESTR->ae, CNNHDP->cnn, BRAVOHP->bravo, STZEAPH->stzea, KEEEDTP->keee.
  * @param callSign - The raw callSign from the channelmap API.
  * @returns The lowercased callSign with its first matching suffix removed, or the lowercased callSign when no suffix matched or stripping would leave fewer than
  *   2 characters.
@@ -418,8 +418,8 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    * and the first write decide, so a lower-tier entry takes a key a higher tier claimed only as an East feed taking a Pacific feed's key (shouldClaimSharedKey
    * states the order).
    *
-   * Local affiliates are detected via callSignVoiceOverHint matching against BROADCAST_HINTS and preferred over national feeds (e.g., local KOMOD over national
-   * WXXDD1 for ABC). Local identification uses a pre-scan of non-TVE entries - stations present in the non-TVE lineup are local to the subscriber's market.
+   * Local affiliates are detected via callSignVoiceOverHint matching against BROADCAST_HINTS and preferred over national feeds (e.g., local KCCCD over national
+   * WFFFD1 for ABC). Local identification uses a pre-scan of non-TVE entries - stations present in the non-TVE lineup are local to the subscriber's market.
    * Sub-feeds (DATLN, TODAY) sharing the same voiceOverHint as the primary affiliate are deduplicated by the broadcast network key guard.
    *
    * Pacific timezone variants (callSigns ending with a Pacific suffix like "hdp", "hp", or "ph") are detected via isPacificCallSign and labeled with " (Pacific)"
@@ -467,7 +467,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     // one pass; across passes the East-feed preference and the first write decide.
     const passes: { filter: (ch: ApiChannel) => boolean }[] = [
 
-      // Pass 1: Non-TVE HD entitled. Cable HD channels - the primary version for a home-network server. Includes channels like PBS (KCTSD) and CW (KSTWD) that
+      // Pass 1: Non-TVE HD entitled. Cable HD channels - the primary version for a home-network server. Includes channels like PBS (KAAAD) and CW (KDDDD) that
       // have no TVE entries at all, plus HD cable variants of channels that also have TVE entries.
       { filter: (ch): boolean => !ch.isTve && (ch.isHD === true) && (ch.entitled === true) },
 
@@ -517,8 +517,8 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
         if(broadcastNetwork) {
 
-          // Broadcast affiliate handling: prefer local affiliates over national feeds. The channelmap API may include both a national feed (e.g., WXXDD1 for
-          // ABC) and the subscriber's local affiliate (e.g., KOMOD for ABC). We identify local affiliates by checking whether their callSign appears in the
+          // Broadcast affiliate handling: prefer local affiliates over national feeds. The channelmap API may include both a national feed (e.g., WFFFD1 for
+          // ABC) and the subscriber's local affiliate (e.g., KCCCD for ABC). We identify local affiliates by checking whether their callSign appears in the
           // non-TVE entries, which are always local to the subscriber's market.
           const networkKey = broadcastNetwork.toLowerCase();
           const isLocal = localBroadcastCallSigns.has(callSignLower);
@@ -527,7 +527,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
           if(existingEntry) {
 
             // Network already cached. Override only when this entry is a better match: local replacing national, or lower channel number when both are local
-            // (e.g., KBTCD ch 108 over KCTSD ch 109 for PBS).
+            // (e.g., KBBBD ch 167 over KAAAD ch 168 for PBS).
             const existingIsLocal = localBroadcastCallSigns.has(existingEntry.callSign.toLowerCase());
             const newNumber = channel.number ?? Infinity;
 
