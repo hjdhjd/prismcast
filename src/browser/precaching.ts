@@ -62,7 +62,7 @@ import { startOverlayHandling } from "./consent.ts";
  *
  * A read that fails on any path - a cycle's, a requested read's, or an on-demand discovery's - earns the service one deferred re-attempt, and so does a login
  * check that could not confirm its login; a later confirmed read of the service, by any path, cancels it. A confirmed read is one the recorder accepts: a walk
- * with channels its provider's validator, when it has one, accepts. One counter orders every failure, every request and every confirmed read, which is how the
+ * of the whole lineup its provider's validator, when it has one, accepts. One counter orders every failure, every request and every confirmed read, which is how the
  * re-attempt tells a failure a later read settled from one still owed, and how a requested read or a login check tells a request a later read answered.
  *
  * This module also owns the discovery-outcome policy (recordDiscoveryOutcome): the single source of truth for how a completed discovery walk translates into domain
@@ -105,8 +105,8 @@ const PRECACHE_RETRY_DELAY = 300000;
 /* The fraction of the saved lineup a walk has to reach before the store is allowed to replace that lineup with it. A non-empty walk returning fewer channels
  * than this fraction of what is already on file is treated as an incomplete read of the guide: a slice is replaced wholesale, so one screenful read off a
  * virtualized guide - twelve rows where the guide carries a hundred and twenty-nine - would otherwise become the whole saved lineup. A quarter sits well below
- * any plausible change a provider makes to its own channel list and well above what that truncation produces, so a count alone tells the two apart without a
- * provider-declared completeness signal.
+ * any plausible change a provider makes to its own channel list and well above what that truncation produces, so a count alone tells the two apart. The guard
+ * backstops a read that claims the whole lineup: a read short of it by its own mark never reaches the guard.
  *
  * Below the threshold the walk is never accepted automatically, and the reason is what a count can and cannot say: it cannot tell a truncated read from a
  * provider that genuinely shrank, and a second walk agreeing with the first settles nothing either, because a one-screenful truncation reads the same twelve
@@ -910,22 +910,23 @@ export function requestLoginCheck({ service, url }: EndedLoginSession, deps: Pre
  *
  * An empty result classifies the still-open page: a confirmed authentication wall marks the provider's domain needs-sign-in; a consent overlay and the unknown
  * classification change no state (an unexplained empty walk is not evidence of anything). A non-empty result that the provider's validatePrecache accepts (or that
- * needs no validation) marks the domain verified and persists the lineup, unless it holds too small a fraction of the lineup already on file to be a complete read
- * of the guide, in which case the mark still lands and the saved lineup stands; a non-empty result the validator rejects came back without proof of paid access,
- * so it leaves the domain's login state as it stands and persists nothing - a flag clears only on a confirmed login or the user's dismissal, and a rejected walk
- * is not a lineup the store can safely replace a slice with.
+ * needs no validation) marks the domain verified and persists the lineup, unless it is short of the whole lineup by its own mark or holds too small a fraction of
+ * the lineup already on file to be a complete read of the guide, in which case the mark still lands and the saved lineup stands; a non-empty result the validator
+ * rejects came back without proof of paid access, so it leaves the domain's login state as it stands and persists nothing - a flag clears only on a confirmed login
+ * or the user's dismissal, and a rejected walk is not a lineup the store can safely replace a slice with.
  *
- * An accepted walk is the one confirmed read: beside the domain's mark it takes the next read order, which is what settles a re-attempt or a request the
- * service is owed, and it takes it whether or not the walk is large enough to keep. A walk stopped before its afterWalk runs is never recorded - every caller's
- * afterWalk skips the recorder once the walk's signal has aborted - so its partial read marks nothing and settles nothing. A walk stopped after its afterWalk
- * ran has already been recorded, and a read the recorder accepted keeps its mark and its order.
+ * An accepted walk of the whole lineup is the one confirmed read: beside the domain's mark it takes the next read order, which is what settles a re-attempt or a
+ * request the service is owed, and it takes it whether or not the walk is large enough to keep. An accepted walk short of the whole lineup answers confirmed,
+ * because a verdict answers a check about the login and never the lineup, and takes no order, so whatever the service is owed still reads the guide. A walk stopped
+ * before its afterWalk runs is never recorded - every caller's afterWalk skips the recorder once the walk's signal has aborted - so its partial read marks nothing
+ * and settles nothing. A walk stopped after its afterWalk ran has already been recorded, and a read the recorder accepted keeps its mark and its order.
  * @param provider - The provider whose discovery completed.
  * @param walk - The walk's channels (possibly empty), whether they are the whole lineup, and any classification the caller already performed against the page state
  *   it wants recorded. When it carries none, the still-open page is classified here, which is what every caller that has not already looked does.
  * @param page - The still-open discovery page, inspected only when the result is empty.
  * @param deps - The injected dependencies; the saved-lineup read and the lineup write both run through this port, and the page's classification on its clock.
- * @returns The walk's login verdict once any classification and state recording completes: confirmed for an accepted walk, logged out for the login wall, and
- *   unconfirmed for a consent overlay, a page that explains nothing, or a walk the validator rejects.
+ * @returns The walk's login verdict once any classification and state recording completes: confirmed for an accepted walk, whole or short, logged out for the login
+ *   wall, and unconfirmed for a consent overlay, a page that explains nothing, or a walk the validator rejects.
  */
 export async function recordDiscoveryOutcome(provider: ProviderModule, walk: GuideWalk, page: Page, deps: PrecachingDeps): Promise<LoginVerdict> {
 
@@ -993,6 +994,16 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, walk: Gui
 
     markDomainAuth(domain);
 
+    // An incomplete read proves access as any read with channels does, so the mark above stands and the login it answers is confirmed. Its channels are no statement of
+    // the whole guide, so the store keeps what it holds. It takes no place in the read order, because that order settles a re-attempt or a request the service is owed,
+    // and this read has not delivered the lineup they are owed.
+    if(!walk.complete) {
+
+      LOG.warn("%s returned %d channels short of its whole lineup, so the saved lineup is kept.", provider.label, walk.channels.length);
+
+      return "confirmed";
+    }
+
     // The confirmed read takes its place in the read order beside the mark, ahead of the plausibility guard below, so it settles a re-attempt an earlier failure
     // armed, or a request queued before it, whether or not its lineup is kept.
     lastSuccessOrder.set(provider.slug, ++readOrder);
@@ -1018,9 +1029,9 @@ export async function recordDiscoveryOutcome(provider: ProviderModule, walk: Gui
      *
      * Every condition a write has to pass exists because of the store's replace semantics: a slice is replaced wholesale, so anything short of a trustworthy full
      * statement of the lineup could shrink a fuller slice written earlier, dropping channels out of the cold-listing fallback and taking their durable watch URLs
-     * with them. The provider's own validator is the first, and a walk it judges untrustworthy never reaches this block at all; the plausibility guard above is
-     * the second, and it withholds a walk too small to be a complete read of the guide. Verify-on-use covers staleness, not a lineup the provider has already
-     * rejected or a read that plainly did not finish.
+     * with them. The provider's own validator is the first, and a walk it judges untrustworthy never reaches this block at all; the walk's own mark is the second,
+     * and a read short of the whole lineup stops above; the plausibility guard is the third, and it withholds a walk that claims the whole lineup and is too small to
+     * be a complete read of the guide. Verify-on-use covers staleness, not a lineup the provider has already rejected or a read that plainly did not finish.
      *
      * The write is fire-and-forget by design: it never throws, and making the discovery endpoint's response wait on a file write would charge the user for a
      * durability guarantee they did not ask for.

@@ -610,6 +610,59 @@ describe("recordDiscoveryOutcome", () => {
     });
   });
 
+  /* A read short of the whole lineup proves access as any read with channels does, so it marks the domain and confirms the login, and it is no statement of the whole
+   * guide, so none of it reaches the store. Each row's count has nothing saved to be measured against, or clears the guard's fraction, so the guard alone would write it.
+   */
+  describe("a read short of the whole lineup", () => {
+
+    const SHORT_WALK: GuideWalk = {
+
+      channels: Array.from({ length: 3 }, (_unused, index) => ({ channelSelector: "Short" + String(index), name: "Short " + String(index) })),
+      complete: false
+    };
+
+    test("writes nothing with nothing saved, marks the domain, confirms the login and warns once with both arguments", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const provider = makeProvider({ guideUrl: "https://www.case-short.test/guide", slug: "case-short" });
+
+      assert.equal(await recordDiscoveryOutcome(provider, SHORT_WALK, makePage("https://www.case-short.test/guide"), recorderDeps), "confirmed",
+        "channels came back, so the login it answers is confirmed");
+
+      assert.deepEqual(persistedLineups, [], "nothing reaches the store, which has no count to measure the read against");
+      assert.equal(getDomainAuthState("case-short.test")?.status, "verified", "and the domain is marked");
+      assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[ "%s returned %d channels short of its whole lineup, so the saved lineup is kept.",
+        "Stub Service", 3 ]], "the one warning names the service and what the read found");
+    });
+
+    test("writes nothing with a lineup saved, though its count clears the guard's fraction", async () => {
+
+      const provider = makeProvider({ guideUrl: "https://www.case-short-saved.test/guide", slug: "case-short-saved" });
+
+      savedLineup = Array.from({ length: 4 }, (_unused, index) => ({ channelSelector: "Saved" + String(index), name: "Saved " + String(index) }));
+
+      assert.equal(await recordDiscoveryOutcome(provider, SHORT_WALK, makePage("https://www.case-short-saved.test/guide"), recorderDeps), "confirmed",
+        "the login it answers is confirmed");
+
+      assert.deepEqual(persistedLineups, [], "and the lineup on file stands");
+      assert.equal(getDomainAuthState("case-short-saved.test")?.status, "verified", "the domain is marked");
+    });
+
+    test("the same read rejected by the validator marks nothing, writes nothing and warns nothing", async (t) => {
+
+      const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+      const provider = makeProvider({ guideUrl: "https://www.case-short-rejected.test/guide", slug: "case-short-rejected",
+        validatePrecache: (): boolean => false });
+
+      assert.equal(await recordDiscoveryOutcome(provider, SHORT_WALK, makePage("https://www.case-short-rejected.test/guide"), recorderDeps), "unconfirmed",
+        "a walk the validator rejects confirms nothing, short or whole");
+
+      assert.equal(getDomainAuthState("case-short-rejected.test"), null, "the rejection skips the domain's mark");
+      assert.deepEqual(persistedLineups, [], "and the write");
+      assert.equal(warn.mock.calls.length, 0, "and the line that names a read short of its lineup");
+    });
+  });
+
   test("a second walk at the login wall of a domain the first walk flagged logs at debug, warns nothing, and reads as logged out", async (t) => {
 
     /* The first walk flags the domain and warns. The second finds the flag standing: it marks the domain again all the same, refreshing the time the channel table's
@@ -735,6 +788,16 @@ describe("recordDiscoveryOutcome", () => {
 
       assert.deepEqual(pass, { skipped: true, walked: false }, "the walk confirmed the login and settled the re-attempt, its lineup withheld or not");
       assert.deepEqual(persistedLineups, [], "and the walk's lineup was withheld");
+    });
+
+    test("a read short of the whole lineup takes no place in the read order, so a re-attempt owed before it still walks the service", async (t) => {
+
+      const provider = makeProvider({ guideUrl: "https://www.case-order-short.test/guide", slug: "case-order-short" });
+      const pass = await passAfterRecord(t, provider, async (deps) => recordDiscoveryOutcome(provider, { channels: ONE_CHANNEL.channels, complete: false },
+        makePage("https://www.case-order-short.test/guide"), deps));
+
+      assert.deepEqual(pass, { skipped: false, walked: true }, "the read delivered nothing the re-attempt is owed, so the pass walked the service");
+      assert.deepEqual(persistedLineups, [], "and the read's lineup was withheld");
     });
   });
 
