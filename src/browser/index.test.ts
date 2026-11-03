@@ -68,7 +68,7 @@ import { CaptureLaunchError, SHARED_WINDOW_TOPOLOGY, applyStalePageCleanupChange
   restartBrowserIfImpairedAndIdle, seedProfilePreferences, setGracefulShutdown, startBrowserRestartChecking, startStalePageCleanup, stopBrowserRestartChecking,
   stopStalePageCleanup, syncWindowVisibility, unregisterManagedPage } from "./index.ts";
 import type { Config, Nullable, StreamingMode } from "../types/index.ts";
-import { LOG, formatProseDuration, getStreamContext, runWithStreamContext } from "../utils/index.ts";
+import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamContext, runWithStreamContext } from "../utils/index.ts";
 import { TestClock, drainClock } from "homebridge-plugin-utils/testing";
 import { TimerRegistry, systemClock } from "homebridge-plugin-utils";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
@@ -1736,6 +1736,88 @@ describe("makeFocusReaffirmCallback", () => {
     await immediate();
 
     assert.equal(targets.length, 6, "the parked ladder's late shot found a newer generation and stopped there");
+  });
+});
+
+describe("installActivationHeal", () => {
+
+  // A page's install waits under the evaluate wrapper's default bound, which arms on the system clock, so each row drives it through the timer mock.
+  const BOUND_MS = 15000;
+
+  /**
+   * Builds a page double that records each install in its turn, holding open the install the row names and answering the other.
+   * @param heldInstall - The install to hold open.
+   * @returns The page double, and the installs in the order they began.
+   */
+  const makeInstallPage = (heldInstall: "binding" | "listener"): { events: string[]; page: Page } => {
+
+    const events: string[] = [];
+    const held = Promise.withResolvers<undefined>();
+    const install = async (name: "binding" | "listener"): Promise<void> => {
+
+      events.push(name);
+
+      return (name === heldInstall) ? held.promise : undefined;
+    };
+
+    return { events, page: { evaluateOnNewDocument: async (): Promise<void> => install("listener"),
+      exposeFunction: async (): Promise<void> => install("binding") } as unknown as Page };
+  };
+
+  /**
+   * Reads whether an install has settled, so a row can read it still out short of its bound.
+   * @param installing - The install.
+   * @returns The reader.
+   */
+  const watchAnswer = (installing: Promise<void>): (() => boolean) => {
+
+    let answered = false;
+    const mark = (): void => { answered = true; };
+
+    void installing.then(mark, mark);
+
+    return (): boolean => answered;
+  };
+
+  test("rejects a binding held past its bound", async (t) => {
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    const { events, page } = makeInstallPage("binding");
+    const installing = installActivationHeal(page, { clock: new TestClock(), reaffirm: async (): Promise<void> => undefined });
+    const answered = watchAnswer(installing);
+
+    t.mock.timers.tick(BOUND_MS - 1);
+    await immediate();
+
+    assert.equal(answered(), false, "the install is still out a millisecond short of its bound");
+    assert.deepEqual(events, ["binding"], "the binding goes first, and nothing follows it while it is out");
+
+    t.mock.timers.tick(1);
+
+    await assert.rejects(installing, EvaluateTimeoutError);
+  });
+
+  test("rejects a listener held past its bound", async (t) => {
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    const { events, page } = makeInstallPage("listener");
+    const installing = installActivationHeal(page, { clock: new TestClock(), reaffirm: async (): Promise<void> => undefined });
+    const answered = watchAnswer(installing);
+
+    await until(() => events.includes("listener"), "the listener's registration to stand open");
+
+    assert.deepEqual(events, [ "binding", "listener" ], "the listener follows the binding");
+
+    t.mock.timers.tick(BOUND_MS - 1);
+    await immediate();
+
+    assert.equal(answered(), false, "the install is still out a millisecond short of its bound");
+
+    t.mock.timers.tick(1);
+
+    await assert.rejects(installing, EvaluateTimeoutError);
   });
 });
 

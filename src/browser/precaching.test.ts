@@ -29,8 +29,8 @@ import { DISCOVERY_WALK_TIMEOUT, walkIntoDraft } from "./tuning/shared.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "./navigation.ts";
 import { DiscoveryWalkTimeoutError, __internalForTests, armDeferredRetry, awaitProviderPageNotice, defaultPrecachingDeps, isProviderPageHeld, joinBackgroundRead,
   precacheService, recordDiscoveryOutcome, startPrecaching, stopPrecaching, withProviderGuidePage, withProviderPage } from "./precaching.ts";
+import { EvaluateTimeoutError, LOG, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import type { GuideWalk, LoginVerdict, PrecachingDeps } from "./precaching.ts";
-import { LOG, formatProseDuration, getStreamId, runWithStreamContext } from "../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { getDomainAuthState, markDomainAuth, markDomainAuthRequired, subscribeToHealth } from "../config/health.ts";
@@ -1199,6 +1199,48 @@ describe("withProviderPage", () => {
 
     assert.deepEqual(created, [], "and opens no page");
     assert.equal(isProviderPageHeld("held-aborted"), false, "and the hold is given back");
+  });
+
+  test("an audio suppression install held past its bound fails the session, closes the page and gives the hold back", async (t) => {
+
+    // The install waits under the evaluate wrapper's default bound, which arms on the system clock, so the row drives it through the timer mock.
+    const held = Promise.withResolvers<undefined>();
+    const registered = Promise.withResolvers<undefined>();
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    const page = Object.assign(makeHeldPage("held-install"), { evaluateOnNewDocument: async (): Promise<void> => {
+
+      events.push("mute");
+      registered.resolve(undefined);
+
+      return held.promise;
+    } });
+    const session = withProviderPage({ provider: heldProvider("held-install"), url: "https://www.held-install.test/home", waitUntil: null,
+      work: async (): Promise<void> => { /* A session whose install lapsed never reaches its work. */ } }, makeHelperDeps(() => page, {
+
+      registerManagedPage: (): void => { events.push("mark"); }
+    }));
+
+    let answered = false;
+
+    const mark = (): void => { answered = true; };
+
+    void session.then(mark, mark);
+
+    await registered.promise;
+
+    t.mock.timers.tick(14999);
+    await settle();
+
+    assert.equal(answered, false, "the install is still out a millisecond short of its bound");
+
+    t.mock.timers.tick(1);
+
+    await assert.rejects(session, EvaluateTimeoutError);
+
+    assert.deepEqual(events, [ "mute", "close:held" ], "the install went ahead of the managed mark, and the page closed while its provider was held");
+    assert.equal(isProviderPageHeld("held-install"), false, "and the hold is given back");
   });
 
   test("an abort while the page is being created closes that page without loading it, and gives the hold back", async () => {

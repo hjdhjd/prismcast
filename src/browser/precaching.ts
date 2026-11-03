@@ -4,7 +4,8 @@
  */
 import { DOCUMENT_LOAD_CEILING_MS, loadDocument, reloadDocument } from "./navigation.ts";
 import type { DiscoveredChannel, GuideLineup, Nullable, ProviderModule, ResolvedSiteProfile } from "../types/index.ts";
-import { LOG, assertNever, boundedWait, extractDomain, formatError, formatProseDuration, runOutsideStreamContext, startTimer, timeoutSignal } from "../utils/index.ts";
+import { LOG, assertNever, boundedWait, extractDomain, formatError, formatProseDuration, runOutsideStreamContext, startTimer, timeoutSignal,
+  withEvaluateBound } from "../utils/index.ts";
 import { classifyBlockedPage, watchForLoginPage } from "./blockedPage.ts";
 import { createDiscoveryPage, emulateLayoutSurface, getCaptureImpairment, getCurrentBrowser, isBrowserConnected, isGracefulShutdown, registerManagedPage,
   syncWindowVisibility, unregisterManagedPage } from "./index.ts";
@@ -1483,9 +1484,12 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
     bailIfAborted();
 
     // Suppress audio on the page. Services like Hulu auto-play a default livestream when their guide loads. Since Chrome runs unmuted (active streams capture their
-    // audio), we intercept play() at the prototype level to mute before any media element can produce audio. evaluateOnNewDocument runs before site JavaScript, so
-    // nothing slips through.
-    await page.evaluateOnNewDocument((): void => {
+    // audio), we intercept play() at the prototype level to mute before any media element can produce audio. evaluateOnNewDocument runs before site JavaScript, in the
+    // main frame and the frames Puppeteer knows at attach, and a cross-site frame attached later can miss it. The bound's closure cannot narrow the session's page, which
+    // is a let, so it is held in a const for the call.
+    const mutedPage = page;
+
+    await withEvaluateBound(() => mutedPage.evaluateOnNewDocument((): void => {
 
       // eslint-disable-next-line @typescript-eslint/unbound-method
       const originalPlay = HTMLMediaElement.prototype.play;
@@ -1496,7 +1500,7 @@ export async function withProviderPage<T>({ discoveryOverlay = false, provider, 
 
         return originalPlay.call(this);
       };
-    });
+    }));
 
     /* Hold the page against the stale-page sweep for as long as the work runs. A background page is owned by its work rather than by any stream the registry
      * records, so without the mark the sweep starts a staleness clock on it at first sight and closes it partway through a long walk. The finally below

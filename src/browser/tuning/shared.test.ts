@@ -31,9 +31,9 @@ import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup } from "..
 import { DISCOVERY_WALK_TIMEOUT, attemptGuideRecovery, createEmptyDiscoveryGuard, installChannelNameNormalizer, installOncePerPage, installOrReplaceOnNewDocument,
   installReduxStoreFinder, logAvailableChannels, normalizeChannelName, resolveMatchSelector, settleGuideRead, untilCountHolds, untilRead, untilSelector, waitOnGuide,
   waitOnTunePage, walkIntoDraft } from "./shared.ts";
+import { EvaluateTimeoutError, LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, makePageRequest, nthOf, registeredScript, settleOnMockTimers,
   withDocument } from "../../testing.helpers.ts";
-import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { CHANNELS } from "../../channels/index.ts";
@@ -322,6 +322,33 @@ describe("installReduxStoreFinder", () => {
     await installReduxStoreFinder(fake.page);
 
     assert.equal(fake.newDocumentScripts.length, 1, "the second call registers nothing on a page that already carries the finder");
+  });
+
+  test("rejects a finder held past its bound, and a later call registers nothing", async (t) => {
+
+    // The bound is the evaluate wrapper's default, which arms on the system clock, so the row drives it through the timer mock.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    const fake = makeFakePage();
+    const installing = installReduxStoreFinder(fake.page);
+
+    let answered = false;
+
+    const mark = (): void => { answered = true; };
+
+    void installing.then(mark, mark);
+
+    t.mock.timers.tick(14999);
+    await settle();
+
+    assert.equal(answered, false, "the install is still out a millisecond short of its bound");
+
+    t.mock.timers.tick(1);
+
+    await assert.rejects(installing, EvaluateTimeoutError);
+    await installReduxStoreFinder(fake.page);
+
+    assert.equal(fake.newDocumentScripts.length, 1, "the second call registers nothing, the install's key standing after the lapse");
   });
 
   test("uses the preferred element when it carries a React key, ahead of an earlier keyed child of the body", async () => {

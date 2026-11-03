@@ -16,9 +16,9 @@
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, installReduxStoreFinder } from "./shared.ts";
+import { EvaluateTimeoutError, LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import type { FakePage, PendingPageCall } from "../../testing.helpers.ts";
 import type { FiosEntitlement, FiosLineupRead, FiosLineupRow } from "./fios.ts";
-import { LOG, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
 import { fiosProvider, readFiosLineup, readFiosSessionExpiry } from "./fios.ts";
 import { firstOf, makeFakePage, registeredScript, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
@@ -450,6 +450,48 @@ describe("Fios TV page preparation", () => {
     assert.equal(fake.newDocumentScripts.length, 2, "two scripts in all, so the second call registers nothing");
     assert.equal(fake.newDocumentScripts[0]?.args.length, 1, "the finder first, registered with no argument");
     assert.equal(fake.newDocumentScripts[1]?.args[1], "tv.verizon.com", "then the preparation, handed the site's host");
+  });
+
+  test("rejects a preparation held past its bound, and a later call registers nothing", async (t) => {
+
+    // The finder answers and the preparation does not. Its bound is the evaluate wrapper's default, which arms on the system clock, so the row drives it through the
+    // timer mock.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    const fake = makeFakePage({ onEvaluateOnNewDocument: (registration, index) => {
+
+      if(index === 0) {
+
+        registration.resolve({ identifier: "finder" });
+      }
+    } });
+    const preparing = fiosProvider.strategy.prepare?.(fake.page);
+
+    for(let turn = 0; (turn < 20) && (fake.newDocumentScripts.length < 2); turn++) {
+
+      // eslint-disable-next-line no-await-in-loop -- Each turn has to settle before the registrations are read again.
+      await Promise.resolve();
+    }
+
+    assert.equal(fake.newDocumentScripts.length, 2, "precondition: the preparation stands open behind the finder");
+
+    let answered = false;
+
+    const mark = (): void => { answered = true; };
+
+    void preparing?.then(mark, mark);
+
+    t.mock.timers.tick(14999);
+    await immediate();
+
+    assert.equal(answered, false, "the install is still out a millisecond short of its bound");
+
+    t.mock.timers.tick(1);
+
+    await assert.rejects(async () => preparing, EvaluateTimeoutError);
+    await fiosProvider.strategy.prepare?.(fake.page);
+
+    assert.equal(fake.newDocumentScripts.length, 2, "the second call registers nothing, the install's key standing after the lapse");
   });
 
   test("sets the opt-out flag on the site's host and does nothing on any other", async () => {

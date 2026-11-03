@@ -71,8 +71,9 @@ export function buildVideoSelectorType(profile: ResolvedSiteProfile): VideoSelec
  *
  * Video element selection uses a shared helper function (`__prismcastSelectVideo`) injected into the browser context via page.evaluateOnNewDocument(). This avoids
  * duplicating the selection logic in every evaluateWithAbort() call. The injection is registered in createPageWithCapture() (the single page creation point for
- * both initial setup and tab replacement) before the first navigation. It automatically re-runs on all subsequent navigations (including L3 recovery) and iframe
- * attachments. Each evaluate call references the pre-injected global rather than re-declaring the pattern.
+ * both initial setup and tab replacement) before the first navigation. It re-runs on all subsequent navigations (including L3 recovery), in the main frame and the
+ * frames Puppeteer knows at attach, and a cross-site frame attached later can miss it. Each evaluate call references the pre-injected global rather than
+ * re-declaring the pattern.
  *
  * checkVideoPresence() also reads every video element, for the count and the highest readyState, which no single selection gives, and asks the selection itself
  * whether a video is found, so presence and every other read agree on which video the stream has.
@@ -82,7 +83,8 @@ export function buildVideoSelectorType(profile: ResolvedSiteProfile): VideoSelec
 
 /**
  * Injects the shared video selector helper into the browser context. Called in createPageWithCapture() (setup.ts) after page creation and before navigation. The
- * injection persists across all navigations via evaluateOnNewDocument, so the helper is available for all evaluate calls throughout the page's lifetime.
+ * injection persists across all navigations via evaluateOnNewDocument, so the helper is there for an evaluate call in the main frame and in the frames Puppeteer
+ * knows at attach, and a cross-site frame attached later can miss it (measured 2026-11-02).
  *
  * On a profile that selects a ready video, the selection remembers the video it chose for the document and keeps to it until it ends, leaves the page, or reads
  * below ready with no source (no source object, no src on it, and, with no src attribute, none on a source child) while another video reads ready, so an ad,
@@ -2263,10 +2265,11 @@ const fullscreenWatches = new WeakMap<Page, () => void>();
 
 /**
  * Installs the fullscreen watch on a capture page whose profile requests the video's fullscreen: a binding the page reports each fullscreen change through, and
- * a listener in every frame that calls it. The listener carries no top-document guard, because Chrome fires no fullscreenchange in an ancestor document whose
- * fullscreen element is already the frame: a takeover inside an embedded player's frame is heard only in that frame, while the top page's own takeover and an
- * exit are heard in the documents they change. It listens in the capture phase, so it hears a change before a site's own listener can stop it. The listener is
- * registered through evaluateOnNewDocument and the binding is exposed on the page, so each survives the page's navigations, as the activation heal's do.
+ * a listener that calls it in the main frame and the frames Puppeteer knows at attach, where a cross-site frame attached later can miss it. The listener carries no
+ * top-document guard, because Chrome fires no fullscreenchange in an ancestor document whose fullscreen element is already the frame: a takeover inside an embedded
+ * player's frame is heard only in that frame, while the top page's own takeover and an exit are heard in the documents they change. It listens in the capture phase,
+ * so it hears a change before a site's own listener can stop it. The listener is registered through evaluateOnNewDocument and the binding is exposed on the page,
+ * so each survives the page's navigations, as the activation heal's do.
  * @param page - The capture page to install the watch on.
  */
 export async function installFullscreenWatch(page: Page): Promise<void> {

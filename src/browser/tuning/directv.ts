@@ -261,8 +261,8 @@ async function installDirectTuneInterceptor(page: Page, channelName: string, dis
   await installOncePerPage(page, "webpack-interceptor", async () => await withEvaluateBound(() => page.evaluateOnNewDocument((targetName: string,
     discoverOnlyFlag: boolean, maxPollTime: number): void => {
 
-    // Phase 1: Main-frame guard. The evaluateOnNewDocument script runs in every frame, including ad iframes. We only want to intercept webpack chunks in the main
-    // frame where the DirecTV SPA loads.
+    // Phase 1: Main-frame guard. The evaluateOnNewDocument script reaches the frames Puppeteer knows at attach as well as the main frame, ad iframes among them, and a
+    // cross-site frame attached later can miss it. We only want to intercept webpack chunks in the main frame where the DirecTV SPA loads.
     try {
 
       if(window.self !== window.top) {

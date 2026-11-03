@@ -126,8 +126,9 @@ type ReduxStore = NonNullable<NonNullable<ReduxStoreFinding>["store"]>;
 /**
  * Installs the one in-page mount search and store walk for a react-redux store, published as window.__prismcastFindReduxStore from a new-document script. Page
  * functions cross into the page by source serialization and can call nothing of Node's, so a provider's own new-document script and its page.evaluate readers
- * reach this one implementation through the global rather than each carrying a copy of the walk. Installed once per page; its script runs on every document
- * the page loads afterward, ahead of any script a provider installs later, so a provider installs it before its own.
+ * reach this one implementation through the global rather than each carrying a copy of the walk. Installed once per page; its script runs on the documents the page
+ * loads afterward, in the main frame and the frames Puppeteer knows at attach, and a cross-site frame attached later can miss it. It runs ahead of any script a provider
+ * installs later, so a provider installs it before its own.
  *
  * The finder takes a preferred mount element, or null. It uses that element when it carries a React key, and otherwise the first child of the body that carries
  * one, answering null when no element does. From the mount it walks the fiber tree breadth-first, child and sibling links, over a bounded number of nodes for
@@ -138,7 +139,7 @@ type ReduxStore = NonNullable<NonNullable<ReduxStoreFinding>["store"]>;
  */
 export async function installReduxStoreFinder(page: Page): Promise<void> {
 
-  await installOncePerPage(page, "redux-store-finder", async () => page.evaluateOnNewDocument((): void => {
+  await installOncePerPage(page, "redux-store-finder", async () => withEvaluateBound(() => page.evaluateOnNewDocument((): void => {
 
     // React's own property keys on a mount element: the createRoot container, an individual fiber, and the legacy instance. The key carries a per-build suffix
     // after its "$", so an element is matched by its key's prefix.
@@ -222,7 +223,7 @@ export async function installReduxStoreFinder(page: Page): Promise<void> {
 
       return { mount, prefix, store: null, visited };
     };
-  }));
+  })));
 }
 
 /**

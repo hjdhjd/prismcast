@@ -1876,8 +1876,9 @@ async function resolveHuluDirectUrl(channelSelector: string, page: Page): Promis
       targetName: string, holdPlaylist: boolean
     ): void => {
 
-      // evaluateOnNewDocument runs in every frame, including ad iframes. We only want to intercept fetches in the main frame - iframes don't make Hulu API
-      // calls. The try/catch handles cross-origin iframes where accessing window.top throws a SecurityError.
+      // evaluateOnNewDocument reaches the frames Puppeteer knows at attach as well as the main frame, ad iframes among them, and a cross-site frame attached later can
+      // miss it. We only want to intercept fetches in the main frame - iframes don't make Hulu API calls. The try/catch handles cross-origin iframes where accessing
+      // window.top throws a SecurityError.
       try {
 
         if(window.self !== window.top) {

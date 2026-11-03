@@ -1604,15 +1604,15 @@ export async function installActivationHeal(page: Page, deps: ActivationHealDeps
   // down with it, and the entry goes when the page does.
   activationHeals.set(page, callback);
 
-  await page.exposeFunction("__prismcastReaffirmSurface", callback);
+  await withEvaluateBound(() => page.exposeFunction("__prismcastReaffirmSurface", callback));
 
-  await page.evaluateOnNewDocument((): void => {
+  await withEvaluateBound(() => page.evaluateOnNewDocument((): void => {
 
     window.addEventListener("focus", (): void => {
 
       void window.__prismcastReaffirmSurface?.();
     });
-  });
+  }));
 }
 
 /**

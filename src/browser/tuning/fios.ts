@@ -5,7 +5,7 @@
 import { BROADCAST_NETWORKS, installOncePerPage, installReduxStoreFinder, logAvailableChannels, normalizeChannelName, untilRead, untilSelector, waitOnGuide,
   walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
-import { LOG, evaluateWithAbort, pollUntil } from "../../utils/index.ts";
+import { LOG, evaluateWithAbort, pollUntil, withEvaluateBound } from "../../utils/index.ts";
 import { buildDiscoveredChannelsFromCache, createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
@@ -48,7 +48,8 @@ const FIOS_HOME_URL = "https://tv.verizon.com/watch/home/";
 const FIOS_RENEWAL_LEAD_MS = 240000;
 const FIOS_RENEWAL_HOLD_MS = 30000;
 
-// The site's host. The preparation script runs on every document a prepared page loads, frames and sign-in redirects included, and acts on this host alone.
+// The site's host. The preparation script runs on the documents a prepared page loads, sign-in redirects included, in the main frame and the frames Puppeteer knows at
+// attach, and a cross-site frame attached later can miss it. It acts on this host alone.
 const FIOS_SITE_HOST = "tv.verizon.com";
 
 // The once-per-page key the preparation script installs under.
@@ -310,7 +311,7 @@ function prepareFiosDocument(host: string): void {
 async function prepareFiosPage(page: Page): Promise<void> {
 
   await installReduxStoreFinder(page);
-  await installOncePerPage(page, FIOS_OPT_OUT_INSTALL_KEY, async () => page.evaluateOnNewDocument(prepareFiosDocument, FIOS_SITE_HOST));
+  await installOncePerPage(page, FIOS_OPT_OUT_INSTALL_KEY, async () => withEvaluateBound(() => page.evaluateOnNewDocument(prepareFiosDocument, FIOS_SITE_HOST)));
 }
 
 /**
