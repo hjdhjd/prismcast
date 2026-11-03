@@ -23,14 +23,16 @@
  * waitOnGuide and waitOnTunePage hold a stream's page waits on the shared page wait, with the readinesses untilSelector and untilRead build. Their rows drive
  * the general page double on a mocked or virtual clock: each window, the stream's and the caller's endings and the page's close, and what a wait leaves behind.
  *
- * walkIntoDraft runs one discovery walk into a draft of a real provider cache, and its rows read what its answer projects from the draft's mark.
+ * walkIntoDraft runs one discovery walk into a draft of a real provider cache, and its rows read what its answer projects from the draft's mark. untilCountHolds is
+ * the rule a settling guide read and Sling's cache wait share, read as a table, and settleGuideRead's rows drive the rule through the shared guide wait on mocked timers.
  */
 import type { Browser, CDPSession, Frame, NewDocumentScriptEvaluation, Page } from "puppeteer-core";
 import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, attemptGuideRecovery, createEmptyDiscoveryGuard, installChannelNameNormalizer, installOncePerPage, installOrReplaceOnNewDocument,
-  installReduxStoreFinder, logAvailableChannels, normalizeChannelName, resolveMatchSelector, untilRead, untilSelector, waitOnGuide, waitOnTunePage,
-  walkIntoDraft } from "./shared.ts";
-import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, makePageRequest, nthOf, registeredScript, withDocument } from "../../testing.helpers.ts";
+  installReduxStoreFinder, logAvailableChannels, normalizeChannelName, resolveMatchSelector, settleGuideRead, untilCountHolds, untilRead, untilSelector, waitOnGuide,
+  waitOnTunePage, walkIntoDraft } from "./shared.ts";
+import { FakeCdpSession, assertNoUnhandledRejections, firstOf, makeFakePage, makePageRequest, nthOf, registeredScript, settleOnMockTimers,
+  withDocument } from "../../testing.helpers.ts";
 import { LOG, formatProseDuration, registerAbortController, runWithStreamContext, unregisterAbortController } from "../../utils/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -1194,6 +1196,98 @@ describe("attemptGuideRecovery", () => {
 
     assert.ok(refusal, "the skip is logged with the dedicated no-count message");
     assert.match(refusal.message, /Test Provider/, "the refusal names the provider");
+  });
+});
+
+describe("untilCountHolds", () => {
+
+  for(const [ reads, counts, expected ] of [
+    [ 1, [ 3, 3 ], [ false, true ] ],
+    [ 1, [ 3, 4, 4 ], [ false, false, true ] ],
+    [ 1, [ 0, 0 ], [ false, true ] ],
+    [ 1, [ 5, 4, 4 ], [ false, false, true ] ],
+    [ 4, [ 4, 4, 4, 4 ], [ false, false, false, false ] ],
+    [ 4, [ 4, 4, 4, 4, 4 ], [ false, false, false, false, true ] ],
+    [ 4, [ 4, 4, 4, 8, 8, 8, 8, 8 ], [ false, false, false, false, false, false, false, true ] ]
+  ] as const) {
+
+    test("holding for " + String(reads) + " over " + counts.join(", "), () => {
+
+      const holds = untilCountHolds(reads);
+
+      assert.deepEqual(counts.map((count) => holds(count)), expected);
+    });
+  }
+});
+
+describe("settleGuideRead", () => {
+
+  /**
+   * Builds a read answering one row per count the sequence names, the last count repeating, and a count of how many reads it made.
+   * @param counts - How many rows each successive read finds.
+   * @returns The read and the count.
+   */
+  function readsOf(counts: readonly number[]): { read: () => Promise<number[]>; reads: () => number } {
+
+    let reads = 0;
+
+    return { read: async (): Promise<number[]> => Array.from({ length: counts[Math.min(reads++, counts.length - 1)] ?? 0 }, (_, row) => row), reads: () => reads };
+  }
+
+  test("answers the last read, settled, once its count has held for a second of reads", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const { read, reads } = readsOf([ 1, 3, 3 ]);
+    const answer = await settleOnMockTimers(settleGuideRead({ describe: "the guide", page: makeFakePage({ documentReadyState: "complete" }).page, read }),
+      { stepMs: 50, timers: t.mock.timers });
+
+    assert.deepEqual(answer, { rows: [ 0, 1, 2 ], settled: true });
+    assert.equal(reads(), 6, "the first read, the change, and the four that repeated it");
+    assert.equal(Date.now(), 1250, "at the cadence's five sleeps");
+  });
+
+  test("holds while what the row names counts is still changing, though the rows stand", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const named = [ 0, 0, 1, 1, 1, 1, 1 ];
+
+    let reads = 0;
+
+    const { rows } = await settleOnMockTimers(settleGuideRead<{ name: number }>({ count: (found) => found.reduce((sum, row) => sum + row.name, found.length),
+      describe: "the guide", page: makeFakePage({ documentReadyState: "complete" }).page,
+      read: async (): Promise<{ name: number }[]> => [{ name: named[reads++] ?? 1 }] }),
+    { stepMs: 50, timers: t.mock.timers });
+
+    assert.deepEqual(rows, [{ name: 1 }], "the name that arrived after the row was read");
+    assert.equal(reads, 7, "the count's change started the quiet window over");
+  });
+
+  test("under a stream a guide still changing gives up at the video timeout, answering the last read, unsettled, with one warning", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const warn = t.mock.method(LOG, "warn", () => { /* Captured via the mock. */ });
+
+    let reads = 0;
+
+    const answer = await settleOnMockTimers(runWithStreamContext({ streamId: "settle-lapse" }, async () => settleGuideRead({ describe: "the guide to fill in",
+      page: makeFakePage({ documentReadyState: "complete" }).page, read: async (): Promise<number[]> => Array.from({ length: ++reads }, (_, row) => row) })),
+    { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.equal(answer.settled, false, "the count never held");
+    assert.equal(answer.rows.length, reads, "the answer is the last read");
+    assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "at the tune's window");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments), [[
+      "The wait for %s gave up with the guide still changing, so this read stays short of the whole lineup.", "the guide to fill in" ]],
+    "and one warning names what it waited for");
+  });
+
+  test("a read that rejects ends the wait with its own rejection", async () => {
+
+    await assert.rejects(settleGuideRead({ describe: "the guide", page: makeFakePage({ documentReadyState: "complete" }).page,
+      read: async (): Promise<number[]> => { throw new Error("The page read failed."); } }), /The page read failed/);
   });
 });
 

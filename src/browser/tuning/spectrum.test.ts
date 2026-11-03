@@ -1,9 +1,9 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
  * spectrum.test.ts: Unit tests for the Spectrum TV provider's watch-address construction, its durable lineup export, and its discovery read, which reads the guide
- * on every call. The guide is non-virtualized, so the whole lineup arrives in one evaluate round-trip - which is what makes the provider drivable from the general
- * page double answering that one read with a canned guide read, with no browser behind it, as youtubeTv.test.ts drives its provider. A row that stops a walk holds
- * the double's guide wait or its read open and closes the page before answering it.
+ * on every call. The guide is non-virtualized, so each evaluate round-trip reads every row rendered so far - which is what makes the provider drivable from the
+ * general page double answering each read with a canned guide read, with no browser behind it, as youtubeTv.test.ts drives its provider. A read holds for the settle's
+ * quiet window, so the rows run on mocked timers. A row that stops a walk holds the double's guide wait or its first read open and closes the page before answering it.
  *
  * What these rows exist to assert is a single-source-of-truth property rather than a behavior: the watch address has exactly one construction site, and all three of
  * its consumers - the strategy's direct navigation, the cached-URL resolver, and the durable-lineup export - produce the identical string for the same channel. A
@@ -15,9 +15,9 @@
  */
 import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
-import { LOG, formatProseDuration } from "../../utils/index.ts";
+import { LOG, formatProseDuration, runWithStreamContext } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
-import { loadedUrlsOf, makeFakePage, settleOnMockTimers } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
@@ -121,12 +121,14 @@ afterEach(() => {
 
 describe("watch address construction", () => {
 
-  test("the strategy navigates to the address the channel's station ID builds", async () => {
+  test("the strategy navigates to the address the channel's station ID builds", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // Consumer one. The tune path's own navigation is the address in its most consequential use: get this wrong and the tune lands on the wrong channel.
     const guide = makeGuidePage(LINEUP);
 
-    const result = await spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("ESPN"));
+    const result = await settle(spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("ESPN")));
 
     assert.equal(result.success, true, "a channel present in the guide tunes successfully");
     assert.deepEqual(loadedUrlsOf(guide), [ESPN_WATCH_URL], "the strategy navigated to the address built from the matched channel's station ID");
@@ -141,6 +143,14 @@ describe("watch address construction", () => {
 
     const guide = makeGuidePage(LINEUP, { onGoto: () => { /* The watch page never loads. */ } });
     const result = spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("ESPN"));
+
+    // The guide's read holds for the settle's quiet window before the watch page's load is issued.
+    for(let step = 0; (step < 20) && (guide.navigations.length === 0); step++) {
+
+      // eslint-disable-next-line no-await-in-loop
+      await immediate();
+      t.mock.timers.tick(100);
+    }
 
     await immediate();
 
@@ -158,24 +168,28 @@ describe("watch address construction", () => {
     assert.ok(isPageWaitError(cause) && (cause.kind === "ceiling"), "and the answer carries the load's give-up as its cause");
   });
 
-  test("resolves a selector typed with a straight apostrophe to a guide name written with a curly one", async () => {
+  test("resolves a selector typed with a straight apostrophe to a guide name written with a curly one", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // The guide files the channel under its normalized stripped name, and the lookup normalizes the selector the same way.
     const guide = makeGuidePage([{ callsign: "KIMSHD", channelNumber: "40", displayName: "Kim\u2019s Corner HD", tmsid: "10050" }]);
 
-    await spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("Kim's Corner"));
+    await settle(spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("Kim's Corner")));
 
     assert.deepEqual(loadedUrlsOf(guide), ["https://watch.spectrum.net/livetv?tmsid=10050"], "the tune loads the channel the curly name files");
   });
 
-  test("all three consumers produce the identical address for one channel", async () => {
+  test("all three consumers produce the identical address for one channel", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     /* The single-source-of-truth assertion. The strategy's navigation, the cached-URL resolver, and the durable-lineup export each reach for the same construction site;
      * a second inlined copy would satisfy any one of these rows on its own and drift from the others the moment Spectrum's watch-page shape changed.
      */
     const guide = makeGuidePage(LINEUP);
 
-    await spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("ESPN"));
+    await settle(spectrumProvider.strategy.execute(guide.page, makeSpectrumProfile("ESPN")));
 
     const resolved = await spectrumProvider.strategy.resolveDirectUrl?.("ESPN", guide.page);
     const exported = spectrumProvider.exportDurableLineup?.()?.find((channel) => channel.channelSelector === "ESPN");
@@ -194,14 +208,16 @@ describe("durable lineup export", () => {
     assert.equal(spectrumProvider.exportDurableLineup?.(), null, "a cold cache exports nothing");
   });
 
-  test("exports one row per channel with its watch address, however many keys point at it", async () => {
+  test("exports one row per channel with its watch address, however many keys point at it", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     /* Five cache keys, two channels. Projecting the map's values without reducing them to distinct entries would persist each channel two or three times, and the
      * duplicates would carry into the channel-form suggestion list and every later boot's fallback.
      */
     const guide = makeGuidePage(LINEUP);
 
-    await spectrumProvider.discoverChannels(guide.page);
+    await settle(spectrumProvider.discoverChannels(guide.page));
 
     assert.deepEqual(spectrumProvider.exportDurableLineup?.(), [
 
@@ -210,26 +226,30 @@ describe("durable lineup export", () => {
     ], "each channel is exported once, keyed by the selector a channel record would carry");
   });
 
-  test("carries the affiliate's network selector rather than its callsign", async () => {
+  test("carries the affiliate's network selector rather than its callsign", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // The persisted lookup matches on channelSelector, and a user's channel record for a local NBC affiliate carries "NBC". A row keyed by the callsign would be
     // invisible to the tune that needs it.
     const guide = makeGuidePage(LINEUP);
 
-    await spectrumProvider.discoverChannels(guide.page);
+    await settle(spectrumProvider.discoverChannels(guide.page));
 
     const exported: Nullable<{ channelSelector: string }[]> = spectrumProvider.exportDurableLineup?.() ?? null;
 
     assert.deepEqual(exported?.map((channel) => channel.channelSelector), [ "ESPN", "NBC" ], "the affiliate is keyed by its network name");
   });
 
-  test("mirrors the lineup the discovery walk reported", async () => {
+  test("mirrors the lineup the discovery walk reported", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // The export and the discovery output describe the same cache, so a channel in one has to be in the other - a divergence would mean the store and the
     // suggestion list disagree about what the provider carries.
     const guide = makeGuidePage(LINEUP);
 
-    const { channels: discovered } = await spectrumProvider.discoverChannels(guide.page);
+    const { channels: discovered } = await settle(spectrumProvider.discoverChannels(guide.page));
 
     assert.deepEqual(spectrumProvider.exportDurableLineup?.()?.map((channel) => channel.name).sort(), discovered.map((channel) => channel.name).sort(),
       "the durable lineup names the same channels the walk reported");
@@ -238,14 +258,16 @@ describe("durable lineup export", () => {
 
 describe("channel discovery", () => {
 
-  test("reads the guide on every call with a complete lineup cached, and the new read replaces it", async () => {
+  test("reads the guide on every call with a complete lineup cached, and the new read replaces it", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // The second page carries only the cable channel, so an answer still naming the affiliate could only have come from the cache rather than from a read.
-    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page));
 
     assert.ok(spectrumProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
 
-    const { channels: second } = await spectrumProvider.discoverChannels(makeGuidePage(LINEUP.slice(0, 1)).page);
+    const { channels: second } = await settle(spectrumProvider.discoverChannels(makeGuidePage(LINEUP.slice(0, 1)).page));
 
     assert.deepEqual(second.map((channel) => channel.name), ["ESPN"], "the second call answered what its own read found");
     assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), ["ESPN"], "and that read replaced the cached lineup");
@@ -253,91 +275,182 @@ describe("channel discovery", () => {
 
   test("a read that finds channels ends the streak of empty guide loads, so the next empty tune counts from one", async (t) => {
 
+    const settle = mockPagePauses(t);
+
     // Each empty tune warns with the streak's running length, which is what this row reads. The streak stays short of the recovery threshold throughout, so no
     // tune reaches the site-data recovery.
     const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
     const profile = makeSpectrumProfile("ESPN");
 
-    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
-    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
-    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
-    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(spectrumProvider.strategy.execute(makeGuidePage([]).page, profile));
+    await settle(spectrumProvider.strategy.execute(makeGuidePage([]).page, profile));
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page));
+    await settle(spectrumProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 2, 1 ], "the empty tune after the read counts from one");
   });
 
   test("a walk its caller stops keeps the held lineup, even with the read it completed", async (t) => {
 
+    const settle = mockPagePauses(t);
+
     // The page closes while the read is out, so the walk finishes that read and fills its draft before it returns: the only rule standing between the draft and
     // the live cache is the closed page. The read saw channels, so it still ends the streak the empty tune before it began.
     const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
     const profile = makeSpectrumProfile("ESPN");
 
-    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
-    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page));
+    await settle(spectrumProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     const read = Promise.withResolvers<PendingPageCall<unknown>>();
-    const fake = makeGuidePage(LATE_LINEUP, { onEvaluate: read.resolve });
+    const fake = makeGuidePage(LATE_LINEUP, { onEvaluate: (call, index) => { if(index === 0) { read.resolve(call); } else { call.resolve(LATE_LINEUP); } } });
     const walk = spectrumProvider.discoverChannels(fake.page);
-    const heldRead = await read.promise;
+    const heldRead = await settle(read.promise);
 
     fake.setClosed(true);
     heldRead.resolve(LATE_LINEUP);
 
-    assert.deepEqual((await walk).channels.map((channel) => channel.name), [ "CNN", "ESPN" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual((await settle(walk)).channels.map((channel) => channel.name), [ "CNN", "ESPN" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ], "and the held lineup stands");
 
-    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(spectrumProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 1 ], "the empty tune after the stopped walk counts from one");
   });
 
   test("a walk whose deadline closes its page keeps the held lineup, even when its read lands after the close", async (t) => {
 
+    const settle = mockPagePauses(t);
+
     // The page closes while the guide wait is out, so the read runs on a closed page and lands in the draft after the close. It saw channels, so it still ends
     // the streak the empty tune before it began.
     const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
     const profile = makeSpectrumProfile("ESPN");
 
-    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
-    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page));
+    await settle(spectrumProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     const wait = Promise.withResolvers<PendingPageCall<unknown>>();
     const fake = makeGuidePage(LATE_LINEUP, { onWaitForSelector: wait.resolve });
     const walk = spectrumProvider.discoverChannels(fake.page);
-    const heldWait = await wait.promise;
+    const heldWait = await settle(wait.promise);
 
     fake.setClosed(true);
     heldWait.resolve(null);
 
-    assert.deepEqual((await walk).channels.map((channel) => channel.name), [ "CNN", "ESPN" ], "the walk answers the read it made after the close");
+    assert.deepEqual((await settle(walk)).channels.map((channel) => channel.name), [ "CNN", "ESPN" ], "the walk answers the read it made after the close");
     assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ], "and the held lineup stands");
 
-    await spectrumProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(spectrumProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 1 ], "the empty tune after the stopped walk counts from one");
   });
 });
 
+describe("the settling read", () => {
+
+  test("waits on rows standing while their names arrive, and reads the names", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const bare = LINEUP.map((row) => ({ ...row, displayName: row.callsign }));
+    const partial = [ LINEUP[0], bare[1] ];
+
+    // The rows stand through the quiet window a count of rows alone would read as settled, and the names land one at a time from its last read.
+    const fake = makeGuidePage([], { onEvaluate: (call, index) => { call.resolve((index < 4) ? bare : ((index === 4) ? partial : LINEUP)); } });
+    const { channels, complete } = await settle(spectrumProvider.discoverChannels(fake.page));
+
+    assert.deepEqual(channels.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ], "the rowheaders that landed after the rows were read");
+    assert.equal(complete, true, "and the count that held claims the whole lineup");
+  });
+
+  test("a guide still changing under a stream answers at the video timeout, unmarked, so a cold cache answers null", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "warn", () => { /* The wait's line is read by the settling read's own rows. */ });
+
+    const rowsOf = (count: number): GuideRow[] => Array.from({ length: count }, (_, row) => ({ callsign: "C" + String(row), channelNumber: String(row),
+      displayName: "Channel " + String(row), tmsid: String(row) }));
+    const fake = makeGuidePage([], { onEvaluate: (call, index) => { call.resolve(rowsOf(index + 1)); } });
+    const { complete } = await settleOnMockTimers(runWithStreamContext({ streamId: "spectrum-lapse" }, async () => spectrumProvider.discoverChannels(fake.page)),
+      { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "the wait gave up at the tune's window");
+    assert.equal(complete, false, "the read claims nothing");
+    assert.equal(spectrumProvider.getCachedChannels(), null, "so a cold cache answers nothing");
+  });
+});
+
+describe("a tune's settling read", () => {
+
+  const rowsOf = (count: number): GuideRow[] => Array.from({ length: count }, (_, row) => ({ callsign: "C" + String(row), channelNumber: String(row),
+    displayName: "Channel " + String(row), tmsid: String(row) }));
+
+  test("a guide still changing under a stream leaves the held lineup standing", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "warn", () => { /* The wait's line is read by the settling read's own rows. */ });
+
+    const settle = async <T>(work: Promise<T>): Promise<T> => settleOnMockTimers(work, { maxSteps: 400, stepMs: 500, timers: t.mock.timers });
+
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page));
+
+    const fake = makeGuidePage([], { onEvaluate: (call, index) => { call.resolve(rowsOf(index + 1)); } });
+
+    await settle(runWithStreamContext({ streamId: "spectrum-tune-lapse" }, async () => spectrumProvider.strategy.execute(fake.page, makeSpectrumProfile("ESPN"))));
+
+    assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ],
+      "the tune's unsettled read replaces no complete lineup");
+  });
+
+  test("a recovery read still changing under a stream marks nothing, though the empty read before it settled", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "warn", () => { /* The streak's and the wait's lines are read by their own rows. */ });
+    t.mock.method(LOG, "info", () => { /* Not under test here. */ });
+
+    const settle = async <T>(work: Promise<T>): Promise<T> => settleOnMockTimers(work, { maxSteps: 800, stepMs: 500, timers: t.mock.timers });
+    const profile = makeSpectrumProfile("ESPN");
+
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page));
+    await settle(spectrumProvider.strategy.execute(makeGuidePage([]).page, profile));
+    await settle(spectrumProvider.strategy.execute(makeGuidePage([]).page, profile));
+
+    // The first read's five empty reads hold, so it settled, and the streak's third sends the tune to the recovery, whose read grows to the wait's lapse. A sibling page
+    // of the guide's origin keeps the recovery to its reload.
+    const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call, index) => { call.resolve((index < 5) ? [] : rowsOf(index)); },
+      onGoto: (call) => { call.resolve(null); }, onWaitForSelector: (call) => { call.resolve(null); },
+      pages: [{ url: (): string => "https://watch.spectrum.net/guide" }] });
+
+    await settle(runWithStreamContext({ streamId: "spectrum-recovery-lapse" }, async () => spectrumProvider.strategy.execute(fake.page, profile)));
+
+    assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ],
+      "the recovery's unsettled read replaces no complete lineup");
+  });
+});
+
 describe("channel cache across reads", () => {
 
-  test("a tune's read replaces the cached lineup, dropping a channel the read lacks", async () => {
+  test("a tune's read replaces the cached lineup, dropping a channel the read lacks", async (t) => {
 
-    await spectrumProvider.strategy.execute(makeGuidePage(LINEUP).page, makeSpectrumProfile("ESPN"));
+    const settle = mockPagePauses(t);
+
+    await settle(spectrumProvider.strategy.execute(makeGuidePage(LINEUP).page, makeSpectrumProfile("ESPN")));
 
     assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), [ "ESPN", "NBC (WQQC)" ], "precondition: the first tune cached its read");
 
-    await spectrumProvider.strategy.execute(makeGuidePage(LINEUP.slice(0, 1)).page, makeSpectrumProfile("ESPN"));
+    await settle(spectrumProvider.strategy.execute(makeGuidePage(LINEUP.slice(0, 1)).page, makeSpectrumProfile("ESPN")));
 
     assert.deepEqual(spectrumProvider.getCachedChannels()?.map((channel) => channel.name), ["ESPN"], "the second tune's read replaced it, dropping the affiliate");
   });
 
-  test("a second read where one channel's stripped name is another's callsign keeps that key with the callsign's channel", async () => {
+  test("a second read where one channel's stripped name is another's callsign keeps that key with the callsign's channel", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // The held lineup lacks the colliding key, so the first-wins check that settles the collision has only the second read's own keys to consult: the
     // callsign, filed in the first pass, keeps its key over the stripped name the second pass would file under it.
-    await spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page);
-    await spectrumProvider.discoverChannels(makeGuidePage(COLLIDING_LINEUP).page);
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(LINEUP).page));
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(COLLIDING_LINEUP).page));
 
     assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Travel", makeGuidePage([]).page), TRAVEL_WATCH_URL,
       "the colliding key resolves to the channel whose callsign it is");
@@ -346,30 +459,36 @@ describe("channel cache across reads", () => {
 
 describe("channel cache keys", () => {
 
-  test("a read where an earlier channel's stripped name is a later channel's callsign keeps that key with the callsign's channel", async () => {
+  test("a read where an earlier channel's stripped name is a later channel's callsign keeps that key with the callsign's channel", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // Travel HD comes first in the guide, so a rule letting the channel earlier in the guide hold a colliding key would hand it "travel". The callsign key is
     // filed in the first pass and the second pass never takes one, so the key stays with Travel Channel after it.
-    await spectrumProvider.discoverChannels(makeGuidePage(CALLSIGN_LATER_LINEUP).page);
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(CALLSIGN_LATER_LINEUP).page));
 
     assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Travel", makeGuidePage([]).page), TRAVEL_WATCH_URL,
       "the colliding key resolves to the later channel whose callsign it is");
   });
 
-  test("an affiliate ahead of a cable channel keeps the network key", async () => {
+  test("an affiliate ahead of a cable channel keeps the network key", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // The affiliate comes first in the guide, so the second pass files its network key "fox" before it reaches the cable channel, whose stripped name then
     // finds the key held. A rule filing every stripped name ahead of any network key would hand "fox" to the cable channel.
-    await spectrumProvider.discoverChannels(makeGuidePage(NETWORK_COLLIDING_LINEUP).page);
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(NETWORK_COLLIDING_LINEUP).page));
 
     assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Fox", makeGuidePage([]).page), FOX_AFFILIATE_WATCH_URL,
       "the colliding key resolves to the affiliate, the channel earlier in the guide");
   });
 
-  test("a cable channel ahead of an affiliate keeps the stripped-name key", async () => {
+  test("a cable channel ahead of an affiliate keeps the stripped-name key", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // The same collision with the order turned: the cable channel comes first, so its stripped name takes "fox" and the affiliate's network key finds it held.
-    await spectrumProvider.discoverChannels(makeGuidePage(NETWORK_COLLIDING_LINEUP.toReversed()).page);
+    await settle(spectrumProvider.discoverChannels(makeGuidePage(NETWORK_COLLIDING_LINEUP.toReversed()).page));
 
     assert.equal(await spectrumProvider.strategy.resolveDirectUrl?.("Fox", makeGuidePage([]).page), FOX_CABLE_WATCH_URL,
       "the colliding key resolves to the cable channel, the channel earlier in the guide");

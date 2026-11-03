@@ -21,10 +21,10 @@
 import type { ChannelSelectionProfile, DocumentLoadBudget, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "./shared.ts";
 import type { FakePage, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
-import { TimeLimitError, initDebugFilter, registerAbortController, retryOperation, runWithStreamContext, subscribeToLogs,
+import { LOG, TimeLimitError, initDebugFilter, registerAbortController, retryOperation, runWithStreamContext, subscribeToLogs,
   unregisterAbortController } from "../../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { findCurrentEabFromPrograms, huluProvider } from "./hulu.ts";
+import { findCurrentEabFromPrograms, huluProvider, readStatedRowTotal } from "./hulu.ts";
 import { flushMicrotasks, isDocumentReadinessRead, loadedUrlsOf, makeDocumentResponse, makeFakePage, mockPagePauses, settleOnMockTimers,
   withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
@@ -1149,10 +1149,10 @@ type GuideCellStep = (step: GuideStep, prefix: string, rowSelector: string) => P
  * @param row - The zero-based row.
  * @returns The container's markup.
  */
-function guideChannelMarkup(row: number): string {
+function guideChannelMarkup(row: number, total = TOTAL_ROWS): string {
 
   return "<div data-testid=\"live-guide-channel-kyber-channel " + String(row) + "\"><button data-testid=\"live-guide-channel-button\">" +
-    "<span class=\"sr-only\">Channel " + String(row) + " Details, row " + String(row + 1) + " of " + String(TOTAL_ROWS) + ".</span></button></div>";
+    "<span class=\"sr-only\">Channel " + String(row) + " Details, row " + String(row + 1) + " of " + String(total) + ".</span></button></div>";
 }
 
 /**
@@ -2161,13 +2161,15 @@ interface WalkPage extends FakePage {
  *   selected that long after the wait for its selection starts, at once otherwise.
  * @returns The page double.
  */
-function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "rows"; loading?: boolean; panelEmpty?: boolean;
-  profileScreen?: { at: "hub" | "tab"; clears: boolean }; rejectFirstWalkAt?: string; rowsAfterMs?: number; rowsNeverRender?: boolean;
-  selectedAfterMs?: number; } = {}): WalkPage {
+function makeWalkPage(rows: readonly RenderedRow[], options: { gridTotal?: number; hold?: "grid" | "rows"; loading?: boolean; panelEmpty?: boolean;
+  profileScreen?: { at: "hub" | "tab"; clears: boolean }; readOf?: (step: number) => Nullable<readonly RenderedRow[]>; rejectFirstWalkAt?: string; rowsAfterMs?: number;
+  rowsNeverRender?: boolean; selectedAfterMs?: number; statedTotal?: (read: number) => Nullable<number>; } = {}): WalkPage {
 
   const held = Promise.withResolvers<PendingPageCall<unknown>>();
 
   let located = "";
+  let rowReads = 0;
+  let totalReads = 0;
   let rejected = false;
   let rowsRendered = options.rowsAfterMs === undefined;
   let screenShown = options.profileScreen?.at === "hub";
@@ -2224,7 +2226,7 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
           held.resolve(call);
         } else {
 
-          call.resolve({ gridDocTop: 0, rowHeight: 100, totalRows: rows.length });
+          call.resolve({ gridDocTop: 0, rowHeight: 100, totalRows: options.gridTotal ?? rows.length });
         }
       } else if(source.includes("documentElement.scrollTop")) {
 
@@ -2241,6 +2243,12 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
       } else if(source.includes("aria-controls")) {
 
         call.resolve((options.panelEmpty === true) && !rowsRendered);
+      } else if(call.args[0] === readStatedRowTotal) {
+
+        // The real page read runs over a row stating the total, and over no row at all when the row gives none.
+        const total = options.statedTotal ? options.statedTotal(totalReads++) : rows.length;
+
+        call.resolve(withDocument((total === null) ? "" : guideChannelMarkup(0, total), () => readStatedRowTotal(String(call.args[1]))));
       } else if(source.includes("sr-only")) {
 
         if(options.hold === "rows") {
@@ -2248,7 +2256,7 @@ function makeWalkPage(rows: readonly RenderedRow[], options: { hold?: "grid" | "
           held.resolve(call);
         } else {
 
-          call.resolve(rows);
+          call.resolve(options.readOf ? options.readOf(rowReads++) : rows);
         }
       } else {
 
@@ -2340,6 +2348,103 @@ function lineupNames(channels: Nullable<{ name: string }[]>): string[] {
 
   return (channels ?? []).map((channel) => channel.name);
 }
+
+describe("Hulu's walk against the rows its guide counts", () => {
+
+  afterEach(() => {
+
+    huluProvider.strategy.clearCache?.();
+  });
+
+  // A guide of the count given, numbered from its first row.
+  const guideOf = (count: number): RenderedRow[] => Array.from({ length: count }, (_, rowNumber) => ({ displayName: "Channel " + String(rowNumber).padStart(3, "0"),
+    name: "channel " + String(rowNumber).padStart(3, "0"), rowNumber }));
+
+  // The rows one scan step renders: the step's ten and the three past them the virtualizer keeps in view, so a read overlaps the next one's.
+  const windowOf = (guide: readonly RenderedRow[]) => (step: number): readonly RenderedRow[] => guide.slice(step * 10, (step * 10) + 13);
+
+  test("a total growing from 9 to 130 scans all of them and claims the whole lineup", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = guideOf(130);
+    const fake = makeWalkPage(guide, { gridTotal: 9, readOf: windowOf(guide), statedTotal: (read) => ((read === 0) ? 9 : 130) });
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+
+    assert.equal(channels.length, 130, "the walk read every row the guide came to state");
+    assert.equal(complete, true, "and claims the whole lineup");
+    assert.equal(huluProvider.getCachedChannels()?.length, 130, "which the cache serves");
+
+    const scrolls = fake.evaluations.map((call) => call.args[1] as undefined | { kind?: string; lastRow?: number }).filter((step) => step?.kind === "scroll");
+
+    assert.equal(scrolls.at(-1)?.lastRow, 129, "and its last step waits for the last row the guide stated, past the nine the grid measured");
+  });
+
+  test("a step missing rows leaves the draft unmarked, and overlapping windows count each row once", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = guideOf(20);
+
+    // The windows hold 13 and 8 rows, 21 reads over 18 rows, so a count of reads would pass the 20 the guide states.
+    const fake = makeWalkPage(guide, { readOf: (step) => ((step === 1) ? guide.slice(10, 18) : guide.slice(0, 13)) });
+    const { channels, complete } = await settle(huluProvider.discoverChannels(fake.page));
+
+    assert.equal(channels.length, 18, "the walk answers what it read");
+    assert.equal(complete, false, "short of the rows its guide counts");
+    assert.equal(huluProvider.getCachedChannels(), null, "so no reader is served it as the whole lineup");
+  });
+
+  test("a read that finds no rows at a step leaves the draft unmarked", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = guideOf(20);
+    const { complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guide, { readOf: (step) => ((step === 1) ? null : guide.slice(0, 10)) }).page));
+
+    assert.equal(complete, false, "the rows of the step that read nothing are missing");
+  });
+
+  test("a row with no number counts toward no total", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = guideOf(10).map((row) => ((row.rowNumber === 4) ? { ...row, rowNumber: -1 } : row));
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guide).page));
+
+    assert.equal(channels.length, 10, "the row's channel is still read");
+    assert.equal(complete, false, "and nine numbered rows fall short of the ten the guide states");
+  });
+
+  test("two rows sharing a name still count as two rows, so a walk that read every row claims the whole lineup", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const guide = guideOf(10).map((row) => ((row.rowNumber === 5) ? { ...row, displayName: "Channel 004", name: "channel 004" } : row));
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guide).page));
+
+    assert.equal(channels.length, 9, "the walk answers one channel for the shared name");
+    assert.equal(complete, true, "and every row the guide states was read");
+  });
+
+  test("a stated total that falls from 20 to 10 with 15 rows read leaves the draft unmarked and warns with the counts", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const warn = t.mock.method(LOG, "warn", () => { /* The line is read from the mock's calls. */ });
+    const guide = guideOf(20);
+    const fake = makeWalkPage(guide, { readOf: (step) => ((step === 1) ? guide.slice(10, 15) : guide.slice(0, 10)), statedTotal: (read) => ((read === 0) ? 20 : 10) });
+    const { complete } = await settle(huluProvider.discoverChannels(fake.page));
+
+    assert.equal(complete, false, "the largest total the guide stated stands");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments.slice(1)), [[ 15, 20 ]], "the warning names the rows read and that total");
+  });
+
+  test("a guide that states no total leaves the draft unmarked, whatever the walk read", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const warn = t.mock.method(LOG, "warn", () => { /* The line is read from the mock's calls. */ });
+    const { channels, complete } = await settle(huluProvider.discoverChannels(makeWalkPage(guideOf(5), { statedTotal: () => null }).page));
+
+    assert.equal(channels.length, 5, "the walk answers what it read");
+    assert.equal(complete, false, "and no total read means no claim");
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments.slice(1)), [[ 5, "none" ]], "and the warning says the guide stated none");
+  });
+});
 
 describe("Hulu channel discovery", () => {
 

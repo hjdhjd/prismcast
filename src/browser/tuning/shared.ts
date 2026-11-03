@@ -3,9 +3,10 @@
  * shared.ts: Shared utilities for channel selection tuning strategies.
  */
 import type { CDPSession, ConsoleMessage, Frame, HTTPResponse, NewDocumentScriptEvaluation, Page, WaitForSelectorOptions } from "puppeteer-core";
-import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup } from "../../types/index.ts";
+import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup, Nullable } from "../../types/index.ts";
 import { LOG, formatError, getStreamId, getStreamSignal, normalizeChannelName, pollUntil, withEvaluateBound } from "../../utils/index.ts";
 import type { ProviderChannelCache, ProviderChannelCacheDraft } from "./cache.ts";
+import { isPageWaitError, waitForPage } from "../pageWait.ts";
 import { CHANNELS } from "../../channels/index.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Clock } from "homebridge-plugin-utils";
@@ -13,7 +14,6 @@ import type { PageWaitSlice } from "../pageWait.ts";
 import type { PollUntilOptions } from "../../utils/index.ts";
 import { composeSignals } from "homebridge-plugin-utils";
 import { loadDocument } from "../navigation.ts";
-import { waitForPage } from "../pageWait.ts";
 
 /* These utility functions are used by multiple tuning strategy files (hulu, sling, fox, etc.) and the channel selection coordinator. They live in this shared module
  * to avoid circular imports - the coordinator imports tuning strategy modules, and those modules need these utilities. Placing the utilities in the coordinator would
@@ -383,6 +383,105 @@ export function untilRead<T>(poll: Pick<PollUntilOptions<T>, "cadenceMs" | "cloc
 
     return outcome.value;
   };
+}
+
+// How often a settling guide read reads the guide again, in milliseconds.
+const GUIDE_SETTLE_CADENCE_MS = 250;
+
+// How many reads after the first must find a guide's count unchanged before it reads as settled: with the cadence above, one second. Fox's grid grew at each of four
+// samples 250 ms apart, so its longest gap between steps stayed under half a second, and HBO Max's rail and YouTube TV's section data each arrived in one step
+// (measured 2026-11-02), so a second holds twice that gap and costs a cold read one second.
+const GUIDE_SETTLE_QUIET_READS = 4;
+
+/**
+ * Builds the rule that a count has stopped changing, one the settling guide read and Sling's cache wait share. Any change starts it over, so a guide that re-renders
+ * never reads as settled at its smaller count.
+ * @param reads - How many reads after the first must find the count unchanged.
+ * @returns A predicate handed each read's count in turn, true once that many reads in a row have repeated the one before.
+ */
+export function untilCountHolds(reads: number): (count: number) => boolean {
+
+  let held = 0;
+  let previous: Nullable<number> = null;
+
+  return (count: number): boolean => {
+
+    held = (count === previous) ? (held + 1) : 0;
+    previous = count;
+
+    return held >= reads;
+  };
+}
+
+/**
+ * Options for settleGuideRead().
+ */
+export interface GuideSettleOptions<Row> {
+
+  // What the wait counts in a read's rows. Defaults to the rows themselves; a guide whose rows fill in after they appear counts that too.
+  readonly count?: (rows: readonly Row[]) => number;
+
+  // What the wait is for, as a noun phrase the page wait's give-up and log lines name.
+  readonly describe: string;
+
+  // The page the read runs on.
+  readonly page: Page;
+
+  // Reads the guide's rows once. The last answer is what the caller takes, so what is counted is what is read.
+  readonly read: () => Promise<Row[]>;
+}
+
+/**
+ * What a settling guide read found.
+ */
+export interface GuideSettle<Row> {
+
+  // The last read's rows, empty when no read answered before the wait gave up.
+  readonly rows: Row[];
+
+  // True when the count held for the quiet window, and false when the guide wait gave up first.
+  readonly settled: boolean;
+}
+
+/**
+ * Reads a guide until what it counts has held for the quiet window, and answers the last read. The wait is the shared guide wait, which takes its windows from the path
+ * it runs on, so this holds no timeout of its own: a tune holds the video timeout and ends with its stream, and a background read holds while the page makes progress,
+ * the walk's own deadline closing the page past that and failing the read. A count of nothing holds like any other, so a guide whose rows show with nothing readable
+ * answers an empty read within that second and earns what an empty read earns.
+ *
+ * A wait that gives up answers settled false with the last read's rows. The caller keeps those rows and marks nothing complete, so they replace no complete lineup, reach
+ * no saved lineup and earn the walk's one more attempt. A stream's end, the page's close and a read that rejects end the wait as they end any guide read.
+ * @param options - The read, its count, its description and the page. See GuideSettleOptions.
+ * @returns The last read's rows and whether the count held.
+ * @throws A signal's reason when the stream ends, an error naming the closed target when the page closes, and the read's own rejection otherwise.
+ */
+export async function settleGuideRead<Row>({ count = (rows): number => rows.length, describe, page, read }: GuideSettleOptions<Row>): Promise<GuideSettle<Row>> {
+
+  const holds = untilCountHolds(GUIDE_SETTLE_QUIET_READS);
+
+  let rows: Row[] = [];
+
+  try {
+
+    await waitOnGuide({ describe, page, ready: untilRead({ cadenceMs: GUIDE_SETTLE_CADENCE_MS, read: async (): Promise<Row[]> => {
+
+      rows = await read();
+
+      return rows;
+    }, until: (answer: Row[]): boolean => holds(count(answer)) }) });
+
+    return { rows, settled: true };
+  } catch(error) {
+
+    if(!isPageWaitError(error)) {
+
+      throw error;
+    }
+
+    LOG.warn("The wait for %s gave up with the guide still changing, so this read stays short of the whole lineup.", describe);
+
+    return { rows, settled: false };
+  }
 }
 
 /**

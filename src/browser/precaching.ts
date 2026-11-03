@@ -1599,8 +1599,8 @@ export async function withProviderGuidePage(provider: ProviderModule, options: W
     url: provider.guideUrl,
 
     // A provider that handles its own navigation loads its guide inside its walk. Every other guide loads the way that provider's tune loads it, at the load
-    // event through the shared document load, and its walk then waits for its own first row, so a guide whose network never goes quiet fails no read its tune
-    // would play, and no walk reads before its data has arrived.
+    // event through the shared document load, and its walk then waits for its own first row and for what it reads, so a guide whose network never goes quiet fails
+    // no read its tune would play.
     waitUntil: provider.handlesOwnNavigation ? null : "load",
     work: async ({ page, profile, stopOverlay }): Promise<DiscoveredChannel[]> => {
 

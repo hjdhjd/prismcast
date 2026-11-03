@@ -446,6 +446,31 @@ async function readGridMeta(page: Page): Promise<Nullable<HuluGridMeta>> {
   }, [GUIDE_ROW_SELECTOR]);
 }
 
+/**
+ * In-page read of the guide's stated row count. This function crosses the page.evaluate boundary by source serialization, so it is self-contained: it references only
+ * its argument and the page's document global. Exported so unit tests can run it against a synthetic DOM.
+ * @param prefix - The data-testid prefix of a channel container.
+ * @returns The stated total, or null when no rendered button states one.
+ */
+export function readStatedRowTotal(prefix: string): Nullable<number> {
+
+  const button = document.querySelector("[data-testid^=\"" + prefix + "\"] [data-testid=\"live-guide-channel-button\"]");
+  const total = /row \d+ of (\d+)/.exec(button?.querySelector(".sr-only, [class*=\"sr-only\"]")?.textContent ?? "")?.[1];
+
+  return (total === undefined) ? null : parseInt(total, 10);
+}
+
+/**
+ * Reads the guide's own statement of its row count: the "of {Total}" of the first rendered channel button's screen-reader text, "{Name} Details, row {N} of {Total}.".
+ * A page read of its own for the discovery walk, so that every function a tune runs stays as it is.
+ * @param page - The Puppeteer page object.
+ * @returns The stated total, or null when no rendered button states one.
+ */
+async function readGuideRowTotal(page: Page): Promise<Nullable<number>> {
+
+  return evaluateWithAbort(page, readStatedRowTotal, [GUIDE_CHANNEL_PREFIX]);
+}
+
 // A step on the guide, as the page function guideCellStep takes it, each with the bound on its wait in milliseconds: a scroll, the document offset to scroll
 // to and the first and last rows the read after it needs, or the read of the on-now cell of the channel a click is aimed at, by its normalized name.
 type GuideStep = { readonly boundMs: number; readonly firstRow: number; readonly kind: "scroll"; readonly lastRow: number; readonly top: number } |
@@ -2410,7 +2435,8 @@ async function discoverHuluChannels(page: Page): Promise<GuideLineup> {
 /**
  * Walks the Hulu live guide for discovery, filling the draft it is handed. Detects local affiliates using the same CALL_SIGN_PATTERN and position-based
  * inference logic as the tuning strategy. Affiliates get the network name as their selector; non-affiliates get their display name. Enriches the draft's entries
- * with affiliate metadata for the cache's projection, and marks the draft complete when the walk found channels.
+ * with affiliate metadata for the cache's projection, and marks the draft complete only when the walk read as many rows as the guide's own row text counts. The
+ * walk reads that total at each step, keeping the largest, so a total stated after the guide opened is scanned; a walk that never reads one claims nothing.
  * @param page - The Puppeteer page object; this function enters the Hulu live guide on it.
  * @param draft - The draft the walk reads, writes and marks.
  * @returns Array of discovered channels with affiliate detection and selector mapping, built from the guide rows the walk read.
@@ -2469,13 +2495,21 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
   const allChannels: RenderedChannel[] = [];
   const seenNames = new Set<string>();
 
-  for(let row = 0; row < totalRows; row += GUIDE_SCAN_STEP) {
+  // The rows this walk read, by number, and the largest total the guide's own row text has stated.
+  const rowsRead = new Set<number>();
+
+  let guideTotal = await readGuideRowTotal(page) ?? 0;
+
+  for(let row = 0; row < Math.max(guideTotal, totalRows); row += GUIDE_SCAN_STEP) {
 
     // eslint-disable-next-line no-await-in-loop
-    await scrollToGuideRow(page, gridDocTop, rowHeight, row, Math.min(row + GUIDE_SCAN_STEP - 1, totalRows - 1));
+    await scrollToGuideRow(page, gridDocTop, rowHeight, row, Math.min(row + GUIDE_SCAN_STEP - 1, Math.max(guideTotal, totalRows) - 1));
 
     // eslint-disable-next-line no-await-in-loop
     const rendered = await readRenderedChannels(page, draft.map);
+
+    // eslint-disable-next-line no-await-in-loop
+    guideTotal = Math.max(guideTotal, await readGuideRowTotal(page) ?? 0);
 
     if(!rendered) {
 
@@ -2483,6 +2517,11 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
     }
 
     for(const ch of rendered) {
+
+      if(ch.rowNumber >= 0) {
+
+        rowsRead.add(ch.rowNumber);
+      }
 
       if(!seenNames.has(ch.name)) {
 
@@ -2550,9 +2589,17 @@ async function walkHuluGuide(page: Page, draft: ProviderChannelCacheTarget<HuluC
 
     discovered.sort((a, b) => a.name.localeCompare(b.name));
 
-    // A full walk with affiliate position inference is what makes the draft comprehensive enough to serve warm reads once it commits. Anything short of it
-    // leaves the draft unmarked, so it never replaces a complete lineup and never lets the live cache report a lineup missing its affiliate labeling.
-    draft.markComplete();
+    // A walk that read every row its guide counts, with affiliate position inference, is what makes the draft comprehensive enough to serve warm reads once it
+    // commits. Anything short of it leaves the draft unmarked, so it never replaces a complete lineup and never lets the live cache report a lineup missing rows or
+    // its affiliate labeling.
+    if((guideTotal > 0) && (rowsRead.size >= guideTotal)) {
+
+      draft.markComplete();
+    } else {
+
+      LOG.warn("The Hulu guide walk read %d rows against a stated total of %s, so this read stays short of the whole lineup.", rowsRead.size,
+        (guideTotal > 0) ? guideTotal : "none");
+    }
   }
 
   return discovered;

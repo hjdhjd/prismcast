@@ -2,12 +2,13 @@
  *
  * spectrum.ts: Spectrum TV guide grid channel selection strategy.
  */
-import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide,
-  walkIntoDraft } from "./shared.ts";
+import { BROADCAST_NETWORKS, attemptGuideRecovery, createEmptyDiscoveryGuard, logAvailableChannels, normalizeChannelName, settleGuideRead, untilSelector,
+  waitOnGuide, walkIntoDraft } from "./shared.ts";
 import type { ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
 import { createProviderChannelCache, dedupeCacheEntries } from "./cache.ts";
 import { CONFIG } from "../../config/index.ts";
+import type { GuideSettle } from "./shared.ts";
 import type { Page } from "puppeteer-core";
 import type { PersistedLineupChannel } from "../../config/providerLineups.ts";
 import type { ProviderChannelCacheTarget } from "./cache.ts";
@@ -140,17 +141,31 @@ async function discoverGuideChannels(page: Page): Promise<RawSpectrumChannel[]> 
 }
 
 /**
+ * Reads the guide until its rows and the names they carry have held for the settle's quiet window. A row falls back to its call sign until its rowheader arrives, so
+ * the count adds the rows carrying a name, and rowheaders landing after the rows hold the wait open.
+ * @param page - The Puppeteer page object positioned on the Spectrum guide.
+ * @returns The last read's rows and whether the count held.
+ */
+async function settleGuideChannels(page: Page): Promise<GuideSettle<RawSpectrumChannel>> {
+
+  return settleGuideRead({ count: (rows): number => rows.length + rows.filter((row) => row.displayName !== row.callsign).length,
+    describe: "the Spectrum guide to fill in", page, read: async (): Promise<RawSpectrumChannel[]> => discoverGuideChannels(page) });
+}
+
+/**
  * Fills a draft of the unified channel cache from raw guide channel data. For each channel, builds a DiscoveredChannel with affiliate detection and pairs it with
  * the tmsid for watch URL construction. Creates multiple cache keys per channel: (a) lowercased callsign, (b) normalized display name stripped of " HD"/" DT"
  * suffix, and (c) lowercased network name for affiliates. Every callsign key is filed in a first pass, and no stripped-name or network key takes one. A second
  * pass then files each channel's stripped-name key and then its network key in guide order, each only where the key is still free, so when two of those keys
  * collide, the channel earlier in the guide holds it. When a channel's rowheader matches the "{Name} ({CallSign})" pattern and the name is a known broadcast
  * network, it is tagged as an affiliate with the network name as channelSelector. Other parenthetical channels (subchannels) use the pre-parenthetical name as
- * channelSelector. The caller commits the draft, which replaces the lineup whole, because every read covers every streamable row of the guide.
+ * channelSelector. The caller commits the draft, which replaces the lineup whole when its read settled, because a read whose count held covers every streamable row
+ * of the guide.
  * @param rawChannels - Array of raw channel data from discoverGuideChannels().
- * @param target - The draft the guide read fills and marks complete.
+ * @param target - The draft the guide read fills, and marks complete when the read settled.
+ * @param settled - Whether the read's count held.
  */
-function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[], target: ProviderChannelCacheTarget<SpectrumChannelEntry>): void {
+function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[], target: ProviderChannelCacheTarget<SpectrumChannelEntry>, settled: boolean): void {
 
   // First pass: build all entries and store each under its callsign key. The stripped-name and network keys wait for the second pass, so none of them can take
   // a callsign key.
@@ -219,9 +234,12 @@ function populateSpectrumChannelCache(rawChannels: RawSpectrumChannel[], target:
     }
   }
 
-  // The guide pass this was built from covered every streamable row, so what sits in the draft at this point is the complete lineup and warm reads can be
-  // served from it once it commits.
-  target.markComplete();
+  // A guide pass whose count held covers every streamable row, so what sits in the draft at this point is the complete lineup and warm reads can be served from it
+  // once it commits. One the wait gave up on claims nothing.
+  if(settled) {
+
+    target.markComplete();
+  }
 }
 
 /**
@@ -339,14 +357,14 @@ function clearSpectrumCache(): void {
 }
 
 /**
- * Spectrum TV grid strategy: discovers all streamable channels from the non-virtualized guide at watch.spectrum.net/guide in a single evaluate pass, populating
- * the unified channel cache so that subsequent tunes to any Spectrum channel resolve via findSpectrumChannel() without loading the guide page. All ~442 streamable
- * channel rows are present in the DOM simultaneously (AngularJS, non-virtualized), so one querySelectorAll captures every channel's callsign, display name, and
- * Gracenote station ID.
+ * Spectrum TV grid strategy: discovers all streamable channels from the non-virtualized guide at watch.spectrum.net/guide, populating the unified channel cache so
+ * that subsequent tunes to any Spectrum channel resolve via findSpectrumChannel() without loading the guide page. The guide holds all ~442 streamable rows at once
+ * when it has finished rendering (AngularJS, non-virtualized), so one querySelectorAll, repeated until its count holds, captures every channel's callsign, display
+ * name, and Gracenote station ID.
  *
  * The selection process:
  * 1. Wait for li.channel-header-row elements to confirm the guide grid has loaded (AngularJS rendering gate).
- * 2. Discover all channels: extract callsigns, channel numbers, tmsids, and display names from channel headers and rowheaders.
+ * 2. Discover all channels: extract callsigns, channel numbers, tmsids, and display names from channel headers and rowheaders until what the read counts holds.
  * 3. If no channels are discovered (degraded guide state), attempt recovery by clearing cached site data via CDP and reloading.
  * 4. Populate the unified channel cache with all discovered channels.
  * 5. Look up the target channel using tiered matching (exact, suffix tolerance, display name) against the cache.
@@ -359,8 +377,7 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
 
   const channelName = profile.channelSelector;
 
-  // Wait for the guide grid to render. All streamable channels load simultaneously (non-virtualized AngularJS), so once any row exists, all channels are
-  // queryable.
+  // Wait for the guide grid to render. The read below holds until what it counts has stopped changing.
   try {
 
     await waitOnGuide({ describe: "the Spectrum guide's first row", page, ready: untilSelector(page, "li.channel-header-row") });
@@ -372,7 +389,7 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
   // Discover all channels from the guide grid. The read fills a draft taken as it begins, and its commit replaces the lineup the cache holds.
   const draft = spectrumCache.refresh();
 
-  let allChannels = await discoverGuideChannels(page);
+  let { rows: allChannels, settled } = await settleGuideChannels(page);
 
   // If the guide loaded but no channels were discovered, the guide is in a degraded state - the grid container rendered but channel entries were not populated.
   // This can happen when stale AngularJS template or API response caches become inconsistent. Track consecutive occurrences and attempt recovery by clearing
@@ -383,7 +400,14 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
 
       allChannels = await attemptGuideRecovery(page, {
 
-        discover: discoverGuideChannels,
+        discover: async (recovered: Page): Promise<RawSpectrumChannel[]> => {
+
+          const recovery = await settleGuideChannels(recovered);
+
+          settled = recovery.settled;
+
+          return recovery.rows;
+        },
         origin: SPECTRUM_BASE_URL,
         providerName: "Spectrum TV",
         reloadUrl: SPECTRUM_BASE_URL + "/guide",
@@ -402,7 +426,7 @@ async function spectrumGridStrategy(page: Page, profile: ChannelSelectionProfile
   // Successful discovery - reset the consecutive empty counter and repopulate the unified channel cache. Always repopulate rather than skipping when the cache
   // has entries, because invalidated entries need to be restored with fresh data from the guide.
   emptyDiscoveryGuard.reset();
-  populateSpectrumChannelCache(allChannels, draft);
+  populateSpectrumChannelCache(allChannels, draft, settled);
   draft.commit();
 
   LOG.debug("tuning:spectrum", "Discovered %s Spectrum channels.", allChannels.length);
@@ -459,8 +483,8 @@ async function resolveSpectrumDirectUrl(channelSelector: string, _page: Page): P
 
 /**
  * Discovers all channels from the Spectrum TV guide, reading the guide on every call: waits for the first channel header row to confirm the guide has rendered,
- * then extracts all streamable channels via discoverGuideChannels() into a draft of the cache, which the walk commits only while its page is still open. A walk its
- * caller stopped leaves the lineup the cache holds in place, and so does an empty read.
+ * then extracts all streamable channels until what the read counts has held into a draft of the cache, which the walk commits only while its page is still open. A
+ * walk its caller stopped leaves the lineup the cache holds in place, and so does an empty read.
  * @param page - The Puppeteer page object.
  * @returns The discovered channels with affiliate tagging and Gracenote station IDs, and whether they are the whole lineup.
  */
@@ -482,7 +506,7 @@ async function discoverSpectrumChannels(page: Page): Promise<GuideLineup> {
         return [];
       }
 
-      const allChannels = await discoverGuideChannels(page);
+      const { rows: allChannels, settled } = await settleGuideChannels(page);
 
       // An empty read is never written over the held lineup. Empty results can indicate no subscription or transient failures.
       if(allChannels.length === 0) {
@@ -493,7 +517,7 @@ async function discoverSpectrumChannels(page: Page): Promise<GuideLineup> {
       // A non-empty read ends any streak of empty guide loads, the same reset the tune strategy makes on its own successful read, whether or not the walk's page
       // is still open for its commit.
       emptyDiscoveryGuard.reset();
-      populateSpectrumChannelCache(allChannels, draft);
+      populateSpectrumChannelCache(allChannels, draft, settled);
 
       return draft.discovered();
     }

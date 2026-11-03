@@ -4,7 +4,7 @@
  */
 import type { CategoryResolution, ChannelSelectionProfile, ChannelSelectorResult, DiscoveredChannel, GuideLineup, Nullable, ProviderModule } from "../../types/index.ts";
 import { LOG, evaluateWithAbort, formatError } from "../../utils/index.ts";
-import { logAvailableChannels, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
+import { logAvailableChannels, settleGuideRead, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { Page } from "puppeteer-core";
 import { createProviderChannelCache } from "./cache.ts";
@@ -169,9 +169,9 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
   }
 
   // Prefer cached discovery (typically populated by precaching at startup or by an earlier discovery call). Fall through to in-line discovery on the loaded page
-  // when the cache is empty - the tune's navigation has reached the page's load event by the time selectChannel runs, and the discovery's own wait for the first
-  // grid container is what guarantees the guide has rendered before it is read. Wrap in try/catch so unexpected errors (page closed, navigation aborted, Puppeteer
-  // evaluate timeout) become an articulated CategoryResolution rather than a thrown exception escaping the resolver. The technical detail goes to the debug log
+  // when the cache is empty - the tune's navigation has reached the page's load event by the time selectChannel runs, and the discovery's own waits, for the first
+  // grid container and then for the grid's count to hold, end before it is taken as read. Wrap in try/catch so unexpected errors (page closed, navigation aborted,
+  // Puppeteer evaluate timeout) become an articulated CategoryResolution rather than a thrown exception escaping the resolver. The technical detail goes to the debug log
   // under the "tuning:fox" category for developer diagnosis; the user-facing reason is clean prose with actionable remediation, written for the audience that will
   // see it.
   let channels: DiscoveredChannel[];
@@ -209,9 +209,9 @@ async function resolveFoxCategorySelector(selector: string, page: Page): Promise
 
 /**
  * Fox.com grid strategy: finds a channel in the non-virtualized guide grid at fox.com/live/channels by matching the station code (button title attribute) on
- * GuideChannelLogo buttons, with fallback to internal station codes from data-content-impression-id attributes. All ~15 channels are present in the DOM
- * simultaneously once the grid renders dynamically (~4.5s after page load). Clicking the logo button is an SPA state transition - the Bitmovin player at the
- * top of the page switches channels without navigation, destroying and recreating its video element with a new blob src.
+ * GuideChannelLogo buttons, with fallback to internal station codes from data-content-impression-id attributes. The grid's ~15 channels arrive over about 755 ms
+ * from about 1.25 seconds after navigation (measured 2026-11-02), and the wait below is for the target itself. Clicking the logo button is an SPA state
+ * transition - the Bitmovin player at the top of the page switches channels without navigation, destroying and recreating its video element with a new blob src.
  *
  * The selection process:
  * 1. Wait for the grid's first channel row. A grid that never renders is the guide failing to load, answered as unavailable so the coordinator reloads the page
@@ -446,8 +446,8 @@ async function readFoxChannels(page: Page): Promise<FoxChannelInfo[]> {
 }
 
 /**
- * Discovers all channels from the Fox guide grid. Waits for the first grid container under the video timeout, the wait that confirms the guide's data has arrived
- * and rendered before anything is read, then reads station codes, internal codes, and lock status from each GuideChannelContainer. For FOXD2C entries (local
+ * Discovers all channels from the Fox guide grid. Waits for the first grid container, then reads station codes, internal codes, and lock status from each
+ * GuideChannelContainer until the count has held for the settle's quiet window, because the grid's rows arrive over time after the first. For FOXD2C entries (local
  * affiliates), the channelSelector and affiliate are set to the internal call sign to enable precise affiliate selection. For all other channels, the
  * channelSelector and name are the display station code. Locked channels (requiring TV provider authentication) are tagged with tier "addon". The guide is read
  * on every call into a draft of the cache, which the walk commits only while its page is still open, and a read that finds channels replaces the cached lineup
@@ -464,9 +464,8 @@ async function discoverFoxChannels(page: Page): Promise<GuideLineup> {
     page,
     walk: async (draft): Promise<DiscoveredChannel[]> => {
 
-      // Wait for at least one GuideChannelContainer. The page arrives at its load event, which says nothing about the grid, so this wait is the walk's guarantee
-      // that the guide's data has arrived and rendered before the read below, as it is on the tune path. A tune on a cold cache runs this walk too, so the
-      // shared guide wait takes the tune's window under a stream and holds while the guide makes progress on a background read.
+      // Wait for at least one GuideChannelContainer, because the page arrives at its load event, which says nothing about the grid. A tune on a cold cache runs this
+      // walk too, so the shared guide wait takes the tune's window under a stream and holds while the guide makes progress on a background read.
       try {
 
         await waitOnGuide({ describe: "the Fox.com guide grid", page, ready: untilSelector(page, GUIDE_CHANNEL_CONTAINER) });
@@ -475,7 +474,8 @@ async function discoverFoxChannels(page: Page): Promise<GuideLineup> {
         return [];
       }
 
-      const foxChannels = await readFoxChannels(page);
+      const { rows: foxChannels, settled } = await settleGuideRead({ describe: "the Fox.com guide grid to fill in", page,
+        read: async (): Promise<FoxChannelInfo[]> => readFoxChannels(page) });
 
       // An empty read is never written over the held lineup. Empty results can indicate no TV provider login.
       if(foxChannels.length === 0) {
@@ -511,8 +511,11 @@ async function discoverFoxChannels(page: Page): Promise<GuideLineup> {
         }
       }
 
-      // The read covered every container the guide renders, so the draft holds the complete lineup.
-      draft.markComplete();
+      // A read whose count held covers every container the guide renders, so the draft holds the complete lineup, and one the wait gave up on claims nothing.
+      if(settled) {
+
+        draft.markComplete();
+      }
 
       return draft.discovered();
     }

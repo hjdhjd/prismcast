@@ -12,15 +12,15 @@
  * page of its own, because discovery reads the rail on every call whatever the cache holds, and the stopped-walk rows close the second page while its rail read
  * is out.
  *
- * A tune and a discovery walk pause on the system clock - the rail read's settle between its tile counts, a press's settle on the profile screen - and the
+ * A tune and a discovery walk pause on the system clock - the rail read's settle between its tile reads, a press's settle on the profile screen - and the
  * provider takes no clock, so a row that reaches a pause puts its pauses on the runner's mock timers through mockPagePauses and awaits the provider through the
  * settle it returns, which steps the mocked clock until the provider answers.
  */
 import type { ChannelSelectionProfile, Nullable } from "../../types/index.ts";
 import { DOCUMENT_LOAD_CEILING_MS, NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import type { FakePage, FakePageOptions, PauseSettle, PendingPageCall } from "../../testing.helpers.ts";
+import { LOG, formatProseDuration, initDebugFilter, runWithStreamContext, subscribeToLogs } from "../../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
-import { formatProseDuration, initDebugFilter, subscribeToLogs } from "../../utils/index.ts";
 import { loadedUrlsOf, makeFakePage, mockPagePauses, settleOnMockTimers } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
@@ -48,15 +48,18 @@ const SERIES_URL = "https://play.hbomax.com/series/eee";
 // An address with no scheme, which the URL parser refuses, so the navigator has no path to read from it.
 const UNPARSEABLE_URL = "play.hbomax.com/channels";
 
+// A rail's tiles, for the rows that drive a rail that fills in.
+const HITS_TILES = [ { name: "HBO", watchPath: WATCH_PATH }, { name: "HBO Hits", watchPath: "/channel/watch/hits/1" } ];
+
 // The debug line the navigator emits when it enters the hub in place of the home page, which is what a debug log shows of that reroute.
 const HUB_ENTRY_LINE = "Entering the HBO Max channel hub in place of the home page.";
 
 // The hub's channel rail. Each page read the strategy makes while reading the rail hands this selector to its page function, which is how a row tells what it read.
 const RAIL_SELECTOR = "section[data-testid=\"channels-hub-page-everything-you-love-hbo-rail-us_rail\"]";
 
-// The rail read's page reads, answered in the order the strategy issues them: the scroll that brings the rail into view, the tile counts the settle loop reads
-// until one repeats, which stops it after one pause, then the extraction carrying the HBO tile.
-const RAIL_READ_ANSWERS: readonly unknown[] = [ undefined, 1, 1, [{ name: "HBO", watchPath: WATCH_PATH }] ];
+// The rail read's page reads, answered in the order the strategy issues them: the scroll that brings the rail into view, then the tile read carrying the HBO tile,
+// which the settling read repeats until its count holds, every later read answering as the last one here does.
+const RAIL_READ_ANSWERS: readonly unknown[] = [ undefined, [{ name: "HBO", watchPath: WATCH_PATH }] ];
 
 /**
  * Builds a page double whose every document load settles at once with a null response, which the navigator never reads.
@@ -241,12 +244,11 @@ describe("HBO Max hub entry log line", () => {
 describe("HBO Max tune from a cold cache", () => {
 
   // A rail read listing HBO Hits beside HBO, its page reads answered in the rail fixture's order.
-  const HITS_RAIL_ANSWERS: readonly unknown[] = [ undefined, 1, 1,
-    [ { name: "HBO", watchPath: WATCH_PATH }, { name: "HBO Hits", watchPath: "/channel/watch/hits/1" } ] ];
+  const HITS_RAIL_ANSWERS: readonly unknown[] = [ undefined, [ { name: "HBO", watchPath: WATCH_PATH }, { name: "HBO Hits", watchPath: "/channel/watch/hits/1" } ] ];
 
   /**
    * Builds a page double that carries a cold tune: every document load and selector wait settles at once unless the row answers the loads itself, and the rail
-   * read's page reads answer from the rail answers given in the order the strategy issues them, a read the answers do not script rejecting.
+   * read's page reads answer from the rail answers given in the order the strategy issues them, the settling read's later reads answering as the last one does.
    * @param answers - The rail read's page answers, the rail fixture's unless a row reads another rail.
    * @param onGoto - Answers each document load, settling it at once unless the row hands its own.
    * @returns The page double.
@@ -258,14 +260,7 @@ describe("HBO Max tune from a cold cache", () => {
       documentReadyState: "complete",
       onEvaluate: (call, index) => {
 
-        if(index >= answers.length) {
-
-          call.reject(new Error("The strategy made a page read the rail fixture does not script."));
-
-          return;
-        }
-
-        call.resolve(answers[index]);
+        call.resolve(answers[Math.min(index, answers.length - 1)]);
       },
       onGoto,
       onWaitForSelector: (call) => { call.resolve({}); }
@@ -294,8 +289,7 @@ describe("HBO Max tune from a cold cache", () => {
     await tuneHboCold(fake, settle);
 
     assert.deepEqual(loadedUrlsOf(fake), [ HUB_URL, WATCH_URL ], "the page entered at the hub, then loaded the channel's watch page");
-    assert.deepEqual(fake.evaluations.map((call) => call.args[1]), [ RAIL_SELECTOR, RAIL_SELECTOR, RAIL_SELECTOR, RAIL_SELECTOR ],
-      "every page read targeted the hub's channel rail: the scroll, the tile counts and the extraction");
+    assert.ok(fake.evaluations.every((call) => call.args[1] === RAIL_SELECTOR), "every page read targeted the hub's channel rail: the scroll and the tile reads");
 
     const resolved = await hboProvider.strategy.resolveDirectUrl?.("HBO", fake.page);
 
@@ -316,7 +310,7 @@ describe("HBO Max tune from a cold cache", () => {
 
     // The rail read files each channel under its normalized name, and the lookup normalizes the selector the same way.
     const settle = mockPagePauses(t);
-    const fake = makeColdTunePage([ undefined, 1, 1, [{ name: "HBO Kim\u2019s", watchPath: WATCH_PATH }] ]);
+    const fake = makeColdTunePage([ undefined, [{ name: "HBO Kim\u2019s", watchPath: WATCH_PATH }] ]);
 
     await settle(navigateHbo(fake.page, HOME_URL));
 
@@ -448,7 +442,7 @@ describe("HBO Max's profile screen", () => {
 
           default: {
 
-            call.resolve(RAIL_READ_ANSWERS[railReads++]);
+            call.resolve(RAIL_READ_ANSWERS[Math.min(railReads++, RAIL_READ_ANSWERS.length - 1)]);
           }
         }
       },
@@ -505,7 +499,7 @@ describe("HBO Max's profile screen", () => {
 describe("HBO Max channel discovery", () => {
 
   // The rail read's calls a row can hold open, and where the double hands the held call: the wait for the rail's first tile, which is the selector wait after the
-  // rail's own, or the extraction, the last of the read's page reads.
+  // rail's own, or the first tile read, which the settling read follows with reads of its own.
   interface RailHold {
 
     call: "anchorWait" | "extraction";
@@ -517,29 +511,27 @@ describe("HBO Max channel discovery", () => {
   const LATE_TILES = [ { name: "HBO", watchPath: WATCH_PATH }, { name: "HBO Family", watchPath: "/channel/watch/family/1" } ];
 
   /**
-   * Builds a page double on the hub whose rail read answers with the tiles given: every selector wait settles, and the rail read's page reads answer the scroll,
-   * the two equal tile counts that stop the settle loop, then the extraction carrying the tiles. A call a row holds is handed to the row unanswered instead.
+   * Builds a page double on the hub whose rail read answers with the tiles given: every selector wait settles, and the rail read's page reads answer the scroll, then
+   * each tile read with the tiles. A call a row holds is handed to the row unanswered instead.
    * @param tiles - The tiles the extraction reads.
    * @param hold - The call a row holds open, and where the double hands it.
    * @returns The page double.
    */
   function makeRailPage(tiles: { name: string; watchPath: string }[], hold?: RailHold): FakePage {
 
-    const answers: readonly unknown[] = [ undefined, 1, 1, tiles ];
-
     return makeFakePage({
 
       documentReadyState: "complete",
       onEvaluate: (call, index) => {
 
-        if((hold?.call === "extraction") && (index === (answers.length - 1))) {
+        if((hold?.call === "extraction") && (index === 1)) {
 
           hold.onHeld(call);
 
           return;
         }
 
-        call.resolve(answers[index]);
+        call.resolve((index === 0) ? undefined : tiles);
       },
       onWaitForSelector: (call, index) => {
 
@@ -581,7 +573,6 @@ describe("HBO Max channel discovery", () => {
     const fake = makeRailPage(LATE_TILES, { call: "extraction", onHeld: extraction.resolve });
     const walk = hboProvider.discoverChannels(fake.page);
 
-    // The extraction follows the rail read's settle pause, so the walk issues it only once the mocked clock has moved past that pause.
     const heldRead = await settle(extraction.promise);
 
     fake.setClosed(true);
@@ -594,7 +585,7 @@ describe("HBO Max channel discovery", () => {
   test("a walk whose deadline closes its page keeps the held lineup, even when its read lands after the close", async (t) => {
 
     // The page closes while the wait for the rail's first tile is out, so the tile counts and the extraction run on a closed page and land in the draft after the
-    // close. That wait comes before the rail read's settle pause, so the walk issues it with the mocked clock unmoved.
+    // close. That wait comes before the rail read's settling reads, so the walk issues it with the mocked clock unmoved.
     const settle = mockPagePauses(t);
 
     await settle(hboProvider.discoverChannels(makeRailPage(HELD_TILES).page));
@@ -613,6 +604,73 @@ describe("HBO Max channel discovery", () => {
 });
 
 describe("HBO Max's guide waits", () => {
+
+  test("a rail that fills in is read once the count of tiles the read keeps has held, and marks the whole lineup", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call, index) => { call.resolve((index < 2) ? [] : HITS_TILES); },
+      onWaitForSelector: (call) => { call.resolve({}); } });
+    const { channels, complete } = await settle(hboProvider.discoverChannels(fake.page));
+
+    assert.deepEqual(channels.map((channel) => channel.name), [ "HBO", "HBO Hits" ], "the read is the rail's last count, a tile with no name reading as no tile");
+    assert.equal(complete, true, "and it held, so it claims the whole lineup");
+  });
+
+  test("a first tile that never renders gives up at its five-second window, as a missing rail", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call) => { call.resolve(undefined); }, onWaitForSelector: (call, index) => {
+
+      if(index === 0) {
+
+        call.resolve({});
+      }
+    } });
+    const { channels } = await settleOnMockTimers(hboProvider.discoverChannels(fake.page), { maxSteps: 200, timers: t.mock.timers });
+
+    assert.deepEqual(channels, [], "the walk answers nothing");
+    assert.equal(Date.now(), 5000, "at the first tile's own window");
+  });
+
+  test("a rail still changing under a stream answers at the video timeout, unmarked, so a cold cache answers null", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "warn", () => { /* The wait's line is read by the settling read's own rows. */ });
+
+    const tilesOf = (count: number): { name: string; watchPath: string }[] => Array.from({ length: count }, (_, row) => ({ name: "Channel " + String(row),
+      watchPath: "/channel/watch/" + String(row) }));
+    const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call, index) => { call.resolve(tilesOf(index)); },
+      onWaitForSelector: (call) => { call.resolve({}); } });
+    const { complete } = await settleOnMockTimers(runWithStreamContext({ streamId: "hbo-lapse" }, async () => hboProvider.discoverChannels(fake.page)),
+      { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.ok((Date.now() >= CONFIG.streaming.videoTimeout) && (Date.now() < (CONFIG.streaming.videoTimeout + 1000)),
+      "the wait gave up at the tune's window, on the steps' grain");
+    assert.equal(complete, false, "the read claims nothing");
+    assert.equal(hboProvider.getCachedChannels(), null, "so a cold cache answers nothing");
+  });
+
+  test("a tune whose rail is still changing under a stream leaves the held lineup standing", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "warn", () => { /* The wait's line is read by the settling read's own rows. */ });
+
+    const tilesOf = (count: number): { name: string; watchPath: string }[] => Array.from({ length: count }, (_, row) => ({ name: "Channel " + String(row),
+      watchPath: "/channel/watch/" + String(row) }));
+    const settle = async <T>(work: Promise<T>): Promise<T> => settleOnMockTimers(work, { maxSteps: 400, stepMs: 500, timers: t.mock.timers });
+    const held = makeFakePage({ documentReadyState: "complete", onEvaluate: (call) => { call.resolve(tilesOf(2)); },
+      onWaitForSelector: (call) => { call.resolve({}); } });
+
+    await settle(hboProvider.discoverChannels(held.page));
+
+    const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call, index) => { call.resolve(tilesOf(index + 3)); },
+      onGoto: (call) => { call.resolve(null); }, onWaitForSelector: (call) => { call.resolve({}); } });
+
+    await settle(runWithStreamContext({ streamId: "hbo-tune-lapse" }, async () => hboProvider.strategy.execute(fake.page, makeHboProfile("Channel 0"))));
+
+    assert.equal(hboProvider.getCachedChannels()?.length, 2, "the tune's unsettled read replaces no complete lineup");
+  });
 
   test("a walk whose guide is still loading holds its rail wait past the video timeout, to the walk's budget", async (t) => {
 

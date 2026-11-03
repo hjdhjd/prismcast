@@ -7,7 +7,8 @@ import type { ChannelSelectionProfile, ChannelSelectorResult, ClickTarget, Disco
 import type { HTTPRequest, HTTPResponse, Page } from "puppeteer-core";
 import { LOG, chromeFetch, delay, evaluateWithAbort, formatError, getStreamSignal, pollUntil, startTimer, timeoutSignal, withEvaluateBound } from "../../utils/index.ts";
 import { ProfilePickerError, waitPastProfilePicker } from "../profilePicker.ts";
-import { installChannelNameNormalizer, logAvailableChannels, normalizeChannelName, untilSelector, waitOnGuide, waitOnTunePage, walkIntoDraft } from "./shared.ts";
+import { installChannelNameNormalizer, logAvailableChannels, normalizeChannelName, untilCountHolds, untilSelector, waitOnGuide, waitOnTunePage,
+  walkIntoDraft } from "./shared.ts";
 import { CONFIG } from "../../config/index.ts";
 import type { GridProbeResult } from "./gridSearch.ts";
 import type { ProviderChannelCacheDraft } from "./cache.ts";
@@ -74,7 +75,7 @@ const GRID_API_PATH = "pres/grid_guide_a_z";
 
 // Polling interval for the cache wait, and so the span the cache must grow within for the wait to go on. The grid API delivers the pages the guide's viewport
 // asks for rather than the whole alphabet (measured 2026-10-31), so a guide's load files its opening viewport's pages in one burst and nothing more until a
-// scroll asks for others, and a read that finds the cache no larger than the read one interval before, with no grid request in flight, marks that burst's end.
+// scroll asks for others, and a read that finds the cache the same size as the read one interval before, with no grid request in flight, marks that burst's end.
 const FRONTIER_POLL_INTERVAL = 300;
 
 // The ceiling on the cache wait, the bound on a guide whose pages are still arriving. The grid API delivers only the pages the guide's viewport asks for
@@ -813,7 +814,7 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
   /* API fast path with frontier-based polling, stated through the project's poll policy. The channel cache fills as the grid API's responses arrive during the
    * guide's load, and the API delivers the pages the guide's viewport asks for (measured 2026-10-31): the opening viewport's pages arrive in one burst, and
    * nothing more arrives until a scroll asks for it. So rather than checking the cache once, which would miss a page still on its way, the poll reads it until
-   * the target channel's GUID appears, the cache stops growing (a read that finds it non-empty and no larger than the read before, with no grid request in
+   * the target channel's GUID appears, the cache stops growing (a read that finds it non-empty and the size of the read before, with no grid request in
    * flight, the burst having ended), the cache frontier (alphabetically latest entry) passes the target's position, or the ceiling elapses. A grid request in
    * flight is a page the guide asked for and has not yet filed, so a stop counts only with none in flight, and a slow page holds the poll up to the ceiling. A
    * channel the cache holds tunes through the playback info lookup, and any other is searched for in the guide once the cache is done filling. The poll ends
@@ -822,15 +823,13 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
    */
   const elapsed = startTimer();
 
-  let previousSize: Nullable<number> = null;
+  const sizeHolds = untilCountHolds(1);
 
   const frontierPoll = await pollUntil({ cadenceMs: FRONTIER_POLL_INTERVAL, ceilingMs: FRONTIER_MAX_WAIT,
     read: async (): Promise<{ found: boolean; frontier: Nullable<string>; stopped: boolean }> => {
 
       const size = slingCache.map.size;
-      const stopped = (previousSize !== null) && (size > 0) && (size <= previousSize) && ((gridRequestsInFlight.get(page)?.size ?? 0) === 0);
-
-      previousSize = size;
+      const stopped = sizeHolds(size) && (size > 0) && ((gridRequestsInFlight.get(page)?.size ?? 0) === 0);
 
       return { found: findChannelGuid(normalizedName) !== null, frontier: getCacheFrontier(), stopped };
     },

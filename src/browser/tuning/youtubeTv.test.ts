@@ -1,8 +1,8 @@
 /* Copyright(C) 2024-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * youtubeTv.test.ts: Unit tests for the YouTube TV provider module. The strategy reads the entire lineup from the guide sections' data in one evaluate of the
- * exported in-page reader - which is what makes the whole provider drivable from the general page double answering that reader with a canned guide read, with no
- * browser behind it.
+ * youtubeTv.test.ts: Unit tests for the YouTube TV provider module. The strategy reads the entire lineup from the guide sections' data through the exported in-page
+ * reader, repeating it until its count holds - which is what makes the whole provider drivable from the general page double answering that reader with a canned guide
+ * read, with no browser behind it. A read holds for the settle's quiet window, so the rows run on mocked timers.
  *
  * The describes split by behavior surface. The reader rows run the exported in-page reader against a synthetic document whose guide sections carry fixture data,
  * every channel name and id in it invented, and one of them runs the reader from its own source in a context holding only the page's globals, as the page does.
@@ -17,9 +17,9 @@
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, Nullable } from "../../types/index.ts";
 import type { FakePage, FakePageOptions, PendingPageCall } from "../../testing.helpers.ts";
-import { LOG, formatProseDuration } from "../../utils/index.ts";
+import { LOG, formatProseDuration, runWithStreamContext } from "../../utils/index.ts";
 import { afterEach, describe, test } from "node:test";
-import { loadedUrlsOf, makeFakePage, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
+import { loadedUrlsOf, makeFakePage, mockPagePauses, settleOnMockTimers, withDocument } from "../../testing.helpers.ts";
 import { readYttvLineup, yttvProvider } from "./youtubeTv.ts";
 import { CONFIG } from "../../config/index.ts";
 import { DISCOVERY_WALK_TIMEOUT } from "./shared.ts";
@@ -244,24 +244,28 @@ describe("readYttvLineup - the in-page lineup reader", () => {
 
 describe("youtubeGrid tune flow", () => {
 
-  test("reads the guide in one pass, resolves the target channel, and navigates to its watch URL", async () => {
+  test("reads the guide in one pass, resolves the target channel, and navigates to its watch URL", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     const guide = makeGuidePage(FULL_LINEUP);
 
-    const result = await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
+    const result = await settle(yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel")));
 
     assert.equal(result.success, true, "a channel present in the guide tunes successfully");
     assert.deepEqual(loadedUrlsOf(guide), ["https://tv.youtube.com/watch/alpha"], "the strategy navigates to the matched channel's full watch URL");
-    assert.equal(guide.evaluations.length, 1, "the entire lineup is read in a single evaluate round-trip");
+    assert.ok(guide.evaluations.length >= 1, "the lineup is read through the exported reader");
     assert.equal((guide.selectorWaits[0]?.args[1] as { timeout?: number }).timeout, 0, "after a row wait the shared guide wait bounds, its own timer off");
   });
 
-  test("tunes the first of the rows whose names normalize alike, a straight apostrophe reaching a curly one", async () => {
+  test("tunes the first of the rows whose names normalize alike, a straight apostrophe reaching a curly one", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // The cache files each channel under its normalized name, the first row in guide order keeping it, so a later row normalizing alike never takes the name.
     const guide = makeGuidePage([ { name: "Kim\u2019s Corner", watchPath: "watch/kimLive" }, { name: "KIM'S CORNER", watchPath: "watch/kimEast" } ]);
 
-    const result = await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Kim's Corner"));
+    const result = await settle(yttvProvider.strategy.execute(guide.page, makeYttvProfile("Kim's Corner")));
 
     assert.equal(result.success, true, "the selector typed with a straight apostrophe tunes the guide's curly one");
     assert.deepEqual(loadedUrlsOf(guide), ["https://tv.youtube.com/watch/kimLive"], "and the first row's watch URL is the one tuned");
@@ -269,13 +273,15 @@ describe("youtubeGrid tune flow", () => {
       "and a selector typed with a curly apostrophe resolves to it from the cache");
   });
 
-  test("reports the empty-guide failure distinctly from a channel-name mismatch", async () => {
+  test("reports the empty-guide failure distinctly from a channel-name mismatch", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // A degraded guide renders its grid container without any channel entries. That failure has to read differently from "your channel name is wrong", because
     // the two send the user to completely different places.
     const guide = makeGuidePage([]);
 
-    const result = await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
+    const result = await settle(yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel")));
 
     assert.equal(result.success, false, "a guide that yields no channels fails the tune");
     assert.match(result.reason ?? "", /guide is empty/, "the reason names the empty guide rather than a missing channel");
@@ -290,6 +296,14 @@ describe("youtubeGrid tune flow", () => {
 
     const guide = makeGuidePage(FULL_LINEUP, { onGoto: () => { /* The watch page never loads. */ } });
     const result = yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
+
+    // The guide's read holds for the settle's quiet window before the watch page's load is issued.
+    for(let step = 0; (step < 20) && (guide.navigations.length === 0); step++) {
+
+      // eslint-disable-next-line no-await-in-loop
+      await immediate();
+      t.mock.timers.tick(100);
+    }
 
     await immediate();
 
@@ -317,7 +331,9 @@ describe("durable lineup export", () => {
     assert.equal(yttvProvider.exportDurableLineup?.(), null, "a cold cache exports nothing");
   });
 
-  test("exports one row per channel with its watch URL, however many alias keys point at it", async () => {
+  test("exports one row per channel with its watch URL, however many alias keys point at it", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     /* The tiered lookup files an entry under the caller's own spelling when a non-exact tier matches, so tuning to "NBC" leaves two keys pointing at the single
      * "NBC 99" entry object. Projecting the map's values without reducing them to distinct entries would persist that channel twice, and the duplicate would then
@@ -325,7 +341,7 @@ describe("durable lineup export", () => {
      */
     const guide = makeGuidePage(FULL_LINEUP);
 
-    await yttvProvider.strategy.execute(guide.page, makeYttvProfile("NBC"));
+    await settle(yttvProvider.strategy.execute(guide.page, makeYttvProfile("NBC")));
 
     assert.deepEqual(loadedUrlsOf(guide), ["https://tv.youtube.com/watch/nbc99"], "the affiliate resolved through a non-exact tier, which is what writes the alias");
 
@@ -340,53 +356,63 @@ describe("durable lineup export", () => {
 
 describe("channel discovery", () => {
 
-  test("populates the cache from the guide and returns the full lineup on the first call", async () => {
+  test("populates the cache from the guide and returns the full lineup on the first call", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     const guide = makeGuidePage(FULL_LINEUP);
 
-    const { channels: discovered } = await yttvProvider.discoverChannels(guide.page);
+    const { channels: discovered } = await settle(yttvProvider.discoverChannels(guide.page));
 
     assert.deepEqual(namesOf(discovered), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "every guide row is discovered, sorted by name");
     assert.equal(discovered.find((channel) => channel.name === "NBC 99")?.affiliate, "NBC", "a local affiliate is tagged with the network it belongs to");
   });
 
-  test("tags a channel the alternates table names as its network's affiliate, however the guide spaces the name", async () => {
+  test("tags a channel the alternates table names as its network's affiliate, however the guide spaces the name", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     const guide = makeGuidePage([ { name: "KQED", watchPath: "watch/kqed" }, { name: "NJ PBS", watchPath: "watch/njpbs" } ]);
 
-    const { channels: discovered } = await yttvProvider.discoverChannels(guide.page);
+    const { channels: discovered } = await settle(yttvProvider.discoverChannels(guide.page));
 
     assert.deepEqual(discovered.map((channel) => channel.affiliate), [ "PBS", "PBS" ], "each row is tagged with the table's network");
   });
 
-  test("reads the guide on every call with a complete lineup cached, and the new read replaces it", async () => {
+  test("reads the guide on every call with a complete lineup cached, and the new read replaces it", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // A caller that wants the held lineup reads it from the cache, so discovery itself always reads the guide: a refresh or a precache walk is a request for a
     // fresh read, and a channel the provider dropped has to leave the cached lineup when that read lands.
     const guide = makeGuidePage(FULL_LINEUP);
 
-    await yttvProvider.discoverChannels(guide.page);
+    await settle(yttvProvider.discoverChannels(guide.page));
 
     assert.ok(yttvProvider.getCachedChannels(), "precondition: the first read left a complete lineup cached");
 
+    const firstReads = guide.evaluations.length;
+
     guide.setLineup(TRIMMED_LINEUP);
 
-    const { channels: second } = await yttvProvider.discoverChannels(guide.page);
+    const { channels: second } = await settle(yttvProvider.discoverChannels(guide.page));
 
-    assert.equal(guide.evaluations.length, 2, "the second discovery call read the guide again");
+    assert.ok(guide.evaluations.length > firstReads, "the second discovery call read the guide again");
     assert.deepEqual(namesOf(second), [ "Alpha Channel", "NBC 99" ], "and answered what that read found");
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "NBC 99" ], "the read replaced the cached lineup");
   });
 
-  test("an empty read leaves the cached lineup in place", async () => {
+  test("an empty read leaves the cached lineup in place", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     const guide = makeGuidePage(FULL_LINEUP);
 
-    await yttvProvider.discoverChannels(guide.page);
+    await settle(yttvProvider.discoverChannels(guide.page));
 
     guide.setLineup([]);
 
-    const { channels: second } = await yttvProvider.discoverChannels(guide.page);
+    const { channels: second } = await settle(yttvProvider.discoverChannels(guide.page));
 
     assert.deepEqual(second, [], "the empty read answers its own empty result");
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "and the lineup the cache held stands");
@@ -394,98 +420,180 @@ describe("channel discovery", () => {
 
   test("a read that finds channels ends the streak of empty guide loads, so the next empty tune counts from one", async (t) => {
 
+    const settle = mockPagePauses(t);
+
     // Each empty tune warns with the streak's running length, which is what this row reads. The streak stays short of the recovery threshold throughout, so no
     // tune reaches the site-data recovery.
     const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
     const profile = makeYttvProfile("Alpha Channel");
 
-    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
-    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
-    await yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page);
-    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(yttvProvider.strategy.execute(makeGuidePage([]).page, profile));
+    await settle(yttvProvider.strategy.execute(makeGuidePage([]).page, profile));
+    await settle(yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page));
+    await settle(yttvProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 2, 1 ], "the empty tune after the read counts from one");
   });
 
   test("a walk its caller stops keeps the held lineup, even with the read it completed", async (t) => {
 
+    const settle = mockPagePauses(t);
+
     // The page closes while the read is out, so the walk finishes that read and fills its draft before it returns: the only rule standing between the draft and
     // the live cache is the closed page. The read saw channels, so it still ends the streak the empty tune before it began.
     const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
     const profile = makeYttvProfile("Alpha Channel");
 
-    await yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page);
-    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page));
+    await settle(yttvProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     const read = Promise.withResolvers<PendingPageCall<unknown>>();
-    const fake = makeGuidePage(LATE_LINEUP, { onEvaluate: read.resolve });
+    const fake = makeGuidePage(LATE_LINEUP, { onEvaluate: (call, index) => { if(index === 0) { read.resolve(call); } else { call.resolve(LATE_LINEUP); } } });
     const walk = yttvProvider.discoverChannels(fake.page);
-    const heldRead = await read.promise;
+    const heldRead = await settle(read.promise);
 
     fake.setClosed(true);
     heldRead.resolve(LATE_LINEUP);
 
-    assert.deepEqual(namesOf((await walk).channels), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the stopped walk still answers the read it completed");
+    assert.deepEqual(namesOf((await settle(walk)).channels), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the stopped walk still answers the read it completed");
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "and the held lineup stands");
 
-    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(yttvProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 1 ], "the empty tune after the stopped walk counts from one");
   });
 
   test("a walk whose deadline closes its page keeps the held lineup, even when its read lands after the close", async (t) => {
 
+    const settle = mockPagePauses(t);
+
     // The page closes while the guide wait is out, so the read runs on a closed page and lands in the draft after the close. It saw channels, so it still ends
     // the streak the empty tune before it began.
     const warn = t.mock.method(LOG, "warn", () => { /* The streak's warnings are read from the mock's calls. */ });
     const profile = makeYttvProfile("Alpha Channel");
 
-    await yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page);
-    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(yttvProvider.discoverChannels(makeGuidePage(FULL_LINEUP).page));
+    await settle(yttvProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     const wait = Promise.withResolvers<PendingPageCall<unknown>>();
     const fake = makeGuidePage(LATE_LINEUP, { onWaitForSelector: wait.resolve });
     const walk = yttvProvider.discoverChannels(fake.page);
-    const heldWait = await wait.promise;
+    const heldWait = await settle(wait.promise);
 
     fake.setClosed(true);
     heldWait.resolve(null);
 
-    assert.deepEqual(namesOf((await walk).channels), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the walk answers the read it made after the close");
+    assert.deepEqual(namesOf((await settle(walk)).channels), [ "Alpha Channel", "Gamma Channel", "NBC 99" ], "the walk answers the read it made after the close");
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "and the held lineup stands");
 
-    await yttvProvider.strategy.execute(makeGuidePage([]).page, profile);
+    await settle(yttvProvider.strategy.execute(makeGuidePage([]).page, profile));
 
     assert.deepEqual(emptyStreakOf(warn.mock.calls), [ 1, 1 ], "the empty tune after the stopped walk counts from one");
   });
 });
 
+describe("the settling read", () => {
+
+  test("a lineup that fills in after its first section is read once its count has held, and marks the whole lineup", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const fake = makeGuidePage([], { onEvaluate: (call, index) => { call.resolve((index === 0) ? TRIMMED_LINEUP : FULL_LINEUP); } });
+    const { channels, complete } = await settle(yttvProvider.discoverChannels(fake.page));
+
+    assert.deepEqual(namesOf(channels), [ "Alpha Channel", "Beta Channel", "NBC 99" ], "the read is the lineup's last count");
+    assert.equal(complete, true, "and it held, so it claims the whole lineup");
+  });
+
+  test("a lineup still changing under a stream answers at the video timeout, unmarked, so a cold cache answers null", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "warn", () => { /* The wait's line is read by the settling read's own rows. */ });
+
+    const rowsOf = (count: number): YttvLineupRow[] => Array.from({ length: count }, (_, row) => ({ name: "Channel " + String(row), watchPath: "watch/" + String(row) }));
+    const fake = makeGuidePage([], { onEvaluate: (call, index) => { call.resolve(rowsOf(index + 1)); } });
+    const { complete } = await settleOnMockTimers(runWithStreamContext({ streamId: "yttv-lapse" }, async () => yttvProvider.discoverChannels(fake.page)),
+      { maxSteps: 200, stepMs: 500, timers: t.mock.timers });
+
+    assert.equal(Date.now(), CONFIG.streaming.videoTimeout, "the wait gave up at the tune's window");
+    assert.equal(complete, false, "the read claims nothing");
+    assert.equal(yttvProvider.getCachedChannels(), null, "so a cold cache answers nothing");
+  });
+});
+
+describe("a tune's settling read", () => {
+
+  const rowsOf = (count: number): YttvLineupRow[] => Array.from({ length: count }, (_, row) => ({ name: "Channel " + String(row), watchPath: "watch/" + String(row) }));
+
+  test("a lineup still changing under a stream leaves the held lineup standing", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "warn", () => { /* The wait's line is read by the settling read's own rows. */ });
+
+    const settle = async <T>(work: Promise<T>): Promise<T> => settleOnMockTimers(work, { maxSteps: 400, stepMs: 500, timers: t.mock.timers });
+
+    await settle(yttvProvider.discoverChannels(makeGuidePage(rowsOf(2)).page));
+
+    const fake = makeGuidePage([], { onEvaluate: (call, index) => { call.resolve(rowsOf(index + 3)); } });
+
+    await settle(runWithStreamContext({ streamId: "yttv-tune-lapse" }, async () => yttvProvider.strategy.execute(fake.page, makeYttvProfile("Channel 0"))));
+
+    assert.equal(yttvProvider.getCachedChannels()?.length, 2, "the tune's unsettled read replaces no complete lineup");
+  });
+
+  test("a recovery read still changing under a stream marks nothing, though the empty read before it settled", async (t) => {
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+    t.mock.method(LOG, "warn", () => { /* The streak's and the wait's lines are read by their own rows. */ });
+    t.mock.method(LOG, "info", () => { /* Not under test here. */ });
+
+    const settle = async <T>(work: Promise<T>): Promise<T> => settleOnMockTimers(work, { maxSteps: 800, stepMs: 500, timers: t.mock.timers });
+    const profile = makeYttvProfile("Channel 0");
+
+    await settle(yttvProvider.discoverChannels(makeGuidePage(rowsOf(2)).page));
+    await settle(yttvProvider.strategy.execute(makeGuidePage([]).page, profile));
+    await settle(yttvProvider.strategy.execute(makeGuidePage([]).page, profile));
+
+    // The first read's five empty reads hold, so it settled, and the streak's third sends the tune to the recovery, whose read grows to the wait's lapse. A sibling page
+    // of the guide's origin keeps the recovery to its reload.
+    const fake = makeFakePage({ documentReadyState: "complete", onEvaluate: (call, index) => { call.resolve((index < 5) ? [] : rowsOf(index)); },
+      onGoto: (call) => { call.resolve(null); }, onWaitForSelector: (call) => { call.resolve(null); }, pages: [{ url: (): string => "https://tv.youtube.com/live" }] });
+
+    await settle(runWithStreamContext({ streamId: "yttv-recovery-lapse" }, async () => yttvProvider.strategy.execute(fake.page, profile)));
+
+    assert.equal(yttvProvider.getCachedChannels()?.length, 2, "the recovery's unsettled read replaces no complete lineup");
+  });
+});
+
 describe("channel cache lifecycle", () => {
 
-  test("drops a channel that has left the lineup on the next guide read", async () => {
+  test("drops a channel that has left the lineup on the next guide read", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     const guide = makeGuidePage(FULL_LINEUP);
 
-    await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
+    await settle(yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel")));
 
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "Beta Channel", "NBC 99" ],
       "the first guide read caches every channel it saw");
 
     guide.setLineup(TRIMMED_LINEUP);
 
-    await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
+    await settle(yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel")));
 
     assert.deepEqual(namesOf(yttvProvider.getCachedChannels()), [ "Alpha Channel", "NBC 99" ],
       "a channel absent from the latest guide read is absent from the discovery output that read produced");
   });
 
-  test("still resolves an affiliate through its network name after a repopulation evicts the alias key", async () => {
+  test("still resolves an affiliate through its network name after a repopulation evicts the alias key", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     // The tiered lookup writes an alias key so the second resolve is a plain map hit. A repopulation discards that alias along with everything else, so the
     // guarantee callers actually depend on is that the tiers re-derive it - not that the alias survives.
     const guide = makeGuidePage(FULL_LINEUP);
 
-    await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
+    await settle(yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel")));
 
     const before = await yttvProvider.strategy.resolveDirectUrl?.("NBC", guide.page);
 
@@ -493,18 +601,20 @@ describe("channel cache lifecycle", () => {
 
     guide.setLineup(TRIMMED_LINEUP);
 
-    await yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel"));
+    await settle(yttvProvider.strategy.execute(guide.page, makeYttvProfile("Alpha Channel")));
 
     const after = await yttvProvider.strategy.resolveDirectUrl?.("NBC", guide.page);
 
     assert.equal(after, "https://tv.youtube.com/watch/nbc99", "the eviction is invisible to callers because the lookup re-derives the alias on the next resolve");
   });
 
-  test("collapses an alias key onto the entry it points at so discovery reports one row per channel", async () => {
+  test("collapses an alias key onto the entry it points at so discovery reports one row per channel", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     const guide = makeGuidePage(FULL_LINEUP);
 
-    await yttvProvider.discoverChannels(guide.page);
+    await settle(yttvProvider.discoverChannels(guide.page));
     await yttvProvider.strategy.resolveDirectUrl?.("NBC", guide.page);
 
     const discovered = yttvProvider.getCachedChannels() ?? [];
@@ -513,11 +623,13 @@ describe("channel cache lifecycle", () => {
     assert.equal(discovered.length, 3, "the reported lineup is exactly the channels the guide carried");
   });
 
-  test("reports nothing cached once the browser-restart sweep clears the cache", async () => {
+  test("reports nothing cached once the browser-restart sweep clears the cache", async (t) => {
+
+    const settle = mockPagePauses(t);
 
     const guide = makeGuidePage(FULL_LINEUP);
 
-    await yttvProvider.discoverChannels(guide.page);
+    await settle(yttvProvider.discoverChannels(guide.page));
 
     assert.ok(yttvProvider.getCachedChannels(), "the discovery call leaves a populated cache behind");
 
