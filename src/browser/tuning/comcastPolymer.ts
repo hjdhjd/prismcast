@@ -32,9 +32,13 @@ import { logAutoDismiss } from "../consent.ts";
  *    channelmap requests, returning null. On warm tunes the replay serves the cached channelmap response instantly, eliminating the 3-5s network round-trip, and
  *    every other request the guide makes loads untouched.
  * 2. The tune path (initial setup in streaming/setup.ts, or tuneToChannel in video.ts on recovery) navigates to the guide URL, loading the Polymer SPA.
- * 3. directStrategy: waits for `TV-APP.channelMap.channels` to populate, finds the target channel by callSign, and calls `_watchChannelEventHandler`.
- * 4. A fire-and-forget poll watches for a visible "Watch Now" modal button and clicks it if it appears.
- * 5. initializePlayback continues with waitForVideoReady, fullscreen, etc.
+ * 3. The guide load's responses reach the interception: its document starts a new load, its home status says whether the service counts the connection as the
+ *    account's home network, and its channelmap response files the lineup that status calls for. A status reading away from home files only TV Everywhere records,
+ *    and every other answer, or none, files the home lineup.
+ * 4. directStrategy: waits for `TV-APP.channelMap.channels` to populate and for the Node-side lineup to match this load's status, finds the target channel by
+ *    callSign, and calls `_watchChannelEventHandler`.
+ * 5. A fire-and-forget poll watches for a visible "Watch Now" modal button and clicks it if it appears.
+ * 6. initializePlayback continues with waitForVideoReady, fullscreen, etc.
  */
 
 // Narrow type for the Comcast TV-APP Polymer Web Component. The actual element has a much broader API, but we only access these properties. Used in page.evaluate()
@@ -42,13 +46,20 @@ import { logAutoDismiss } from "../consent.ts";
 // during initialization before the channelmap API response populates it...the runtime value passes through undefined -> null -> empty object -> populated object.
 interface TvApp {
 
-  channelMap?: { channels?: Record<string, { callSign?: string } | null> | null };
+  channelMap?: { channels?: Record<string, { callSign?: string; isTve?: boolean } | null> | null };
   _watchChannelEventHandler: (event: null, data: { channel: unknown }) => void;
 }
 
 // URL pattern for the channelmap API response. Matched against response URLs to identify channelmap data. Shared across all Comcast Polymer providers - the same
 // backend serves both Xfinity and Cox subscribers, returning subscriber-specific entitled channel lineups based on authentication.
 const CHANNELMAP_API_PATTERN = "xtvapi.cloudtv.comcast.net/channelmap";
+
+// URL pattern for the response that reports whether the service counts the connection as the account's home network. The guide asks for it on every load, and the
+// same backend answers it for every provider on this platform.
+const HOME_STATUS_API_PATTERN = "xtvapi.cloudtv.comcast.net/partner/drm";
+
+// The home status that changes the lineup. Only this literal does...every other value, and no answer at all, keeps the home lineup.
+const AWAY_FROM_HOME_STATUS = "out-of-home";
 
 // Polling interval for cold-cache wait. 200ms balances responsiveness against CPU overhead.
 const CACHE_POLL_INTERVAL = 200;
@@ -95,6 +106,10 @@ const WATCH_NOW_POLL_INTERVAL = 500;
 
 // Unified channel cache entry combining discovery metadata and tuning data.
 interface ChannelEntry {
+
+  // True for an entry filed while the service reports the connection as away from the account's home network, so a tune switches to the channel's TV Everywhere
+  // record. Every entry of a lineup reads the same, which is how a read tells which kind of lineup a cache holds.
+  awayRecord: boolean;
 
   // CallSign for SPA channel lookup (e.g., "CNNHD", "ESPND", "CNNHDP").
   callSign: string;
@@ -167,6 +182,7 @@ interface SharedKeyClaim {
  */
 interface ApiChannel {
 
+  _links?: { self?: { href?: string }; tveVariant?: { href?: string } };
   "branchOf/company/callSign"?: string;
   callSign?: string;
   callSignVoiceOverHint?: string;
@@ -183,6 +199,23 @@ interface ChannelmapResponse {
 
     channels?: ApiChannel[];
   };
+}
+
+// The one field of the home status response the lineup reads. The rest of the body is account data, which is never read, logged or kept.
+interface HomeStatusResponse {
+
+  tokenSummary?: { inHomeStatus?: string };
+}
+
+// What one guide load has read so far. A page's listener starts a new one at each document its main frame loads, so a status never outlives its load.
+interface GuideLoad {
+
+  // Whether this load's home status reads as away from home, or null until a status reads.
+  away: Nullable<boolean>;
+
+  // This load's lineup response, held only while its status is unread, so a status landing after it can file it again. That status drops it, so a page holds no body
+  // once its status has read.
+  lineup: Nullable<string>;
 }
 
 // The fields of CDP's Fetch.requestPaused event the channelmap replay reads, modeled structurally as the tab network observer models its events, so the handler
@@ -288,13 +321,26 @@ function isPacificCallSign(callSign: string): boolean {
 }
 
 /**
- * Builds a guide wait's readiness for a Node-side cache the page's responses fill: it reads the cache on the cold-cache cadence until it holds an entry.
+ * Builds a guide wait's readiness for a Node-side cache the page's responses fill: it reads the cache on the cold-cache cadence until it holds an entry the wait
+ * can use.
  * @param cache - The map the page's responses fill.
+ * @param current - Answers whether what the map holds is what the wait is for, read only once the map holds an entry. By default anything it holds is.
  * @returns The readiness.
  */
-function untilFilled(cache: ReadonlyMap<string, unknown>): (slice: PageWaitSlice) => Promise<boolean> {
+function untilFilled(cache: ReadonlyMap<string, unknown>, current: () => boolean = (): boolean => true): (slice: PageWaitSlice) => Promise<boolean> {
 
-  return untilRead({ cadenceMs: CACHE_POLL_INTERVAL, read: async (): Promise<boolean> => cache.size > 0, until: (filled: boolean): boolean => filled });
+  return untilRead({ cadenceMs: CACHE_POLL_INTERVAL, read: async (): Promise<boolean> => (cache.size > 0) && current(), until: (filled: boolean): boolean => filled });
+}
+
+/**
+ * Answers which kind of lineup a map holds, from the mark every entry of a lineup carries. Reading it from the entries keeps a second flag from drifting, and a clear
+ * resets it, since an empty map reads home.
+ * @param lineup - The map a lineup is filed in.
+ * @returns True when the map holds a lineup filed away from home, and false when it holds a home lineup or nothing.
+ */
+function holdsAwayLineup(lineup: ReadonlyMap<string, ChannelEntry>): boolean {
+
+  return lineup.values().next().value?.awayRecord === true;
 }
 
 /**
@@ -323,6 +369,9 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
   // Tracks which pages have response interception listeners registered to avoid duplicate registrations.
   const pagesWithListeners = new WeakSet<Page>();
+
+  // The guide load each page is on. Keyed by page, so it dies with the page.
+  const guideLoads = new WeakMap<Page, GuideLoad>();
 
   /**
    * Determines whether an entry claims a cache key another entry may already hold. A key's kind decides only within one pass: there a key from a channel's own
@@ -411,12 +460,16 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   }
 
   /**
-   * Processes a channelmap API response and populates the unified channel cache using tiered entitlement filtering, from highest to lowest priority: non-TVE
-   * HD entitled first (cable HD - optimal for a home-network server), then TVE entitled (fallback for channels without a cable HD entry), then non-TVE SD
-   * entitled (safety net for SD-only channels). All passes share a single seenCallSigns set for exact callSign deduplication, and one record of how each key was
-   * claimed. A key's kind decides only within a pass, where a channel's own call sign outranks a sibling's branch name; across passes the East-feed preference
-   * and the first write decide, so a lower-tier entry takes a key a higher tier claimed only as an East feed taking a Pacific feed's key (shouldClaimSharedKey
-   * states the order).
+   * Processes a channelmap API response and populates the unified channel cache using tiered entitlement filtering. The home lineup's tiers, from highest to lowest
+   * priority: non-TVE HD entitled first (cable HD - optimal for a home-network server), then TVE entitled (fallback for channels without a cable HD entry), then
+   * non-TVE SD entitled (safety net for SD-only channels). Away from home, cable is what cannot play, so the away lineup is the TVE entitled tier alone and a channel
+   * with no such record is left out. All passes share a single seenCallSigns set for exact callSign deduplication, and one record of how each key was claimed. A
+   * key's kind decides only within a pass, where a channel's own call sign outranks a sibling's branch name; across passes the East-feed preference and the first
+   * write decide, so a lower-tier entry takes a key a higher tier claimed only as an East feed taking a Pacific feed's key (shouldClaimSharedKey states the order).
+   *
+   * A read for the other kind of lineup than the target holds replaces that lineup whole, and one holding no channel for this status leaves it as it is, so the
+   * entries of a map are always of one kind. Reads of one kind merge. Away from home, a channel's own call sign also answers for the TV Everywhere record its
+   * tveVariant link names when that record goes by another, so a selector saved from the home lineup still resolves.
    *
    * Local affiliates are detected via callSignVoiceOverHint matching against BROADCAST_HINTS and preferred over national feeds (e.g., local KCCCD over national
    * WFFFD1 for ABC). Local identification uses a pre-scan of non-TVE entries - stations present in the non-TVE lineup are local to the subscriber's market.
@@ -428,8 +481,9 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
    * display-name-based lookups resolve to the East feed.
    * @param data - The parsed channelmap API response.
    * @param target - The cache the response fills and marks complete: the live cache on a tune, the walk's draft on a discovery walk.
+   * @param away - Whether this guide load's home status reads as away from home.
    */
-  function processChannelmapResponse(data: ChannelmapResponse, target: ProviderChannelCacheTarget<ChannelEntry>): void {
+  function processChannelmapResponse(data: ChannelmapResponse, target: ProviderChannelCacheTarget<ChannelEntry>, away: boolean): void {
 
     const channels = data._embedded?.channels;
 
@@ -437,6 +491,8 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
       return;
     }
+
+    LOG.debug(config.debugCategory, "Channelmap API: filing the %s lineup.", away ? "away" : "home");
 
     // Pre-scan for non-TVE local broadcast callSigns. These identify which entries are local affiliates vs national feeds. Non-TVE entries are always local to the
     // subscriber's market, so an entry whose callSign also appears in the non-TVE lineup is the local affiliate for that broadcast network.
@@ -465,18 +521,27 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     // Tiered filtering, one pass per tier in priority order. Each pass processes channels matching specific criteria. All passes share seenCallSigns for exact
     // callSign dedup and use the same entry creation and caching logic. Each claim records its pass's index, because a key's kind decides only between claims of
     // one pass; across passes the East-feed preference and the first write decide.
-    const passes: { filter: (ch: ApiChannel) => boolean }[] = [
+    const tveEntitled = { filter: (ch: ApiChannel): boolean => (ch.isTve === true) && (ch.entitled === true) };
 
-      // Pass 1: Non-TVE HD entitled. Cable HD channels - the primary version for a home-network server. Includes channels like PBS (KAAAD) and CW (KDDDD) that
-      // have no TVE entries at all, plus HD cable variants of channels that also have TVE entries.
+    const passes: { filter: (ch: ApiChannel) => boolean }[] = away ? [tveEntitled] : [
+
+      // Pass 1: Non-TVE HD entitled. Cable HD channels - the primary version for a home-network server, and the home lineup's first tier. Includes channels like PBS
+      // (KAAAD) and CW (KDDDD) that have no TVE entries at all, plus HD cable variants of channels that also have TVE entries. The away lineup has no cable tier, because
+      // a cable record is what a connection away from home cannot play, so its only pass is the TVE tier.
       { filter: (ch): boolean => !ch.isTve && (ch.isHD === true) && (ch.entitled === true) },
 
       // Pass 2: TVE entitled. TV Everywhere channels that work from any network. Serves as fallback for channels without a cable HD entry.
-      { filter: (ch): boolean => (ch.isTve === true) && (ch.entitled === true) },
+      tveEntitled,
 
       // Pass 3: Non-TVE SD entitled. Safety net for SD-only channels with no HD or TVE variant (e.g., PBS World, local digital subchannels).
       { filter: (ch): boolean => !ch.isTve && !ch.isHD && (ch.entitled === true) }
     ];
+
+    // A read for the other kind of lineup than the target holds replaces it whole, and a read holding no channel for this status leaves it as it is.
+    if((holdsAwayLineup(target.map) !== away) && channels.some((channel) => passes.some(({ filter }) => filter(channel)))) {
+
+      target.map.clear();
+    }
 
     for(const [ pass, { filter } ] of passes.entries()) {
 
@@ -575,6 +640,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
         const entry: ChannelEntry = {
 
+          awayRecord: away,
           callSign: channel.callSign,
           channelNumber: channel.number ?? Infinity,
           discovered,
@@ -588,6 +654,25 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
       }
     }
 
+    // A channel's own call sign keeps answering when its TV Everywhere record goes by another, unless that key already answers for a channel. An alias adds no row,
+    // because the projection dedupes by entry.
+    if(away) {
+
+      const bySelf = new Map(channels.map((channel) => [ channel._links?.self?.href, channel ]));
+
+      for(const { _links, callSign } of channels) {
+
+        const variantHref = _links?.tveVariant?.href;
+        const variantCallSign = variantHref ? bySelf.get(variantHref)?.callSign : undefined;
+        const entry = variantCallSign ? target.map.get(variantCallSign.toLowerCase()) : undefined;
+
+        if(callSign && entry && !target.map.has(callSign.toLowerCase())) {
+
+          target.map.set(callSign.toLowerCase(), entry);
+        }
+      }
+    }
+
     if(count > 0) {
 
       target.markComplete();
@@ -597,22 +682,97 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   }
 
   /**
-   * Builds the response listener that captures the channelmap API response. The API fires automatically on guide page load and returns the complete channel
-   * lineup in a single response, which the listener files into the cache it is built for. Every captured response also refreshes the replay cells, which are
-   * session state rather than lineup state, so a discovery walk's response serves the next warm tune as a tune's own does.
+   * Builds the response listener a page's guide loads run through, which keeps what each of these responses says in the page's guide load:
+   *
+   * - The home status, which says whether the service counts the connection as the account's home network. Nothing but the status is logged or kept. A status that
+   *   differs from the lineup held clears the replay cells. The status a load first reads also files any lineup the load holds and drops it, so a later answer files
+   *   nothing and the next load files the right lineup.
+   * - The main frame's document, which starts a new guide load, so no status outlives the document it arrived with. This is the load's boundary on every path to a
+   *   document, a reload on a tune page included, since a reload resolves no direct URL. The SPA's own route changes load no document and keep the status.
+   * - The channelmap API's, which fires automatically on guide page load and returns the complete channel lineup in a single response, which the listener files into
+   *   the cache it is built for under the load's status. Every captured response also refreshes the replay cells, which are session state rather than lineup state,
+   *   so a discovery walk's response serves the next warm tune as a tune's own does.
+   * @param page - The page whose guide loads the listener reads.
    * @param target - The cache the lineup is filed in: the live cache for a tune's listener, the walk's draft for a discovery walk's.
    * @returns The listener.
    */
-  function createChannelmapListener(target: ProviderChannelCacheTarget<ChannelEntry>): (response: HTTPResponse) => void {
+  function createGuideResponseListener(page: Page, target: ProviderChannelCacheTarget<ChannelEntry>): (response: HTTPResponse) => void {
+
+    const currentLoad = (): GuideLoad => {
+
+      const held = guideLoads.get(page);
+
+      if(held) {
+
+        return held;
+      }
+
+      const load: GuideLoad = { away: null, lineup: null };
+
+      guideLoads.set(page, load);
+
+      return load;
+    };
 
     return (response: HTTPResponse): void => {
 
       const url = response.url();
 
-      if(!url.includes(CHANNELMAP_API_PATTERN) || (response.status() !== 200)) {
+      if(url.includes(HOME_STATUS_API_PATTERN)) {
+
+        // The load is taken before the body is read, so a body that lands after the next document's response finds another load and never applies.
+        const load = currentLoad();
+
+        void response.text().then((text: string) => {
+
+          const status = (JSON.parse(text) as HomeStatusResponse).tokenSummary?.inHomeStatus;
+
+          if((status === undefined) || (guideLoads.get(page) !== load)) {
+
+            return;
+          }
+
+          LOG.debug(config.debugCategory, "Home status: %s.", status);
+
+          load.away = status === AWAY_FROM_HOME_STATUS;
+
+          if(load.away !== holdsAwayLineup(channelCache.map)) {
+
+            invalidateCachedResponse();
+          }
+
+          if(load.lineup && (load.away !== holdsAwayLineup(target.map))) {
+
+            processChannelmapResponse(JSON.parse(load.lineup) as ChannelmapResponse, target, load.away);
+          }
+
+          load.lineup = null;
+        }).catch(() => {
+
+          // A body that does not read or parse says nothing about the connection, and a preflight's body cannot be read, so the load's status stands.
+        });
 
         return;
       }
+
+      if(!url.includes(CHANNELMAP_API_PATTERN)) {
+
+        const request = response.request();
+
+        if(request.isNavigationRequest() && (request.frame() === page.mainFrame())) {
+
+          guideLoads.set(page, { away: null, lineup: null });
+        }
+
+        return;
+      }
+
+      if(response.status() !== 200) {
+
+        return;
+      }
+
+      const load = currentLoad();
 
       void response.text().then((text: string) => {
 
@@ -632,7 +792,14 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
         const data = JSON.parse(text) as ChannelmapResponse;
 
-        processChannelmapResponse(data, target);
+        // A load whose status is unread files the home lineup and holds the body, which only a status landing after it reads. The SPA's other requests on this path hold
+        // no channel list, and none of them may displace it.
+        if((load.away === null) && Array.isArray(data._embedded?.channels)) {
+
+          load.lineup = text;
+        }
+
+        processChannelmapResponse(data, target, load.away ?? false);
       }).catch(() => {
 
         // Response parsing failed - cold cache fallback handles it.
@@ -654,7 +821,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
     pagesWithListeners.add(page);
 
-    page.on("response", createChannelmapListener(channelCache));
+    page.on("response", createGuideResponseListener(page, channelCache));
   }
 
   /**
@@ -915,12 +1082,15 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
     /* Wait for Node-side cache population: the channelmap API response is intercepted by setupChannelmapInterception (called by resolveDirectUrl before we got
      * here), and we need the Node-side cache for findChannel's three-tier matching. The readiness reads the cache on a cadence until it fills, and the page's
-     * close ends the wait the moment the page is gone, since a closed page can never deliver that interception. The wait's outcome is deliberately unread,
-     * because the cache is the truth: the empty-cache path below reports the lineup whichever way the wait ended.
+     * close ends the wait the moment the page is gone, since a closed page can never deliver that interception. A warm cache otherwise answers at once with the
+     * lineup of the network before, so the readiness also holds while the cache's kind of lineup differs from this load's status. That holds only across a change of
+     * status, and a lapse at the wait's ceiling goes on with what is held. The wait's outcome is deliberately unread, because the cache is the truth: the empty-cache
+     * path below reports the lineup whichever way the wait ended.
      */
     try {
 
-      await waitOnGuide({ describe: "the " + config.label + " channel lineup", page, ready: untilFilled(channelCache.map) });
+      await waitOnGuide({ describe: "the " + config.label + " channel lineup", page,
+        ready: untilFilled(channelCache.map, () => holdsAwayLineup(channelCache.map) === (guideLoads.get(page)?.away ?? false)) });
     } catch {
 
       // The empty-cache check below reports the lineup.
@@ -945,6 +1115,11 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
         providerName: config.label
       });
 
+      if(holdsAwayLineup(channelCache.map)) {
+
+        return { reason: "Channel " + channelName + " is not in the " + config.label + " lineup for a connection away from the account's home network.", success: false };
+      }
+
       return { reason: "Channel " + channelName + " was not found in the " + config.label + " channel lineup.", success: false };
     }
 
@@ -954,7 +1129,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
 
     try {
 
-      const found = await evaluateWithAbort(page, (callSign: string): boolean => {
+      const found = await evaluateWithAbort(page, (callSign: string, tveRecord: boolean): boolean => {
 
         const tvApp = document.querySelector("tv-app") as unknown as TvApp | null;
 
@@ -970,10 +1145,11 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
           return false;
         }
 
-        // Find the channel object by matching callSign. The channelMap is keyed by internal ID tags, so we iterate values.
+        // Find the channel object by matching callSign. The channelMap is keyed by internal ID tags, so we iterate values. The SPA holds several records under one
+        // callSign, and the first can be one a connection away from home is refused, so an entry of the away lineup matches only the TV Everywhere record.
         for(const channel of Object.values(channelMap)) {
 
-          if(channel?.callSign === callSign) {
+          if((channel?.callSign === callSign) && (!tveRecord || (channel.isTve === true))) {
 
             tvApp._watchChannelEventHandler(null, { channel });
 
@@ -982,7 +1158,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
         }
 
         return false;
-      }, [targetCallSign]);
+      }, [ targetCallSign, entry.awayRecord ]);
 
       if(!found) {
 
@@ -1017,7 +1193,7 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
     return walkIntoDraft({
 
       cache: channelCache,
-      listeners: (draft) => ({ response: createChannelmapListener(draft) }),
+      listeners: (draft) => ({ response: createGuideResponseListener(page, draft) }),
       page,
       walk: async (draft): Promise<DiscoveredChannel[]> => {
 
@@ -1079,7 +1255,8 @@ export function createComcastPolymerProvider(config: ComcastPolymerProviderConfi
   /**
    * Clears the cached channelmap API response so the next tune fetches fresh data from the network. Called when the strategy detects that the cached response
    * produced a failure - either the SPA couldn't populate channelMap.channels, or a callSign present in the Node-side cache was missing from the SPA's channelMap.
-   * The current tune still fails (the channelmap request already fired), but the next tune self-heals via the cold-cache path.
+   * The current tune still fails (the channelmap request already fired), but the next tune self-heals via the cold-cache path. Also called when a guide load's home
+   * status differs from the lineup held, so that load's channelmap request goes to the network rather than replaying the response from the connection before.
    */
   function invalidateCachedResponse(): void {
 

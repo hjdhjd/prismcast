@@ -180,6 +180,66 @@ async function walkWithResponse(provider: ProviderModule, channels: readonly Api
   return (await settle(walk)).channels;
 }
 
+// A tune opened on a page double: the double, and every channel switch the strategy issued on it, each as the page received the call.
+interface OpenedTune {
+
+  readonly fake: FakePage;
+  readonly switches: (readonly unknown[])[];
+}
+
+/**
+ * Opens a tune on a fresh page double whose waits all answer at once, resolving the direct URL as the tune path does, and records each channel switch.
+ * @param provider - The provider to tune.
+ * @param selector - The channel selector the tune resolves.
+ * @param session - The session the page hands the replay; a fresh one when omitted.
+ * @returns The page double and its channel switches.
+ */
+async function openTune(provider: ProviderModule, selector: string, session: FakeCdpSession = new FakeCdpSession(null)): Promise<OpenedTune> {
+
+  const switches: (readonly unknown[])[] = [];
+  const fake = makeFakePage({ cdpSession: session, onEvaluate: (call) => {
+
+    // The switch is the one evaluate handed arguments past its page function; every other read is the page wait's document read or the modal poll's.
+    if(call.args.length > 1) {
+
+      switches.push(call.args);
+      call.resolve(true);
+
+      return;
+    }
+
+    call.resolve("complete");
+  }, onWaitForFunction: (call) => { call.resolve(true); }, onWaitForSelector: (call) => { call.resolve({}); } });
+
+  await provider.strategy.resolveDirectUrl?.(selector, fake.page);
+
+  return { fake, switches };
+}
+
+/**
+ * Runs the strategy for a selector on a tune's page.
+ * @param provider - The provider to tune.
+ * @param fake - The page double the tune opened on.
+ * @param selector - The channel selector to tune.
+ * @returns The strategy's answer.
+ */
+async function tuneSelector(provider: ProviderModule, fake: FakePage, selector: string): Promise<ChannelSelectorResult> {
+
+  return provider.strategy.execute(fake.page, makeProfile({ channelSelection: { strategy: PROVIDER_CONFIG.strategyName }, channelSelector: selector }) as
+    ChannelSelectionProfile);
+}
+
+/**
+ * Reads the commands a session was sent for one paused request, in the order they were sent.
+ * @param session - The session.
+ * @param requestId - The paused request's id.
+ * @returns The methods sent for that request.
+ */
+function commandsFor(session: FakeCdpSession, requestId: string): string[] {
+
+  return session.sent.filter((command) => (command.params as Nullable<{ requestId?: string }>)?.requestId === requestId).map((command) => command.method);
+}
+
 describe("Comcast Polymer channel discovery", () => {
 
   test("a walk that reads the guide replaces the held lineup whole, which serves readers until the read lands", async (t) => {
@@ -714,31 +774,16 @@ describe("Comcast Polymer key precedence", () => {
   async function tunedCallSign(channels: readonly object[], selector: string): Promise<unknown> {
 
     const provider = makeProvider();
-    let tuned: unknown = null;
-    const fake = makeFakePage({ cdpSession: new FakeCdpSession(null), onEvaluate: (call) => {
+    const { fake, switches } = await openTune(provider, selector);
 
-      // The switch is the one evaluate handed an argument, the call sign; every other read is the page wait's document read or the modal poll's.
-      if(call.args.length > 1) {
-
-        tuned = call.args[1];
-        call.resolve(true);
-
-        return;
-      }
-
-      call.resolve("complete");
-    }, onWaitForFunction: (call) => { call.resolve(true); }, onWaitForSelector: (call) => { call.resolve({}); } });
-
-    await provider.strategy.resolveDirectUrl?.(selector, fake.page);
     fake.emit("response", channelmapResponse(channels));
     await immediate();
 
-    const result = await provider.strategy.execute(fake.page, makeProfile({ channelSelection: { strategy: "xfinityDirect" }, channelSelector: selector }) as
-      ChannelSelectionProfile);
+    const result = await tuneSelector(provider, fake, selector);
 
     assert.ok(result.success, "precondition: the tune found " + selector);
 
-    return tuned;
+    return switches.at(-1)?.[1];
   }
 
   test("resolves a selector typed with a straight apostrophe to a network name written with a curly one", async () => {
@@ -851,17 +896,6 @@ describe("Comcast Polymer channelmap replay", () => {
     fake.emit("response", channelmapResponse(channels));
 
     await immediate();
-  }
-
-  /**
-   * Reads the commands a session was sent for one paused request, in the order they were sent.
-   * @param session - The session.
-   * @param requestId - The paused request's id.
-   * @returns The methods sent for that request.
-   */
-  function commandsFor(session: FakeCdpSession, requestId: string): string[] {
-
-    return session.sent.filter((command) => (command.params as Nullable<{ requestId?: string }>)?.requestId === requestId).map((command) => command.method);
   }
 
   test("a tune opens its replay once per page, its pause handler registered before Fetch.enable pauses channelmap requests alone", async () => {
@@ -982,5 +1016,728 @@ describe("Comcast Polymer playback walls", () => {
      */
     assert.deepEqual(makeProvider().playbackWalls, [{ reason: "plays this channel only on the account's home network (TVAPP-00101)", selector: "tv-overlay-ooh" }],
       "the overlay's tag is the wall's selector, and its reason names the home network and the site's code");
+  });
+});
+
+describe("Comcast Polymer away-from-home lineup", () => {
+
+  // The URL a guide load's home status arrives on, carrying the API's host and path the provider matches on.
+  const STATUS_URL = "https://xtvapi.cloudtv.comcast.net/partner/drm/test";
+
+  // The one status that changes the lineup, as the service reports it, and a value standing for any other.
+  const AWAY_STATUS = "out-of-home";
+  const OTHER_STATUS = "elsewhere";
+
+  // The spoken names the channelmap API gives broadcast networks, each of which marks a record as that network's affiliate.
+  const CBS_HINT = "columbia broadcasting system";
+  const NBC_HINT = "national broadcasting company";
+
+  /**
+   * Builds a record's self link as the channelmap API lists it.
+   * @param callSign - The record's call sign.
+   * @param number - The record's channel number.
+   * @returns The link.
+   */
+  function selfLink(callSign: string, number: number): string {
+
+    return "tag:" + callSign + ":" + String(number);
+  }
+
+  /**
+   * Builds one channel record as the channelmap API lists it, in the tier the row names.
+   * @param callSign - The record's call sign.
+   * @param branch - The record's branch name.
+   * @param tier - The tier: cable HD, cable SD, or TV Everywhere.
+   * @param number - The record's channel number.
+   * @param extra - Further fields the record lists.
+   * @returns The record.
+   */
+  function channelRecord(callSign: string, branch: string, tier: "hd" | "sd" | "tve", number: number, extra: object = {}): object {
+
+    return { _links: { self: { href: selfLink(callSign, number) } }, "branchOf/company/callSign": branch, callSign, entitled: true, isHD: tier !== "sd",
+      isTve: tier === "tve", number, ...extra };
+  }
+
+  /**
+   * Builds a cable HD record whose tveVariant link names a TV Everywhere record.
+   * @param callSign - The record's call sign.
+   * @param branch - The record's branch name.
+   * @param number - The record's channel number.
+   * @param variant - The self link of the record the link names.
+   * @returns The record.
+   */
+  function linkedRecord(callSign: string, branch: string, number: number, variant: string): object {
+
+    return channelRecord(callSign, branch, "hd", number, { _links: { self: { href: selfLink(callSign, number) }, tveVariant: { href: variant } } });
+  }
+
+  // The lineup the rows file, holding a record of each shape the rule tells apart.
+  const LINEUP: readonly object[] = [
+
+    // A cable record with no TV Everywhere record, left out away from home.
+    channelRecord("ZETAHD", "Zeta", "hd", 7100),
+
+    // A linked cable record and its TV Everywhere record under one call sign.
+    linkedRecord("ETAHD", "Eta", 7101, selfLink("ETAHD", 7151)),
+    channelRecord("ETAHD", "Eta", "tve", 7151),
+
+    // A linked cable record whose TV Everywhere record has another call sign.
+    linkedRecord("THETAHD", "Theta", 7102, selfLink("THETAD", 7152)),
+    channelRecord("THETAD", "Theta", "tve", 7152),
+
+    // An unlinked cable record and a TV Everywhere record sharing a call sign.
+    channelRecord("IOTAHD", "Iota", "hd", 7103),
+    channelRecord("IOTAHD", "Iota", "tve", 7153),
+
+    // An SD cable record, left out away from home.
+    channelRecord("KAPPA", "Kappa", "sd", 7104),
+
+    // A lone TV Everywhere record.
+    channelRecord("LAMBDA", "Lambda Play", "tve", 7155),
+
+    // A Music Choice TV Everywhere record, which no lineup lists.
+    channelRecord("MUHD", "Music Choice Mu", "tve", 7156)
+  ];
+
+  // What each lineup lists from that fixture, by selector.
+  const HOME_SET = [ "ETAHD", "IOTAHD", "KAPPA", "LAMBDA", "THETAD", "THETAHD", "ZETAHD" ];
+  const AWAY_SET = [ "ETAHD", "IOTAHD", "LAMBDA", "THETAD" ];
+
+  /**
+   * Builds a home status response as Puppeteer hands it to a response listener, from the read of its body.
+   * @param text - Reads the body.
+   * @returns The response double.
+   */
+  function statusResponse(text: () => Promise<string>): unknown {
+
+    return { request: (): unknown => makePageRequest(), status: (): number => 200, text, url: (): string => STATUS_URL };
+  }
+
+  /**
+   * Builds a home status response whose body answers a status.
+   * @param status - The status the body holds, or undefined for a body with no such field.
+   * @returns The response double.
+   */
+  function statusAnswer(status?: string): unknown {
+
+    return statusResponse(async () => JSON.stringify({ tokenSummary: { inHomeStatus: status } }));
+  }
+
+  /**
+   * Builds the response to a navigation, as Puppeteer hands it to a response listener.
+   * @param frame - The frame the navigation started in.
+   * @returns The response double.
+   */
+  function documentResponse(frame: unknown): unknown {
+
+    return { request: (): unknown => makePageRequest({ frame, navigation: true }), status: (): number => 200, url: (): string => GUIDE_URL };
+  }
+
+  /**
+   * Delivers a page's next document, which starts a new guide load.
+   * @param fake - The page double.
+   */
+  function loadDocument(fake: FakePage): void {
+
+    fake.emit("response", documentResponse(fake.page.mainFrame()));
+  }
+
+  /**
+   * Lets the bodies of the responses delivered so far land, and what they file settle.
+   */
+  async function bodiesLanded(): Promise<void> {
+
+    await immediate();
+    await immediate();
+  }
+
+  /**
+   * Delivers a home status answer and lets its body land.
+   * @param fake - The page double.
+   * @param status - The status the body holds, or undefined for a body with no such field.
+   */
+  async function deliverStatus(fake: FakePage, status?: string): Promise<void> {
+
+    fake.emit("response", statusAnswer(status));
+
+    await bodiesLanded();
+  }
+
+  /**
+   * Delivers a channelmap response and lets its body land.
+   * @param fake - The page double.
+   * @param channels - The channels the response lists.
+   */
+  async function deliverLineup(fake: FakePage, channels: readonly object[] = LINEUP): Promise<void> {
+
+    fake.emit("response", channelmapResponse(channels));
+
+    await bodiesLanded();
+  }
+
+  /**
+   * Projects a lineup down to the selectors it lists, sorted, since a lineup's order comes from its names.
+   * @param channels - The lineup.
+   * @returns The selectors.
+   */
+  function selectorsOf(channels: Nullable<DiscoveredChannel[]>): string[] {
+
+    return (channels ?? []).map((channel) => channel.channelSelector).sort();
+  }
+
+  /**
+   * Moves a row's mocked clock across several polls of a tune's wait.
+   * @param t - The row's test context, whose timers are mocked.
+   */
+  async function moveClock(t: TestContext): Promise<void> {
+
+    for(let turn = 0; turn < 5; turn++) {
+
+      t.mock.timers.tick(200);
+
+      // eslint-disable-next-line no-await-in-loop -- Each turn lets the wait read its cache on the moved clock.
+      await immediate();
+    }
+  }
+
+  /**
+   * Runs a channel switch's page function, as the page received the call, on a stand-in document whose TV-APP element holds the records given.
+   * @param call - The page's call: the page function and its arguments.
+   * @param channels - The records the element's channel map holds, in its order.
+   * @returns The record the page function switched to.
+   */
+  function switchedRecord(call: readonly unknown[], channels: Record<string, object>): unknown {
+
+    const [ pageFunction, ...args ] = call as [ (...args: unknown[]) => unknown, ...unknown[] ];
+    const globalSlot = globalThis as { document?: unknown };
+    let switched: unknown = null;
+    const tvApp = { _watchChannelEventHandler: (_event: null, data: { channel: unknown }): void => { switched = data.channel; }, channelMap: { channels } };
+
+    globalSlot.document = { querySelector: (): unknown => tvApp };
+
+    try {
+
+      pageFunction(...args);
+    } finally {
+
+      delete globalSlot.document;
+    }
+
+    return switched;
+  }
+
+  test("a walk whose status lands ahead of the channel map lists the TV Everywhere records alone, and its read is complete", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const fake = makeGuidePage();
+    const walk = makeProvider().discoverChannels(fake.page);
+
+    nthOf(fake.navigations, 0, "guide load").resolve(null);
+
+    await untilPollSleeps();
+    await deliverStatus(fake, AWAY_STATUS);
+
+    fake.emit("response", channelmapResponse(LINEUP));
+
+    const { channels, complete } = await settle(walk);
+
+    assert.deepEqual(selectorsOf(channels), AWAY_SET, "the cable records, the SD record and the audio record are out");
+    assert.equal(complete, true, "and the read is the whole lineup");
+  });
+
+  test("a walk whose status lands after the channel map lists the same set", async (t) => {
+
+    const settle = mockPagePauses(t);
+    const fake = makeGuidePage();
+    const walk = makeProvider().discoverChannels(fake.page);
+
+    nthOf(fake.navigations, 0, "guide load").resolve(null);
+
+    await untilPollSleeps();
+    await deliverLineup(fake);
+    await deliverStatus(fake, AWAY_STATUS);
+
+    assert.deepEqual(selectorsOf((await settle(walk)).channels), AWAY_SET, "the status filed the load's lineup again");
+  });
+
+  for(const [ label, status ] of [ [ "another value", OTHER_STATUS ], [ "no status field", undefined ] ] as const) {
+
+    test("a tune whose status answer holds " + label + " lists the home set, since any other answer keeps the home lineup", async () => {
+
+      const provider = makeProvider();
+      const { fake } = await openTune(provider, "ETAHD");
+
+      await deliverStatus(fake, status);
+      await deliverLineup(fake);
+
+      assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "the home lineup files");
+    });
+  }
+
+  test("a status answer in another casing lists the home set, since only the literal changes the lineup", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+
+    await deliverStatus(fake, AWAY_STATUS.toUpperCase());
+    await deliverLineup(fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "the home lineup files");
+  });
+
+  test("a status body that does not parse, and one that cannot be read, raise nothing and list the home set", async () => {
+
+    const restore = assertNoUnhandledRejections();
+
+    try {
+
+      const provider = makeProvider();
+      const { fake } = await openTune(provider, "ETAHD");
+
+      fake.emit("response", statusResponse(async () => "<html>Not a status.</html>"));
+      fake.emit("response", statusResponse(async () => { throw new Error("The body of a preflight cannot be read."); }));
+
+      await bodiesLanded();
+      await deliverLineup(fake);
+
+      assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "neither body says anything about the connection");
+    } finally {
+
+      restore();
+    }
+  });
+
+  test("a warm home lineup gives way at a load reading away, and the next document with no answer brings the home set back", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+
+    await deliverLineup(fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "precondition: the first load held the home lineup");
+
+    loadDocument(fake);
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), AWAY_SET, "a load reading away replaces the home lineup whole");
+
+    loadDocument(fake);
+
+    await deliverLineup(fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "and the status did not outlive its load");
+  });
+
+  test("a status answer whose body lands after the next document's response changes nothing", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+    const body = Promise.withResolvers<string>();
+
+    await deliverLineup(fake);
+
+    fake.emit("response", statusResponse(async () => body.promise));
+    loadDocument(fake);
+    body.resolve(JSON.stringify({ tokenSummary: { inHomeStatus: AWAY_STATUS } }));
+
+    await bodiesLanded();
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "the body from the document before files nothing");
+  });
+
+  test("a navigation response from a frame other than the main frame starts no new load", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+
+    await deliverStatus(fake, AWAY_STATUS);
+
+    fake.emit("response", documentResponse({}));
+
+    await deliverLineup(fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), AWAY_SET, "the status stands through a subframe's document");
+  });
+
+  test("an ordinary main-frame response keeps the load's status", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+
+    await deliverStatus(fake, AWAY_STATUS);
+
+    fake.emit("response", { request: (): unknown => makePageRequest({ frame: fake.page.mainFrame() }), status: (): number => 200,
+      url: (): string => GUIDE_URL + "/script.js" });
+
+    await deliverLineup(fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), AWAY_SET, "only a document starts a new load");
+  });
+
+  test("an empty channel list on a change of status leaves the held lineup", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+
+    await deliverLineup(fake);
+
+    loadDocument(fake);
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake, []);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "a read with no channel for this status replaces nothing");
+  });
+
+  test("a read holding no channel for this status leaves the held lineup, though its list is not empty", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+
+    await deliverLineup(fake);
+
+    loadDocument(fake);
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake, [channelRecord("ZETAHD", "Zeta", "hd", 7100)]);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "no record of this read can play, so the home lineup stands");
+  });
+
+  test("a body on the channel map URL with no channel list does not displace the load's lineup for a late status", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+
+    await deliverLineup(fake);
+
+    fake.emit("response", { headers: (): Record<string, string> => ({}), status: (): number => 200, text: async (): Promise<string> => "{}",
+      url: (): string => CHANNELMAP_URL });
+
+    await bodiesLanded();
+    await deliverStatus(fake, AWAY_STATUS);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), AWAY_SET, "the late status files the load's lineup again");
+  });
+
+  test("a later answer with no status leaves out-of-home standing", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverStatus(fake);
+    await deliverLineup(fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), AWAY_SET, "the answer says nothing, so the load's status stands");
+  });
+
+  test("a later answer with another value clears the replay and leaves the lineup, and the next load files the right one", async () => {
+
+    const session = new FakeCdpSession(null);
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD", session);
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake);
+
+    session.emitRequestPaused("steady", CHANNELMAP_URL);
+
+    await bodiesLanded();
+
+    assert.deepEqual(commandsFor(session, "steady"), ["Fetch.fulfillRequest"], "precondition: the status matches the lineup held, so the replay stands");
+
+    await deliverStatus(fake, OTHER_STATUS);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), AWAY_SET, "a body that landed after the status read was never held, so the answer files nothing");
+
+    session.emitRequestPaused("later", CHANNELMAP_URL);
+
+    await bodiesLanded();
+
+    assert.deepEqual(commandsFor(session, "later"), ["Fetch.continueRequest"], "and the answer differs from the lineup held, so it clears the replay");
+
+    loadDocument(fake);
+
+    await deliverStatus(fake, OTHER_STATUS);
+    await deliverLineup(fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "the next load files the lineup its own status calls for");
+  });
+
+  for(const [ label, first, later, listed ] of [ [ "files the body", AWAY_STATUS, OTHER_STATUS, AWAY_SET ],
+    [ "matches the lineup held", OTHER_STATUS, AWAY_STATUS, HOME_SET ] ] as const) {
+
+    test("a page holds no lineup body once a status that " + label + " has read, so a later answer files nothing", async () => {
+
+      const provider = makeProvider();
+      const { fake } = await openTune(provider, "ETAHD");
+
+      await deliverLineup(fake);
+      await deliverStatus(fake, first);
+      await deliverStatus(fake, later);
+
+      assert.deepEqual(selectorsOf(provider.getCachedChannels()), listed, "the status that read dropped the body");
+    });
+  }
+
+  test("a page holds the lineup body through an answer with no status, since its status is still unread", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ETAHD");
+
+    await deliverLineup(fake);
+    await deliverStatus(fake);
+    await deliverStatus(fake, AWAY_STATUS);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), AWAY_SET, "the status that reads files the body");
+  });
+
+  // The SPA's records under one call sign, the cable record first, so the first match is the record a connection away from home is refused.
+  const SPA_RECORDS = { first: { callSign: "IOTAHD", isTve: false }, second: { callSign: "IOTAHD", isTve: true } };
+
+  test("the channel switch takes the TV Everywhere record on an away lineup", async () => {
+
+    const provider = makeProvider();
+    const { fake, switches } = await openTune(provider, "IOTAHD");
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake);
+
+    assert.ok((await tuneSelector(provider, fake, "IOTAHD")).success, "precondition: the tune found its channel");
+    assert.equal(switchedRecord(nthOf(switches, 0, "channel switch"), SPA_RECORDS), SPA_RECORDS.second, "the cable record is passed over");
+  });
+
+  test("the channel switch takes the first record under the call sign on a home lineup", async () => {
+
+    const provider = makeProvider();
+    const { fake, switches } = await openTune(provider, "IOTAHD");
+
+    await deliverLineup(fake);
+
+    assert.ok((await tuneSelector(provider, fake, "IOTAHD")).success, "precondition: the tune found its channel");
+    assert.equal(switchedRecord(nthOf(switches, 0, "channel switch"), SPA_RECORDS), SPA_RECORDS.first, "the SPA's first match stands");
+  });
+
+  test("a home call sign whose TV Everywhere record has another call sign tunes that record and adds no row", async () => {
+
+    const provider = makeProvider();
+    const { fake, switches } = await openTune(provider, "THETAHD");
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake);
+
+    assert.ok((await tuneSelector(provider, fake, "THETAHD")).success, "precondition: the saved selector still resolves");
+    assert.equal(nthOf(switches, 0, "channel switch")[1], "THETAD", "to the record its link names");
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), AWAY_SET, "and the lineup lists no row for the alias");
+  });
+
+  test("a TV Everywhere record's own call sign keeps its key against another record's alias", async () => {
+
+    const provider = makeProvider();
+    const { fake, switches } = await openTune(provider, "XIHD");
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake, [ channelRecord("XIHD", "Xi Other", "tve", 7158), linkedRecord("XIHD", "Xi", 7107, selfLink("XID", 7157)),
+      channelRecord("XID", "Xi", "tve", 7157) ]);
+
+    assert.ok((await tuneSelector(provider, fake, "XIHD")).success, "precondition: the tune found its channel");
+    assert.equal(nthOf(switches, 0, "channel switch")[1], "XIHD", "the key stays with the record that holds that call sign");
+  });
+
+  test("a call sign a home lineup does not list stays unlisted at home, whatever its link names", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "OMICRONHD");
+
+    await deliverStatus(fake, OTHER_STATUS);
+    await deliverLineup(fake, [ channelRecord("OMICRONHD", "Omicron", "hd", 7108, { _links: { self: { href: selfLink("OMICRONHD", 7108) },
+      tveVariant: { href: selfLink("OMICROND", 7168) } }, entitled: false }), channelRecord("OMICROND", "Omicron", "tve", 7168) ]);
+
+    assert.deepEqual(await tuneSelector(provider, fake, "OMICRONHD"),
+      { reason: "Channel OMICRONHD was not found in the Comcast Polymer Test channel lineup.", success: false }, "the home lineup files no alias");
+  });
+
+  test("a tune of a channel the away lineup leaves out names the away connection as its cause", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "ZETAHD");
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake);
+
+    assert.deepEqual(await tuneSelector(provider, fake, "ZETAHD"),
+      { reason: "Channel ZETAHD is not in the Comcast Polymer Test lineup for a connection away from the account's home network.", success: false },
+      "the lookup answers with the connection");
+  });
+
+  test("a mistyped channel on a home lineup answers that it was not found", async () => {
+
+    const provider = makeProvider();
+    const { fake } = await openTune(provider, "NOSUCHHD");
+
+    await deliverLineup(fake);
+
+    assert.deepEqual(await tuneSelector(provider, fake, "NOSUCHHD"),
+      { reason: "Channel NOSUCHHD was not found in the Comcast Polymer Test channel lineup.", success: false }, "the lookup says nothing about the connection");
+  });
+
+  test("a steady status replays the channel map, and a change of status sends the paused request to the network", async () => {
+
+    const session = new FakeCdpSession(null);
+    const { fake } = await openTune(makeProvider(), "ETAHD", session);
+
+    await deliverLineup(fake);
+
+    loadDocument(fake);
+
+    await deliverStatus(fake, OTHER_STATUS);
+
+    session.emitRequestPaused("steady-1", CHANNELMAP_URL);
+
+    await bodiesLanded();
+
+    assert.deepEqual(commandsFor(session, "steady-1"), ["Fetch.fulfillRequest"], "a status that matches the lineup held keeps the replay");
+
+    loadDocument(fake);
+
+    await deliverStatus(fake, AWAY_STATUS);
+
+    session.emitRequestPaused("change-1", CHANNELMAP_URL);
+
+    await bodiesLanded();
+
+    assert.deepEqual(commandsFor(session, "change-1"), ["Fetch.continueRequest"], "and a status that differs from it clears the replay");
+  });
+
+  test("a steady away status keeps the replay", async () => {
+
+    const session = new FakeCdpSession(null);
+    const { fake } = await openTune(makeProvider(), "ETAHD", session);
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake);
+
+    loadDocument(fake);
+
+    await deliverStatus(fake, AWAY_STATUS);
+
+    session.emitRequestPaused("steady-away", CHANNELMAP_URL);
+
+    await bodiesLanded();
+
+    assert.deepEqual(commandsFor(session, "steady-away"), ["Fetch.fulfillRequest"], "the status matches the lineup held");
+  });
+
+  test("on a change of status a warm tune's switch waits for this load's filing, then takes the TV Everywhere record", async (t) => {
+
+    const provider = makeProvider();
+    const { fake, switches } = await openTune(provider, "IOTAHD");
+
+    await deliverLineup(fake);
+
+    loadDocument(fake);
+
+    await deliverStatus(fake, AWAY_STATUS);
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const tune = tuneSelector(provider, fake, "IOTAHD");
+
+    await moveClock(t);
+
+    assert.equal(switches.length, 0, "the held home lineup does not answer the tune");
+
+    await deliverLineup(fake);
+    await moveClock(t);
+
+    assert.equal(switches.length, 1, "the tune goes on once this load's lineup files");
+    assert.ok((await tune).success, "and answers its switch");
+    assert.deepEqual(nthOf(switches, 0, "channel switch").slice(1), [ "IOTAHD", true ], "which takes the TV Everywhere record");
+  });
+
+  test("on a change of status from away a warm tune's switch waits for this load's filing, then takes the first record", async (t) => {
+
+    const provider = makeProvider();
+    const { fake, switches } = await openTune(provider, "IOTAHD");
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake);
+
+    loadDocument(fake);
+
+    await deliverStatus(fake, OTHER_STATUS);
+
+    t.mock.timers.enable({ apis: [ "setTimeout", "Date" ], now: 0 });
+
+    const tune = tuneSelector(provider, fake, "IOTAHD");
+
+    await moveClock(t);
+
+    assert.equal(switches.length, 0, "the held away lineup does not answer the tune");
+
+    await deliverLineup(fake);
+    await moveClock(t);
+
+    assert.equal(switches.length, 1, "the tune goes on once this load's lineup files");
+    assert.ok((await tune).success, "and answers its switch");
+    assert.deepEqual(nthOf(switches, 0, "channel switch").slice(1), [ "IOTAHD", false ], "which takes the record the home lineup names");
+  });
+
+  test("a local affiliate's record takes the network's key away from home, and a network whose only away record is another market's lists that record", async () => {
+
+    const provider = makeProvider();
+    const { fake, switches } = await openTune(provider, "NBC");
+
+    await deliverStatus(fake, AWAY_STATUS);
+    await deliverLineup(fake, [
+      channelRecord("WZZZD", "NBC", "tve", 7160, { callSignVoiceOverHint: NBC_HINT }),
+      channelRecord("KQQQD", "NBC", "hd", 7110, { callSignVoiceOverHint: NBC_HINT }),
+      channelRecord("KQQQD", "NBC", "tve", 7161, { callSignVoiceOverHint: NBC_HINT }),
+      channelRecord("KYYYD", "CBS", "hd", 7111, { callSignVoiceOverHint: CBS_HINT }),
+      channelRecord("WYYYD", "CBS", "tve", 7162, { callSignVoiceOverHint: CBS_HINT })
+    ]);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), [ "KQQQD", "WYYYD" ], "each network lists one record");
+
+    assert.ok((await tuneSelector(provider, fake, "NBC")).success, "precondition: the network's name resolves");
+    assert.equal(nthOf(switches, 0, "channel switch")[1], "KQQQD", "to the local affiliate's record");
+
+    assert.ok((await tuneSelector(provider, fake, "CBS")).success, "precondition: the other network's name resolves");
+    assert.equal(nthOf(switches, 1, "channel switch")[1], "WYYYD", "to the only record it has away from home");
+  });
+
+  test("after a clear, a read with no status files the home set", async () => {
+
+    const provider = makeProvider();
+    const first = await openTune(provider, "ETAHD");
+
+    await deliverStatus(first.fake, AWAY_STATUS);
+    await deliverLineup(first.fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), AWAY_SET, "precondition: the first page held the away lineup");
+
+    provider.strategy.clearCache?.();
+
+    const second = await openTune(provider, "ETAHD");
+
+    await deliverLineup(second.fake);
+
+    assert.deepEqual(selectorsOf(provider.getCachedChannels()), HOME_SET, "nothing of the first session's status remains");
+  });
+
+  test("the status line logs in the provider's category with the value as its only argument, from a body holding other fields", async (t) => {
+
+    const debug = t.mock.method(LOG, "debug", () => { /* Captured through the mock. */ });
+    const { fake } = await openTune(makeProvider(), "ETAHD");
+
+    fake.emit("response", statusResponse(async () => JSON.stringify({ accountId: "invented-account", tokenSummary: { inHomeStatus: AWAY_STATUS } })));
+
+    await bodiesLanded();
+
+    assert.deepEqual(debug.mock.calls.filter((call) => call.arguments[1] === "Home status: %s.").map((call) => call.arguments),
+      [[ PROVIDER_CONFIG.debugCategory, "Home status: %s.", AWAY_STATUS ]], "nothing else of the body reaches the log");
   });
 });
