@@ -5,7 +5,7 @@
 import type { CircuitBreakerState, DeliveredSizeEvent, DeliveredSizeObservation, MonitorHandle, RecoveryMetrics, ResolutionPeak,
   TabReplacementResult } from "./recovery.ts";
 import { EvaluateTimeoutError, LOG, capitalize, formatError, formatProseDuration, formatResolution, getAbortSignal, isCategoryEnabled, isPageDeathError,
-  isSessionClosedError, runWithStreamContext, startTimer, withEvaluateBound } from "../utils/index.ts";
+  isSessionClosedError, runWithStreamContext, startTimer, withDisposingBound, withEvaluateBound } from "../utils/index.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { NativeStreamIdentity, StreamRegistryEntry } from "./registry.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile, VideoState } from "../types/index.ts";
@@ -446,6 +446,19 @@ export function monitorPlaybackHealth(
 
   // The bytes in the binary megabyte the page metrics line states the heap in, the unit it prints as MB.
   const BYTES_PER_MEGABYTE = 1048576;
+
+  // A byte count as the page metrics line and the object heap warning state it.
+  const formatMegabytes = (bytes: number): string => (bytes / BYTES_PER_MEGABYTE).toFixed(1) + " MB";
+
+  /* The used size of a stream page's object heap at which the monitor warns. That heap holds the objects the browser's own garbage collector keeps, which the page
+   * metrics' JavaScript heap does not count. A healthy page stays far under this size, and a page losing memory to a request loop passes it long before its renderer
+   * crashes (measured 2026-11-03). The read covers the renderer of the page's top frame, so objects in a cross-origin frame's renderer go unread.
+   */
+  const PAGE_OBJECT_HEAP_WARNING_BYTES = 512 * BYTES_PER_MEGABYTE;
+
+  // The page the object heap warning last fired for, so each page warns once and the fresh page a replacement brings can warn again. Page identity says all of that,
+  // so nothing resets it.
+  let objectHeapWarnedPage: Nullable<Page> = null;
 
   // How long a stuck warning waits to repeat while its problem lasts, the correction's and the reinforcement's alike, so a problem that lasts is still reported
   // without a warning on every capped attempt.
@@ -2752,6 +2765,29 @@ export function monitorPlaybackHealth(
     return false;
   }
 
+  /**
+   * Reads the used size of a page's object heap. The command needs no domain enabled, so the session opened for it observes nothing, and at this read's cadence a
+   * session per read costs less than one held across a stream's swaps and its stop. The attach and the read each wait under the confirmation probe's bound, and a
+   * session that attaches after its bound gave up is detached as it arrives.
+   * @param page - The page to read.
+   * @returns The heap's used size in bytes.
+   */
+  async function readPageObjectHeap(page: Page): Promise<number> {
+
+    const bound = { clock: deps.clock, timeoutMs: UNRESPONSIVE_PROBE_TIMEOUT };
+    const session = await withDisposingBound(() => page.createCDPSession(), async (late) => late?.detach(), bound);
+
+    try {
+
+      return (await withEvaluateBound(() => session.send("Runtime.getHeapUsage"), bound)).embedderHeapUsedSize;
+    } finally {
+
+      // The detach is fired rather than awaited, so no read waits on its round trip, whether it answered, lapsed or was refused, and a detach that rejects changes
+      // nothing the caller sees.
+      void session.detach().catch(() => { /* The session may already be detached. */ });
+    }
+  }
+
   // The fullscreen correction.
 
   /**
@@ -3232,29 +3268,62 @@ export function monitorPlaybackHealth(
       });
     }
 
-    /* The stream page's metrics, read on the same timeline every five minutes at this stream's cadence and never awaited by the tick, so a page whose memory or
-     * DOM grows over a long stream shows the trend in the log. The read's debug line is its only reader, so the read runs only while recovery:tab is enabled
-     * and costs no round trip to Chrome otherwise. A renderer too busy to answer is what the tick's own reads detect, so this read takes the confirmation
-     * probe's short bound rather than the evaluate default. The page is taken as the read starts, and a read that fails or lapses is reported only while that
-     * page is still the stream's page and the monitor still runs...a read a replacement or a stop overtook describes a page the stream has left.
+    /* The stream page's memory, read on the same timeline every five minutes at this stream's cadence and never awaited by the tick, so a page whose memory or DOM
+     * grows over a long stream shows the trend in the log and a page whose object heap passes its limit warns once. The warning reads the object heap, so that read
+     * always runs. The debug line is the metrics read's only reader, so the metrics read runs only while recovery:tab is enabled and costs no round trip to Chrome
+     * otherwise. A renderer too busy to answer is what the tick's own reads detect, so each read takes the confirmation probe's short bound rather than the evaluate
+     * default. The page is taken as the reads start, and nothing is reported, warned or read further once that page is no longer the stream's page or the monitor has
+     * stopped...a read a replacement or a stop overtook describes a page the stream has left.
      */
-    if(((reaffirmTickCounter % PAGE_METRICS_TICK_INTERVAL) === 0) && isCategoryEnabled("recovery:tab")) {
+    if((reaffirmTickCounter % PAGE_METRICS_TICK_INTERVAL) === 0) {
 
       const metricsPage = currentPage;
+      const holdsPage = (): boolean => !intervalCleared && (metricsPage === currentPage);
 
       void runWithStreamContext(streamContext, async (): Promise<void> => {
+
+        let objectHeap: Nullable<number> = null;
+
+        try {
+
+          objectHeap = await readPageObjectHeap(metricsPage);
+        } catch(error) {
+
+          if(holdsPage()) {
+
+            LOG.debug("recovery:tab", "Could not read the stream page's object heap: %s.", formatError(error));
+          }
+        }
+
+        if(!holdsPage()) {
+
+          return;
+        }
+
+        if((objectHeap !== null) && (objectHeap >= PAGE_OBJECT_HEAP_WARNING_BYTES) && (objectHeapWarnedPage !== metricsPage)) {
+
+          objectHeapWarnedPage = metricsPage;
+
+          LOG.warn("The stream page's object heap has reached %s, past the %s a healthy page stays under, and the page may crash.", formatMegabytes(objectHeap),
+            formatMegabytes(PAGE_OBJECT_HEAP_WARNING_BYTES));
+        }
+
+        if(!isCategoryEnabled("recovery:tab")) {
+
+          return;
+        }
 
         try {
 
           const metrics = await withEvaluateBound(() => metricsPage.metrics(), { clock: deps.clock, timeoutMs: UNRESPONSIVE_PROBE_TIMEOUT });
-          const heap = (metrics.JSHeapUsedSize === undefined) ? "unknown" : ((metrics.JSHeapUsedSize / BYTES_PER_MEGABYTE).toFixed(1) + " MB");
+          const heap = (metrics.JSHeapUsedSize === undefined) ? "unknown" : formatMegabytes(metrics.JSHeapUsedSize);
           const taskTime = (metrics.TaskDuration === undefined) ? "unknown" : formatProseDuration(metrics.TaskDuration * 1000, { beforeNoun: true });
 
-          LOG.debug("recovery:tab", "Stream page metrics: heap %s, %s DOM nodes, %s listeners, %s task time so far.", heap, metrics.Nodes ?? "unknown",
-            metrics.JSEventListeners ?? "unknown", taskTime);
+          LOG.debug("recovery:tab", "Stream page metrics: heap %s, object heap %s, %s DOM nodes, %s listeners, %s task time so far.", heap,
+            (objectHeap === null) ? "unknown" : formatMegabytes(objectHeap), metrics.Nodes ?? "unknown", metrics.JSEventListeners ?? "unknown", taskTime);
         } catch(error) {
 
-          if(!intervalCleared && (metricsPage === currentPage)) {
+          if(holdsPage()) {
 
             LOG.debug("recovery:tab", "Could not read the stream page's metrics: %s.", formatError(error));
           }

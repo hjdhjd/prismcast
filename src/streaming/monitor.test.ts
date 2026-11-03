@@ -27,11 +27,11 @@
 import type { DeliveredSizeEvent, MonitorHandle, TabReplacementResult } from "./recovery.ts";
 import { EvaluateTimeoutError, LOG, formatError, formatProseDuration, getStreamId, initDebugFilter, registerAbortController,
   unregisterAbortController } from "../utils/index.ts";
+import { FakeCdpSession, assertNoUnhandledRejections, collectStreamStatuses, flushMicrotasks, makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
 import type { Frame, Page } from "puppeteer-core";
 import type { FullscreenOwner, FullscreenRestore } from "../browser/video.ts";
 import type { Nullable, PixelSize, ResolvedSiteProfile } from "../types/index.ts";
 import { TestClock, settle } from "homebridge-plugin-utils/testing";
-import { collectStreamStatuses, flushMicrotasks, makeDocumentResponse, makeFakePage } from "../testing.helpers.ts";
 import { describe, test } from "node:test";
 import { makeNativeIdentity, makeRegistryEntry } from "./registry.helpers.ts";
 import { makePendingCaptureIdentity, registerStream, unregisterStream } from "./registry.ts";
@@ -3667,22 +3667,24 @@ function steadyState(currentTime: number): Record<string, unknown> {
 
 /**
  * Builds a Page double for the correction's rows that answers every call itself. A state read answers the row's reading, steady unless the row says otherwise,
- * with the playhead advancing on every read. The styling branch's fill check answers as the row says, true unless the row drives the reinforcement, and every
- * other evaluate - the styling itself, a recovery's own reads - answers at once.
+ * with the playhead advancing on every read. The styling branch's fill check answers as the row says, true unless the row drives the reinforcement, every
+ * other evaluate - the styling itself, a recovery's own reads - answers at once, and the object heap read answers a healthy twenty megabytes.
  * @param clock - The clock the double stamps its calls with.
  * @param options - The row's script.
+ * @param options.cdpSession - What the page's createCDPSession answers. Defaults to a session answering the healthy object heap.
  * @param options.fills - What the fill check of the given index answers. Defaults to true.
  * @param options.reading - What the state read of the given index answers. Defaults to a steady reading.
  * @returns The double, beside counts of its state reads and its fill checks.
  */
-function makeSteadyPage(clock: TestClock, options: { fills?: (index: number) => boolean; reading?: (index: number) => Record<string, unknown> } = {}):
-{ fake: ReturnType<typeof makeFakePage>; stateReads: () => number; verifies: () => number } {
+function makeSteadyPage(clock: TestClock, options: { cdpSession?: unknown; fills?: (index: number) => boolean;
+  reading?: (index: number) => Record<string, unknown>; } = {}): { fake: ReturnType<typeof makeFakePage>; stateReads: () => number; verifies: () => number } {
 
   let stateReads = 0;
   let verifies = 0;
 
   const fake = makeFakePage({
 
+    cdpSession: options.cdpSession ?? new FakeCdpSession(null, { "Runtime.getHeapUsage": async (): Promise<unknown> => ({ embedderHeapUsedSize: 20971520 }) }),
     clock,
     onEvaluate: (call): void => {
 
@@ -5041,11 +5043,24 @@ describe("monitorPlaybackHealth: the reinforcement's warnings", () => {
 
 describe("monitorPlaybackHealth: the stream page's metrics", () => {
 
-  /* Every five minutes of ticks at the stream's cadence the monitor reads the page's metrics without awaiting them, while recovery:tab is enabled. The page
-   * double holds each metrics call open until the row answers it, so a row decides whether the read answers, fails or lapses, and reads the rendered
-   * recovery:tab lines that follow.
+  /* Every five minutes of ticks at the stream's cadence the monitor reads the page's object heap, and then its metrics while recovery:tab is enabled, without
+   * awaiting them. The page double holds each metrics call open until the row answers it, and a row's session answers the object heap as the row says, so a row
+   * decides whether each read answers, fails or lapses, and reads the rendered lines that follow.
    */
   const FIVE_MINUTES_OF_TICKS = Math.ceil(300000 / MONITOR_INTERVAL);
+
+  // The object heap size the monitor warns at. Held here as a literal on purpose: the monitor's own constant is closure scoped, so asserting the contracted value
+  // from outside is what makes a change to it visible.
+  const OBJECT_HEAP_LIMIT = 536870912;
+
+  // The warning at that size, each of its values read through the one megabyte formatter.
+  const LIMIT_WARNING = "The stream page's object heap has reached 512.0 MB, past the 512.0 MB a healthy page stays under, and the page may crash.";
+
+  // A session whose object heap read answers as the row says.
+  const heapSession = (answer: () => Promise<unknown>): FakeCdpSession => new FakeCdpSession(null, { "Runtime.getHeapUsage": answer });
+
+  // The object heap lines among a row's rendered lines.
+  const heapWarnings = (lines: string[]): string[] => lines.filter((line) => line.includes("object heap"));
 
   /**
    * Enables recovery:tab for the life of a row and captures its rendered debug lines, in emission order.
@@ -5088,14 +5103,14 @@ describe("monitorPlaybackHealth: the stream page's metrics", () => {
     fake.metricsReads[0]?.resolve({ JSEventListeners: 210, JSHeapUsedSize: 52428800, Nodes: 4321, TaskDuration: 12.5 });
     await settle();
 
-    assert.deepEqual(lines, ["Stream page metrics: heap 50.0 MB, 4321 DOM nodes, 210 listeners, 12.5 second task time so far."]);
+    assert.deepEqual(lines, ["Stream page metrics: heap 50.0 MB, object heap 20.0 MB, 4321 DOM nodes, 210 listeners, 12.5 second task time so far."]);
 
     handle.dispose();
   });
 
   test("with tab recovery debugging off, reads no metrics while each tick's own reads run as before", async () => {
 
-    // The read's debug line is its only reader, so with the category off a Performance.getMetrics round trip every five minutes would tell nobody anything.
+    // The debug line is the metrics read's only reader, so with the category off a Performance.getMetrics round trip every five minutes would tell nobody anything.
     const clock = new TestClock();
     const { fake, stateReads, verifies } = makeSteadyPage(clock);
     const handle = startMonitor(fake.page, "metrics-off-1", 9605, clock);
@@ -5177,5 +5192,356 @@ describe("monitorPlaybackHealth: the stream page's metrics", () => {
 
       unregisterStream(9604);
     }
+  });
+
+  test("warns once a page's object heap reaches its limit, nothing a byte under it and nothing more on a later read, each read on its own session", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+
+    let size = OBJECT_HEAP_LIMIT - 1;
+
+    const session = heapSession(async () => ({ embedderHeapUsedSize: size }));
+    const { fake } = makeSteadyPage(clock, { cdpSession: session });
+
+    let attaches = 0;
+
+    Object.assign(fake.page, { createCDPSession: async (): Promise<unknown> => {
+
+      attaches++;
+
+      return session;
+    } });
+
+    const handle = startMonitor(fake.page, "object-heap-1", 9611, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+    assert.deepEqual(lines, [], "a byte under the limit warns nothing");
+    assert.deepEqual([ session.sent.map(({ method }) => method), attaches, session.detachCalls ], [ ["Runtime.getHeapUsage"], 1, 1 ],
+      "from one read, whose session is detached");
+
+    size = OBJECT_HEAP_LIMIT;
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+    assert.deepEqual(lines, [LIMIT_WARNING], "the read at the limit warns, stating each value");
+    assert.deepEqual([ session.sent.length, attaches, session.detachCalls ], [ 2, 2, 2 ], "from a second read on a session of its own");
+
+    size = OBJECT_HEAP_LIMIT * 2;
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+    assert.deepEqual(lines, [LIMIT_WARNING], "a later read past the limit warns nothing more for this page");
+    assert.deepEqual([ session.sent.length, attaches, session.detachCalls ], [ 3, 3, 3 ], "though it still reads, each time on a session of its own");
+
+    handle.dispose();
+  });
+
+  test("warns again on the fresh page a replacement brings", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const { fake } = makeSteadyPage(clock, { cdpSession: heapSession(async () => ({ embedderHeapUsedSize: OBJECT_HEAP_LIMIT })) });
+    const replacement = makeSteadyPage(clock, { cdpSession: heapSession(async () => ({ embedderHeapUsedSize: OBJECT_HEAP_LIMIT })) });
+    const stream = registerReplaceableStream(9612, { context: replacement.fake.page, page: replacement.fake.page });
+
+    try {
+
+      const handle = startMonitor(fake.page, "object-heap-2", 9612, clock, { onTabReplacement: stream.onTabReplacement });
+
+      await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+      assert.deepEqual(heapWarnings(lines), [LIMIT_WARNING], "precondition: the first page warned");
+
+      stream.end();
+
+      await runTicks(clock, FIVE_MINUTES_OF_TICKS + 7);
+
+      assert.equal(stream.replacements(), 1, "precondition: the dead recording was answered by a replacement");
+      assert.deepEqual(heapWarnings(lines), [ LIMIT_WARNING, LIMIT_WARNING ], "and the fresh page warned in its turn");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9612);
+    }
+  });
+
+  test("reads the object heap with debugging off, on a static capture's page and a native stream's as on any other", async () => {
+
+    const clock = new TestClock();
+    const answer = async (): Promise<unknown> => ({ embedderHeapUsedSize: 20971520 });
+    const captureSession = heapSession(answer);
+    const nativeSession = heapSession(answer);
+    const staticSession = heapSession(answer);
+    const capturePage = makeSteadyPage(clock, { cdpSession: captureSession }).fake;
+    const nativePage = makeSteadyPage(clock, { cdpSession: nativeSession }).fake;
+    const staticPage = makeSteadyPage(clock, { cdpSession: staticSession }).fake;
+
+    let segmentIndex = 0;
+
+    const nativeProxy = {
+
+      getConsecutiveErrors: (): number => 0,
+      getLastSegmentTime: (): number => clock.now(),
+      getSegmentIndex: (): number => ++segmentIndex,
+      getTargetDuration: (): number => 2,
+      hasErrored: (): boolean => false
+    } as unknown as NativeProxy;
+
+    registerStream({ ...makeRegistryEntry({ id: 9615 }), identity: makeNativeIdentity({ nativeProxy }) });
+
+    try {
+
+      const handles = [
+
+        startMonitor(capturePage.page, "object-heap-3", 9613, clock),
+        startMonitor(staticPage.page, "object-heap-4", 9614, clock, { profile: makeProfile({ staticCapture: true }) }),
+        startMonitor(nativePage.page, "object-heap-5", 9615, clock)
+      ];
+
+      await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+      assert.deepEqual([ captureSession, staticSession, nativeSession ].map(({ detachCalls, sent }) => [ sent.length, detachCalls ]), [ [ 1, 1 ], [ 1, 1 ], [ 1, 1 ] ],
+        "each stream read the object heap once at the fifth minute, and detached its session");
+      assert.deepEqual([ capturePage, staticPage, nativePage ].map(({ metricsReads }) => metricsReads.length), [ 0, 0, 0 ], "while the metrics read stays off");
+
+      for(const handle of handles) {
+
+        handle.dispose();
+      }
+    } finally {
+
+      unregisterStream(9615);
+    }
+  });
+
+  test("costs no tick for an object heap read held past its bound, and detaches its session at the lapse", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const held = Promise.withResolvers<unknown>();
+    const session = heapSession(async () => held.promise);
+    const { fake, stateReads } = makeSteadyPage(clock, { cdpSession: session });
+    const handle = startMonitor(fake.page, "object-heap-6", 9616, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+    assert.deepEqual([ session.sent.length, session.detachCalls, stateReads() ], [ 1, 0, FIVE_MINUTES_OF_TICKS ], "the read is out, and every tick read the video");
+
+    await runTicks(clock, 2);
+
+    assert.deepEqual([ session.detachCalls, stateReads() ], [ 1, FIVE_MINUTES_OF_TICKS + 2 ], "the lapse detaches the session, and the ticks kept on through it");
+
+    held.resolve({ embedderHeapUsedSize: OBJECT_HEAP_LIMIT });
+    await settle();
+
+    assert.deepEqual(lines, [], "and an answer after the lapse warns nothing");
+
+    handle.dispose();
+  });
+
+  test("costs no tick for an attach held past its bound, and detaches the session that arrives after the lapse, unread", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const attach = Promise.withResolvers<unknown>();
+    const late = heapSession(async () => ({ embedderHeapUsedSize: OBJECT_HEAP_LIMIT }));
+    const { fake, stateReads } = makeSteadyPage(clock);
+
+    Object.assign(fake.page, { createCDPSession: async (): Promise<unknown> => attach.promise });
+
+    const handle = startMonitor(fake.page, "object-heap-7", 9617, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS + 2);
+
+    assert.equal(stateReads(), FIVE_MINUTES_OF_TICKS + 2, "every tick read the video through the attach and its lapse");
+
+    attach.resolve(late);
+    await settle();
+
+    assert.deepEqual([ late.detachCalls, late.sent.length ], [ 1, 0 ], "the late session is detached and never read");
+    assert.deepEqual(lines, [], "and nothing warned");
+
+    handle.dispose();
+  });
+
+  test("warns nothing for a read answered after the monitor stopped, nor for a read refused", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const held = Promise.withResolvers<unknown>();
+    const stopped = makeSteadyPage(clock, { cdpSession: heapSession(async () => held.promise) });
+    const stoppedHandle = startMonitor(stopped.fake.page, "object-heap-8", 9618, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+    stoppedHandle.dispose();
+    held.resolve({ embedderHeapUsedSize: OBJECT_HEAP_LIMIT });
+    await settle();
+
+    assert.deepEqual(lines, [], "a read the stop overtook warns nothing");
+
+    const refused = makeSteadyPage(clock, { cdpSession: heapSession(async () => { throw new Error("Target closed."); }) });
+    const refusedHandle = startMonitor(refused.fake.page, "object-heap-9", 9619, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+    assert.deepEqual(lines, [], "and a refused read warns nothing");
+
+    refusedHandle.dispose();
+  });
+
+  test("logs a refused object heap read on a live page, and the metrics line that follows reads it as unknown", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureTabLines(t);
+    const session = heapSession(async () => { throw new Error("Target closed."); });
+    const { fake } = makeSteadyPage(clock, { cdpSession: session });
+    const handle = startMonitor(fake.page, "object-heap-10", 9620, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+    fake.metricsReads[0]?.resolve({ JSEventListeners: 210, JSHeapUsedSize: 52428800, Nodes: 4321, TaskDuration: 12.5 });
+    await settle();
+
+    assert.deepEqual(lines, [ "Could not read the stream page's object heap: Target closed.",
+      "Stream page metrics: heap 50.0 MB, object heap unknown, 4321 DOM nodes, 210 listeners, 12.5 second task time so far." ]);
+    assert.equal(session.detachCalls, 1, "and the refused read's session is detached");
+
+    handle.dispose();
+  });
+
+  test("reads no metrics after a stop overtook the object heap read", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureTabLines(t);
+    const held = Promise.withResolvers<unknown>();
+    const { fake } = makeSteadyPage(clock, { cdpSession: heapSession(async () => held.promise) });
+    const handle = startMonitor(fake.page, "object-heap-11", 9621, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+    handle.dispose();
+    held.resolve({ embedderHeapUsedSize: 20971520 });
+    await settle();
+
+    assert.equal(fake.metricsReads.length, 0, "no metrics read for a stream that stopped");
+    assert.deepEqual(lines, [], "and nothing reported");
+  });
+
+  test("reads no metrics after a replacement overtook the object heap read", async (t) => {
+
+    // At a one-second cadence the replacement's tick lands inside the read's two-second bound, so the read is still in flight when the stream changes pages.
+    const clock = new TestClock();
+    const lines = captureTabLines(t);
+    const held = Promise.withResolvers<unknown>();
+    const { fake } = makeSteadyPage(clock, { cdpSession: heapSession(async () => held.promise) });
+    const replacement = makeSteadyPage(clock);
+    const stream = registerReplaceableStream(9622, { context: replacement.fake.page, page: replacement.fake.page });
+    const intervalMs = 1000;
+
+    try {
+
+      const handle = startMonitor(fake.page, "object-heap-12", 9622, clock, { onTabReplacement: stream.onTabReplacement,
+        settings: makeStreamSettings({ monitorInterval: intervalMs }) });
+
+      await runTicks(clock, Math.ceil(300000 / intervalMs), intervalMs);
+
+      stream.end();
+
+      await runTicks(clock, 1, intervalMs);
+
+      assert.equal(stream.replacements(), 1, "precondition: the dead recording was answered by a replacement");
+
+      held.resolve({ embedderHeapUsedSize: 20971520 });
+      await settle();
+
+      assert.equal(fake.metricsReads.length, 0, "no metrics read of the page the stream left");
+      assert.deepEqual(lines, [], "and nothing reported");
+
+      handle.dispose();
+    } finally {
+
+      unregisterStream(9622);
+    }
+  });
+
+  test("holds the object heap read's bound for its whole two seconds", async () => {
+
+    const clock = new TestClock();
+    const held = Promise.withResolvers<unknown>();
+    const session = heapSession(async () => held.promise);
+    const { fake } = makeSteadyPage(clock, { cdpSession: session });
+    const handle = startMonitor(fake.page, "object-heap-13", 9623, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+    clock.advance(1999);
+    await settle();
+
+    assert.equal(session.detachCalls, 0, "still reading a millisecond short of the bound");
+
+    clock.advance(1);
+    await settle();
+
+    assert.equal(session.detachCalls, 1, "and detached at it");
+
+    handle.dispose();
+  });
+
+  test("raises nothing for a fired detach that rejects, and the read's warning stands", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const session = heapSession(async () => ({ embedderHeapUsedSize: OBJECT_HEAP_LIMIT }));
+    const checkRejections = assertNoUnhandledRejections();
+
+    Object.assign(session, { detach: async (): Promise<void> => { throw new Error("Session already detached."); } });
+
+    const { fake } = makeSteadyPage(clock, { cdpSession: session });
+    const handle = startMonitor(fake.page, "object-heap-14", 9624, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+    await settle();
+
+    checkRejections();
+
+    assert.deepEqual(heapWarnings(lines), [LIMIT_WARNING], "the warning stands behind the rejected detach");
+
+    handle.dispose();
+  });
+
+  test("holds nothing behind a fired detach that never answers", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureRenderedLogs(t);
+    const session = heapSession(async () => ({ embedderHeapUsedSize: OBJECT_HEAP_LIMIT }));
+
+    Object.assign(session, { detach: async (): Promise<void> => Promise.withResolvers<undefined>().promise });
+
+    const { fake } = makeSteadyPage(clock, { cdpSession: session });
+    const handle = startMonitor(fake.page, "object-heap-15", 9625, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+
+    assert.deepEqual(heapWarnings(lines), [LIMIT_WARNING], "the warning does not wait on the detach");
+
+    handle.dispose();
+  });
+
+  test("logs nothing for an object heap read refused after the monitor stopped", async (t) => {
+
+    const clock = new TestClock();
+    const lines = captureTabLines(t);
+    const held = Promise.withResolvers<unknown>();
+    const { fake } = makeSteadyPage(clock, { cdpSession: heapSession(async () => held.promise) });
+    const handle = startMonitor(fake.page, "object-heap-16", 9626, clock);
+
+    await runTicks(clock, FIVE_MINUTES_OF_TICKS);
+    handle.dispose();
+    held.reject(new Error("Target closed."));
+    await settle();
+
+    assert.deepEqual(lines, [], "a read the stop overtook reports nothing");
   });
 });
