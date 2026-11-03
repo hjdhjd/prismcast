@@ -20,15 +20,15 @@
  */
 import type { ChannelSelectionProfile, DiscoveredChannel, GuideLineup, Nullable } from "../../types/index.ts";
 import { DISCOVERY_WALK_TIMEOUT, normalizeChannelName } from "./shared.ts";
+import type { FakePage, PauseSettle } from "../../testing.helpers.ts";
 import type { HTTPRequest, Page } from "puppeteer-core";
-import { TimeLimitError, formatProseDuration, initDebugFilter, registerAbortController, runWithStreamContext, subscribeToLogs,
+import { LOG, TimeLimitError, formatProseDuration, initDebugFilter, registerAbortController, runWithStreamContext, subscribeToLogs,
   unregisterAbortController } from "../../utils/index.ts";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay, setImmediate as immediate } from "node:timers/promises";
 import { isDocumentReadinessRead, loadedUrlsOf, makeFakePage, makePageRequest, mockPagePauses, nthOf, settleOnMockTimers, stubRect,
   withDocument } from "../../testing.helpers.ts";
 import { CONFIG } from "../../config/index.ts";
-import type { FakePage } from "../../testing.helpers.ts";
 import { NAVIGATION_RELEASE_MARGIN_MS } from "../navigation.ts";
 import { ProfilePickerError } from "../profilePicker.ts";
 import type { TestContext } from "node:test";
@@ -121,6 +121,23 @@ function ribbonResponse(name: string, tiles: readonly { readonly packageName: st
     ...(plays ? { PLAY_CONTENT: { "playback_info": { url: "https://cdn.sling.test/cms/api/channels/" + name + "/schedule/now/playback_info.qvt" } } } : {}) } }));
 
   return { ...(gridResponse([]) as object), json: async (): Promise<unknown> => ({ ribbons: [{ "stitch_id": "guid-" + name, tiles: built }] }) };
+}
+
+/**
+ * Builds a grid response with no body the listener could file, as Puppeteer hands it to a response listener.
+ * @param status - The status, the grid API's refusal past its request limit by default.
+ * @param url - The address the response answers, the grid API's by default.
+ * @returns The response double.
+ */
+function statusResponse(status = 429, url = GRID_API_URL): unknown {
+
+  return {
+
+    json: async (): Promise<never> => { throw new Error("This response has no body to parse."); },
+    request: (): HTTPRequest => gridRequest(),
+    status: (): number => status,
+    url: (): string => url
+  };
 }
 
 /**
@@ -433,6 +450,129 @@ describe("Sling channel discovery", () => {
     assert.equal(liveHolds("Lantern 1"), true, "the live cache holds the channel at the tier its play tile names");
     assert.ok(await slingProvider.strategy.resolveDirectUrl?.("Lantern 1", fake.page), "and the next tune resolves it");
     assert.deepEqual(requested, ["https://cdn.sling.test/cms/api/channels/guid-Lantern/schedule/now/playback_info.qvt"], "under the base its play tile's address gives");
+  });
+
+  /**
+   * Runs a walk that receives a lineup and a refused grid page during its first network-idle wait.
+   * @param names - The channel names the grid responses list.
+   * @param refusal - The refused response.
+   * @param fake - The page the walk runs on.
+   * @returns The walk's result.
+   */
+  async function walkRefused(names: readonly string[], refusal = statusResponse(), fake = makeSlingPage()): Promise<GuideLineup> {
+
+    const walk = slingProvider.discoverChannels(fake.page);
+    const idle = await networkIdleWait(fake);
+
+    fake.emit("response", gridResponse(names));
+    fake.emit("response", refusal);
+
+    await immediate();
+
+    idle.resolve(undefined);
+
+    return walk;
+  }
+
+  test("a refused grid page keeps a walk at the floor from claiming the whole lineup, and the held lineup stands", async (t) => {
+
+    const warn = t.mock.method(LOG, "warn", () => { /* The line is read from the mock's calls. */ });
+
+    await walkWithLineup(FIRST_LINEUP);
+
+    const refused = await walkRefused(SECOND_LINEUP);
+
+    assert.deepEqual(namesOf(refused.channels), SECOND_LINEUP, "the walk answers what it read");
+    assert.equal(refused.complete, false, "and claims nothing");
+    assert.deepEqual(namesOf(slingProvider.getCachedChannels()), FIRST_LINEUP, "so the complete lineup stands");
+    assert.equal(warn.mock.callCount(), 1, "and the refusal is told once");
+  });
+
+  test("a 429 grid page under the floor spends no further network-idle wait, and a 500 spends them", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The line is read by the row above. */ });
+
+    const limited = makeSlingPage();
+    const errored = makeSlingPage();
+
+    await walkRefused(lineup(500, 10), statusResponse(), limited);
+    await walkRefused(lineup(500, 10), statusResponse(500), errored);
+
+    assert.equal(limited.networkIdleWaits.length, 1, "past the rate limit the cure is the deferred re-attempt, so the walk waits for what is in flight and no more");
+    assert.equal(errored.networkIdleWaits.length, 4, "a server error leaves the floor's waits to run");
+  });
+
+  /**
+   * Runs a walk over a guide of ten screens, the response given arriving as its second scroll lands.
+   * @param settle - The row's settle on its mock timers.
+   * @param response - The response.
+   * @returns The offsets the walk scrolled to.
+   */
+  async function scrollsWith(settle: PauseSettle, response: unknown): Promise<unknown[]> {
+
+    const scrolls: unknown[] = [];
+    const fake: FakePage = makeFakePage({
+
+      onEvaluate: (call) => {
+
+        if(String(call.args[0]).includes("clientHeight")) {
+
+          call.resolve({ clientHeight: 100, scrollHeight: 1000 });
+
+          return;
+        }
+
+        if(String(call.args[0]).includes("scrollTop = pos") && (scrolls.push(call.args[1]) === 2)) {
+
+          fake.emit("response", response);
+        }
+
+        call.resolve(undefined);
+      },
+      onGoto: (call) => { call.resolve(null); },
+      onWaitForNetworkIdle: (call) => { call.resolve(undefined); },
+      onWaitForSelector: (call) => { call.resolve({}); }
+    });
+
+    await settle(slingProvider.discoverChannels(fake.page));
+
+    return scrolls;
+  }
+
+  test("a 429 grid page stops the scroll and a 500 does not", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The line is read by the row above. */ });
+
+    const settle = mockPagePauses(t);
+
+    assert.deepEqual(await scrollsWith(settle, statusResponse()), [ 0, 100 ], "no page past the rate limit is asked for");
+    assert.equal((await scrollsWith(settle, statusResponse(500))).length, 10, "a server error on one page leaves the rest of the guide worth asking for");
+  });
+
+  test("a 500 grid page withholds the claim, as a 400 does", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The line is read by the row above. */ });
+
+    assert.equal((await walkRefused(FIRST_LINEUP, statusResponse(500))).complete, false, "a server error delivers no channels");
+    assert.equal((await walkRefused(FIRST_LINEUP, statusResponse(400))).complete, false, "and the rule starts at 400");
+  });
+
+  test("a preflight's 204 leaves the walk's claim alone", async () => {
+
+    assert.equal((await walkRefused(FIRST_LINEUP, statusResponse(204))).complete, true, "a rested pass answers each preflight so");
+  });
+
+  test("a refusal of another address leaves the walk's claim alone", async () => {
+
+    assert.equal((await walkRefused(FIRST_LINEUP, statusResponse(429, "https://cdn.sling.test/other"))).complete, true, "only a grid page counts");
+  });
+
+  test("a walk after a refused one claims the whole lineup, because a refusal ends with its read", async (t) => {
+
+    t.mock.method(LOG, "warn", () => { /* The line is read by the row above. */ });
+
+    assert.equal((await walkRefused(FIRST_LINEUP)).complete, false, "the refused walk claims nothing");
+    assert.equal((await walkWithLineup(SECOND_LINEUP)).complete, true, "and the next walk reads clean");
   });
 
   test("a retry on the same page reads into a draft of its own, which commits", async () => {

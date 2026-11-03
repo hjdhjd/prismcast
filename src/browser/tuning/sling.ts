@@ -73,6 +73,18 @@ const SLING_GUIDE_URL = "https://watch.sling.com/dashboard/grid_guide/grid_guide
 // The path segment a grid guide API request's URL carries, by which the response listener and the in-flight count recognize those requests.
 const GRID_API_PATH = "pres/grid_guide_a_z";
 
+// The status the grid API answers past about 100 requests a minute. Each page it refuses asks about four times more and then never again, so only a load of the guide
+// recovers one, and every page asked for past it is refused too (measured 2026-11-02).
+const GRID_RATE_LIMITED = 429;
+
+/**
+ * Reads whether a grid response's status refuses its page: any status at or above 400, because such a page delivers no channels, so the walk cannot claim the whole
+ * lineup. A rested pass answers nothing at or above 400, its preflights 204 and its pages 200 (measured 2026-11-02).
+ * @param status - The response's status.
+ * @returns True when the page's channels did not arrive.
+ */
+const isGridRefusal = (status: number): boolean => status >= 400;
+
 // Polling interval for the cache wait, and so the span the cache must grow within for the wait to go on. The grid API delivers the pages the guide's viewport
 // asks for rather than the whole alphabet (measured 2026-10-31), so a guide's load files its opening viewport's pages in one burst and nothing more until a
 // scroll asks for others, and a read that finds the cache the same size as the read one interval before, with no grid request in flight, marks that burst's end.
@@ -1055,13 +1067,29 @@ async function slingGridStrategy(page: Page, profile: ChannelSelectionProfile): 
  */
 async function discoverSlingChannels(page: Page): Promise<GuideLineup> {
 
+  // The statuses the guide refused this walk's grid pages with, which the walk reads, and which end with this read.
+  const refusals = new Set<number>();
+
   // The walk's listener is registered BEFORE navigation so it captures all paginated grid API responses during page load, filling the draft discovery reads.
   return walkIntoDraft({
 
     cache: slingCache,
-    listeners: (draft) => ({ response: createGridResponseListener(draft.map) }),
+    listeners: (draft) => {
+
+      const fileGridResponse = createGridResponseListener(draft.map);
+
+      return { response: (response: HTTPResponse): void => {
+
+        if(response.url().includes(GRID_API_PATH) && isGridRefusal(response.status())) {
+
+          refusals.add(response.status());
+        }
+
+        fileGridResponse(response);
+      } };
+    },
     page,
-    walk: async (draft): Promise<DiscoveredChannel[]> => walkSlingGuide(page, draft)
+    walk: async (draft): Promise<DiscoveredChannel[]> => walkSlingGuide(page, draft, refusals)
   });
 }
 
@@ -1071,10 +1099,11 @@ async function discoverSlingChannels(page: Page): Promise<GuideLineup> {
  * walk's draft does not hold, and they keep their own lifecycles: the session-end clear, and each tune's own stale-row self-heal.
  * @param page - The Puppeteer page object (fresh page, not yet navigated).
  * @param draft - The draft the walk reads, marks and projects.
+ * @param refusals - The statuses the guide has refused this walk's grid pages with.
  * @returns Array of discovered channels with tier tagging, projected from the draft.
  */
 async function walkSlingGuide(
-  page: Page, draft: Pick<ProviderChannelCacheDraft<SlingChannelEntry>, "discovered" | "map" | "markComplete">
+  page: Page, draft: Pick<ProviderChannelCacheDraft<SlingChannelEntry>, "discovered" | "map" | "markComplete">, refusals: ReadonlySet<number>
 ): Promise<DiscoveredChannel[]> {
 
   await loadSlingPage(page, SLING_GUIDE_URL);
@@ -1115,8 +1144,9 @@ async function walkSlingGuide(
 
     // Scroll through the entire guide in viewport-sized steps. Each scroll triggers the virtualizer to fetch API pages for the newly visible region, and the
     // pause between scrolls holds each region in view while it asks for them. The pause waits for no response itself: the listener files each response
-    // whenever it lands, and the network-idle wait after the pass collects any still in flight.
-    for(let scrollTop = 0; scrollTop < scrollHeight; scrollTop += clientHeight) {
+    // whenever it lands, and the network-idle wait after the pass collects any still in flight. A rate limit ends the pass, because every page asked for past it is
+    // refused too and spends the next window. Any other refusal costs the read its claim and leaves the rest of the guide worth asking for.
+    for(let scrollTop = 0; (scrollTop < scrollHeight) && !refusals.has(GRID_RATE_LIMITED); scrollTop += clientHeight) {
 
       // eslint-disable-next-line no-await-in-loop
       await evaluateWithAbort(page, (pos: number): void => {
@@ -1140,7 +1170,7 @@ async function walkSlingGuide(
   // received and processed by the response interceptor before we read the draft. On slow connections, the initial wait may time out before all pages arrive. If
   // the draft looks incomplete (below PRECACHE_MIN_CHANNELS), retry up to PRECACHE_MAX_NETWORK_IDLE_RETRIES additional times to give the remaining responses
   // time to land. The retries run inside the walk's deadline, which closes the page and ends the walk, and after a full scroll pass that deadline leaves room
-  // for about one of them (measured 2026-10-31).
+  // for about one of them (measured 2026-10-31). A rate limit ends the retries, because a page it refused never asks again.
   try {
 
     await page.waitForNetworkIdle({ idleTime: 500, timeout: CONFIG.streaming.videoTimeout });
@@ -1149,7 +1179,7 @@ async function walkSlingGuide(
     // Timeout is non-fatal - check the draft's completeness below.
   }
 
-  for(let retry = 0; (retry < PRECACHE_MAX_NETWORK_IDLE_RETRIES) && (draft.map.size < PRECACHE_MIN_CHANNELS); retry++) {
+  for(let retry = 0; (retry < PRECACHE_MAX_NETWORK_IDLE_RETRIES) && (draft.map.size < PRECACHE_MIN_CHANNELS) && !refusals.has(GRID_RATE_LIMITED); retry++) {
 
     try {
 
@@ -1163,19 +1193,24 @@ async function walkSlingGuide(
 
   /* Each exit below has its own outcome for the completeness mark. An empty draft returns nothing and leaves the mark unset - no subscription or an API failure -
    * and a walk that returns nothing never commits, so the held lineup stands. A draft below PRECACHE_MIN_CHANNELS returns what this walk did capture, so the
-   * calling request is still served, but leaves the mark unset as well: the retry loop above already spent its full patience on a lineup that never filled out,
-   * and recording the complete-lineup claim over a truncated capture would teach every reader of the mark to serve that truncation for the life of the process.
+   * calling request is still served, but leaves the mark unset as well: the retry loop above has waited all it will for a lineup that never filled out, and
+   * recording the complete-lineup claim over a truncated capture would teach every reader of the mark to serve that truncation for the life of the process.
    * An unmarked draft never replaces a complete lineup. A draft at or above the threshold records the claim, and since the draft started empty, the claim is
-   * about this walk's own capture rather than an accumulated union.
+   * about this walk's own capture rather than an accumulated union. A walk the guide refused a page of leaves the mark unset at any size, because that page's channels
+   * never reached the draft, and the deferred re-attempt loads the guide again once any limit has lifted.
    *
-   * The gate reuses the retry loop's completeness condition so the two stay one rule: what the loop waits for is exactly what the mark certifies.
+   * The gate's floor is the retry loop's, so the two stay one rule: the size the loop waits for is the size the mark asks for. A refusal reaches each apart: a rate limit
+   * ends the waits, and any refusal withholds the mark.
    */
   if(draft.map.size === 0) {
 
     return [];
   }
 
-  if(draft.map.size >= PRECACHE_MIN_CHANNELS) {
+  if(refusals.size > 0) {
+
+    LOG.warn("The Sling TV guide refused a page of its channels, so this read stays short of the whole lineup.");
+  } else if(draft.map.size >= PRECACHE_MIN_CHANNELS) {
 
     draft.markComplete();
   }
